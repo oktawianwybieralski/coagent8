@@ -16,6 +16,7 @@ Release procedure: [.agents/rules/12-release-workflow.md](.agents/rules/12-relea
     - [#271](https://github.com/oktawianwybieralski/coagent8/pull/271): Report a CLI that does not answer its version probe as not responding, not missing (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
 - Review:
   - Bug fix:
+    - [#275](https://github.com/oktawianwybieralski/coagent8/pull/275): Run a new review once after an upgrade instead of reusing a verdict recorded without its instructions (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
     - [#269](https://github.com/oktawianwybieralski/coagent8/pull/269): Start a new turn when the review instructions change (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
 - Session:
   - Bug fix:
