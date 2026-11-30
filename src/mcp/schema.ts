@@ -24,7 +24,7 @@ import { REASONING_EFFORTS } from '../contracts/models.js';
 export { REASONING_EFFORTS };
 
 export const WORKSPACE_PARAMETER = {
-  workspace_path: { type: 'string', description: 'Repo path; omit for client workspace.' },
+  workspace_path: { type: 'string', description: 'Repo path; else client root.' },
 };
 
 export const EXECUTION_PARAMETERS = {

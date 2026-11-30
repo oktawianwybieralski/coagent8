@@ -368,6 +368,9 @@ test('CONTEXT-001 budgets: server instructions and model-visible tool definition
   const consult = tools.find(t => t.name === 'consult');
   assert.equal(consult.inputSchema.properties.user_confirmed, undefined, 'consent is asked from the user, not set by the agent (AUD-P1-7)');
   assert.deepEqual(consult.inputSchema.properties.reasoning_effort.enum, ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+  const session = tools.find(t => t.name === 'session');
+  assert.deepEqual(session.inputSchema.properties.from.enum, ['start', 'end']);
+  assert.match(session.inputSchema.properties.from.description, /history/i);
 });
 
 test('SIMPLIFY-001: one alias table maps each deprecated tool and run action to consult (AUD-P2-4)', async () => {

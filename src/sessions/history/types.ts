@@ -19,6 +19,36 @@ export const SESSION_LIMIT = 10 * 1024 * 1024;
 /** Global maximum storage capacity for all session history files combined (100 MiB). */
 export const TOTAL_LIMIT = 100 * 1024 * 1024;
 
+/** Edge from which history pagination begins when no cursor is supplied. */
+export type HistoryPageFrom = 'start' | 'end';
+
+/** Options controlling direction and event filtering during history pagination. */
+export interface HistoryPageOptions {
+  /** Edge to start paging from when no cursor is supplied (`start` by default). */
+  from?: HistoryPageFrom;
+  /** When true, restrict events to `user_message` and `assistant_message` before slicing a page. */
+  messagesOnly?: boolean;
+}
+
+/** Byte-range metadata attached when an oversized message is split across history pages. */
+export interface HistoryEventFragment {
+  offsetBytes: number;
+  totalBytes: number;
+  complete: boolean;
+}
+
+/** Public conversation event returned by history pagination, with optional fragment metadata. */
+export type PaginatedHistoryEvent = ConversationEvent & { fragment?: HistoryEventFragment };
+
+/** One bounded page of consolidated conversation history. */
+export interface HistoryPage {
+  schemaVersion: 1;
+  sessionHandle: string;
+  revision: string;
+  events: PaginatedHistoryEvent[];
+  nextCursor: string | null;
+}
+
 /**
  * Materialized history snapshot representing all validated conversation events for a session.
  */

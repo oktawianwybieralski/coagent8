@@ -3,7 +3,13 @@ import { closeSession, assertSessionWorkspace, cancelSession, listSessions } fro
 import { cancelRootTasks, cancelTaskHandle, captureDelegation } from '../../execution/delegation.js';
 import { CANONICAL_TOOL_NAMES } from '../constants.js';
 import { WORKSPACE_PARAMETER } from '../schema.js';
-import { deleteHistory, getTurnMapping, sessionHistory } from '../../sessions/history/index.js';
+import {
+  deleteHistory,
+  getTurnMapping,
+  isBackwardHistoryCursor,
+  sessionHistory,
+  type HistoryPageFrom,
+} from '../../sessions/history/index.js';
 import { resolveWorkspacePath } from '../../workspace/workspace.js';
 import { ToolError } from '../../contracts/index.js';
 import { DEFAULT_ROOT_LIMITS } from '../../contracts/execution.js';
@@ -25,6 +31,7 @@ export const sessionToolDefinition = {
       session_handle: { type: 'string', description: 'history/close.' },
       cursor: { type: 'string', description: 'history.' },
       limit: { type: 'integer', minimum: 1, maximum: 100, description: 'history.' },
+      from: { type: 'string', enum: ['start', 'end'], description: 'history: end=latest.' },
       delete_history: { type: 'boolean', description: 'close: drop it.' },
       ...WORKSPACE_PARAMETER,
     },
@@ -109,7 +116,14 @@ export async function handleSession(args: ToolArguments, workspace = resolveWork
     if (!args.session_handle || typeof args.session_handle !== 'string') {
       throw new ToolError('INPUT_LIMIT', 'Validation Error: session_handle is required for action "history".');
     }
-    return await handleSessionHistory({ ...args, session_handle: args.session_handle, messages_only: action === 'messages' }, workspace);
+    const rawFrom = (args as { from?: unknown }).from;
+    if (rawFrom !== undefined && rawFrom !== 'start' && rawFrom !== 'end') {
+      throw new ToolError('INPUT_LIMIT', 'Validation Error: from must be "start" or "end".');
+    }
+    return await handleSessionHistory(
+      { ...args, session_handle: args.session_handle, messages_only: action === 'messages', from: rawFrom },
+      workspace,
+    );
   }
   if (action === 'close') {
     if (!args.session_handle || typeof args.session_handle !== 'string') {
@@ -254,34 +268,58 @@ export async function handleCloseSession(args: ToolArguments, workspace = resolv
   };
 }
 
+function formatFragmentMessageText(
+  text: string,
+  fragment: { offsetBytes: number; complete: boolean } | undefined,
+  isBackward: boolean,
+): string {
+  if (!fragment) return text;
+  let formatted = text;
+  if (fragment.offsetBytes > 0) {
+    const prefix = isBackward ? '*[beginning of message on older page...]*' : '*[continued from previous page]*';
+    formatted = `${prefix}\n\n${formatted}`;
+  }
+  if (!fragment.complete) {
+    const suffix = isBackward ? '*[rest of message on newer (previous) page]*' : '*[message continued on next page...]*';
+    formatted = `${formatted}\n\n${suffix}`;
+  }
+  return formatted;
+}
+
 /**
  * Pages and renders public conversation history for a session handle.
  *
  * @remarks
  * Each event's `sequence` is its stored log position. Consolidated snapshots
- * combine streaming deltas into messages and the Markdown view filters internal
- * lifecycle events (such as `turn_started` and `tool_started`), so gaps in
- * `sequence` numbering do not indicate lost events.
+ * combine streaming deltas into messages and deduplicate repeated snapshots,
+ * so gaps in `sequence` numbering do not indicate lost events. Lifecycle events
+ * (`turn_started`, `tool_started`, `tool_finished`, `status`, `turn_finished`)
+ * are rendered in the Markdown view unless `messages_only` is set.
  */
 export async function handleSessionHistory(
-  args: { session_handle: string; workspace_path?: string; cursor?: string; limit?: number; messages_only?: boolean },
+  args: {
+    session_handle: string;
+    workspace_path?: string;
+    cursor?: string;
+    limit?: number;
+    messages_only?: boolean;
+    from?: HistoryPageFrom;
+  },
   workspace = resolveWorkspacePath(args.workspace_path),
 ) {
-  let history = await sessionHistory(args.session_handle, workspace, args.cursor, args.limit);
-  if (args.messages_only === true) {
-    // Filtered page by page, so that a page of tool events alone does not read as the end.
-    const isMessage = (event: { type: string }) => event.type === 'user_message' || event.type === 'assistant_message';
-    let events = history.events.filter(isMessage);
-    while (!events.length && history.nextCursor) {
-      history = await sessionHistory(args.session_handle, workspace, history.nextCursor, args.limit);
-      events = history.events.filter(isMessage);
-    }
-    history = { ...history, events };
+  if (args.from !== undefined && args.from !== 'start' && args.from !== 'end') {
+    throw new ToolError('INPUT_LIMIT', 'Validation Error: from must be "start" or "end".');
   }
+  const history = await sessionHistory(args.session_handle, workspace, args.cursor, args.limit, {
+    from: args.from,
+    messagesOnly: args.messages_only === true,
+  });
   if (!history.events.length) {
     return { content: [{ type: 'text' as const, text: 'No public events found on this page.' }], structuredContent: history };
   }
 
+  const isBackward =
+    args.from === 'end' || isBackwardHistoryCursor(args.cursor) || isBackwardHistoryCursor(history.nextCursor ?? undefined);
   const turnNumberMap = await getTurnMapping(args.session_handle, workspace);
   const sections: string[] = [`## Session History: \`${args.session_handle}\``];
   let lastTurn = 0;
@@ -295,19 +333,17 @@ export async function handleSessionHistory(
     }
 
     if (e.type === 'user_message') {
-      const fragmentNotice = (e as { fragment?: { offsetBytes: number; complete: boolean } }).fragment;
-      let text = e.text;
-      if (fragmentNotice && fragmentNotice.offsetBytes > 0) text = `*[continued from previous page]*\n\n${text}`;
-      if (fragmentNotice && !fragmentNotice.complete) text = `${text}\n\n*[message continued on next page...]*`;
-      sections.push(`**User:**\n\n${text}`);
+      sections.push(`**User:**\n\n${formatFragmentMessageText(e.text, e.fragment, isBackward)}`);
     } else if (e.type === 'assistant_message') {
-      const fragmentNotice = (e as { fragment?: { offsetBytes: number; complete: boolean } }).fragment;
-      let text = e.text;
-      if (fragmentNotice && fragmentNotice.offsetBytes > 0) text = `*[continued from previous page]*\n\n${text}`;
-      if (fragmentNotice && !fragmentNotice.complete) text = `${text}\n\n*[message continued on next page...]*`;
-      sections.push(`**Assistant (${e.provider}):**\n\n${text}`);
+      sections.push(`**Assistant (${e.provider}):**\n\n${formatFragmentMessageText(e.text, e.fragment, isBackward)}`);
+    } else if (e.type === 'turn_started') {
+      sections.push(`*Turn started (${e.timestamp})*`);
+    } else if (e.type === 'tool_started') {
+      sections.push(`*Tool \`${e.name}\` started (${e.timestamp})*`);
     } else if (e.type === 'tool_finished') {
       sections.push(`*Tool \`${e.name}\` finished (${e.success ? 'success' : 'error'})*`);
+    } else if (e.type === 'status') {
+      sections.push(`*Status: ${e.message}*`);
     } else if (e.type === 'turn_finished') {
       sections.push(`*Turn status: \`${e.status}\`*`);
     } else if (e.type === 'error') {
@@ -318,7 +354,8 @@ export async function handleSessionHistory(
   }
 
   if (history.nextCursor) {
-    sections.push(`---\n*Next page available. Pass cursor:* \`${history.nextCursor}\``);
+    const label = isBackwardHistoryCursor(history.nextCursor) ? 'Older page available' : 'Next page available';
+    sections.push(`---\n*${label}. Pass cursor:* \`${history.nextCursor}\``);
   }
 
   const text = sections.filter(Boolean).join('\n\n').trim();

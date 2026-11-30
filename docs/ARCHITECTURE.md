@@ -115,7 +115,7 @@ The retired src/constants.ts forwarding module has no compatibility exemption.
 | review | Bounded Git review, State Envelope and server-derived READY/BLOCKED; large diffs in parts (REVIEW-002); approved `checks` run by the server first (REVIEW-003) |
 | delegate | Host turn (after consent) that edits the work tree, with task, scope and checks; disjoint writers per work tree under a root budget; observed Git changes reported apart from the answer ([DELEGATE-001w](#write-delegation-delegate-001w)); returns a task handle at once, `wait` and caller wake-up, optional server-owned `loop` ([DELEGATE-001c](#asynchronous-delegation-and-caller-wake-up-delegate-001c)) |
 | doctor | Default model view (cached): per backend its models, efforts, output prices, default and approval need; scope health: installation/auth/profile evidence, server version, runtime path, defaults, quotas |
-| session | Workspace-scoped list (`mine`), history or messages only, a delegation's task record, a root's limits and tasks, close; continuation uses session_handle |
+| session | Workspace-scoped list (`mine`), history or messages only (`from: start|end`), a delegation's task record, a root's limits and tasks, close; continuation uses session_handle |
 | cancel | Stops a known active/abandoned session turn, idle returns false; or every task of a root ([parallel workers](#parallel-workers-159-to-162)) |
 | issue | Fills in the GitHub bug report form link with a sanitized report and returns it for review; opens the browser only with `open_browser: true` (the CLI asks first on a terminal, or takes `--open`); does not submit it |
 
@@ -507,7 +507,7 @@ Post-turn metadata failure preserves output but disables continuation.
 Append-only coalesced .jsonl deltas and atomic .json snapshots preserve legacy
 reads, repair torn tails under lock and buffer split credential tails. Private
 reasoning/raw tool stdout/stderr are excluded. Bounds: 10 MiB per session,
-100 MiB accounted global archive, 100 events/240 KiB per history page; UTF-8-safe
+100 MiB accounted global archive, 100 events/240 KiB per history page (`from: "start"` forward or `"end"` backward); UTF-8-safe
 fragments and revision-bound cursors (HISTORY_CHANGED on intervening writes).
 Evict oldest inactive whole archives, protect active turns. Every write reserves
 capacity first; atomic replacement temporarily holds both old and temporary files,
