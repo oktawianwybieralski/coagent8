@@ -35,10 +35,15 @@ owner (owner clarification 2026-10-12). The release steps add:
 | Changelog check before a push or PR (section 6) | Yes | Yes |
 | Create a release line, push a tag | Never | Yes |
 | Verify a draft release, edit its notes | Yes | Yes |
-| Publish a GitHub Release, promote a version to `latest`, publish or deprecate on npm, publish on the VS Code Marketplace or Open VSX | Never | Yes |
+| Publish a GitHub Release, promote a version to `latest`, deprecate on npm | Never | Yes |
+| Run a publish workflow by hand for a published GitHub Release (`workflow_dispatch`) | Yes | Yes |
 
 An agent prepares release PRs, release notes and evidence (section 5) and
-stops there.
+stops there. Owner decision 2026-11-30: every channel that can be automated is
+published by a workflow when the GitHub Release is published (npm, the VS Code
+Marketplace, Open VSX and the official MCP Registry); publishing the release is
+the approval for all of them, and an agent may re-run a publish workflow for an
+already published release.
 
 ---
 
@@ -313,13 +318,9 @@ owner creates the npm trusted publisher immediately before publishing the draft
 stable version to `latest`. Nothing is built or uploaded by hand on this path;
 the hand steps in 22 and 23 are fallbacks for a workflow that is off or failed.
 
-Owner decision 2026-10-19 (supersedes the earlier Marketplace setup gate): for
-`0.7.0`, the owner uploads the exact verified release VSIX manually through the
-Marketplace publisher panel for `okidev`. `VSCE_PAT` and
-`MARKETPLACE_PUBLISHING=true` are not prerequisites for preparing this release;
-leave the Marketplace workflow disabled. npm remains automated. In Phase E,
-publish the GitHub Release draft, wait for npm publication, upload the verified
-VSIX in the publisher panel, then run Verify published against both channels.
+Owner decision 2026-11-30 (supersedes the manual Marketplace upload of
+2026-10-19): every channel is published by its workflow through trusted
+publishing; the owner uploads by hand only when a workflow fails.
 
 The **target** is the branch that carries the tag (section 1): `develop` for
 betas and their patches; `X.Y.x` for release candidates, `X.Y.0` and later
@@ -406,8 +407,10 @@ patches. Before the first release candidate the owner creates `X.Y.x` from
       documentation must deploy;
     * delete the repository afterwards.
 
-    Leave `NPM_TRUSTED_PUBLISHING` and `MARKETPLACE_PUBLISHING` unset in the
-    throwaway repository, so publishing its draft cannot publish packages.
+    Leave `NPM_TRUSTED_PUBLISHING` unset in the throwaway repository; the
+    Marketplace, Open VSX and MCP Registry jobs run only in
+    `oktawianwybieralski/coagent8`, so publishing its draft cannot publish
+    packages.
     CI exercises `npm publish --dry-run` on every PR; it does not verify OIDC
     credentials. A re-run uses the workflow at the tag; a failed publishing job
     can use the verified-file fallback (step 22). A tag is never replaced.
@@ -468,9 +471,11 @@ patches. Before the first release candidate the owner creates `X.Y.x` from
     the npm trusted publisher with the fields and permissions in section 8.
     An unvalidated configuration expires after approximately 48 hours (owner
     decision 2026-10-19). Publish the draft as a normal release: this is the
-    approval for direct npm and Marketplace publishing. This deploys the
-    documentation site (`docs.yml`) and starts `npm-publish.yml` and
-    `marketplace-publish.yml`.
+    approval for every publishing workflow. This deploys the documentation site
+    (`docs.yml`) and starts `npm-publish.yml`, `marketplace-publish.yml`,
+    `openvsx-publish.yml` and `mcp-registry-publish.yml`. Each of the last three
+    also runs by hand with a `tag` input, for a release published before it
+    existed or a failed run.
 22. npm: `npm-publish.yml` verifies the release tarball's checksum and provenance and
     publishes that exact file directly to `next` through trusted publishing
     with provenance (section 4), with no staging or npmjs.com 2FA approval.
@@ -489,7 +494,11 @@ patches. Before the first release candidate the owner creates `X.Y.x` from
     channel and publishes that exact file under `okidev` (`RELEASE-001d`). Without
     it (section 8), publish the verified file by hand:
     `npx @vscode/vsce@4.0.0 publish --packagePath ./coagent8-mcp-X.Y.Z.vsix`.
-    Once both publishing jobs finish, run the **Verify published** workflow
+    Open VSX: `openvsx-publish.yml` runs the same checks and publishes that
+    exact VSIX through trusted publishing (section 8). MCP Registry:
+    `mcp-registry-publish.yml` waits until npm serves the version, then
+    publishes `server.json` with `mcp-publisher` through GitHub OIDC.
+    Once the npm and Marketplace jobs finish, run the **Verify published** workflow
     with the tag (`RELEASE-001f`): npm `dist.shasum`, `dist.integrity` and `next`, and
     the Marketplace VSIX, must equal the release files. Locally:
     `node tooling/scripts/verify-published.cjs --tag vX.Y.Z --dir <Phase D folder>`.
@@ -654,15 +663,21 @@ the tag-creation rule:
   and Open VSX (5.5, `PROPOSALS-001b`) move to `0.8.0`. The Open VSX namespace
   `okidev` is created; the [ownership request](https://github.com/EclipseFdn/open-vsx.org/issues/14422)
   is recorded, with no Open VSX publication work for `0.7.0`.
-* **Marketplace publishing** (owner decision 2026-10-19): `0.7.0` uses the
-  owner's manual upload of the exact verified release VSIX in the `okidev`
-  publisher panel. No Azure subscription, PAT or Marketplace workflow variable
-  is required for this path. The automatic workflow remains available as an
-  optional path and stays disabled. To enable it (RELEASE-001d), the repository secret `VSCE_PAT` holds
-  a Marketplace personal access token of the `okidev` publisher (scope Marketplace:
-  Manage), and the repository variable `MARKETPLACE_PUBLISHING` is `true`; without
-  the variable `marketplace-publish.yml` is skipped. Publishing the GitHub Release
-  is the approval.
+* **Marketplace trusted publishing** (owner decision 2026-11-30, which replaces
+  the manual upload of 2026-10-19): the `okidev` publisher has a Trusted
+  Publishing policy for repository `oktawianwybieralski/coagent8`, workflow
+  `marketplace-publish.yml`, no environment. The workflow publishes with
+  `vsce publish --oidc`; no token, secret or repository variable is needed.
+  Publishing the GitHub Release is the approval.
+* **Open VSX trusted publishing** (owner, 2026-11-30): the extension
+  `okidev.coagent8-mcp` trusts repository `oktawianwybieralski/coagent8`,
+  workflow `openvsx-publish.yml`, no environment. No token or repository
+  variable is needed. Open VSX accepts trusted publishing only for an extension
+  with an active version; while none is active, one publish with a token
+  (`ovsx publish --pat`) comes first.
+* **MCP Registry**: `mcp-registry-publish.yml` logs in with GitHub OIDC, which
+  owns the namespace `io.github.oktawianwybieralski/*` for this repository; no
+  secret is needed. `package.json` `mcpName` must equal `server.json` `name`.
 * No protection, required check or review gate may be disabled or bypassed
   outside the recovery procedure below.
 

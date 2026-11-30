@@ -1,0 +1,146 @@
+name: MCP Registry publish
+
+# Phase E of the release process. Publishing the verified GitHub Release publishes server.json
+# to the official MCP Registry through GitHub OIDC. A manual workflow_dispatch run can also
+# publish an existing release tag.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, vX.Y.Z
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  MCP_PUBLISHER_VERSION: v1.8.21
+
+jobs:
+  publish:
+    name: Publish ${{ github.event.release.tag_name || inputs.tag }} on the MCP Registry
+    if: github.repository == 'oktawianwybieralski/coagent8' && startsWith(github.event.release.tag_name || inputs.tag, 'v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Validate tag and published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not vX.Y.Z"; exit 1; }
+          is_draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease -q '.isDraft' || true)"
+          [ "$is_draft" = "false" ] || { echo "::error::$TAG is not a published GitHub Release"; exit 1; }
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+
+      - name: Checkout tagged repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - name: Verify server.json and package.json metadata
+        shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          node -e '
+            const fs = require("node:fs");
+            const version = process.argv[1];
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const server = JSON.parse(fs.readFileSync("server.json", "utf8"));
+            if (server.version !== version) {
+              console.error(`::error::server.json version ${server.version} does not match ${version}`);
+              process.exit(1);
+            }
+            if (server.packages?.[0]?.version !== version) {
+              console.error(`::error::server.json packages[0].version ${server.packages?.[0]?.version} does not match ${version}`);
+              process.exit(1);
+            }
+            if (!pkg.mcpName || pkg.mcpName !== server.name) {
+              console.error(`::error::package.json mcpName (${pkg.mcpName}) does not match server.json name (${server.name})`);
+              process.exit(1);
+            }
+          ' "$version"
+
+      - name: Check if already published on MCP Registry
+        id: check_published
+        shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          if curl -fsS "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.oktawianwybieralski%2Fcoagent8/versions/$version" >/dev/null; then
+            echo "::notice::coagent8 $version is already published on the MCP Registry; skipping."
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # npm-publish.yml runs in parallel; the MCP Registry validates the npm package's mcpName.
+      - name: Wait for npm package
+        if: steps.check_published.outputs.published != 'true'
+        shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          deadline=$(( $(date +%s) + 1200 ))
+          while true; do
+            published_version="$(npm view "coagent8@$version" version 2>/dev/null || true)"
+            if [ "$published_version" = "$version" ]; then
+              echo "Found coagent8@$version on npm"
+              break
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::Timed out after 20 minutes waiting for coagent8@$version on npm"
+              exit 1
+            fi
+            echo "Waiting 30s for coagent8@$version on npm..."
+            sleep 30
+          done
+
+      - name: Install cosign
+        if: steps.check_published.outputs.published != 'true'
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        if: steps.check_published.outputs.published != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" "$base_url/$archive"
+          curl -fsSL -o "$RUNNER_TEMP/$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$RUNNER_TEMP/$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$RUNNER_TEMP/$archive"
+          mkdir -p "$RUNNER_TEMP/mcp-publisher"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/mcp-publisher"
+          install -m 0755 "$RUNNER_TEMP/mcp-publisher/mcp-publisher" ./mcp-publisher
+
+      - name: Login to MCP Registry via GitHub OIDC
+        if: steps.check_published.outputs.published != 'true'
+        shell: bash
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish to MCP Registry
+        if: steps.check_published.outputs.published != 'true'
+        shell: bash
+        run: ./mcp-publisher publish
