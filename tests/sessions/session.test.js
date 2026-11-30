@@ -754,6 +754,28 @@ test('lastReview instructionsHash validation and matching in session records (#2
     null,
   );
 
+  // Legacy lastReview without instructionsHash never matches any request
+  const legacySess = createSession('agy', ws);
+  await updateSession(legacySess.sessionHandle, {
+    lastReview: {
+      snapshot: 'snap-legacy',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      verdict: 'READY',
+      coverage: 'COMPLETE',
+      completedAt: now,
+    },
+  });
+  assert.equal(findCompletedReview(ws, 'agy', { snapshot: 'snap-legacy', scope: 'uncommitted', model: 'fixture-model' }), null);
+  assert.equal(
+    findCompletedReview(ws, 'agy', { snapshot: 'snap-legacy', scope: 'uncommitted', model: 'fixture-model', instructionsHash: hashEmpty }),
+    null,
+  );
+  assert.equal(
+    findCompletedReview(ws, 'agy', { snapshot: 'snap-legacy', scope: 'uncommitted', model: 'fixture-model', instructionsHash: hashA }),
+    null,
+  );
+
   // Malformed instructionsHash drops lastReview without invalidating the session record
   const file = getSessionFilePath(sess.sessionHandle);
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
