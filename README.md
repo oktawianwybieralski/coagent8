@@ -47,8 +47,8 @@ edits it. Every agent runs on your own installed and signed-in CLI.
 
 ## Status
 
-`0.8.0` is the current release (a preview for testers, following `0.6.0` and
-`0.7.0`); `0.9.0` will be the first release candidate (`rc.1` on `1.0.x`). Every
+`0.8.1` is the current release (a preview for testers, following `0.6.0`,
+`0.7.0` and `0.8.0`); `0.9.0` will be the first release candidate (`rc.1` on `1.0.x`). Every
 version below 1.0.0 is a **preview**, with the same version number on GitHub, npm
 and VS Code. On npm each release appears first as `coagent8@next`; `latest`
 follows once the version has proved stable.
@@ -72,6 +72,16 @@ model selection by price with approval for expensive models, continuable
 sessions with history, diagnostics, skills and the VS Code extension; see the
 [roadmap](docs/ROADMAP.md#090-plan) for `0.9.0`.
 
+`0.8.1` fixes what testers met in long delegations: `session` shows what a
+running task is doing (latest events, the tool running now, files changed so
+far) and reads a history's latest events in one call (`from: "end"`); a turn
+stopped at a provider's limit ends as `rate_limited` with the reset time and how
+to continue; a CLI that is slow to answer its version check is reported as not
+responding and retried, not as missing; and a review with new `instructions`
+runs again instead of returning the earlier verdict. From `0.8.1` every release
+is published automatically on npm, the VS Code Marketplace, Open VSX and the
+official MCP Registry.
+
 ## Quick start
 
 You need **Node.js 24 or later** and at least one of these CLIs, installed and
@@ -87,8 +97,8 @@ signed in:
 
 Install **CoAgent8** (`okidev.coagent8-mcp`) from the
 [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=okidev.coagent8-mcp),
-or download `coagent8-mcp-0.8.0.vsix` from the
-[GitHub release](https://github.com/oktawianwybieralski/coagent8/releases/tag/v0.8.0)
+or download `coagent8-mcp-0.8.1.vsix` from the
+[GitHub release](https://github.com/oktawianwybieralski/coagent8/releases/tag/v0.8.1)
 and run **Extensions: Install from VSIX...**. Then:
 
 1. The first start shows one notice with the CLIs it found, or an offer to set
@@ -145,7 +155,7 @@ On Windows, a host that starts commands without a shell may need
 `coagent8 mcp` starts the server; run in a terminal without arguments,
 `coagent8` shows help. Older entries without `mcp` keep working, because
 `coagent8` and `coagent8-mcp` still start the server when a host pipes their
-standard input. `coagent8@0.8.0` pins a version. Plain `coagent8` (npm `latest`)
+standard input. `coagent8@0.8.1` pins a version. Plain `coagent8` (npm `latest`)
 is not a supported channel before 1.0.0.
 
 A host with its own tool deadline can stop a long review early. For Codex, set
@@ -291,7 +301,7 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
 | `review` | An independent review of Git changes with a verdict CoAgent8 derives; large changes in parts, and `checks` CoAgent8 runs first (both 0.8.0); synchronous by default, or `mode: "async"` for a task handle whose result includes the verdict |
 | `delegate` (0.8.0) | Another agent makes a code change in the workspace, asked to keep to the `scope` paths (changes outside them are reported, not prevented) and to run `checks`; with `loop: true` CoAgent8 runs the checks and an independent review and returns failures to the agent. The call returns once the agent runs, with a task handle and a `wait` command; `mode: "sync"` waits instead; the result adds the files CoAgent8 saw change in Git, with warnings for changes outside the scope, to files that already had uncommitted changes, and commits. Agents in a work tree must have disjoint `scope`s: an overlapping start is refused, and no `scope` or `loop: true` takes the whole work tree. `root_handle` puts agents under one budget; it never commits |
 | `doctor` | Models, efforts, output prices, defaults and approval per backend; `scope: "health"` checks installation, versions, sign-in and quota; `detail: "full"` returns data |
-| `session` | List the workspace's sessions (`mine: true` for your own), page a session's history (`cursor` and `limit`) or its messages only, read a delegation's task, or close a session |
+| `session` | List the workspace's sessions (`mine: true` for your own), page a session's history (`cursor` and `limit`, from the start or with `from: "end"` from the latest events) or its messages only, read a task with its progress (latest events, the tool running now, files changed so far; `rate_limited` with the reset time), or close a session |
 | `cancel` | Stop the running turn of a session: interrupt where the CLI supports it, then end the CLI process. From 0.8.0, `root_handle` stops every delegated agent of a root instead |
 | `issue` | Fill in the GitHub bug report form link with a sanitized report (detected CLI versions when `include_doctor` is `true`, the default) and return the report for review; it opens the browser only with `open_browser: true`, and the user submits it |
 
