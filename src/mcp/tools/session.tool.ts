@@ -189,14 +189,14 @@ export interface TaskProgress {
   currentTool: { name: string; toolId: string; startedAt: string; runningMs: number } | null | Unavailable;
   recentEvents: ProgressEvent[] | Unavailable;
   /**
-   * The end of the latest assistant message, at most {@link PROGRESS_TEXT_CHARS} characters, redacted
+   * The end of the latest assistant message, at most 400 characters, redacted
    * as a whole before it is cut; `partial` when the message is too large to read whole here, so its
    * redaction could not see all of it.
    */
   lastAssistantText: string | null | 'partial' | Unavailable;
   /**
    * Files changed so far, from Git status entries (no file content is read): `total` counts every
-   * path, `paths` lists the first {@link PROGRESS_LISTED_FILES}. Null outside a Git work tree, and for
+   * path, `paths` lists the first 30. Null outside a Git work tree, and for
    * a task that changes no files or has ended (its result lists what it changed).
    */
   changedFiles:
@@ -250,7 +250,7 @@ function progressEvent(e: PaginatedHistoryEvent): ProgressEvent {
   return { at: e.timestamp, type: e.type, text };
 }
 
-/** The latest events of a session, oldest first, read backwards for at most {@link PROGRESS_SCAN_PAGES} pages. */
+/** The latest events of a session, oldest first, read backwards for a bounded number of pages. */
 async function scanLatestEvents(task: DelegationTask): Promise<{ events: PaginatedHistoryEvent[]; complete: boolean }> {
   const bySequence = new Map<number, PaginatedHistoryEvent>();
   let cursor: string | undefined;
