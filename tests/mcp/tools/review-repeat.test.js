@@ -749,7 +749,7 @@ test('changed instructions start a new model turn while same normalized instruct
   assert.match(blankRepeat.answer, /^No model turn/);
 });
 
-test('a legacy session record without instructionsHash reuses for no instructions and runs when instructions are given (#268)', async () => {
+test('a legacy session record without instructionsHash never matches and runs a new turn with or without instructions (#268)', async () => {
   const { repo } = fixtureRepo('legacy-instructions-hash');
   const turns = installReviewers();
   await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
@@ -774,19 +774,29 @@ test('a legacy session record without instructionsHash reuses for no instruction
     },
   });
 
-  // Request with no instructions reuses the legacy record
-  const repeatNoInstr = readResult(await handleReview('review', {}, repo, null, null, approve));
-  assert.equal(turns.agy, 1, 'legacy record without instructionsHash reuses when no instructions are given');
-  assert.equal(repeatNoInstr.sessionHandle, legacySession.sessionHandle);
-  assert.match(repeatNoInstr.answer, /^No model turn/);
+  // Request with no instructions does not match the legacy record and runs a new turn once
+  const noInstr = readResult(await handleReview('review', {}, repo, null, null, approve));
+  assert.equal(turns.agy, 2, 'legacy record without instructionsHash does not match when no instructions are given');
+  assert.notEqual(noInstr.sessionHandle, legacySession.sessionHandle);
+  assert.equal(noInstr.verdict, 'READY');
 
-  // Request with empty/whitespace instructions also reuses the legacy record
-  const repeatBlankInstr = readResult(await handleReview('review', { instructions: '  ' }, repo, null, null, approve));
-  assert.equal(turns.agy, 1, 'legacy record without instructionsHash reuses for whitespace-only instructions');
-  assert.match(repeatBlankInstr.answer, /^No model turn/);
+  // Once the upgraded review is stored, a subsequent empty/whitespace request reuses it
+  const repeatBlankAfterUpgrade = readResult(await handleReview('review', { instructions: '  ' }, repo, null, null, approve));
+  assert.equal(turns.agy, 2, 'subsequent whitespace-only request reuses the upgraded review');
+  assert.equal(repeatBlankAfterUpgrade.sessionHandle, noInstr.sessionHandle);
+  assert.match(repeatBlankAfterUpgrade.answer, /^No model turn/);
+
+  // Clear the upgraded review so only the legacy record remains, then verify whitespace-only instructions also run a new turn
+  await updateSession(noInstr.sessionHandle, { lastReview: undefined });
+  const blankInstr = readResult(await handleReview('review', { instructions: '  ' }, repo, null, null, approve));
+  assert.equal(turns.agy, 3, 'legacy record without instructionsHash does not match whitespace-only instructions');
+  assert.notEqual(blankInstr.sessionHandle, legacySession.sessionHandle);
+  assert.equal(blankInstr.verdict, 'READY');
 
   // Request with non-empty instructions does not match the legacy record and runs a new turn
+  await updateSession(blankInstr.sessionHandle, { lastReview: undefined });
   const withInstr = readResult(await handleReview('review', { instructions: 'Focus on edge cases' }, repo, null, null, approve));
-  assert.equal(turns.agy, 2, 'legacy record without instructionsHash does not match a request with instructions');
+  assert.equal(turns.agy, 4, 'legacy record without instructionsHash does not match a request with instructions');
+  assert.notEqual(withInstr.sessionHandle, legacySession.sessionHandle);
   assert.equal(withInstr.verdict, 'READY');
 });

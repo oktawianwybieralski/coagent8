@@ -672,16 +672,17 @@ export function findCompletedReview(
   identity: ReviewIdentity,
 ): { sessionHandle: string; review: CompletedReview; continuationAvailable: boolean } | null {
   let found: { sessionHandle: string; review: CompletedReview; continuationAvailable: boolean } | null = null;
-  const requestedInstructionsHash = identity.instructionsHash ?? EMPTY_INSTRUCTIONS_HASH;
+  const requestedInstructionsHash = identity.instructionsHash || EMPTY_INSTRUCTIONS_HASH;
   for (const s of listSessions(workspace)) {
     const r = s.lastReview;
     if (
       !r ||
+      !r.instructionsHash ||
       s.backend !== backend ||
       r.snapshot !== identity.snapshot ||
       r.scope !== identity.scope ||
       r.model !== identity.model ||
-      (r.instructionsHash ?? EMPTY_INSTRUCTIONS_HASH) !== requestedInstructionsHash
+      r.instructionsHash !== requestedInstructionsHash
     )
       continue;
     // Only a completed review with complete coverage suppresses an unchanged repeat (FEEDBACK-061j).

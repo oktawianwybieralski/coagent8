@@ -150,25 +150,30 @@ test('a newer runtime updates the stable pointer without changing CLI registrati
   const options = { ...profile(t), clients: ['claude', 'agy'] };
   const root = path.join(options.home, '.coagent8');
   const { readRuntimePointer } = require('../../src/integrations/runtime-manager.ts');
+  const { parseSemver } = require('../../src/integrations/runtime-version.ts');
+  const parsedPackageVersion = parseSemver(require('../../package.json').version);
+  assert.ok(parsedPackageVersion);
+  const initialVersion = `${parsedPackageVersion.major}.${parsedPackageVersion.minor}.${parsedPackageVersion.patch}`;
+  const nextVersion = `${parsedPackageVersion.major}.${parsedPackageVersion.minor + 1}.0`;
 
-  // Install initial version 0.7.0 -> registrations point to stable launcher current/index.cjs
-  assert.ok((await setupClients({ ...options, version: '0.7.0' })).every(result => result.action === 'installed'));
+  // Install initial version -> registrations point to stable launcher current/index.cjs
+  assert.ok((await setupClients({ ...options, version: initialVersion })).every(result => result.action === 'installed'));
   const files = ['.claude.json', '.gemini/config/mcp_config.json'].map(file => path.join(options.home, file));
   const snapshotsBefore = files.map(file => fs.readFileSync(file, 'utf8'));
   const pointerV1 = readRuntimePointer(root, 'current');
-  assert.equal(pointerV1.version, '0.7.0');
+  assert.equal(pointerV1.version, initialVersion);
 
   // Equal version with different hash keeps incumbent and reports it
   const sameVerSource = path.join(options.home, 'same-ver.cjs');
   fs.writeFileSync(sameVerSource, fs.readFileSync(source, 'utf8') + '\n// same version different hash\n');
-  const sameVerRes = await setupClients({ ...options, runtimeSource: sameVerSource, version: '0.7.0' });
+  const sameVerRes = await setupClients({ ...options, runtimeSource: sameVerSource, version: initialVersion });
   assert.ok(sameVerRes.every(result => result.action === 'preserved' && /Kept incumbent/.test(result.message)));
   assert.equal(readRuntimePointer(root, 'current').digest, pointerV1.digest);
 
   // Newer SemVer updates the stable pointer without modifying CLI chat config files
   const newerSource = path.join(options.home, 'newer.cjs');
-  fs.writeFileSync(newerSource, fs.readFileSync(source, 'utf8') + '\n// synthetic 0.8.0 update\n');
-  const updated = await setupClients({ ...options, runtimeSource: newerSource, version: '0.8.0' });
+  fs.writeFileSync(newerSource, fs.readFileSync(source, 'utf8') + '\n// synthetic newer update\n');
+  const updated = await setupClients({ ...options, runtimeSource: newerSource, version: nextVersion });
   assert.ok(
     updated.every(result => result.action === 'preserved' && result.runtimeCallable && !result.hostCallable),
     JSON.stringify(updated),
@@ -179,7 +184,7 @@ test('a newer runtime updates the stable pointer without changing CLI registrati
     'CLI chat registrations stay unchanged across updates once on the stable path',
   );
   const pointerV2 = readRuntimePointer(root, 'current');
-  assert.equal(pointerV2.version, '0.8.0');
+  assert.equal(pointerV2.version, nextVersion);
   assert.notEqual(pointerV2.digest, pointerV1.digest);
   assert.equal(fs.existsSync(path.join(root, 'runtime', pointerV1.digest)), false, 'unused unleased old copy cleaned up');
 
@@ -196,8 +201,8 @@ test('a newer runtime updates the stable pointer without changing CLI registrati
   state.owned.claude = hash(JSON.stringify(legacyEntry));
   write(stateFile, JSON.stringify(state));
 
-  assert.equal(readRegistrations({ ...options, runtimeSource: newerSource, version: '0.8.0' })[1].legacy, true);
-  const migrated = await setupClients({ ...options, clients: ['claude'], runtimeSource: newerSource, version: '0.8.0' });
+  assert.equal(readRegistrations({ ...options, runtimeSource: newerSource, version: nextVersion })[1].legacy, true);
+  const migrated = await setupClients({ ...options, clients: ['claude'], runtimeSource: newerSource, version: nextVersion });
   assert.equal(migrated[0].action, 'updated');
   assert.equal(
     extractRuntimePath(parse(fs.readFileSync(files[0], 'utf8')).mcpServers.coagent8, root),

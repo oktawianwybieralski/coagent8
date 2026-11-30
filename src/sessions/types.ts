@@ -61,7 +61,7 @@ export interface ReviewIdentity {
   model: string | null;
   /**
    * SHA-256 hex digest of normalized (trimmed) instructions; absent in records written before #268,
-   * which match only a request with no instructions.
+   * which never match so a new review runs once after the upgrade.
    */
   instructionsHash?: string;
 }
