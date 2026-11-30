@@ -21,8 +21,8 @@ const DEFAULT_TIMEOUT_MS = 24 * 3600 * 1000;
  * @param out - Receives the result.
  * @param err - Receives usage and failures.
  * @param signal - Stops waiting; the worker is not affected.
- * @returns 0 when the worker completed, 1 when it failed, was cancelled or the wait timed out, and
- * 2 for a usage error.
+ * @returns 0 when the worker completed; 1 when it failed, stopped at a provider's limit
+ * (`rate_limited`, final like `failed`), was cancelled or the wait timed out; and 2 for a usage error.
  */
 export async function runWaitCli(
   args: string[],
@@ -69,7 +69,8 @@ export async function runWaitCli(
         return 1;
       }
       if (isTaskFinished(task.state)) {
-        out.write(`task_handle: ${task.taskHandle}\nsession_handle: ${task.sessionHandle}\nstate: ${task.state}\n\n`);
+        const resume = task.state === 'rate_limited' ? `resume_after: ${task.resumeAfter ?? 'unknown'}\n` : '';
+        out.write(`task_handle: ${task.taskHandle}\nsession_handle: ${task.sessionHandle}\nstate: ${task.state}\n${resume}\n`);
         out.write(`${finishedTaskText(task)}\n`);
         return task.state === 'completed' && !task.result?.isError ? 0 : 1;
       }

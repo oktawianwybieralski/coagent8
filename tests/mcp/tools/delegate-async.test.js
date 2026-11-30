@@ -95,6 +95,44 @@ test('delegate returns the task while the worker runs, then the result carries t
   assert.equal(fs.existsSync(writerRecord(repo)), false);
 });
 
+test('a turn stopped at the provider limit ends rate_limited with how to continue; another error still ends failed (#262)', async () => {
+  const repo = fixtureRepo();
+  process.env.CODEX_FIXTURE_MODE = 'rate';
+  const started = await handleDelegate({ ...REQUEST, scope: ['a.ts'], checks: ['npm test'] }, repo, null, null, approve);
+  const { taskHandle, sessionHandle } = started.structuredContent;
+  const task = await finished(taskHandle);
+  assert.equal(task.state, 'rate_limited');
+  assert.equal('resumeAfter' in task, false, 'the fixture error gives no reset time');
+  assert.deepEqual(task.scope, ['a.ts']);
+  assert.deepEqual(task.checks, ['npm test']);
+
+  const read = await handleSession({ action: 'task', task_handle: taskHandle }, repo);
+  const text = read.content[0].text;
+  assert.equal(read.isError, true);
+  assert.match(text, /state: rate_limited/);
+  assert.match(text, /resume_after: unknown/);
+  assert.match(text, /stopped at the provider's limit/);
+  assert.match(text, /The limit resets at unknown\./);
+  assert.match(text, new RegExp(`call delegate again with session_handle=${sessionHandle} and a short task such as "continue`));
+  assert.match(text, /Original scope: a\.ts\./);
+  assert.match(text, /Original checks: 1 \(repeat the checks you gave\)\./);
+  assert.doesNotMatch(text, /npm test/, 'a check command is never presented');
+  assert.equal(read.structuredContent.checksCount, 1);
+  assert.equal('checks' in read.structuredContent, false);
+  assert.match(text, /RATE_LIMITED/);
+
+  const out = stream();
+  assert.equal(await runWaitCli([taskHandle], out, stream()), 1, 'a waiter treats rate_limited as final, not a success');
+  assert.match(out.text(), /state: rate_limited\nresume_after: unknown/);
+  assert.match(out.text(), /call delegate again with session_handle=/);
+
+  process.env.CODEX_FIXTURE_MODE = 'auth';
+  const other = await handleDelegate(REQUEST, fixtureRepo(), null, null, approve);
+  const failed = await finished(other.structuredContent.taskHandle);
+  assert.equal(failed.state, 'failed');
+  assert.equal('resumeAfter' in failed, false);
+});
+
 test('a client without an observed wake-up gets the same task and no promise of a wake-up', async () => {
   const repo = fixtureRepo();
   const started = await handleDelegate(REQUEST, repo, null, null, { ...approve, clientName: 'codex-mcp-client' });

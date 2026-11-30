@@ -14,11 +14,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { ToolError, type TaskRole, type TimeoutBound } from '../contracts/index.js';
 import { getDataDir } from '../paths.js';
+import { redactDiagnostic } from '../security/redaction.js';
 import { atomicWrite, withFileLock } from '../storage/lock.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { isRecordedProcessAlive, ownProcessIdentity } from './activity.js';
 
-export type TaskState = 'running' | 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'interrupted';
+/**
+ * State of a task. `rate_limited` is final like `failed`: the turn stopped at the provider's limit
+ * (`RATE_LIMITED`), its work stays in the workspace, and the caller continues the session (#262).
+ */
+export type TaskState = 'running' | 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'interrupted' | 'rate_limited';
 
 export interface DelegationTask {
   schemaVersion: 1;
@@ -48,6 +53,10 @@ export interface DelegationTask {
   depth?: number;
   /** Workspace-relative paths the worker may change; empty or absent means the whole workspace. */
   scope?: readonly string[];
+  /** The checks the caller gave a `delegate` task, restated when it has to be continued. */
+  checks?: readonly string[];
+  /** For `rate_limited`: when the provider's limit resets (ISO 8601), if its error said so. */
+  resumeAfter?: string;
   /** Effective turn budget in milliseconds when the task started. */
   timeoutMs?: number;
   /** Which limit bounded `timeoutMs`. */
@@ -311,6 +320,10 @@ export function readTask(handle: string): DelegationTask | null {
  * result is not final, and on POSIX its processes can outlive a server that died (`CUR-011`).
  */
 export function finishedTaskText(task: DelegationTask): string {
+  if (task.state === 'rate_limited') {
+    const notice = rateLimitedNotice(task);
+    return task.result ? `${notice}\n\n${task.result.text}` : notice;
+  }
   if (task.state !== 'interrupted') return task.result?.text ?? 'The worker ended without a result.';
   const kind = task.role === 'review' ? 'review' : task.role === 'consult' ? 'consult' : 'delegation';
   const warning =
@@ -318,6 +331,57 @@ export function finishedTaskText(task: DelegationTask): string {
       ? 'The server ended before this delegation finished. Its processes may still be running on Linux and macOS: check them, then inspect the work tree with git status before you edit or retry.'
       : `The server ended before this ${kind} finished. Its processes may still be running on Linux and macOS: check them before you retry.`;
   return task.result ? `${warning}\n\nStored before the server ended, not final:\n\n${task.result.text}` : warning;
+}
+
+const TOOL_OF_ROLE: Readonly<Record<TaskRole, string>> = Object.freeze({ delegate: 'delegate', review: 'review', consult: 'consult' });
+
+/** Bound of one presented scope path. */
+const PRESENTED_ENTRY_BYTES = 512;
+
+/**
+ * The scope and checks of a task as a reader may see them. The record keeps them as given. A check
+ * command can carry a credential in a separate argument (`--password value`) that no redaction
+ * rule recognizes, so checks are never presented, only counted; scope paths are redacted.
+ * @param task - The record.
+ * @returns Redacted, bounded scope paths when the record has a scope, and the number of checks.
+ */
+export function presentedTaskRequest(task: Pick<DelegationTask, 'scope' | 'checks'>): {
+  scope?: string[];
+  checksCount: number;
+} {
+  return {
+    ...(Array.isArray(task.scope) ? { scope: task.scope.map(entry => redactDiagnostic(String(entry), PRESENTED_ENTRY_BYTES)) } : {}),
+    checksCount: Array.isArray(task.checks) ? task.checks.length : 0,
+  };
+}
+
+/**
+ * What a caller is told of a task that stopped at its provider's limit (#262): when the limit
+ * resets, and how to continue the same session with the original scope and checks.
+ * @param task - A `rate_limited` record.
+ */
+export function rateLimitedNotice(task: DelegationTask): string {
+  const tool = TOOL_OF_ROLE[task.role ?? 'delegate'];
+  const kept =
+    (task.role ?? 'delegate') === 'delegate'
+      ? 'The work done so far is kept in the workspace: inspect it with git status and git diff.'
+      : `The ${tool} turn does not change the workspace.`;
+  const handle = task.sessionHandle ? `session_handle=${task.sessionHandle}` : 'the same session_handle';
+  const lines = [
+    "The turn stopped at the provider's limit (RATE_LIMITED); it is not resumed automatically.",
+    kept,
+    `The limit resets at ${task.resumeAfter ?? 'unknown'}.`,
+    `To continue after it resets, call ${tool} again with ${handle} and a short task such as "continue the task you started"; or choose another backend for a new session.`,
+  ];
+  if ((task.role ?? 'delegate') === 'delegate') {
+    const { scope, checksCount } = presentedTaskRequest(task);
+    lines.push(
+      `Original scope: ${scope?.length ? scope.join(', ') : 'the whole workspace'}.`,
+      `Original checks: ${checksCount ? `${checksCount} (repeat the checks you gave)` : 'none'}.`,
+      'Pass the same scope and checks again; the original task text is in the session history (session tool, action history).',
+    );
+  }
+  return lines.join('\n');
 }
 
 /**

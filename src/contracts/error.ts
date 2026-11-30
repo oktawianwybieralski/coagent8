@@ -31,6 +31,8 @@ export interface ExecutionError {
   code: ErrorCode;
   message: string;
   retryable: boolean;
+  /** When a `RATE_LIMITED` provider limit resets (ISO 8601), if the backend reported it as a field. */
+  resetsAt?: string;
 }
 
 /**
