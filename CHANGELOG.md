@@ -9,7 +9,23 @@ request that made the change: `#PR: description (by @author)`. This project
 adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 Release procedure: [.agents/rules/12-release-workflow.md](.agents/rules/12-release-workflow.md).
 
-## v0.8.0 - (2026-11-28)
+## v0.8.1 - (2026-11-30)
+
+- Backends:
+  - Bug fix:
+    - [#271](https://github.com/oktawianwybieralski/coagent8/pull/271): Report a CLI that does not answer its version probe as not responding, not missing (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Review:
+  - Bug fix:
+    - [#269](https://github.com/oktawianwybieralski/coagent8/pull/269): Start a new turn when the review instructions change (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Session:
+  - Bug fix:
+    - [#273](https://github.com/oktawianwybieralski/coagent8/pull/273): Show a running task's progress in the session task action (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#270](https://github.com/oktawianwybieralski/coagent8/pull/270): Read the latest history events in one call (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Tasks:
+  - Bug fix:
+    - [#272](https://github.com/oktawianwybieralski/coagent8/pull/272): End a turn stopped at the provider's limit as rate_limited, with the reset time and how to continue (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+
+## v0.8.0 - (2026-11-29)
 
 - Acceptance:
   - Bug fix:
