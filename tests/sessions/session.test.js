@@ -26,6 +26,8 @@ const {
   releaseSessionTurn,
   getSessionFilePath,
   cancelSession,
+  findCompletedReview,
+  hashReviewInstructions,
 } = require('../../src/sessions/session.ts');
 const { withFileLock } = require('../../src/storage/lock.ts');
 const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
@@ -722,4 +724,42 @@ test('AUDIT-001-A08: a failed initial publication returns no handle, acquires no
   const created = create('codex', workspace);
   assert.ok(fs.existsSync(path.join(dir(), `${created.sessionHandle}.json`)));
   fs.rmSync(workspace, { recursive: true, force: true });
+});
+
+test('lastReview instructionsHash validation and matching in session records (#268)', async () => {
+  const ws = path.join(tempDir, 'review-instructions-hash');
+  const sess = createSession('agy', ws);
+  const hashA = hashReviewInstructions('Focus on A');
+  const hashEmpty = hashReviewInstructions('');
+  assert.equal(hashReviewInstructions('  Focus on A \n'), hashA);
+  assert.equal(hashReviewInstructions(undefined), hashEmpty);
+  assert.equal(hashReviewInstructions('   '), hashEmpty);
+
+  const now = new Date().toISOString();
+  await updateSession(sess.sessionHandle, {
+    lastReview: {
+      snapshot: 'snap-1',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      instructionsHash: hashA,
+      verdict: 'READY',
+      coverage: 'COMPLETE',
+      completedAt: now,
+    },
+  });
+  assert.equal(getSession(sess.sessionHandle).lastReview.instructionsHash, hashA);
+  assert.ok(findCompletedReview(ws, 'agy', { snapshot: 'snap-1', scope: 'uncommitted', model: 'fixture-model', instructionsHash: hashA }));
+  assert.equal(
+    findCompletedReview(ws, 'agy', { snapshot: 'snap-1', scope: 'uncommitted', model: 'fixture-model', instructionsHash: hashEmpty }),
+    null,
+  );
+
+  // Malformed instructionsHash drops lastReview without invalidating the session record
+  const file = getSessionFilePath(sess.sessionHandle);
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  raw.lastReview.instructionsHash = 'not-a-valid-sha256';
+  fs.writeFileSync(file, JSON.stringify(raw), 'utf8');
+  const loaded = getSession(sess.sessionHandle);
+  assert.ok(loaded, 'session stays valid');
+  assert.equal(loaded.lastReview, undefined, 'malformed instructionsHash drops only lastReview');
 });
