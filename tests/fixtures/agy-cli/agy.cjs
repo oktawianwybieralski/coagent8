@@ -22,6 +22,31 @@ if (args.includes('--version')) {
     setInterval(() => {}, 1000);
     return;
   }
+  if (mode === 'fail-probe') {
+    console.error('agy probe failed');
+    process.exit(1);
+  }
+  const onceFile = process.env.AGY_FIXTURE_PROBE_ONCE_FILE || process.env.coagent8_FIXTURE_PROBE_ONCE_FILE;
+  if (onceFile && !fs.existsSync(onceFile)) {
+    fs.mkdirSync(path.dirname(onceFile), { recursive: true });
+    fs.writeFileSync(onceFile, '1');
+    if (mode === 'hang-probe-once') {
+      setInterval(() => {}, 1000);
+      return;
+    }
+    if (mode === 'fail-probe-once') {
+      console.error('agy transient probe failure');
+      process.exit(1);
+    }
+  }
+  const delayMs = Number(process.env.AGY_FIXTURE_PROBE_DELAY_MS || process.env.coagent8_FIXTURE_PROBE_DELAY_MS || 0);
+  if (Number.isFinite(delayMs) && delayMs > 0) {
+    setTimeout(() => {
+      console.log('1.2.16');
+      process.exit(0);
+    }, delayMs);
+    return;
+  }
   console.log('1.2.16');
   process.exit(0);
 }

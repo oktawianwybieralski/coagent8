@@ -1050,3 +1050,114 @@ test('doctor and model report show VS Code setting as the default model source w
     else process.env[EDITOR_SETTINGS_ENV] = savedEditorEnv;
   }
 });
+
+test('#254/#263: doctor and model report show "not responding" and retry guidance when probeError is set', async t => {
+  const { formatDoctorSummary, formatModelSummary, runModelReport } = require('../../src/diagnostics/doctor.ts');
+  const original = { ...adapterRegistry };
+  t.after(() => Object.assign(adapterRegistry, original));
+
+  const counts = { probe: 0, quota: 0, models: 0, tools: 0, observe: 0 };
+  for (const id of ['codex', 'claude', 'agy']) {
+    adapterRegistry[id] = {
+      ...original[id],
+      inspectQuota: async () => {
+        if (id === 'agy') counts.quota++;
+        return undefined;
+      },
+      listModels: async () => {
+        if (id === 'agy') counts.models++;
+        return undefined;
+      },
+      inheritedTools: async () => {
+        if (id === 'agy') counts.tools++;
+        return undefined;
+      },
+      observeModel: async requested => {
+        if (id === 'agy') counts.observe++;
+        return requested;
+      },
+      probe: async () => {
+        if (id === 'agy') {
+          counts.probe++;
+          return {
+            id: 'agy',
+            name: 'Google Gemini (Antigravity agy)',
+            command: 'agy',
+            installed: false,
+            probeError: 'timeout',
+            probeTimeoutMs: 10_000,
+            executionSupported: false,
+            authStatus: 'unknown',
+          };
+        }
+        return {
+          id,
+          installed: true,
+          version: '1.0.0',
+          executionSupported: true,
+          authStatus: 'authenticated',
+          config: { defaultModel: `${id}-model` },
+          capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+        };
+      },
+    };
+  }
+  await saveConfig({
+    defaultBackend: null,
+    routing: { strategy: 'fixed', allowedBackends: ['codex', 'claude', 'agy'] },
+    backends: { codex: {}, claude: {}, agy: {} },
+  });
+
+  const report = await runDoctor({ quota: false });
+  assert.equal(counts.probe, 1, 'doctor probes a persistently stalled/transient backend only once');
+  assert.equal(counts.quota, 0, 'doctor skips inspectQuota for a not_responding backend');
+  assert.equal(counts.models, 0, 'doctor skips listModels for a not_responding backend');
+  assert.equal(counts.tools, 0, 'doctor skips inheritedTools for a not_responding backend');
+  assert.equal(counts.observe, 0, 'doctor skips observeModel for a not_responding backend');
+  assert.equal(report.readiness.agy.state, 'not_responding');
+  assert.match(report.readiness.agy.evidence, /did not answer its version probe/);
+  assert.ok(!report.installed_backends.includes('agy'));
+  assert.ok(report.recommendations.some(line => line.includes('agy:') && /timed out/.test(line) && /retry/i.test(line)));
+  assert.ok(!report.recommendations.some(line => line.includes('agy CLI missing')));
+
+  const summary = formatDoctorSummary(report);
+  assert.match(summary, /^agy: not responding$/m);
+  assert.doesNotMatch(summary, /^agy: not installed$/m);
+
+  const modelReport = await runModelReport();
+  assert.equal(counts.probe, 2, 'model report probes once without repeating via readModelCatalog');
+  assert.equal(counts.models, 0);
+  assert.equal(counts.observe, 0);
+  assert.equal(modelReport.backends.agy.probeError, 'timeout');
+  const modelSummary = formatModelSummary(modelReport);
+  assert.match(modelSummary, /^agy: not responding$/m);
+  assert.doesNotMatch(modelSummary, /^agy: not installed$/m);
+});
+
+test('#254/#263: runDoctor reports not_responding within budget when fixture CLI persistently hangs', async t => {
+  const { formatDoctorSummary } = require('../../src/diagnostics/doctor.ts');
+  const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
+  const savedMode = process.env.AGY_FIXTURE_MODE;
+  t.after(() => {
+    if (savedMode === undefined) delete process.env.AGY_FIXTURE_MODE;
+    else process.env.AGY_FIXTURE_MODE = savedMode;
+  });
+
+  await saveConfig({
+    defaultBackend: null,
+    routing: { strategy: 'fixed', allowedBackends: ['agy'] },
+    backends: { agy: {} },
+  });
+
+  process.env.AGY_FIXTURE_MODE = 'hang-probe';
+  const budget = createExecutionBudget({ totalBudgetMs: 22_000, teardownAllowanceMs: 3_000 });
+  try {
+    // 5s initial + 10s retry (15s) fits inside the 19s execution budget, whereas repeating the probe
+    // via readModelCatalog would take ~30s and blow the deadline; doctor settles with not_responding.
+    const report = await runDoctor({ backend: 'agy', quota: false, budget });
+    assert.equal(report.readiness.agy.state, 'not_responding');
+    assert.match(formatDoctorSummary(report), /^agy: not responding$/m);
+  } finally {
+    budget.dispose();
+  }
+});

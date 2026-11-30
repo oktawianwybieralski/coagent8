@@ -7,6 +7,7 @@
  * | State | When |
  * | --- | --- |
  * | `not_installed` | The CLI was not found. |
+ * | `not_responding` | The CLI exists, but its version probe timed out or failed. |
  * | `not_allowed` | Routing does not allow the backend. |
  * | `profile_unverified` | The CLI cannot execute, or the tools of its turns are not verified. |
  * | `signed_out` | The CLI reports that it is not signed in. |
@@ -20,10 +21,12 @@
  *
  * @packageDocumentation
  */
+import type { ProbeError } from '../contracts/index.js';
 
 /** One backend's readiness state. */
 export type ReadinessState =
   | 'not_installed'
+  | 'not_responding'
   | 'not_allowed'
   | 'profile_unverified'
   | 'signed_out'
@@ -44,6 +47,8 @@ export interface BackendReadiness {
 /** The facts the decision reads, gathered by doctor. */
 export interface ReadinessFacts {
   installed: boolean;
+  /** Transient probe error when the CLI exists but did not answer its version probe. */
+  probeError?: ProbeError;
   allowed: boolean;
   executionSupported: boolean;
   readOnlyVerified: boolean;
@@ -68,7 +73,15 @@ export function decideReadiness(facts: ReadinessFacts, now = Date.now()): Backen
     evidence,
     ...(success ? { lastSuccess: success } : {}),
   });
-  if (!facts.installed) return { state: 'not_installed', evidence: 'The CLI was not found.' };
+  if (!facts.installed) {
+    if (facts.probeError === 'timeout') {
+      return result('not_responding', 'The CLI exists but did not answer its version probe.');
+    }
+    if (facts.probeError === 'failed') {
+      return result('not_responding', 'The CLI exists but its version probe failed.');
+    }
+    return { state: 'not_installed', evidence: 'The CLI was not found.' };
+  }
   if (!facts.allowed) return result('not_allowed', 'Routing does not allow this backend.');
   if (!facts.executionSupported || !facts.readOnlyVerified)
     return result('profile_unverified', 'The CLI cannot run turns, or the tools of its turns are not verified.');
@@ -92,6 +105,7 @@ export function decideReadiness(facts: ReadinessFacts, now = Date.now()): Backen
 /** The short label of a state in doctor's summary. */
 export const READINESS_LABEL: Record<ReadinessState, string> = {
   not_installed: 'not installed',
+  not_responding: 'not responding',
   not_allowed: 'not allowed',
   profile_unverified: 'turn tools not verified',
   signed_out: 'signed out',

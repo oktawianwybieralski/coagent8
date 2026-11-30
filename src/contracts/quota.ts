@@ -21,6 +21,8 @@ export interface BackendQuota {
   cooldownReason?: string | null;
   cooldownLevel?: number;
   lastCooldownAt?: string | null;
+  /** True when the last probe had a transient failure so the next quota read probes again. */
+  transient?: boolean;
 }
 
 export interface QuotaReport {

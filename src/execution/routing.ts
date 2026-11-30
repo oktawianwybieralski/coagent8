@@ -13,7 +13,19 @@ import { loadConfig, type CoAgent8Config, type ConfigSnapshot } from '../config.
 import { selectSmartQuotaBackend } from '../backends/availability.js';
 import { findCatalogEntry } from '../models/catalog.js';
 import type { AdapterProbeResult, CliAdapter, ModelCatalog, BackendReadContext } from '../backends/types.js';
-import { PROVIDERS, ToolError, type ProviderId } from '../contracts/index.js';
+import { DEFAULT_PROBE_RETRY_TIMEOUT_MS, PROVIDERS, ToolError, type ProviderId } from '../contracts/index.js';
+
+function probeSecondsText(probe: AdapterProbeResult): string {
+  const ms = probe.probeTimeoutMs ?? DEFAULT_PROBE_RETRY_TIMEOUT_MS;
+  const seconds = ms >= 1000 && ms % 1000 === 0 ? String(ms / 1000) : String(Number((ms / 1000).toFixed(1)));
+  return `${seconds} s`;
+}
+
+function transientProbeToolError(id: ProviderId, probe: AdapterProbeResult): ToolError {
+  const reason =
+    probe.probeError === 'timeout' ? `did not answer its version probe in ${probeSecondsText(probe)}` : 'failed its version probe';
+  return new ToolError('TIMEOUT', `Provider '${id}' CLI exists but ${reason}; retry.`);
+}
 
 export interface ResolveBackendOptions {
   eligible?: (id: ProviderId, probe: AdapterProbeResult) => Promise<ToolError | undefined>;
@@ -76,7 +88,10 @@ export async function resolveBackend(requested?: string | null, options: Resolve
   async function selected(id: ProviderId, smart = false): Promise<ResolvedBackend> {
     if (!candidates.includes(id)) throw new ToolError('POLICY_DENIED', `Provider '${id}' is disabled by routing.allowedBackends.`);
     const probe = probes.get(id) || (await probeBackend(id, { context: options.context }));
-    if (!probe.installed) throw new ToolError('CLI_NOT_FOUND', `Provider '${id}' is not installed; run doctor.`);
+    if (!probe.installed) {
+      if (probe.probeError) throw transientProbeToolError(id, probe);
+      throw new ToolError('CLI_NOT_FOUND', `Provider '${id}' is not installed; run doctor.`);
+    }
     if (probe.executionSupported === false)
       throw new ToolError('CLI_UNSUPPORTED', `Provider '${id}' version/profile is unsupported; run doctor.`);
     return { id, adapter: adapterRegistry[id], probe, isSmartQuota: smart };
@@ -87,10 +102,15 @@ export async function resolveBackend(requested?: string | null, options: Resolve
   const results = await Promise.all(candidates.map(async id => [id, await probeBackend(id, { context: options.context })] as const));
   for (const [id, probe] of results) probes.set(id, probe);
   const installed = candidates.filter(id => probes.get(id)?.installed && probes.get(id)?.executionSupported !== false);
-  if (!installed.length)
+  if (!installed.length) {
+    const transient = candidates.filter(id => probes.get(id)?.probeError);
+    if (transient.length) {
+      throw new ToolError('TIMEOUT', transient.map(id => transientProbeToolError(id, probes.get(id)!).message).join(' '));
+    }
     throw candidates.some(id => probes.get(id)?.installed)
       ? new ToolError('CLI_UNSUPPORTED', 'No installed permitted CLI supports execution; run doctor.')
       : new ToolError('CLI_NOT_FOUND', 'No permitted CLI installed; run doctor.');
+  }
   let pool = installed;
   if (options.eligible) {
     const rejected = await Promise.all(installed.map(id => options.eligible!(id, probes.get(id)!)));

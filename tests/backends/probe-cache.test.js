@@ -790,3 +790,51 @@ test('AX-005b: a stored success with a time no Date can hold is rejected, not fo
     adapterRegistry.agy = original;
   }
 });
+
+test('#254/#263: transient probe errors are never cached even when command is present', async () => {
+  const original = adapterRegistry.agy;
+  const executable = path.join(tempDir, 'agy-transient-fixture.cjs');
+  fs.writeFileSync(executable, 'console.log("1.0.0")\n');
+  let probes = 0;
+  let state = 'timeout';
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    execute: async () => {
+      throw new Error('must not run');
+    },
+    probe: async () => {
+      probes++;
+      if (state === 'timeout') {
+        return { id: 'agy', name: 'fixture', installed: false, probeError: 'timeout', probeTimeoutMs: 10_000, command: executable };
+      }
+      if (state === 'failed') {
+        return { id: 'agy', name: 'fixture', installed: false, probeError: 'failed', probeTimeoutMs: 10_000, command: executable };
+      }
+      return { id: 'agy', name: 'fixture', installed: true, executionSupported: true, version: '1.0.0', command: executable };
+    },
+  };
+  try {
+    const first = await probeBackend('agy');
+    assert.equal(first.installed, false);
+    assert.equal(first.probeError, 'timeout');
+
+    state = 'failed';
+    const second = await probeBackend('agy');
+    assert.equal(second.installed, false);
+    assert.equal(second.probeError, 'failed');
+    assert.equal(probes, 2, 'timeout probe was not cached');
+
+    state = 'ok';
+    const third = await probeBackend('agy');
+    assert.equal(third.installed, true);
+    assert.equal(third.probeError, undefined);
+    assert.equal(probes, 3, 'failed probe was not cached');
+
+    const fourth = await probeBackend('agy');
+    assert.equal(fourth.installed, true);
+    assert.equal(probes, 3, 'successful probe is cached');
+  } finally {
+    adapterRegistry.agy = original;
+  }
+});

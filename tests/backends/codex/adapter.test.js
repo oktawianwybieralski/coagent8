@@ -601,3 +601,33 @@ test('a Codex review turn runs with full access and the host tool guidance (#211
     'the turn starts only after the isolation checks',
   );
 });
+
+test('#254/#263: codex probe retries slow --version with longer timeout and classifies transient errors', async t => {
+  const { probeVersion } = require('../../../src/backends/probe.ts');
+  t.after(() => {
+    delete process.env.CODEX_FIXTURE_MODE;
+    delete process.env.CODEX_FIXTURE_PROBE_DELAY_MS;
+  });
+
+  process.env.CODEX_FIXTURE_PROBE_DELAY_MS = '600';
+  const slowRecovered = await probeVersion('codex', 'OpenAI Codex CLI', 'Codex probe', undefined, {
+    initialTimeoutMs: 400,
+    retryTimeoutMs: 1500,
+  });
+  assert.equal(slowRecovered.resolved, true);
+  assert.equal(slowRecovered.installed, true);
+  assert.equal(slowRecovered.probeError, undefined);
+  assert.equal(slowRecovered.version, 'codex-cli 0.162.0');
+  delete process.env.CODEX_FIXTURE_PROBE_DELAY_MS;
+
+  process.env.CODEX_FIXTURE_MODE = 'hang-probe';
+  const timedOut = await codexAdapter.probe({ timeoutMs: 150 });
+  assert.equal(timedOut.installed, false);
+  assert.equal(timedOut.probeError, 'timeout');
+  assert.equal(timedOut.probeTimeoutMs, 150);
+
+  process.env.CODEX_FIXTURE_MODE = 'fail-probe';
+  const failed = await codexAdapter.probe();
+  assert.equal(failed.installed, false);
+  assert.equal(failed.probeError, 'failed');
+});

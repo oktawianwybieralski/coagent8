@@ -21,13 +21,14 @@ import os from 'os';
 import { redactDiagnostic } from '../security/redaction.js';
 import { truncateToByteLength } from '../execution/runtime/stream.js';
 import { BRAND } from '../brand.js';
+import type { ProbeError } from '../contracts/index.js';
 
 export interface BugReportOptions {
   /** A short title that states the problem; the first line of the error when absent. */
   title?: string;
   errorMessage?: string;
   context?: string;
-  doctorReport?: { backends?: Record<string, { name?: string; installed: boolean; version?: string }> } | null;
+  doctorReport?: { backends?: Record<string, { name?: string; installed: boolean; version?: string; probeError?: ProbeError }> } | null;
 }
 
 export interface BugReportResult {
@@ -210,7 +211,11 @@ export function generateBugReport(options: BugReportOptions): BugReportResult {
         ? `- **Detected CLIs**:\n${backendEntries
             .map(([id, backend]) => {
               const label = singleLine(sanitizeText(backend.name || id)) || singleLine(sanitizeText(id)) || 'unknown';
-              const value = backend.installed ? singleLine(sanitizeText(backend.version || 'unknown')) || 'unknown' : 'Not installed';
+              const value = backend.installed
+                ? singleLine(sanitizeText(backend.version || 'unknown')) || 'unknown'
+                : backend.probeError
+                  ? 'Not responding'
+                  : 'Not installed';
               return `  - **${label}**: ${value}`;
             })
             .join('\n')}`

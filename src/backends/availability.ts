@@ -3,7 +3,7 @@ import path from 'node:path';
 import { adapterRegistry } from './registry.js';
 import { probeBackend } from './probe-cache.js';
 import { loadConfig } from '../config.js';
-import { QuotaReport, QuotaCacheRecord } from './types.js';
+import { BackendQuota, QuotaReport, QuotaCacheRecord } from './types.js';
 import { getDataDir } from '../paths.js';
 import { atomicWrite, withFileLock } from '../storage/lock.js';
 import { PROVIDERS, ToolError, type ProviderId, type BackendReadContext } from '../contracts/index.js';
@@ -95,6 +95,7 @@ function sanitizeCacheData(raw: unknown): QuotaReport {
         entry.status === 'rate_limited' ? redactDiagnostic(entry.cooldownReason || 'Observed rate limit (heuristic cooldown)', 512) : null,
       cooldownLevel: typeof entry.cooldownLevel === 'number' ? entry.cooldownLevel : undefined,
       lastCooldownAt: typeof entry.lastCooldownAt === 'string' ? entry.lastCooldownAt : null,
+      ...(entry.transient === true ? { transient: true } : {}),
     };
   }
   return data;
@@ -157,11 +158,11 @@ export async function writeQuotaCache(data: QuotaReport): Promise<void> {
  * @returns The report, including fresh carried-over native measurements and observed cooldowns.
  * @throws On cache lock/read/write failure when no `onCacheError` is given.
  */
-export async function inspectQuotas(
+async function inspectQuotasWithProbes(
   forceRefresh = false,
   probesOverride: ProbeMap | null = null,
   options: InspectQuotasOptions = {},
-): Promise<QuotaReport> {
+): Promise<{ quotas: QuotaReport; probes?: ProbeMap }> {
   if (options.context?.abortSignal?.aborted) {
     throw new ToolError('ABORTED', 'Quota inspection aborted by caller.');
   }
@@ -174,14 +175,15 @@ export async function inspectQuotas(
     !probesOverride &&
     cache &&
     Date.now() - cache.timestamp < QUOTA_CACHE_TTL_MS &&
-    PROVIDERS.every(id => cache.data[id])
-  )
-    return cache.data;
-  const probes =
+    PROVIDERS.every(id => cache.data[id] && !cache.data[id].transient)
+  ) {
+    return { quotas: cache.data };
+  }
+  const probes: ProbeMap =
     probesOverride ||
-    Object.fromEntries(
+    (Object.fromEntries(
       await Promise.all(PROVIDERS.map(async id => [id, await probeBackend(id, { fresh: forceRefresh, context: options.context })])),
-    );
+    ) as ProbeMap);
   const readNative = options.nativeQuota ?? !probesOverride;
   const native = Object.fromEntries(
     await Promise.all(
@@ -203,11 +205,29 @@ export async function inspectQuotas(
   const merge = (latest: QuotaReport): QuotaReport => {
     const result: QuotaReport = {};
     for (const id of PROVIDERS) {
-      if (options.only && !options.only.includes(id)) {
+      const probe = probes[id];
+      if ((options.only && !options.only.includes(id)) || probe === undefined) {
         if (latest[id]) result[id] = latest[id];
         continue;
       }
-      const probe = probes[id];
+      if (probe?.probeError) {
+        result[id] = latest[id]
+          ? { ...latest[id], transient: true }
+          : {
+              installed: false,
+              executionSupported: probe.executionSupported,
+              status: 'uninstalled',
+              window: 'unknown',
+              usedPercent: null,
+              headroomPercent: null,
+              measured: false,
+              measuredAt: null,
+              resetsAt: null,
+              cooldownUntil: null,
+              transient: true,
+            };
+        continue;
+      }
       const nativeQuota = native[id];
       const isInstalled = !!probe?.installed;
       const isRateLimited = latest[id]?.status === 'rate_limited' || (nativeQuota?.measured && nativeQuota.headroomPercent === 0);
@@ -242,13 +262,21 @@ export async function inspectQuotas(
     return await withFileLock(getQuotaCacheFile(), async () => {
       const result = merge(readQuotaCacheForUpdate());
       await store(result);
-      return result;
+      return { quotas: result, probes };
     });
   } catch (error) {
     if (!options.onCacheError) throw error;
     options.onCacheError(error instanceof Error ? error : new Error(String(error)));
-    return merge(readQuotaCache()?.data || {});
+    return { quotas: merge(readQuotaCache()?.data || {}), probes };
   }
+}
+
+export async function inspectQuotas(
+  forceRefresh = false,
+  probesOverride: ProbeMap | null = null,
+  options: InspectQuotasOptions = {},
+): Promise<QuotaReport> {
+  return (await inspectQuotasWithProbes(forceRefresh, probesOverride, options)).quotas;
 }
 export async function recordQuotaCooldown(
   id: string,
@@ -325,6 +353,31 @@ export async function resetQuotaCooldown(id: string, turnStartedAt?: number): Pr
     }
   });
 }
+interface CandidateAvailability {
+  installed: boolean;
+  executionSupported: boolean;
+  transient: boolean;
+}
+
+/**
+ * Resolves installation, execution support, and transient state for one candidate from a single
+ * authoritative source: a current probe in this call when present, otherwise its quota entry.
+ */
+function candidateAvailability(probe: AdapterProbeResult | undefined, quota: BackendQuota | undefined): CandidateAvailability {
+  if (probe) {
+    return {
+      installed: Boolean(probe.installed),
+      executionSupported: probe.executionSupported !== false,
+      transient: Boolean(probe.probeError),
+    };
+  }
+  return {
+    installed: Boolean(quota?.installed),
+    executionSupported: quota?.executionSupported !== false,
+    transient: Boolean(quota?.transient),
+  };
+}
+
 /**
  * Selects an installed permitted provider using cooldowns and cached headroom.
  * @param candidates - Stable tie-break order; defaults to the provider registry.
@@ -343,26 +396,35 @@ export async function selectSmartQuotaBackend(
   const config = options.config || loadConfig();
   const onCacheError = (error: Error) =>
     options.warnings?.push(`Quota cache not updated; routing used the last readable data: ${redactDiagnostic(error.message, 512)}`);
-  const quotas = options.quotasOverride || (await inspectQuotas(false, options.probesOverride, { onCacheError, context: options.context }));
-  const installed = (candidates || PROVIDERS).filter(
-    id =>
-      config.routing.allowedBackends.includes(id) &&
-      quotas[id]?.installed &&
-      quotas[id].executionSupported !== false &&
-      options.probesOverride?.[id]?.executionSupported !== false,
-  );
-  if (!installed.length) throw new ToolError('CLI_NOT_FOUND', 'No active permitted CLI installed for smart_quota.');
+  const inspected = options.quotasOverride
+    ? undefined
+    : await inspectQuotasWithProbes(false, options.probesOverride, { onCacheError, context: options.context });
+  const quotas = options.quotasOverride || inspected!.quotas;
+  const allowedCandidates = (candidates || PROVIDERS).filter(id => config.routing.allowedBackends.includes(id));
+  const probes = options.probesOverride ?? inspected?.probes;
+  const statusByCandidate = new Map(allowedCandidates.map(id => [id, candidateAvailability(probes?.[id], quotas[id])] as const));
+  const installed = allowedCandidates.filter(id => {
+    const status = statusByCandidate.get(id)!;
+    return status.installed && status.executionSupported && !status.transient;
+  });
+  if (!installed.length) {
+    const transient = allowedCandidates.filter(id => statusByCandidate.get(id)!.transient);
+    if (transient.length) {
+      throw new ToolError('TIMEOUT', `Permitted CLI probe did not respond (${transient.join(', ')}); retry.`);
+    }
+    throw new ToolError('CLI_NOT_FOUND', 'No active permitted CLI installed for smart_quota.');
+  }
   // A second opinion comes from another CLI than the caller's own when one is available.
   const others = installed.filter(id => id !== options.callerProvider);
   const headroom = (id: ProviderId) =>
-    quotas[id].measured && quotas[id].headroomPercent !== null ? (quotas[id].headroomPercent as number) : UNMEASURED_HEADROOM_PERCENT;
+    quotas[id]?.measured && quotas[id]?.headroomPercent !== null ? (quotas[id].headroomPercent as number) : UNMEASURED_HEADROOM_PERCENT;
   for (const pool of [others, installed]) {
     // Stable sort: equal headroom keeps the provider preference order.
-    const ready = pool.filter(id => quotas[id].status !== 'rate_limited').sort((a, b) => headroom(b) - headroom(a));
+    const ready = pool.filter(id => quotas[id]?.status !== 'rate_limited').sort((a, b) => headroom(b) - headroom(a));
     if (ready.length) return ready[0];
   }
   const times = installed
-    .map(id => quotas[id].cooldownUntil || quotas[id].resetsAt)
+    .map(id => quotas[id]?.cooldownUntil || quotas[id]?.resetsAt)
     .filter(Boolean)
     .sort();
   throw new ToolError(
