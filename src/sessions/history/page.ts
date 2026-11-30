@@ -4,11 +4,77 @@
  * @packageDocumentation
  */
 
-import type { History } from './types.js';
+import type { History, HistoryPage, HistoryPageOptions, PaginatedHistoryEvent } from './types.js';
 import type { ConversationEvent } from '../../contracts/index.js';
 import { validEventIdentifier } from '../../contracts/index.js';
 
 export const PAGE_LIMIT = 240 * 1024;
+
+type ForwardCursorPosition = { handle: string; after: number; offset?: number };
+type BackwardCursorPosition = { handle: string; before: number; offset?: number };
+type CursorPosition = ForwardCursorPosition | BackwardCursorPosition;
+type TextPaginatedEvent = Extract<PaginatedHistoryEvent, { type: 'user_message' | 'assistant_message' }>;
+
+type ParsedCursor =
+  | { direction: 'forward'; after: number; offset: number; revision: string }
+  | { direction: 'backward'; before: number; offset: number; revision: string };
+
+function decodeHistoryCursor(cursor: string, handle: string): ParsedCursor {
+  if (cursor.length > 512) throw new Error('Invalid history cursor.');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+  } catch {
+    throw new Error('Invalid history cursor.');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid history cursor.');
+  const c = parsed as Record<string, unknown>;
+  if (c.handle !== handle || !validEventIdentifier(c.revision)) throw new Error('Invalid history cursor.');
+
+  const hasAfter = c.after !== undefined;
+  const hasBefore = c.before !== undefined;
+  if (hasAfter === hasBefore) throw new Error('Invalid history cursor.');
+
+  if (hasAfter) {
+    if (
+      typeof c.after !== 'number' ||
+      !Number.isSafeInteger(c.after) ||
+      c.after < 0 ||
+      (c.offset != null && (typeof c.offset !== 'number' || !Number.isSafeInteger(c.offset) || c.offset < 0))
+    ) {
+      throw new Error('Invalid history cursor.');
+    }
+    return { direction: 'forward', after: c.after, offset: c.offset || 0, revision: c.revision };
+  }
+
+  if (
+    typeof c.before !== 'number' ||
+    !Number.isSafeInteger(c.before) ||
+    c.before < 0 ||
+    (c.offset != null && (typeof c.offset !== 'number' || !Number.isSafeInteger(c.offset) || c.offset <= 0))
+  ) {
+    throw new Error('Invalid history cursor.');
+  }
+  return { direction: 'backward', before: c.before, offset: c.offset || 0, revision: c.revision };
+}
+
+/**
+ * Reports whether an opaque history cursor continues backwards toward older events.
+ *
+ * @param cursor - Opaque base64url cursor returned by {@link paginateHistory}.
+ * @returns True if the cursor encodes a backward (`before`) position.
+ */
+export function isBackwardHistoryCursor(cursor?: string): boolean {
+  if (!cursor || cursor.length > 512) return false;
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as Record<string, unknown>;
+    return (
+      !!parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.before === 'number' && parsed.after === undefined
+    );
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Renders a bounded page of public events without reading or writing storage.
@@ -17,100 +83,187 @@ export const PAGE_LIMIT = 240 * 1024;
  * @param handle - Exact session handle bound into continuation cursors.
  * @param cursor - Optional revision-bound base64url cursor, at most 512 characters.
  * @param limit - Maximum events, 1..100; defaults to 50.
- * @returns Events, safe UTF-8 fragments, and an opaque continuation cursor.
- * @throws On malformed cursor, changed revision or invalid page size.
+ * @param options - Optional paging edge (`start` or `end`) and message-only filtering.
+ * @returns Events (oldest first), safe UTF-8 fragments, and an opaque continuation cursor.
+ * @throws On malformed cursor, changed revision, invalid edge, or invalid page size.
  * @remarks
  * Metadata and text jointly consume the 240 KiB serialized page budget.
  * Event `sequence` values reflect stored log positions and may have gaps where
- * streaming deltas were combined; cursor continuation seeks the first event with
- * `sequence > after` (or `sequence - 1` with a byte `offset` for message fragments),
- * so sequence gaps do not affect pagination.
+ * streaming deltas were combined; forward cursors seek `sequence > after` and
+ * backward cursors seek `sequence < before` (or the matching `sequence` with a
+ * byte `offset` for message fragments), so sequence gaps do not affect pagination.
  */
-export function paginateHistory(h: History, handle: string, cursor?: string, limit = 50) {
+export function paginateHistory(h: History, handle: string, cursor?: string, limit = 50, options?: HistoryPageOptions): HistoryPage {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('History limit must be 1..100.');
-  let after = 0,
-    offset = 0;
-  let expectedRevision: string | undefined;
-  if (cursor) {
-    if (cursor.length > 512) throw new Error('Invalid history cursor.');
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
-    } catch {
-      throw new Error('Invalid history cursor.');
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid history cursor.');
-    const c = parsed as Record<string, unknown>;
-    if (
-      c.handle !== handle ||
-      !validEventIdentifier(c.revision) ||
-      typeof c.after !== 'number' ||
-      !Number.isSafeInteger(c.after) ||
-      c.after < 0 ||
-      (c.offset != null && (typeof c.offset !== 'number' || !Number.isSafeInteger(c.offset) || c.offset < 0))
-    )
-      throw new Error('Invalid history cursor.');
-    after = c.after;
-    offset = c.offset || 0;
-    expectedRevision = c.revision;
+  if (options?.from !== undefined && options.from !== 'start' && options.from !== 'end') {
+    throw new Error('History from must be "start" or "end".');
   }
 
-  if (expectedRevision && expectedRevision !== h.revision)
-    throw new Error(
-      'HISTORY_CHANGED: Conversation updated during pagination; restart without a cursor to read the current canonical messages.',
-    );
+  let parsedCursor: ParsedCursor | null = null;
+  if (cursor) {
+    parsedCursor = decodeHistoryCursor(cursor, handle);
+    if (options?.from === 'end' && parsedCursor.direction !== 'backward') throw new Error('Invalid history cursor.');
+    if (options?.from === 'start' && parsedCursor.direction !== 'forward') throw new Error('Invalid history cursor.');
+    if (parsedCursor.revision !== h.revision) {
+      throw new Error(
+        'HISTORY_CHANGED: Conversation updated during pagination; restart without a cursor to read the current canonical messages.',
+      );
+    }
+  }
 
-  const events: (ConversationEvent & { fragment?: { offsetBytes: number; totalBytes: number; complete: boolean } })[] = [];
+  const direction = parsedCursor ? parsedCursor.direction : options?.from === 'end' ? 'backward' : 'forward';
+  const sourceEvents = options?.messagesOnly ? h.events.filter(e => e.type === 'user_message' || e.type === 'assistant_message') : h.events;
+
+  if (direction === 'backward') {
+    const before = parsedCursor?.direction === 'backward' ? parsedCursor.before : undefined;
+    const offset = parsedCursor?.direction === 'backward' ? parsedCursor.offset : 0;
+    return paginateBackward(sourceEvents, h.revision, handle, before, offset, limit);
+  }
+
+  const after = parsedCursor?.direction === 'forward' ? parsedCursor.after : 0;
+  const offset = parsedCursor?.direction === 'forward' ? parsedCursor.offset : 0;
+  return paginateForward(sourceEvents, h.revision, handle, after, offset, limit);
+}
+
+function serializedEventBytes(
+  base: TextPaginatedEvent,
+  text: string,
+  offsetBytes: number,
+  totalBytes: number,
+  complete: boolean,
+  includeFragment: boolean,
+): number {
+  const candidate: TextPaginatedEvent = includeFragment
+    ? { ...base, text, fragment: { offsetBytes, totalBytes, complete } }
+    : { ...base, text };
+  return Buffer.byteLength(JSON.stringify(candidate));
+}
+
+function findForwardSplitEnd(base: TextPaginatedEvent, raw: Buffer, start: number, maxEventBytes: number): number {
+  let best = start;
+  let hi = Math.min(raw.length, start + Math.floor(maxEventBytes / 2));
+
+  while (best < hi) {
+    const mid = Math.floor((best + hi + 1) / 2);
+    let probe = mid;
+    // Align down to a UTF-8 lead byte so decoding does not introduce U+FFFD.
+    while (probe > best && probe < raw.length && (raw[probe] & 0xc0) === 0x80) probe--;
+
+    if (probe === best) {
+      let charEnd = best + 1;
+      while (charEnd < raw.length && (raw[charEnd] & 0xc0) === 0x80) charEnd++;
+      const text = raw.subarray(start, charEnd).toString('utf8');
+      if (serializedEventBytes(base, text, start, raw.length, charEnd === raw.length, true) <= maxEventBytes) {
+        best = charEnd;
+        if (hi < charEnd) hi = charEnd;
+      } else {
+        break;
+      }
+    } else {
+      const text = raw.subarray(start, probe).toString('utf8');
+      if (serializedEventBytes(base, text, start, raw.length, probe === raw.length, true) <= maxEventBytes) {
+        best = probe;
+      } else {
+        hi = probe - 1;
+      }
+    }
+  }
+
+  if (best === start && start < raw.length) {
+    throw new Error('History fragment cannot make progress within page budget.');
+  }
+  return best;
+}
+
+function findBackwardSplitStart(base: TextPaginatedEvent, raw: Buffer, end: number, maxEventBytes: number): number {
+  let best = end;
+  let lo = Math.max(0, end - Math.floor(maxEventBytes / 2));
+
+  while (lo < best) {
+    const mid = Math.floor((lo + best) / 2);
+    let probe = mid;
+    // Align up to a UTF-8 lead byte so neither end splits a multibyte character.
+    while (probe < best && (raw[probe] & 0xc0) === 0x80) probe++;
+
+    if (probe === best) {
+      let charStart = best - 1;
+      while (charStart > 0 && (raw[charStart] & 0xc0) === 0x80) charStart--;
+      const text = raw.subarray(charStart, end).toString('utf8');
+      if (serializedEventBytes(base, text, charStart, raw.length, end === raw.length, true) <= maxEventBytes) {
+        best = charStart;
+        if (lo > charStart) lo = charStart;
+      } else {
+        break;
+      }
+    } else {
+      const text = raw.subarray(probe, end).toString('utf8');
+      if (serializedEventBytes(base, text, probe, raw.length, end === raw.length, true) <= maxEventBytes) {
+        best = probe;
+      } else {
+        lo = probe + 1;
+      }
+    }
+  }
+
+  if (best === end && end > 0) {
+    throw new Error('History fragment cannot make progress within page budget.');
+  }
+  return best;
+}
+
+function paginateForward(
+  sourceEvents: ConversationEvent[],
+  revision: string,
+  handle: string,
+  after: number,
+  offset: number,
+  limit: number,
+): HistoryPage {
+  const events: PaginatedHistoryEvent[] = [];
   let bytes = 0;
-  let nextPosition: { handle: string; after: number; offset?: number } | null = null;
+  let nextPosition: CursorPosition | null = null;
 
-  const startIdx = after > 0 ? findFirstEventIndexAfter(h.events, after) : 0;
-  for (let i = startIdx; i < h.events.length; i++) {
-    const e = h.events[i];
+  const startIdx = after > 0 ? findFirstEventIndexAfter(sourceEvents, after) : 0;
+  for (let i = startIdx; i < sourceEvents.length; i++) {
+    const e = sourceEvents[i];
     if (events.length >= limit) break;
-    const copy = { ...e };
-    let fragmentPosition: { handle: string; after: number; offset?: number } | null = null;
+    const copy: PaginatedHistoryEvent = { ...e };
+    let fragmentPosition: ForwardCursorPosition | null = null;
+    const maxEventBytes = PAGE_LIMIT - 1024 - bytes;
 
     if (copy.type === 'assistant_message' || copy.type === 'user_message') {
       const raw = Buffer.from(copy.text);
       const start = events.length === 0 ? offset : 0;
-      if (start > raw.length || (start < raw.length && (raw[start] & 0xc0) === 0x80)) throw new Error('Invalid history fragment offset.');
-      const metaSize = Buffer.byteLength(
-        JSON.stringify({ ...copy, text: '', fragment: { offsetBytes: start, totalBytes: raw.length, complete: false } }),
-      );
-      const availableBudget = Math.max(0, PAGE_LIMIT - 2048 - bytes - metaSize);
-      if (availableBudget < 4096) break;
+      if (start > raw.length || (start < raw.length && (raw[start] & 0xc0) === 0x80)) {
+        throw new Error('Invalid history fragment offset.');
+      }
 
-      const remainingBytes = raw.length - start;
-      const targetTextBudget = Math.floor(availableBudget / 2);
-      if (remainingBytes <= targetTextBudget) {
-        let text = raw.subarray(start).toString('utf8');
+      const wholeText = raw.subarray(start).toString('utf8');
+      const wholeSize = serializedEventBytes(copy, wholeText, start, raw.length, true, start > 0);
+      if (raw.length - start <= Math.floor(maxEventBytes / 2) && wholeSize <= maxEventBytes) {
         if (start > 0) {
-          Object.assign(copy, { fragment: { offsetBytes: start, totalBytes: raw.length, complete: true } });
+          copy.fragment = { offsetBytes: start, totalBytes: raw.length, complete: true };
         }
-        copy.text = text;
+        copy.text = wholeText;
       } else {
         if (events.length > 0) {
           // Break page before this large event
           break;
         }
-        // Cut at a UTF-8 character boundary: decoding a split character would insert U+FFFD,
-        // whose length no longer matches the source bytes, and the next offset would land
-        // inside a character.
-        let end = Math.min(raw.length, start + targetTextBudget);
-        while (end > start && end < raw.length && (raw[end] & 0xc0) === 0x80) end--;
-        const text = raw.subarray(start, end).toString('utf8');
-        if (end === start && start < raw.length) throw new Error('History fragment cannot make progress within page budget.');
-        Object.assign(copy, { fragment: { offsetBytes: start, totalBytes: raw.length, complete: end === raw.length } });
+        const end = findForwardSplitEnd(copy, raw, start, maxEventBytes);
+        copy.fragment = { offsetBytes: start, totalBytes: raw.length, complete: end === raw.length };
         if (end < raw.length) {
           fragmentPosition = { handle, after: copy.sequence - 1, offset: end };
         }
-        copy.text = text;
+        copy.text = raw.subarray(start, end).toString('utf8');
       }
     }
 
     const size = Buffer.byteLength(JSON.stringify(copy));
-    if (bytes + size > PAGE_LIMIT - 1024) break;
+    if (bytes + size > PAGE_LIMIT - 1024) {
+      if (events.length > 0) break;
+      throw new Error('History event exceeds page budget.');
+    }
     events.push(copy);
     bytes += size;
     nextPosition = fragmentPosition;
@@ -118,11 +271,89 @@ export function paginateHistory(h: History, handle: string, cursor?: string, lim
   }
 
   const last = events.at(-1)?.sequence ?? after;
-  if (!nextPosition && h.events.length > 0 && h.events[h.events.length - 1].sequence > last) {
+  if (!nextPosition && sourceEvents.length > 0 && sourceEvents[sourceEvents.length - 1].sequence > last) {
     nextPosition = { handle, after: last };
   }
-  const nextCursor = nextPosition ? Buffer.from(JSON.stringify({ ...nextPosition, revision: h.revision })).toString('base64url') : null;
-  return { schemaVersion: 1, sessionHandle: handle, revision: h.revision, events, nextCursor };
+  const nextCursor = nextPosition ? Buffer.from(JSON.stringify({ ...nextPosition, revision })).toString('base64url') : null;
+  return { schemaVersion: 1, sessionHandle: handle, revision, events, nextCursor };
+}
+
+function paginateBackward(
+  sourceEvents: ConversationEvent[],
+  revision: string,
+  handle: string,
+  before: number | undefined,
+  offset: number,
+  limit: number,
+): HistoryPage {
+  let endIdx: number;
+  if (before === undefined) {
+    endIdx = sourceEvents.length - 1;
+  } else if (offset > 0) {
+    endIdx = findEventIndexBySequence(sourceEvents, before);
+    if (endIdx < 0 || (sourceEvents[endIdx].type !== 'assistant_message' && sourceEvents[endIdx].type !== 'user_message')) {
+      throw new Error('Invalid history cursor.');
+    }
+  } else {
+    endIdx = findLastEventIndexBefore(sourceEvents, before);
+  }
+
+  const collectedReversed: PaginatedHistoryEvent[] = [];
+  let bytes = 0;
+  let nextPosition: BackwardCursorPosition | null = null;
+
+  for (let i = endIdx; i >= 0; i--) {
+    const e = sourceEvents[i];
+    if (collectedReversed.length >= limit) break;
+    const copy: PaginatedHistoryEvent = { ...e };
+    let fragmentPosition: BackwardCursorPosition | null = null;
+    const maxEventBytes = PAGE_LIMIT - 1024 - bytes;
+
+    if (copy.type === 'assistant_message' || copy.type === 'user_message') {
+      const raw = Buffer.from(copy.text);
+      const end = collectedReversed.length === 0 && offset > 0 ? offset : raw.length;
+      if (end > raw.length || (end < raw.length && (raw[end] & 0xc0) === 0x80)) {
+        throw new Error('Invalid history fragment offset.');
+      }
+
+      const wholeText = raw.subarray(0, end).toString('utf8');
+      const wholeSize = serializedEventBytes(copy, wholeText, 0, raw.length, end === raw.length, end < raw.length);
+      if (end <= Math.floor(maxEventBytes / 2) && wholeSize <= maxEventBytes) {
+        if (end < raw.length) {
+          copy.fragment = { offsetBytes: 0, totalBytes: raw.length, complete: false };
+        }
+        copy.text = wholeText;
+      } else {
+        if (collectedReversed.length > 0) {
+          // Break page before this large event
+          break;
+        }
+        const start = findBackwardSplitStart(copy, raw, end, maxEventBytes);
+        copy.fragment = { offsetBytes: start, totalBytes: raw.length, complete: end === raw.length };
+        if (start > 0) {
+          fragmentPosition = { handle, before: copy.sequence, offset: start };
+        }
+        copy.text = raw.subarray(start, end).toString('utf8');
+      }
+    }
+
+    const size = Buffer.byteLength(JSON.stringify(copy));
+    if (bytes + size > PAGE_LIMIT - 1024) {
+      if (collectedReversed.length > 0) break;
+      throw new Error('History event exceeds page budget.');
+    }
+    collectedReversed.push(copy);
+    bytes += size;
+    nextPosition = fragmentPosition;
+    if (nextPosition) break;
+  }
+
+  const events = collectedReversed.reverse();
+  if (!nextPosition && events.length > 0 && sourceEvents[0].sequence < events[0].sequence) {
+    nextPosition = { handle, before: events[0].sequence };
+  }
+  const nextCursor = nextPosition ? Buffer.from(JSON.stringify({ ...nextPosition, revision })).toString('base64url') : null;
+  return { schemaVersion: 1, sessionHandle: handle, revision, events, nextCursor };
 }
 
 function findFirstEventIndexAfter(events: ConversationEvent[], afterSeq: number): number {
@@ -139,4 +370,32 @@ function findFirstEventIndexAfter(events: ConversationEvent[], afterSeq: number)
     }
   }
   return ans;
+}
+
+function findLastEventIndexBefore(events: ConversationEvent[], beforeSeq: number): number {
+  let low = 0,
+    high = events.length - 1,
+    ans = -1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (events[mid].sequence < beforeSeq) {
+      ans = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return ans;
+}
+
+function findEventIndexBySequence(events: ConversationEvent[], seq: number): number {
+  let low = 0,
+    high = events.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (events[mid].sequence === seq) return mid;
+    if (events[mid].sequence < seq) low = mid + 1;
+    else high = mid - 1;
+  }
+  return -1;
 }

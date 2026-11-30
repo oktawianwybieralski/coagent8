@@ -21,7 +21,7 @@ import { readBoundedFile } from '../../storage/read.js';
 import { canonicalPath } from '../../workspace/identity.js';
 import type { ConversationEvent } from '../../contracts/index.js';
 import { validEventIdentifier, PROVIDERS } from '../../contracts/index.js';
-import type { History, CachedHistorySnapshot } from './types.js';
+import type { History, HistoryPage, HistoryPageOptions, CachedHistorySnapshot } from './types.js';
 import { SESSION_LIMIT, getHistoryDir, fileFor, logFileFor, statIfExists, sizeIfExists, validateEvent, cloneHistory } from './types.js';
 import { paginateHistory } from './page.js';
 import { setHistoryEvictionCallback, readCapacityMeta, writeCapacityMeta } from './retention.js';
@@ -299,13 +299,23 @@ export async function getHistory(handle: string): Promise<History | null> {
  * @param workspace - Calling workspace path for ownership enforcement.
  * @param cursor - Optional opaque continuation cursor from a previous page.
  * @param limit - Page size limit (1..100, default 50).
+ * @param options - Optional paging edge (`start` or `end`) and message-only filtering.
  * @returns Page object containing schemaVersion, sessionHandle, revision, events array, and nextCursor.
  */
-export async function sessionHistory(handle: string, workspace: string, cursor?: string, limit = 50) {
+export async function sessionHistory(
+  handle: string,
+  workspace: string,
+  cursor?: string,
+  limit = 50,
+  options?: HistoryPageOptions,
+): Promise<HistoryPage> {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('History limit must be 1..100.');
+  if (options?.from !== undefined && options.from !== 'start' && options.from !== 'end') {
+    throw new Error('History from must be "start" or "end".');
+  }
   const h = await load(handle);
   if (!h || h.workspace !== canonicalPath(workspace)) throw new Error('History not found in this workspace.');
-  return paginateHistory(h, handle, cursor, limit);
+  return paginateHistory(h, handle, cursor, limit, options);
 }
 
 /**

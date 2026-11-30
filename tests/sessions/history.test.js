@@ -798,3 +798,256 @@ test('AX-001f: a turn keeps its token usage in history, and turns without usage 
   assert.deepEqual(finished[0].usage, usage);
   assert.equal(finished[1].usage, undefined, 'a turn without usage loads unchanged');
 });
+
+test('latest-page and backward pagination traverse a 1000-event consolidated history without gaps or duplicates', async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-hist-latest-'));
+  const otherWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-hist-latest-other-'));
+  try {
+    const sess = createSession('codex', workspace);
+    const handle = sess.sessionHandle;
+    const writer = createHistoryWriter(handle, workspace, 'codex', randomUUID());
+    writer.accept({ type: 'turn_started' });
+    writer.accept({ type: 'user_message', text: 'Long delegate task' });
+    // Produce ~1000 canonical events including deltas that consolidate into messages.
+    for (let i = 0; i < 480; i++) {
+      writer.accept({ type: 'tool_started', toolId: `tool-${i}`, name: `op_${i % 5}` });
+      writer.accept({ type: 'tool_finished', toolId: `tool-${i}`, name: `op_${i % 5}`, success: i % 7 !== 0 });
+      if (i % 20 === 0) {
+        writer.accept({ type: 'assistant_delta', messageId: `msg-${i}`, text: `part-a-${i} ` });
+        writer.accept({ type: 'assistant_delta', messageId: `msg-${i}`, text: `part-b-${i}` });
+        writer.accept({ type: 'assistant_message', messageId: `msg-${i}`, text: `consolidated-${i}` });
+      }
+    }
+    writer.accept({ type: 'tool_started', toolId: 'running-tool', name: 'final_check' });
+    await writer.flush();
+
+    const canonical = await getHistory(handle);
+    assert.ok(canonical.events.length >= 980, `expected ~1000 canonical events, got ${canonical.events.length}`);
+
+    // 1. Latest 25 canonical events, returned oldest-first
+    const latest = await sessionHistory(handle, workspace, undefined, 25, { from: 'end' });
+    assert.equal(latest.events.length, 25);
+    assert.deepEqual(
+      latest.events.map(e => e.eventId),
+      canonical.events.slice(-25).map(e => e.eventId),
+    );
+    assert.equal(latest.events.at(-1).type, 'tool_started');
+    assert.equal(latest.events.at(-1).name, 'final_check');
+    assert.ok(latest.nextCursor, 'older pages remain');
+
+    // 2. Walk backwards to the start without gaps or duplicates (both with from omitted and from:'end')
+    const pages = [latest.events];
+    let cursor = latest.nextCursor;
+    let step = 0;
+    while (cursor) {
+      const opts = step % 2 === 0 ? undefined : { from: 'end' };
+      const page = await sessionHistory(handle, workspace, cursor, 100, opts);
+      assert.ok(page.events.length > 0);
+      for (let i = 1; i < page.events.length; i++) {
+        assert.ok(page.events[i].sequence > page.events[i - 1].sequence, 'each backward page is oldest-first');
+      }
+      pages.push(page.events);
+      cursor = page.nextCursor;
+      step++;
+      assert.ok(step < 50, 'bounded backward walk');
+    }
+    const reconstructed = pages.reverse().flat();
+    assert.deepEqual(
+      reconstructed.map(e => e.eventId),
+      canonical.events.map(e => e.eventId),
+      'backward pagination reconstructs full canonical history without gaps or duplicates',
+    );
+
+    // 3. messagesOnly applied before choosing latest N
+    const canonicalMessages = canonical.events.filter(e => e.type === 'user_message' || e.type === 'assistant_message');
+    const latestMsgs = await sessionHistory(handle, workspace, undefined, 5, { from: 'end', messagesOnly: true });
+    assert.equal(latestMsgs.events.length, 5);
+    assert.deepEqual(
+      latestMsgs.events.map(e => e.eventId),
+      canonicalMessages.slice(-5).map(e => e.eventId),
+    );
+    assert.equal(latestMsgs.events.at(-1).text, 'consolidated-460');
+
+    const msgPages = [latestMsgs.events];
+    let msgCursor = latestMsgs.nextCursor;
+    while (msgCursor) {
+      const p = await sessionHistory(handle, workspace, msgCursor, 7, { from: 'end', messagesOnly: true });
+      msgPages.push(p.events);
+      msgCursor = p.nextCursor;
+    }
+    assert.deepEqual(
+      msgPages
+        .reverse()
+        .flat()
+        .map(e => e.eventId),
+      canonicalMessages.map(e => e.eventId),
+      'messagesOnly backward pagination recovers all messages without gaps or duplicates',
+    );
+
+    // 4. Workspace isolation enforced on from:'end'
+    await assert.rejects(sessionHistory(handle, otherWorkspace, undefined, 10, { from: 'end' }), /History not found in this workspace/);
+
+    // 5. Cursor direction mismatch is rejected
+    const fwdPage = await sessionHistory(handle, workspace, undefined, 10, { from: 'start' });
+    await assert.rejects(sessionHistory(handle, workspace, fwdPage.nextCursor, 10, { from: 'end' }), /Invalid history cursor/);
+    await assert.rejects(sessionHistory(handle, workspace, latest.nextCursor, 10, { from: 'start' }), /Invalid history cursor/);
+
+    // 6. History growing between backward calls raises HISTORY_CHANGED
+    writer.accept({ type: 'tool_finished', toolId: 'running-tool', name: 'final_check', success: true });
+    writer.accept({ type: 'turn_finished', status: 'completed' });
+    await writer.flush();
+    await assert.rejects(sessionHistory(handle, workspace, latest.nextCursor, 25, { from: 'end' }), /HISTORY_CHANGED.*restart/);
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(otherWorkspace, { recursive: true, force: true });
+  }
+});
+
+test('backward pagination splits oversized multibyte messages at UTF-8 boundaries without gaps or duplicates', async () => {
+  const { paginateHistory } = require('../../src/sessions/history/page.ts');
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-hist-bwd-frag-'));
+  try {
+    const sess = createSession('agy', workspace);
+    const writer = createHistoryWriter(sess.sessionHandle, workspace, 'agy', randomUUID());
+    const text = '😀"\n'.repeat(100000);
+    writer.accept({ type: 'turn_started' });
+    writer.accept({ type: 'user_message', text: 'first prompt' });
+    writer.accept({ type: 'assistant_message', messageId: 'large', text });
+    writer.accept({ type: 'turn_finished', status: 'completed' });
+    await writer.flush();
+
+    const pages = [];
+    let cursor;
+    let count = 0;
+    do {
+      const page = await sessionHistory(sess.sessionHandle, workspace, cursor, 2, { from: 'end' });
+      assert.ok(Buffer.byteLength(JSON.stringify(page)) < 256 * 1024);
+      for (const ev of page.events) {
+        if (typeof ev.text === 'string') {
+          assert.ok(!ev.text.includes('\ufffd'), 'no replacement character in backward fragment');
+        }
+      }
+      pages.push(page.events);
+      cursor = page.nextCursor;
+      count++;
+      assert.ok(count < 20);
+    } while (cursor);
+
+    const chronological = pages.reverse().flat();
+    assert.equal(chronological[0].type, 'turn_started');
+    assert.equal(chronological[1].type, 'user_message');
+    assert.equal(chronological[1].text, 'first prompt');
+    assert.equal(chronological.at(-1).type, 'turn_finished');
+    const reassembled = chronological
+      .filter(e => e.type === 'assistant_message')
+      .map(e => e.text)
+      .join('');
+    assert.equal(reassembled, text);
+
+    // Also test all 4 byte alignments across 4-byte UTF-8 characters in backward mode.
+    for (let prefix = 0; prefix < 4; prefix++) {
+      const alignedText = 'a'.repeat(prefix) + '😀'.repeat(60000);
+      const history = {
+        revision: randomUUID(),
+        events: [
+          { type: 'assistant_message', sequence: 1, eventId: randomUUID(), turnId: randomUUID(), messageId: 'large', text: alignedText },
+        ],
+      };
+      const chunks = [];
+      let c;
+      let p = 0;
+      do {
+        const page = paginateHistory(history, 'fixture-handle', c, 1, { from: 'end' });
+        for (const event of page.events) {
+          assert.ok(!event.text.includes('\ufffd'), `no replacement character (prefix ${prefix}, page ${p})`);
+          chunks.push(event.text);
+        }
+        c = page.nextCursor;
+        p++;
+        assert.ok(p < 20);
+      } while (c);
+      assert.equal(chunks.reverse().join(''), alignedText, `backward prefix ${prefix}`);
+      assert.ok(p > 1);
+    }
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('messages expanding 6x in JSON (U+0001) and multibyte messages split cleanly in both directions without empty pages', async () => {
+  const { PAGE_LIMIT } = require('../../src/sessions/history/page.ts');
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-hist-ctrl-'));
+  try {
+    for (const [label, bigText] of [
+      ['control-chars-45k', '\u0001'.repeat(45000)],
+      ['control-chars-100k', '\u0001'.repeat(100000)],
+      ['multibyte', '😀\u0001'.repeat(60000)],
+    ]) {
+      const sess = createSession('agy', workspace);
+      const writer = createHistoryWriter(sess.sessionHandle, workspace, 'agy', randomUUID());
+      writer.accept({ type: 'turn_started' });
+      writer.accept({ type: 'user_message', text: `before-${label}` });
+      writer.accept({ type: 'assistant_message', messageId: 'big', text: bigText });
+      writer.accept({ type: 'turn_finished', status: 'completed' });
+      await writer.flush();
+
+      // Forward direction
+      const fwdPages = [];
+      let fwdCursor;
+      do {
+        const page = await sessionHistory(sess.sessionHandle, workspace, fwdCursor, 2, { from: 'start' });
+        assert.ok(page.events.length > 0, `${label} forward page must never be empty`);
+        assert.ok(Buffer.byteLength(JSON.stringify(page)) <= PAGE_LIMIT, `${label} forward page fits PAGE_LIMIT`);
+        for (const ev of page.events) {
+          if (typeof ev.text === 'string') assert.ok(!ev.text.includes('\ufffd'));
+        }
+        fwdPages.push(page.events);
+        fwdCursor = page.nextCursor;
+        assert.ok(fwdPages.length < 20);
+      } while (fwdCursor);
+
+      const fwdAll = fwdPages.flat();
+      assert.equal(fwdAll[0].type, 'turn_started');
+      assert.equal(fwdAll[1].text, `before-${label}`);
+      assert.equal(fwdAll.at(-1).type, 'turn_finished');
+      assert.equal(
+        fwdAll
+          .filter(e => e.type === 'assistant_message')
+          .map(e => e.text)
+          .join(''),
+        bigText,
+        `${label} forward fragments concatenate to original text`,
+      );
+
+      // Backward direction
+      const bwdPages = [];
+      let bwdCursor;
+      do {
+        const page = await sessionHistory(sess.sessionHandle, workspace, bwdCursor, 2, { from: 'end' });
+        assert.ok(page.events.length > 0, `${label} backward page must never be empty`);
+        assert.ok(Buffer.byteLength(JSON.stringify(page)) <= PAGE_LIMIT, `${label} backward page fits PAGE_LIMIT`);
+        for (const ev of page.events) {
+          if (typeof ev.text === 'string') assert.ok(!ev.text.includes('\ufffd'));
+        }
+        bwdPages.push(page.events);
+        bwdCursor = page.nextCursor;
+        assert.ok(bwdPages.length < 20);
+      } while (bwdCursor);
+
+      const bwdAll = bwdPages.reverse().flat();
+      assert.equal(bwdAll[0].type, 'turn_started');
+      assert.equal(bwdAll[1].text, `before-${label}`);
+      assert.equal(bwdAll.at(-1).type, 'turn_finished');
+      assert.equal(
+        bwdAll
+          .filter(e => e.type === 'assistant_message')
+          .map(e => e.text)
+          .join(''),
+        bigText,
+        `${label} backward fragments concatenate to original text`,
+      );
+    }
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});

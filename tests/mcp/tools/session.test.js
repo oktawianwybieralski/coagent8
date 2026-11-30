@@ -580,3 +580,182 @@ test('session history can show messages only, across pages of other events', asy
   const next = /Pass cursor:\* `([^`]+)`/.exec(page);
   assert.match(await read({ action: 'messages', limit: 1, cursor: next[1] }), /the answer/, 'past pages of tool events alone');
 });
+
+test('session history from=end shows latest events, active tool_started with timestamp, messages_only, and backward paging via MCP', async () => {
+  const { createServer } = require('../../../src/mcp/server.ts');
+  const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
+
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-session-end-'));
+  const otherWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-session-end-other-'));
+  const handle = createSession('codex', workspace).sessionHandle;
+
+  const w1 = createHistoryWriter(handle, workspace, 'codex', randomUUID());
+  w1.accept({ type: 'turn_started' });
+  w1.accept({ type: 'user_message', text: 'Turn 1 question' });
+  w1.accept({ type: 'assistant_message', messageId: 'm1', text: 'Turn 1 answer' });
+  w1.accept({ type: 'turn_finished', status: 'completed' });
+  await w1.flush();
+
+  const w2 = createHistoryWriter(handle, workspace, 'codex', randomUUID());
+  w2.accept({ type: 'turn_started' });
+  w2.accept({ type: 'user_message', text: 'Turn 2 long work' });
+  w2.accept({ type: 'tool_started', toolId: 't1', name: 'read_file' });
+  w2.accept({ type: 'tool_finished', toolId: 't1', name: 'read_file', success: true });
+  w2.accept({ type: 'assistant_message', messageId: 'm2', text: 'Turn 2 progress' });
+  w2.accept({ type: 'tool_started', toolId: 't2', name: 'run_tests' });
+  await w2.flush();
+
+  const server = createServer();
+  const client = new Client({ name: 'history-end-client', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const call = args => client.callTool({ name: 'session', arguments: args });
+
+    // 1. Latest events show running tool_started (name + start timestamp) and tool_finished
+    const latest = await call({ action: 'history', session_handle: handle, workspace_path: workspace, from: 'end', limit: 4 });
+    assert.notEqual(latest.isError, true, latest.content?.[0]?.text);
+    const latestEvents = latest.structuredContent.events;
+    assert.equal(latestEvents.length, 4);
+    assert.deepEqual(
+      latestEvents.map(e => e.type),
+      ['tool_started', 'tool_finished', 'assistant_message', 'tool_started'],
+    );
+    const runningTool = latestEvents.at(-1);
+    assert.equal(runningTool.name, 'run_tests');
+    const latestText = latest.content[0].text;
+    assert.ok(latestText.includes('### Turn 2'), 'preserves chronological turn heading');
+    assert.ok(latestText.includes(`*Tool \`read_file\` started (${latestEvents[0].timestamp})*`));
+    assert.ok(latestText.includes('*Tool `read_file` finished (success)*'));
+    assert.ok(latestText.includes(`*Tool \`run_tests\` started (${runningTool.timestamp})*`));
+    assert.ok(latestText.includes('Older page available. Pass cursor:'));
+    assert.ok(latest.structuredContent.nextCursor);
+
+    // 2. Continue backwards to start (omitting `from` works with backward cursor)
+    const older1 = await call({
+      action: 'history',
+      session_handle: handle,
+      workspace_path: workspace,
+      cursor: latest.structuredContent.nextCursor,
+      limit: 4,
+    });
+    assert.notEqual(older1.isError, true);
+    assert.ok(older1.structuredContent.nextCursor);
+    const older2 = await call({
+      action: 'history',
+      session_handle: handle,
+      workspace_path: workspace,
+      cursor: older1.structuredContent.nextCursor,
+      limit: 4,
+    });
+    assert.notEqual(older2.isError, true);
+    assert.equal(older2.structuredContent.nextCursor, null);
+    assert.deepEqual(
+      [...older2.structuredContent.events, ...older1.structuredContent.events, ...latestEvents].map(e => e.sequence),
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    );
+
+    // 3. messages action with from=end chooses latest messages after filtering out tool/lifecycle events
+    const msgLatest = await call({ action: 'messages', session_handle: handle, workspace_path: workspace, from: 'end', limit: 2 });
+    assert.notEqual(msgLatest.isError, true);
+    assert.deepEqual(
+      msgLatest.structuredContent.events.map(e => e.text),
+      ['Turn 2 long work', 'Turn 2 progress'],
+    );
+    assert.doesNotMatch(msgLatest.content[0].text, /Tool `read_file`/);
+    assert.ok(msgLatest.structuredContent.nextCursor);
+
+    const msgOlder = await call({
+      action: 'messages',
+      session_handle: handle,
+      workspace_path: workspace,
+      from: 'end',
+      limit: 2,
+      cursor: msgLatest.structuredContent.nextCursor,
+    });
+    assert.deepEqual(
+      msgOlder.structuredContent.events.map(e => e.text),
+      ['Turn 1 question', 'Turn 1 answer'],
+    );
+    assert.equal(msgOlder.structuredContent.nextCursor, null);
+
+    // 4. Workspace isolation and invalid `from`
+    const wrongWs = await call({ action: 'history', session_handle: handle, workspace_path: otherWorkspace, from: 'end' });
+    assert.equal(wrongWs.isError, true);
+    const invalidFrom = await call({ action: 'history', session_handle: handle, workspace_path: workspace, from: 'middle' });
+    assert.equal(invalidFrom.isError, true);
+  } finally {
+    await client.close().catch(() => {});
+    await server.close().catch(() => {});
+    fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(otherWorkspace, { recursive: true, force: true });
+  }
+});
+
+test('backward fragment rendering labels older and newer adjacent pages accurately for user and assistant messages', async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-session-frag-render-'));
+  try {
+    const handle = createSession('codex', workspace).sessionHandle;
+    const userText = 'U'.repeat(200000);
+    const assistantText = 'A'.repeat(300000);
+    const writer = createHistoryWriter(handle, workspace, 'codex', randomUUID());
+    writer.accept({ type: 'user_message', text: userText });
+    writer.accept({ type: 'assistant_message', messageId: 'big-a', text: assistantText });
+    await writer.flush();
+
+    // Backward walk across 3 assistant chunks (newest, middle, oldest) then 2 user chunks
+    const bwd1 = await handleSession({ action: 'history', session_handle: handle, from: 'end', limit: 2 }, workspace);
+    assert.match(bwd1.content[0].text, /\*\*Assistant \(codex\):\*\*/);
+    assert.match(bwd1.content[0].text, /\*\[beginning of message on older page\.\.\.\]\*/);
+    assert.doesNotMatch(bwd1.content[0].text, /continued from previous page/);
+    assert.doesNotMatch(bwd1.content[0].text, /rest of message on newer/);
+    assert.match(bwd1.content[0].text, /Older page available\. Pass cursor:/);
+
+    const bwd2 = await handleSession(
+      { action: 'history', session_handle: handle, cursor: bwd1.structuredContent.nextCursor, limit: 2 },
+      workspace,
+    );
+    assert.match(bwd2.content[0].text, /\*\[beginning of message on older page\.\.\.\]\*/);
+    assert.match(bwd2.content[0].text, /\*\[rest of message on newer \(previous\) page\]\*/);
+    assert.doesNotMatch(bwd2.content[0].text, /message continued on next page/);
+
+    const bwd3 = await handleSession(
+      { action: 'history', session_handle: handle, cursor: bwd2.structuredContent.nextCursor, limit: 2 },
+      workspace,
+    );
+    assert.doesNotMatch(bwd3.content[0].text, /beginning of message on older page/);
+    assert.match(bwd3.content[0].text, /\*\[rest of message on newer \(previous\) page\]\*/);
+
+    // User message split backwards: newest part first, then oldest part
+    const bwd4 = await handleSession(
+      { action: 'history', session_handle: handle, cursor: bwd3.structuredContent.nextCursor, limit: 2 },
+      workspace,
+    );
+    assert.match(bwd4.content[0].text, /\*\*User:\*\*/);
+    assert.match(bwd4.content[0].text, /\*\[beginning of message on older page\.\.\.\]\*/);
+    assert.doesNotMatch(bwd4.content[0].text, /rest of message on newer/);
+
+    const bwd5 = await handleSession(
+      { action: 'history', session_handle: handle, cursor: bwd4.structuredContent.nextCursor, limit: 2 },
+      workspace,
+    );
+    assert.match(bwd5.content[0].text, /\*\*User:\*\*/);
+    assert.doesNotMatch(bwd5.content[0].text, /beginning of message on older page/);
+    assert.match(bwd5.content[0].text, /\*\[rest of message on newer \(previous\) page\]\*/);
+    assert.equal(bwd5.structuredContent.nextCursor, null);
+
+    // Forward rendering still uses forward notices
+    const fwd1 = await handleSession({ action: 'history', session_handle: handle, from: 'start', limit: 2 }, workspace);
+    assert.match(fwd1.content[0].text, /\*\[message continued on next page\.\.\.\]\*/);
+    assert.match(fwd1.content[0].text, /Next page available\. Pass cursor:/);
+    const fwd2 = await handleSession(
+      { action: 'history', session_handle: handle, cursor: fwd1.structuredContent.nextCursor, limit: 2 },
+      workspace,
+    );
+    assert.match(fwd2.content[0].text, /\*\[continued from previous page\]\*/);
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});
