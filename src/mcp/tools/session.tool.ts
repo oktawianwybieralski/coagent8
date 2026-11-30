@@ -1,6 +1,12 @@
 import type { ToolArguments, ToolProgress } from '../arguments.js';
 import { closeSession, assertSessionWorkspace, cancelSession, listSessions } from '../../sessions/session.js';
-import { cancelRootTasks, cancelTaskHandle, captureDelegation } from '../../execution/delegation.js';
+import {
+  cancelRootTasks,
+  cancelTaskHandle,
+  captureDelegation,
+  observeTaskChanges,
+  type ProgressChange,
+} from '../../execution/delegation.js';
 import { CANONICAL_TOOL_NAMES } from '../constants.js';
 import { WORKSPACE_PARAMETER } from '../schema.js';
 import {
@@ -9,12 +15,13 @@ import {
   isBackwardHistoryCursor,
   sessionHistory,
   type HistoryPageFrom,
+  type PaginatedHistoryEvent,
 } from '../../sessions/history/index.js';
 import { resolveWorkspacePath } from '../../workspace/workspace.js';
 import { ToolError } from '../../contracts/index.js';
 import { DEFAULT_ROOT_LIMITS } from '../../contracts/execution.js';
 import { redactDiagnostic } from '../../security/redaction.js';
-import { finishedTaskText, presentedTaskRequest, readTask } from '../../sessions/tasks.js';
+import { finishedTaskText, presentedTaskRequest, readTask, type DelegationTask } from '../../sessions/tasks.js';
 import { isRootTaskActive, readRoot, rootGraceMinutes, rootNow, rootRunningMs, runningTasks } from '../../sessions/roots.js';
 import type { SessionRecord } from '../../sessions/types.js';
 
@@ -90,13 +97,15 @@ export async function handleSession(args: ToolArguments, workspace = resolveWork
     // The record keeps the checks as given; a check can carry a credential in a separate argument,
     // so they are only counted here, and scope paths are redacted.
     const { checks: _checks, ...shown } = task;
+    const progress = await taskProgress(task);
     return {
-      content: [{ type: 'text' as const, text: `${header}\n\n${body}` }],
+      content: [{ type: 'text' as const, text: `${header}\n\n${body}\n\n${formatTaskProgress(progress)}` }],
       structuredContent: {
         ...shown,
         ...(running ? { result: undefined } : {}),
         workspace: redactDiagnostic(task.workspace, 1024),
         ...presentedTaskRequest(task),
+        progress,
       },
       ...(task.state === 'interrupted' || task.state === 'rate_limited' || (!running && task.result?.isError) ? { isError: true } : {}),
     };
@@ -145,6 +154,260 @@ export async function handleSession(args: ToolArguments, workspace = resolveWork
     return await handleCloseSession(args, workspace);
   }
   throw new ToolError('INPUT_LIMIT', `Unknown action: ${action}`);
+}
+
+/** Latest events shown in a task's progress. */
+const PROGRESS_EVENTS = 10;
+/** Events per history page of the progress scan. */
+const PROGRESS_PAGE_EVENTS = 50;
+/** Pages the progress scan reads at most, so a long turn bounds the read. */
+const PROGRESS_SCAN_PAGES = 4;
+/** Characters of the last assistant text shown. */
+const PROGRESS_TEXT_CHARS = 400;
+/** Changed paths listed in the text. */
+const PROGRESS_LISTED_FILES = 30;
+
+type Unavailable = 'unavailable';
+type ToolStart = Extract<PaginatedHistoryEvent, { type: 'tool_started' }>;
+
+/** One history event in a task's progress. */
+export interface ProgressEvent {
+  at: string;
+  type: PaginatedHistoryEvent['type'];
+  text: string;
+}
+
+/** What a task has done so far, read from its record, its session history and its workspace. */
+export interface TaskProgress {
+  /** Since the start, to the end of a finished task. */
+  elapsedMs: number | null;
+  budgetMs: number | null;
+  /**
+   * The latest tool started in the task's latest turn and not finished; null when none runs, and
+   * `unavailable` when the bounded history scan cannot tell.
+   */
+  currentTool: { name: string; toolId: string; startedAt: string; runningMs: number } | null | Unavailable;
+  recentEvents: ProgressEvent[] | Unavailable;
+  /**
+   * The end of the latest assistant message, at most 400 characters, redacted
+   * as a whole before it is cut; `partial` when the message is too large to read whole here, so its
+   * redaction could not see all of it.
+   */
+  lastAssistantText: string | null | 'partial' | Unavailable;
+  /**
+   * Files changed so far, from Git status entries (no file content is read): `total` counts every
+   * path, `paths` lists the first 30. Null outside a Git work tree, and for
+   * a task that changes no files or has ended (its result lists what it changed).
+   */
+  changedFiles:
+    | { since: 'task_start' | 'uncommitted'; basis: 'git_status'; total: number; paths: ProgressChange[]; headMoved: boolean }
+    | null
+    | Unavailable;
+}
+
+/** History-derived text for public output: redacted like every diagnostic, on one line. */
+function publicLine(text: string, max: number): string {
+  const flat = redactDiagnostic(text, 16 * 1024)
+    .replace(/\s+/g, ' ')
+    .trim();
+  return flat.length <= max ? flat : `${flat.slice(0, max)}...`;
+}
+
+/**
+ * The end of a whole message for public output. The complete message is redacted first, so a cut
+ * never removes the context redaction needs to recognize a value.
+ */
+function publicTail(text: string): string {
+  // No byte limit: a placeholder can be longer than the value it replaces, so any multiple of the
+  // input could still cut the end. The history already bounds a message to 1 MiB.
+  const flat = redactDiagnostic(text, Number.POSITIVE_INFINITY).replace(/\s+/g, ' ').trim();
+  return flat.length <= PROGRESS_TEXT_CHARS ? flat : `...${flat.slice(-PROGRESS_TEXT_CHARS)}`;
+}
+
+function progressEvent(e: PaginatedHistoryEvent): ProgressEvent {
+  const text = (() => {
+    switch (e.type) {
+      case 'tool_started':
+        return `tool started: ${publicLine(e.name, 128)}`;
+      case 'tool_finished':
+        return `tool finished: ${publicLine(e.name, 128)} (${e.success ? 'ok' : 'error'})`;
+      case 'status':
+        return `status: ${publicLine(e.message, 200)}`;
+      case 'warning':
+        return `warning: ${publicLine(e.message, 200)}`;
+      case 'error':
+        return `error ${e.error.code}: ${publicLine(e.error.message, 200)}`;
+      case 'turn_started':
+        return 'turn started';
+      case 'turn_finished':
+        return `turn finished: ${e.status}`;
+      case 'user_message':
+        return `user message (${e.fragment?.totalBytes ?? Buffer.byteLength(e.text)} bytes)`;
+      default:
+        return `assistant message (${e.fragment?.totalBytes ?? Buffer.byteLength(e.text)} bytes)`;
+    }
+  })();
+  return { at: e.timestamp, type: e.type, text };
+}
+
+/** The latest events of a session, oldest first, read backwards for a bounded number of pages. */
+async function scanLatestEvents(task: DelegationTask): Promise<{ events: PaginatedHistoryEvent[]; complete: boolean }> {
+  const bySequence = new Map<number, PaginatedHistoryEvent>();
+  let cursor: string | undefined;
+  for (let page = 0; page < PROGRESS_SCAN_PAGES; page++) {
+    let read;
+    try {
+      read = await sessionHistory(task.sessionHandle, task.workspace, cursor, PROGRESS_PAGE_EVENTS, { from: 'end' });
+    } catch (err) {
+      // The first page is the answer; a later page fails when the worker wrote meanwhile.
+      if (page === 0) throw err;
+      return { events: [...bySequence.values()].sort((a, b) => a.sequence - b.sequence), complete: false };
+    }
+    // A large message comes in fragments, latest first: its end is what progress shows.
+    for (const e of read.events) if (!bySequence.has(e.sequence)) bySequence.set(e.sequence, e);
+    if (!read.nextCursor) return { events: [...bySequence.values()].sort((a, b) => a.sequence - b.sequence), complete: true };
+    cursor = read.nextCursor;
+  }
+  return { events: [...bySequence.values()].sort((a, b) => a.sequence - b.sequence), complete: false };
+}
+
+/**
+ * The latest tool of the latest turn that started and has not finished. Starts and finishes are
+ * matched by their tool id only. A start found without its finish is running, as its finish could
+ * only come after it; that no tool runs is known only when the scan holds the whole latest turn and
+ * every finish in it matched a start.
+ * @param complete - Whether the scan reached the start of the history.
+ * @returns The tool, null when none runs, or `unavailable` when the scan cannot tell.
+ */
+function runningTool(events: readonly PaginatedHistoryEvent[], complete: boolean): ToolStart | null | Unavailable {
+  const latest = events.at(-1);
+  if (!latest) return complete ? null : 'unavailable';
+  const turn = events.filter(e => e.turnId === latest.turnId);
+  if (turn.some(e => e.type === 'turn_finished')) return null;
+  const open = new Map<string, ToolStart>();
+  let unmatched = false;
+  for (const e of turn) {
+    if (e.type === 'tool_started') open.set(e.toolId, e);
+    else if (e.type === 'tool_finished' && !open.delete(e.toolId)) unmatched = true;
+  }
+  const last = [...open.values()].at(-1);
+  if (last) return last;
+  const wholeTurn = complete || turn[0]!.type === 'turn_started' || events[0]!.turnId !== latest.turnId;
+  return wholeTurn && !unmatched ? null : 'unavailable';
+}
+
+/**
+ * Reads what a task has done so far without disturbing its worker. Each part that cannot be read
+ * is `unavailable`; this never throws. History-derived text is redacted like every diagnostic.
+ */
+async function taskProgress(task: DelegationTask, now = Date.now()): Promise<TaskProgress> {
+  const running = task.state === 'running';
+  const started = Date.parse(task.startedAt);
+  const ended = running ? now : Date.parse(task.finishedAt ?? '');
+  const progress: TaskProgress = {
+    elapsedMs: Number.isFinite(started) && Number.isFinite(ended) ? Math.max(0, ended - started) : null,
+    budgetMs: typeof task.timeoutMs === 'number' && Number.isFinite(task.timeoutMs) ? task.timeoutMs : null,
+    currentTool: 'unavailable',
+    recentEvents: 'unavailable',
+    lastAssistantText: 'unavailable',
+    changedFiles: null,
+  };
+  try {
+    const { events, complete } = await scanLatestEvents(task);
+    progress.recentEvents = events.slice(-PROGRESS_EVENTS).map(progressEvent);
+    const message = events.findLast(e => e.type === 'assistant_message');
+    // A fragment is only part of its message: what precedes it may be what redaction must see.
+    progress.lastAssistantText = message ? (message.fragment ? 'partial' : publicTail(message.text)) : complete ? null : 'unavailable';
+    const tool = running ? runningTool(events, complete) : null;
+    progress.currentTool =
+      tool && tool !== 'unavailable'
+        ? {
+            name: publicLine(tool.name, 128),
+            toolId: publicLine(tool.toolId, 128),
+            startedAt: tool.timestamp,
+            runningMs: Math.max(0, now - Date.parse(tool.timestamp)) || 0,
+          }
+        : tool;
+  } catch {
+    // Reported as unavailable; the task's own state is still answered.
+  }
+  // A finished delegation lists what it changed in its result; reviews and consults change nothing.
+  if (running && (task.role === undefined || task.role === 'delegate')) {
+    try {
+      const changes = await observeTaskChanges(task.taskHandle, task.workspace);
+      progress.changedFiles = changes && {
+        since: changes.since,
+        total: changes.changed.length,
+        basis: 'git_status',
+        paths: changes.changed.slice(0, PROGRESS_LISTED_FILES).map(change => ({ ...change, path: redactDiagnostic(change.path, 512) })),
+        headMoved: changes.headMoved,
+      };
+    } catch {
+      progress.changedFiles = 'unavailable';
+    }
+  }
+  return progress;
+}
+
+/** A duration as hours, minutes and seconds. */
+function formatDuration(ms: number): string {
+  const seconds = Math.floor(ms / 1000);
+  const h = Math.floor(seconds / 3600),
+    m = Math.floor((seconds % 3600) / 60),
+    s = seconds % 60;
+  return h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`;
+}
+
+/** Time of day of an ISO timestamp, in UTC. */
+function clock(iso: string): string {
+  return /T(\d\d:\d\d:\d\d)/.exec(iso)?.[1] ?? iso;
+}
+
+function formatTaskProgress(progress: TaskProgress): string {
+  const lines = ['Progress:'];
+  const { elapsedMs, budgetMs } = progress;
+  if (elapsedMs === null) lines.push('Elapsed: unavailable');
+  else if (budgetMs)
+    lines.push(
+      `Elapsed: ${formatDuration(elapsedMs)} of ${formatDuration(budgetMs)} budget (${Math.floor((elapsedMs / budgetMs) * 100)}%)`,
+    );
+  else lines.push(`Elapsed: ${formatDuration(elapsedMs)}`);
+  const tool = progress.currentTool;
+  if (tool === 'unavailable') lines.push('Current tool: unavailable');
+  else if (tool)
+    lines.push(`Current tool: ${tool.name}, running for ${formatDuration(tool.runningMs)} (since ${clock(tool.startedAt)} UTC)`);
+  else lines.push('Current tool: none running');
+  if (progress.recentEvents === 'unavailable') lines.push('Recent events: unavailable');
+  else if (!progress.recentEvents.length) lines.push('Recent events: none yet');
+  else {
+    lines.push(`Recent events (latest ${progress.recentEvents.length}, UTC):`);
+    for (const e of progress.recentEvents) lines.push(`- ${clock(e.at)} ${e.text}`);
+  }
+  if (progress.lastAssistantText === 'unavailable') lines.push('Last assistant text: unavailable');
+  else if (progress.lastAssistantText === 'partial')
+    lines.push('Last assistant text: omitted, the message is too large to read whole here; read it with action history.');
+  else if (progress.lastAssistantText) lines.push(`Last assistant text: ${progress.lastAssistantText}`);
+  const files = progress.changedFiles;
+  if (files === 'unavailable') lines.push('Changed files: unavailable');
+  else if (files) {
+    const label = files.since === 'task_start' ? 'since the task started (by Git status)' : 'uncommitted in the workspace (by Git status)';
+    if (!files.total) lines.push(`Changed files ${label}: none`);
+    else {
+      lines.push(`Changed files ${label} (${files.total}):`);
+      for (const change of files.paths) {
+        if (change.kind === 'cleaned') {
+          lines.push(`- ${change.path} (no longer uncommitted: committed, reverted or deleted)`);
+          continue;
+        }
+        const letter = change.kind === 'added' ? 'A' : change.kind === 'deleted' ? 'D' : 'M';
+        const note = change.dirtyBefore ? ' (already uncommitted before the task; may also have changed)' : '';
+        lines.push(`- ${letter} ${change.path}${note}`);
+      }
+      if (files.total > files.paths.length) lines.push(`- and ${files.total - files.paths.length} more`);
+    }
+    if (files.headMoved) lines.push('HEAD moved since the task started.');
+  }
+  return lines.join('\n');
 }
 
 /** What a root may use, what it used and how its tasks stand; a root has no state of acceptance. */

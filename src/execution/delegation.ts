@@ -70,8 +70,10 @@ import {
   compareWorkspace,
   readWorkspaceRepository,
   resolveWriteClaim,
+  type WorkspaceRepository,
   type WorkspaceSnapshot,
 } from '../workspace/changes.js';
+import { runGit } from '../workspace/git.js';
 import { canonicalPath } from '../workspace/identity.js';
 import { setTaskCanceller, type ExecutionRequest, type TaskOptions } from './controller.js';
 import { runTask } from './task.js';
@@ -110,6 +112,8 @@ export async function executeDelegation(
     onWriter?: (writer: { file: string; token: string }) => void;
     /** Told when a worker's process tree may have outlived its run, so what it held stays held. */
     onTreeUnconfirmed?: () => void;
+    /** Told the Git state before the first turn, so a progress read can compare against it. */
+    onBaseline?: (baseline: TaskBaseline) => void;
   } = {},
 ): Promise<TaskExecutionResult> {
   const {
@@ -121,6 +125,7 @@ export async function executeDelegation(
     approveStart,
     onWriter,
     onTreeUnconfirmed,
+    onBaseline,
     ...taskOptions
   } = options;
   // A writer's descendants must end with its run; without the helper they could keep writing.
@@ -154,6 +159,7 @@ export async function executeDelegation(
       throw err;
     }
     const before: WorkspaceSnapshot = await captureWorkspace(cwd, repo, options.context);
+    onBaseline?.({ cwd, repo, before });
     const turn = (text: string, turnArgs: ExecutionRequest, turnOptions: typeof taskOptions) =>
       runTask('delegate', {
         prompt: text,
@@ -274,7 +280,185 @@ type ActiveDelegationEntry = {
   controller: AbortController;
   settled: Promise<boolean>;
   workspace: string;
+  /** Git state before the first turn of a write task, kept while it runs. */
+  baseline?: TaskBaseline;
 };
+
+/** Git state of a write task's workspace before its first turn. */
+export interface TaskBaseline {
+  cwd: string;
+  repo: WorkspaceRepository;
+  before: WorkspaceSnapshot;
+}
+
+/** One path a task's workspace shows as changed while the task runs. */
+export interface ProgressChange {
+  path: string;
+  /**
+   * `cleaned`: uncommitted at the task's start and no longer now (committed, reverted or deleted);
+   * the file system is not consulted to tell which.
+   */
+  kind: 'added' | 'modified' | 'deleted' | 'cleaned';
+  /**
+   * The path already had uncommitted changes before the task started. With its status unchanged
+   * the task may also have changed it: status entries cannot tell, and no file content is read.
+   */
+  dirtyBefore?: boolean;
+}
+
+/** Files changed so far in a task's workspace, from Git status entries and commits only; no file is read. */
+export interface TaskChangesSoFar {
+  /** `task_start`: compared with the status at the task's start; `uncommitted`: the status now, as no start state is held here. */
+  since: 'task_start' | 'uncommitted';
+  /** Every changed path, sorted. */
+  changed: ProgressChange[];
+  /** HEAD moved since the task started; only known for `task_start`. */
+  headMoved: boolean;
+}
+
+/** Deadline of the Git reads of one progress view: it answers a reader and must not wait long. */
+const PROGRESS_GIT_MS = 5000;
+
+/** Whether a failed repository read means the workspace is outside a Git work tree, not that Git failed. */
+function isNotRepository(err: unknown): boolean {
+  return !(err instanceof ToolError) && /not a git repository|not inside a Git work tree/i.test((err as Error)?.message ?? '');
+}
+
+/** Change kind of a porcelain v1 status code. */
+function statusKind(code: string): ProgressChange['kind'] {
+  return code.includes('D') ? 'deleted' : code === '??' || code[0] === 'A' ? 'added' : 'modified';
+}
+
+/**
+ * Lock-free Git reads of a progress view under one deadline. Each command runs with
+ * `--no-optional-locks`, so it never takes the index lock the worker may need; nothing reads or
+ * hashes file contents, so a read never blocks the server on large files.
+ */
+function progressGit(cwd: string, deadlineMs: number) {
+  const context: BackendReadContext = { timeoutMs: deadlineMs, abortSignal: AbortSignal.timeout(deadlineMs) };
+  return {
+    context,
+    run: async (args: string[]): Promise<string> => {
+      let cut = false;
+      const output = await runGit(['--no-optional-locks', '-c', 'diff.relative=false', ...args], cwd, context, deadlineMs, () => {
+        cut = true;
+      });
+      if (cut) throw new Error('Git output exceeded its size limit.');
+      return output;
+    },
+  };
+}
+
+/**
+ * Status codes of the workspace's uncommitted paths, keyed like a {@link WorkspaceSnapshot}: workspace
+ * paths, and the source of a rename as deleted.
+ */
+async function statusEntries(git: (args: string[]) => Promise<string>, repo: WorkspaceRepository): Promise<Map<string, string>> {
+  const relative = (file: string): string | null =>
+    !repo.prefix ? file : file.startsWith(repo.prefix) ? file.slice(repo.prefix.length) : null;
+  const records = (await git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'])).split('\0').filter(Boolean);
+  const entries = new Map<string, string>();
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i]!;
+    const code = record.slice(0, 2);
+    if (code[0] === 'R' || code[0] === 'C') {
+      const source = records[++i];
+      const from = source === undefined ? null : relative(source);
+      if (code[0] === 'R' && from !== null && !entries.has(from)) entries.set(from, 'D ');
+    }
+    const file = relative(record.slice(3));
+    if (file !== null) entries.set(file, code);
+  }
+  return entries;
+}
+
+/** The empty tree of each Git object format, to diff a first commit against. */
+const EMPTY_TREE: Readonly<Record<string, string>> = {
+  sha1: '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
+  sha256: '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321',
+};
+
+/**
+ * Compares the workspace's Git status with the status at a task's start. Every path dirty now is
+ * listed; one dirty already at the start is flagged, as its status alone cannot show whether the
+ * task changed it. Paths of commits made since the start follow, then paths dirty at the start
+ * and clean now (`cleaned`). Only Git is read: no file and no existence check.
+ * @param deadlineMs - Deadline of all Git reads together.
+ * @throws When a Git read fails or passes the deadline.
+ */
+export async function changesSinceBaseline(baseline: TaskBaseline, deadlineMs = PROGRESS_GIT_MS): Promise<TaskChangesSoFar> {
+  const { cwd, repo, before } = baseline;
+  const git = progressGit(cwd, deadlineMs).run;
+  const now = await statusEntries(git, repo);
+  const changed = new Map<string, ProgressChange>();
+  for (const [file, code] of now) {
+    changed.set(file, { path: file, kind: statusKind(code), ...(before.paths.has(file) ? { dirtyBefore: true } : {}) });
+  }
+  let head: string | null = null;
+  try {
+    head = (await git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])).trim() || null;
+  } catch (err) {
+    // No HEAD before the first commit; every other failure is reported.
+    if (err instanceof ToolError || (err as Error).message !== 'Git exited with code 1') throw err;
+  }
+  const headMoved = head !== before.head;
+  if (headMoved && head) {
+    // Files committed during the task are changes even when the tree is clean again. Without a
+    // commit at the start, every commit since is compared, from the empty tree.
+    let from = before.head;
+    if (!from) {
+      const format = (await git(['rev-parse', '--show-object-format'])).trim() || 'sha1';
+      from = EMPTY_TREE[format] ?? null;
+      if (!from) throw new Error(`Unknown Git object format ${format.slice(0, 32)}.`);
+    }
+    const committed = (await git(['diff', '--name-status', '--no-renames', '-z', from, head, '--', '.'])).split('\0').filter(Boolean);
+    for (let i = 0; i + 1 < committed.length; i += 2) {
+      const repoPath = committed[i + 1]!;
+      const file = !repo.prefix ? repoPath : repoPath.startsWith(repo.prefix) ? repoPath.slice(repo.prefix.length) : null;
+      if (file !== null && !changed.has(file))
+        changed.set(file, {
+          path: file,
+          kind: committed[i] === 'A' ? 'added' : committed[i] === 'D' ? 'deleted' : 'modified',
+          ...(before.paths.has(file) ? { dirtyBefore: true } : {}),
+        });
+    }
+  }
+  for (const file of before.paths.keys()) {
+    if (!changed.has(file)) changed.set(file, { path: file, kind: 'cleaned', dirtyBefore: true });
+  }
+  return { since: 'task_start', changed: [...changed.values()].sort((a, b) => a.path.localeCompare(b.path)), headMoved };
+}
+
+/**
+ * Files changed so far in a task's workspace, read without disturbing its worker or blocking the
+ * server: lock-free Git status reads under one deadline, no file content read. A task running in
+ * this server is compared with the status before its first turn; otherwise the workspace's
+ * uncommitted paths are listed.
+ * @param taskHandle - The task.
+ * @param workspace - The task's workspace.
+ * @param deadlineMs - Deadline of all Git reads together.
+ * @returns The changes, or null when the workspace is not in a Git work tree.
+ * @throws When a Git read fails or passes the deadline; the caller reports the changes as unavailable.
+ */
+export async function observeTaskChanges(
+  taskHandle: string,
+  workspace: string,
+  deadlineMs = PROGRESS_GIT_MS,
+): Promise<TaskChangesSoFar | null> {
+  const baseline = delegationByTask.get(taskHandle)?.baseline;
+  if (baseline) return changesSinceBaseline(baseline, deadlineMs);
+  const git = progressGit(workspace, deadlineMs);
+  let repo: WorkspaceRepository;
+  try {
+    repo = await readWorkspaceRepository(workspace, git.context);
+  } catch (err) {
+    if (isNotRepository(err)) return null;
+    throw err;
+  }
+  const now = await statusEntries(git.run, repo);
+  const changed = [...now].map(([file, code]): ProgressChange => ({ path: file, kind: statusKind(code) }));
+  return { since: 'uncommitted', changed: changed.sort((a, b) => a.path.localeCompare(b.path)), headMoved: false };
+}
 
 /**
  * The running task of each worker session, so a cancel can abort the task and wait for its final state (#136).
@@ -474,6 +658,8 @@ export interface BackgroundTaskRunEnv {
   onWriter: (writer: { file: string; token: string }) => void;
   onTreeUnconfirmed: () => void;
   beforeRelease: (outcome: TaskExecutionResult) => Promise<void>;
+  /** Keeps a write task's Git state before its first turn for progress reads. */
+  onBaseline: (baseline: TaskBaseline) => void;
 }
 
 /** A request for one asynchronous task (`delegate`, `review`, or `consult`). */
@@ -624,6 +810,7 @@ export async function startDelegation(start: DelegationStart): Promise<TaskCompl
         ...(start.approve ? { approveStart: start.approve } : {}),
         onWriter: env.onWriter,
         onTreeUnconfirmed: env.onTreeUnconfirmed,
+        onBaseline: env.onBaseline,
         beforeRound: env.beforeRound,
         budget: env.budget,
         context: env.context,
@@ -887,6 +1074,9 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     },
     onTreeUnconfirmed: () => {
       workerMayRun = true;
+    },
+    onBaseline: baseline => {
+      taskEntry.baseline = baseline;
     },
     // The evidence is stored while the writer is held; the state turns final after the release, so
     // a woken caller can start the next delegation at once.

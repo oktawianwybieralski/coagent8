@@ -759,3 +759,236 @@ test('backward fragment rendering labels older and newer adjacent pages accurate
     fs.rmSync(workspace, { recursive: true, force: true });
   }
 });
+
+// #264: the task action shows what a delegate is doing without disturbing it.
+const { writeTask } = require('../../../src/sessions/tasks.ts');
+const { ownProcessIdentity } = require('../../../src/sessions/activity.ts');
+const { execFileSync } = require('node:child_process');
+
+async function progressTask(workspace, overrides = {}) {
+  const taskHandle = `task_${randomUUID().replace(/-/g, '')}`;
+  const sessionHandle = overrides.sessionHandle ?? createSession('claude', workspace).sessionHandle;
+  await writeTask({
+    schemaVersion: 1,
+    taskHandle,
+    state: 'running',
+    role: 'delegate',
+    workspace,
+    sessionHandle,
+    backend: 'claude',
+    model: null,
+    serverPid: process.pid,
+    serverIdentity: ownProcessIdentity(),
+    startedAt: new Date(Date.now() - 90 * 60_000).toISOString(),
+    timeoutMs: 3 * 3600_000,
+    ...overrides,
+  });
+  return { taskHandle, sessionHandle };
+}
+
+test('task progress of a running delegate shows the running tool, recent events and the last text (#264)', async () => {
+  const { taskHandle, sessionHandle } = await progressTask(tempDir);
+  const writer = createHistoryWriter(sessionHandle, tempDir, 'claude', randomUUID());
+  writer.accept({ type: 'turn_started' });
+  writer.accept({ type: 'tool_started', toolId: 'tool-1', name: 'Read' });
+  writer.accept({ type: 'tool_finished', toolId: 'tool-1', name: 'Read', success: true });
+  writer.accept({ type: 'status', message: 'Running the test suite' });
+  writer.accept({ type: 'assistant_message', messageId: 'msg-1', text: `${'x'.repeat(600)} LAST WORDS` });
+  writer.accept({ type: 'tool_started', toolId: 'tool-2', name: 'Bash' });
+  await writer.flush();
+
+  const read = await handleSession({ action: 'task', task_handle: taskHandle });
+  const text = read.content[0].text;
+  assert.match(text, /still running/);
+  assert.match(text, /Elapsed: 1h 30m of 3h 0m budget \(50%\)/);
+  assert.match(text, /Current tool: Bash, running for/);
+  assert.match(text, /tool finished: Read \(ok\)/);
+  assert.match(text, /status: Running the test suite/);
+  assert.match(text, /Last assistant text: \.\.\.x+ LAST WORDS/);
+  const last = /Last assistant text: (.*)/.exec(text)[1];
+  assert.ok(last.length <= 403, 'the last text is bounded');
+  const { progress } = read.structuredContent;
+  assert.equal(progress.currentTool.name, 'Bash');
+  assert.equal(progress.currentTool.toolId, 'tool-2');
+  assert.equal(progress.budgetMs, 3 * 3600_000);
+  assert.ok(progress.elapsedMs >= 90 * 60_000);
+  assert.ok(progress.recentEvents.length <= 10 && progress.recentEvents.length >= 5);
+  assert.equal(read.structuredContent.result, undefined);
+  // A temporary directory is no Git work tree: no file list, and no failure.
+  assert.equal(progress.changedFiles, null);
+  assert.doesNotMatch(text, /Changed files/);
+  assert.equal(read.isError, undefined);
+});
+
+test('task progress does not report a finished tool as running (#264)', async () => {
+  const { taskHandle, sessionHandle } = await progressTask(tempDir);
+  const writer = createHistoryWriter(sessionHandle, tempDir, 'claude', randomUUID());
+  writer.accept({ type: 'turn_started' });
+  writer.accept({ type: 'tool_started', toolId: 'tool-1', name: 'Bash' });
+  writer.accept({ type: 'tool_started', toolId: 'tool-2', name: 'Grep' });
+  writer.accept({ type: 'tool_finished', toolId: 'tool-2', name: 'Grep', success: false });
+  writer.accept({ type: 'tool_finished', toolId: 'tool-1', name: 'Bash', success: true });
+  await writer.flush();
+  const read = await handleSession({ action: 'task', task_handle: taskHandle });
+  assert.match(read.content[0].text, /Current tool: none running/);
+  assert.match(read.content[0].text, /tool finished: Grep \(error\)/);
+  assert.equal(read.structuredContent.progress.currentTool, null);
+});
+
+test('task progress reports an unreadable history as unavailable, not as a failure (#264)', async () => {
+  // A session without any history: the read fails, the task is still answered.
+  const { taskHandle } = await progressTask(tempDir);
+  const read = await handleSession({ action: 'task', task_handle: taskHandle });
+  const text = read.content[0].text;
+  assert.match(text, /state: running/);
+  assert.match(text, /Recent events: unavailable/);
+  assert.match(text, /Current tool: unavailable/);
+  assert.match(text, /Elapsed: 1h 30m/);
+  assert.equal(read.structuredContent.progress.recentEvents, 'unavailable');
+  assert.equal(read.isError, undefined);
+});
+
+test('task progress lists the files changed in a Git workspace, bounded (#264)', async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-progress-git-'));
+  try {
+    const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true });
+    git('init', '-q');
+    git('config', 'user.name', 'Fixture');
+    git('config', 'user.email', 'fixture@example.invalid');
+    fs.writeFileSync(path.join(repo, 'tracked.txt'), 'one\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    fs.writeFileSync(path.join(repo, 'tracked.txt'), 'two\n');
+    for (let i = 0; i < 34; i++) fs.writeFileSync(path.join(repo, `new-${String(i).padStart(2, '0')}.txt`), 'x');
+    const { taskHandle } = await progressTask(repo);
+    const read = await handleSession({ action: 'task', task_handle: taskHandle });
+    const text = read.content[0].text;
+    const files = read.structuredContent.progress.changedFiles;
+    assert.equal(files.since, 'uncommitted');
+    assert.equal(files.total, 35);
+    assert.equal(files.paths.length, 30);
+    assert.ok(files.paths.some(change => change.path === 'new-00.txt' && change.kind === 'added'));
+    assert.match(text, /Changed files uncommitted in the workspace \(by Git status\) \(35\):/);
+    assert.match(text, /- A new-00\.txt/);
+    assert.match(text, /- and 5 more/);
+    // Finished: the result lists the changes, so the workspace is not read again.
+    const { taskHandle: done } = await progressTask(repo, {
+      state: 'completed',
+      startedAt: '2026-01-01T10:00:00.000Z',
+      finishedAt: '2026-01-01T11:30:00.000Z',
+      result: { text: 'Done.', isError: false },
+    });
+    const finished = await handleSession({ action: 'task', task_handle: done });
+    assert.equal(finished.structuredContent.progress.changedFiles, null);
+    assert.match(finished.content[0].text, /Done\.[\s\S]*Progress:[\s\S]*Elapsed: 1h 30m of 3h 0m/);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('task progress redacts home paths and credentials from history-derived text (#264)', async () => {
+  const { taskHandle, sessionHandle } = await progressTask(tempDir);
+  const home = path.join(os.homedir(), 'private-project', 'notes.txt');
+  const writer = createHistoryWriter(sessionHandle, tempDir, 'claude', randomUUID());
+  writer.accept({ type: 'turn_started' });
+  writer.accept({ type: 'assistant_message', messageId: 'msg-1', text: `Editing ${home} with api_key=supersecretvalue123 now` });
+  writer.accept({ type: 'tool_started', toolId: `${home} api_key=supersecretvalue123`, name: 'Bash' });
+  await writer.flush();
+  const read = await handleSession({ action: 'task', task_handle: taskHandle });
+  const all = `${read.content[0].text}\n${JSON.stringify(read.structuredContent.progress)}`;
+  assert.ok(!all.includes(os.homedir()) && !all.includes(os.homedir().split(path.sep).join('/')), 'no home path');
+  assert.ok(!all.includes(JSON.stringify(os.homedir()).slice(1, -1)), 'no escaped home path');
+  assert.doesNotMatch(all, /supersecretvalue123/);
+  assert.match(read.structuredContent.progress.lastAssistantText, /Editing ~/);
+  assert.match(read.structuredContent.progress.currentTool.toolId, /^~/);
+});
+
+test('task progress scans past one page for a tool started earlier (#264)', async () => {
+  const { taskHandle, sessionHandle } = await progressTask(tempDir);
+  const writer = createHistoryWriter(sessionHandle, tempDir, 'claude', randomUUID());
+  writer.accept({ type: 'turn_started' });
+  writer.accept({ type: 'assistant_message', messageId: 'msg-1', text: 'Starting the long test run' });
+  writer.accept({ type: 'tool_started', toolId: 'tool-long', name: 'Bash' });
+  for (let i = 0; i < 70; i++) writer.accept({ type: 'status', message: `still testing ${i}` });
+  await writer.flush();
+  const { progress } = (await handleSession({ action: 'task', task_handle: taskHandle })).structuredContent;
+  assert.equal(progress.currentTool.toolId, 'tool-long');
+  assert.equal(progress.lastAssistantText, 'Starting the long test run');
+  assert.equal(progress.recentEvents.length, 10);
+});
+
+test('task progress matches tool finishes by id only and reports an unprovable answer as unavailable (#264)', async () => {
+  // A finish with another id does not close a different running invocation of the same tool.
+  const first = await progressTask(tempDir);
+  let writer = createHistoryWriter(first.sessionHandle, tempDir, 'claude', randomUUID());
+  writer.accept({ type: 'turn_started' });
+  writer.accept({ type: 'tool_started', toolId: 'tool-a', name: 'Bash' });
+  writer.accept({ type: 'tool_finished', toolId: 'tool-b', name: 'Bash', success: true });
+  await writer.flush();
+  let read = await handleSession({ action: 'task', task_handle: first.taskHandle });
+  assert.equal(read.structuredContent.progress.currentTool.toolId, 'tool-a');
+
+  // The whole turn is read, but a finish matches no start: whether a tool runs is not known.
+  const second = await progressTask(tempDir);
+  writer = createHistoryWriter(second.sessionHandle, tempDir, 'claude', randomUUID());
+  writer.accept({ type: 'turn_started' });
+  writer.accept({ type: 'tool_finished', toolId: 'tool-x', name: 'Bash', success: true });
+  await writer.flush();
+  read = await handleSession({ action: 'task', task_handle: second.taskHandle });
+  assert.equal(read.structuredContent.progress.currentTool, 'unavailable');
+  assert.match(read.content[0].text, /Current tool: unavailable/);
+
+  // The turn's start lies beyond the bounded scan and no open start was seen: not known either.
+  const third = await progressTask(tempDir);
+  writer = createHistoryWriter(third.sessionHandle, tempDir, 'claude', randomUUID());
+  writer.accept({ type: 'turn_started' });
+  writer.accept({ type: 'assistant_message', messageId: 'msg-1', text: 'early text' });
+  for (let i = 0; i < 110; i++) {
+    writer.accept({ type: 'tool_started', toolId: `t-${i}`, name: 'Read' });
+    writer.accept({ type: 'tool_finished', toolId: `t-${i}`, name: 'Read', success: true });
+  }
+  await writer.flush();
+  read = await handleSession({ action: 'task', task_handle: third.taskHandle });
+  assert.equal(read.structuredContent.progress.currentTool, 'unavailable');
+  assert.equal(read.structuredContent.progress.lastAssistantText, 'unavailable');
+  assert.equal(read.structuredContent.progress.recentEvents.length, 10);
+});
+
+test('task progress redacts the whole last message before taking its end, and omits a partial one (#264)', async () => {
+  const long = await progressTask(tempDir);
+  let writer = createHistoryWriter(long.sessionHandle, tempDir, 'claude', randomUUID());
+  writer.accept({ type: 'turn_started' });
+  writer.accept({ type: 'assistant_message', messageId: 'msg-1', text: `Set password=${'q'.repeat(5000)} and done` });
+  await writer.flush();
+  let read = await handleSession({ action: 'task', task_handle: long.taskHandle });
+  let all = `${read.content[0].text}\n${JSON.stringify(read.structuredContent.progress)}`;
+  assert.doesNotMatch(all, /qqqq/, 'the end of a long secret is not shown');
+  assert.match(read.structuredContent.progress.lastAssistantText, /REDACTED\]\*\*\* and done$/);
+
+  // Larger than one page can hold whole: only a fragment is read, so its text is not shown.
+  const large = await progressTask(tempDir);
+  writer = createHistoryWriter(large.sessionHandle, tempDir, 'claude', randomUUID());
+  writer.accept({ type: 'turn_started' });
+  writer.accept({ type: 'assistant_message', messageId: 'msg-1', text: `password=${'z'.repeat(200 * 1024)} tail words` });
+  await writer.flush();
+  read = await handleSession({ action: 'task', task_handle: large.taskHandle });
+  all = `${read.content[0].text}\n${JSON.stringify(read.structuredContent.progress)}`;
+  assert.equal(read.structuredContent.progress.lastAssistantText, 'partial');
+  assert.match(read.content[0].text, /Last assistant text: omitted/);
+  assert.doesNotMatch(all, /zzzz|tail words/);
+});
+
+test('task progress takes the last text after redacting many short values that grow (#264)', async () => {
+  const { taskHandle, sessionHandle } = await progressTask(tempDir);
+  const writer = createHistoryWriter(sessionHandle, tempDir, 'claude', randomUUID());
+  writer.accept({ type: 'turn_started' });
+  // Each `password=x` (10 bytes) becomes a longer placeholder: together more than twice the input.
+  const text = `${Array.from({ length: 3000 }, () => 'password=x').join(' ')} FINAL-MARKER-264`;
+  writer.accept({ type: 'assistant_message', messageId: 'msg-1', text });
+  await writer.flush();
+  const read = await handleSession({ action: 'task', task_handle: taskHandle });
+  const last = read.structuredContent.progress.lastAssistantText;
+  assert.match(last, /FINAL-MARKER-264$/);
+  assert.match(last, /REDACTED/);
+  assert.doesNotMatch(last, /truncated/);
+});
