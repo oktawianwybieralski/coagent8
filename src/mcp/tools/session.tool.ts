@@ -14,7 +14,7 @@ import { resolveWorkspacePath } from '../../workspace/workspace.js';
 import { ToolError } from '../../contracts/index.js';
 import { DEFAULT_ROOT_LIMITS } from '../../contracts/execution.js';
 import { redactDiagnostic } from '../../security/redaction.js';
-import { finishedTaskText, readTask } from '../../sessions/tasks.js';
+import { finishedTaskText, presentedTaskRequest, readTask } from '../../sessions/tasks.js';
 import { isRootTaskActive, readRoot, rootGraceMinutes, rootNow, rootRunningMs, runningTasks } from '../../sessions/roots.js';
 import type { SessionRecord } from '../../sessions/types.js';
 
@@ -78,14 +78,27 @@ export async function handleSession(args: ToolArguments, workspace = resolveWork
       throw new ToolError('INPUT_LIMIT', 'Validation Error: task_handle is required for action task.');
     const task = readTask(handle);
     if (!task) throw new ToolError('SESSION_INVALID', `No task ${handle.slice(0, 80)}.`);
-    const header = `task_handle: ${task.taskHandle}\nsession_handle: ${task.sessionHandle}\nstate: ${task.state}`;
+    const header = [
+      `task_handle: ${task.taskHandle}`,
+      `session_handle: ${task.sessionHandle}`,
+      `state: ${task.state}`,
+      ...(task.state === 'rate_limited' ? [`resume_after: ${task.resumeAfter ?? 'unknown'}`] : []),
+    ].join('\n');
     // A stored result is final only with the state: until then the writer is still held.
     const running = task.state === 'running';
     const body = running ? 'The worker is still running.' : finishedTaskText(task);
+    // The record keeps the checks as given; a check can carry a credential in a separate argument,
+    // so they are only counted here, and scope paths are redacted.
+    const { checks: _checks, ...shown } = task;
     return {
       content: [{ type: 'text' as const, text: `${header}\n\n${body}` }],
-      structuredContent: { ...task, ...(running ? { result: undefined } : {}), workspace: redactDiagnostic(task.workspace, 1024) },
-      ...(task.state === 'interrupted' || (!running && task.result?.isError) ? { isError: true } : {}),
+      structuredContent: {
+        ...shown,
+        ...(running ? { result: undefined } : {}),
+        workspace: redactDiagnostic(task.workspace, 1024),
+        ...presentedTaskRequest(task),
+      },
+      ...(task.state === 'interrupted' || task.state === 'rate_limited' || (!running && task.result?.isError) ? { isError: true } : {}),
     };
   }
   if (action === 'list') {

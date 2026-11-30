@@ -229,6 +229,7 @@ export async function handleDelegate(
       args: request,
       cwd: workspaceCwd,
       scope: effectiveScope,
+      checks,
       requestId: typeof requestId === 'string' && requestId ? requestId : undefined,
       requestSignal: abortSignal,
       callerBudget: options.budget,

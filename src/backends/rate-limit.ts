@@ -101,3 +101,44 @@ export function parseResetTimestamp(text?: string | null): ParsedResetTime | nul
 
   return null;
 }
+
+const RESET_ISO = /\b(?:resets?|try again)\s+at\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))/i;
+const RESET_UNIT = '(?:milliseconds?|ms|days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])';
+const RESET_RELATIVE = new RegExp(`\\b(?:resets?|try again)\\s+in\\s+((?:\\d+(?:\\.\\d+)?\\s*${RESET_UNIT}[,\\s]*(?:and\\s+)?)+)`, 'i');
+
+/**
+ * When a provider limit resets, as a rate-limit error reports it (#262).
+ * @param error - The error: a structured `resetsAt` field wins over its message.
+ * @param recordedAt - Epoch milliseconds when the error was recorded; a relative form such as agy's
+ * "Resets in 109h59m8s." counts from it.
+ * @returns The reset as an ISO 8601 time, or undefined when the error carries none. A time already
+ * past is kept: it says the limit may have reset.
+ */
+export function parseResumeAfter(error: { message?: string; resetsAt?: string } | undefined, recordedAt: number): string | undefined {
+  if (!error) return undefined;
+  const structured = typeof error.resetsAt === 'string' ? Date.parse(error.resetsAt) : Number.NaN;
+  if (Number.isFinite(structured)) return new Date(structured).toISOString();
+  const text = typeof error.message === 'string' ? error.message : '';
+  const exact = RESET_ISO.exec(text);
+  if (exact) {
+    const at = Date.parse(exact[1]);
+    if (Number.isFinite(at)) return new Date(at).toISOString();
+  }
+  const relative = RESET_RELATIVE.exec(text);
+  if (relative && Number.isFinite(recordedAt)) {
+    let totalMs = 0;
+    const part = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(${RESET_UNIT})`, 'gi');
+    for (let m = part.exec(relative[1]); m !== null; m = part.exec(relative[1])) {
+      const value = Number.parseFloat(m[1]);
+      const unit = m[2].toLowerCase();
+      if (unit === 'ms' || unit.startsWith('milli')) totalMs += value;
+      else if (unit.startsWith('d')) totalMs += value * 24 * 3600 * 1000;
+      else if (unit.startsWith('h')) totalMs += value * 3600 * 1000;
+      else if (unit.startsWith('m')) totalMs += value * 60 * 1000;
+      else totalMs += value * 1000;
+    }
+    const at = recordedAt + Math.round(totalMs);
+    if (totalMs > 0 && Number.isFinite(at) && Math.abs(at) <= 8.64e15) return new Date(at).toISOString();
+  }
+  return undefined;
+}

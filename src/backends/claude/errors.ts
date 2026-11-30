@@ -86,10 +86,11 @@ function lookup(evidence: ClaudeFailureEvidence): ClaudeErrorMapping {
 export function classifyClaudeFailure(evidence: ClaudeFailureEvidence): ExecutionError {
   const mapping = lookup(evidence);
   const detail = evidence.message?.trim() || evidence.errors?.join('; ') || evidence.subtype || 'Claude Code reported an error.';
-  const reset =
+  const resetsAt =
     mapping.code === 'RATE_LIMITED' && typeof evidence.rateLimitResetsAt === 'number' && Number.isFinite(evidence.rateLimitResetsAt)
-      ? ` Limit resets at ${new Date(evidence.rateLimitResetsAt * 1000).toISOString()}.`
-      : '';
+      ? new Date(evidence.rateLimitResetsAt * 1000).toISOString()
+      : undefined;
+  const reset = resetsAt ? ` Limit resets at ${resetsAt}.` : '';
   // ERRORS-001 will replace ExecutionError with a ToolError type; this mapping table stays the single source.
-  return { code: mapping.code, message: redactDiagnostic(detail + reset), retryable: mapping.retryable };
+  return { code: mapping.code, message: redactDiagnostic(detail + reset), retryable: mapping.retryable, ...(resetsAt ? { resetsAt } : {}) };
 }

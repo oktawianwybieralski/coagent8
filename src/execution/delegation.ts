@@ -29,6 +29,7 @@ import {
 } from '../contracts/execution.js';
 import { loadConfig, resolveExecutionLimits, resolveTurnTimeout } from '../config.js';
 import { redactDiagnostic } from '../security/index.js';
+import { parseResumeAfter } from '../backends/rate-limit.js';
 import { isRecordedProcessAlive, ownProcessIdentity } from '../sessions/activity.js';
 import { cancelSession } from '../sessions/session.js';
 import { acquireWriterLease } from '../sessions/writer.js';
@@ -482,6 +483,8 @@ export interface BackgroundTaskStart {
   args: ExecutionRequest;
   cwd: string;
   scope: readonly string[];
+  /** The caller's checks, kept in the record to be restated when the task has to be continued. */
+  checks?: readonly string[];
   /** Request-specific payload (e.g. prompt) hashed with `request_id` to detect mismatched reuse. */
   fingerprintInput?: unknown;
   /** The caller's id for this start; a repeat returns the existing task. */
@@ -508,6 +511,8 @@ export interface DelegationStart {
   args: ExecutionRequest;
   cwd: string;
   scope: readonly string[];
+  /** The caller's checks, kept in the record to be restated when the task has to be continued. */
+  checks?: readonly string[];
   /** The caller's id for this start; a repeat returns the existing task. */
   requestId?: string;
   /** Aborts the start until the turn runs; afterwards the request no longer owns the worker. */
@@ -544,7 +549,19 @@ function finalState(outcome: TaskExecutionResult): DelegationTask['state'] {
   const code = outcome.result.error?.code;
   if (code === 'ABORTED') return 'cancelled';
   if (code === 'TIMEOUT') return 'timed_out';
+  // Stopped at the provider's limit: the caller continues the session after the reset (#262).
+  if (code === 'RATE_LIMITED') return 'rate_limited';
   return 'failed';
+}
+
+/** The terminal state of a task whose operation threw, and when a provider limit resets. */
+function thrownState(err: unknown, recordedAt: number): Pick<DelegationTask, 'state' | 'resumeAfter'> {
+  const code = errorCodeOf(err);
+  if (code === 'ABORTED') return { state: 'cancelled' };
+  if (code === 'TIMEOUT') return { state: 'timed_out' };
+  if (code !== 'RATE_LIMITED') return { state: 'failed' };
+  const resumeAfter = parseResumeAfter({ message: (err as Error).message }, recordedAt);
+  return { state: 'rate_limited', ...(resumeAfter ? { resumeAfter } : {}) };
 }
 
 /**
@@ -590,6 +607,7 @@ export async function startDelegation(start: DelegationStart): Promise<TaskCompl
     args: start.args,
     cwd: start.cwd,
     scope: start.scope,
+    ...(start.checks?.length ? { checks: start.checks } : {}),
     fingerprintInput: start.prompt,
     requestId: start.requestId,
     requestSignal: start.requestSignal,
@@ -753,7 +771,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
   /** Never rejects: a waiter must learn the end, and nobody awaits this but the shutdown. */
   /** Whether the final state was stored; a reader cannot learn the end when it was not. */
   let finalStored = false;
-  const finish = async (update: Pick<DelegationTask, 'state' | 'result' | 'sessionHandle' | 'review'>) => {
+  const finish = async (update: Pick<DelegationTask, 'state' | 'result' | 'sessionHandle' | 'review' | 'resumeAfter'>) => {
     if (!task) return;
     task = { ...task, ...update, finishedAt: new Date().toISOString() };
     finalStored = await writeFinalTask(task);
@@ -840,6 +858,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
       ...(reservation.parentTask ? { parentTask: reservation.parentTask } : {}),
       depth: reservation.depth,
       ...(start.scope.length ? { scope: start.scope } : {}),
+      ...(start.checks?.length ? { checks: [...start.checks] } : {}),
       timeoutMs: effectiveBudgetMs,
       timeoutBound,
     };
@@ -879,8 +898,11 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
       // Formatted again: a failed release adds its warning after the first copy was stored.
       // Its place in the root goes first, like the writer: a woken caller can start the next task at once.
       await closeInRoot();
+      const state = finalState(boundedOutcome);
+      const resumeAfter = state === 'rate_limited' ? parseResumeAfter(boundedOutcome.result.error, Date.now()) : undefined;
       await finish({
-        state: finalState(boundedOutcome),
+        state,
+        ...(resumeAfter ? { resumeAfter } : {}),
         result: start.format(boundedOutcome),
         sessionHandle: boundedOutcome.sessionHandle ?? task?.sessionHandle ?? '',
         ...(boundedOutcome.review ? { review: boundedOutcome.review } : {}),
@@ -890,11 +912,10 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     async (err: unknown) => {
       const message = redactDiagnostic((err as Error).message, 1024);
       const roleLabel = start.role === 'review' ? 'review' : start.role === 'consult' ? 'consult' : 'delegation';
-      const code = errorCodeOf(err);
-      const state: DelegationTask['state'] = code === 'ABORTED' ? 'cancelled' : code === 'TIMEOUT' ? 'timed_out' : 'failed';
+      const ended = thrownState(err, Date.now());
       await closeInRoot();
       await finish({
-        state,
+        ...ended,
         result: { text: `The ${roleLabel} failed: ${message}`, isError: true },
         sessionHandle: task?.sessionHandle ?? '',
       });

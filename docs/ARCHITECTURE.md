@@ -1438,7 +1438,12 @@ claimed before anything else happens.
 continue is `delegate` with `session_handle`, and cancel is `cancel`. A task record carries its
 `taskHandle`, `rootHandle`, optional `parentTask`, `depth`, `scope`, `sessionHandle`, actual
 backend and model. States stay those of the task records as built: `running`, `completed`,
-`failed`, `cancelled`, `timed_out`, `interrupted`. Roles and profiles per task belong to
+`failed`, `cancelled`, `timed_out`, `interrupted`, and `rate_limited` (#262): a turn whose final
+error is `RATE_LIMITED` ends there, final like `failed`. Its record keeps `scope`, the
+`checks` of a `delegate` call and, when the provider's error gives the reset as a field, an
+absolute time or a relative "Resets in" form counted from the error, `resumeAfter`. The task
+text says when the limit resets and to continue with `session_handle` and a short task, or to
+choose another backend; nothing resumes it automatically. Roles and profiles per task belong to
 group 3 of the [0.8.0 plan](ROADMAP.md#080-plan). `mode: "sync"` has no task, so it refuses
 `root_handle`, `parent_task` and the continuation of a session in a root.
 
