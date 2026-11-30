@@ -1281,6 +1281,8 @@ test('EXEC-001-T08e: stalled agy reads ended by timeoutMs clean up process witho
   try {
     const timedOutProbe = await probeAgy({ timeoutMs: 150 });
     assert.equal(timedOutProbe.installed, false);
+    assert.equal(timedOutProbe.probeError, 'timeout');
+    assert.equal(timedOutProbe.probeTimeoutMs, 150);
     assert.equal(timedOutProbe.authStatus, 'unknown', 'timeout does not misclassify auth as unauthenticated');
     assert.equal(activeProcesses.size, 0, 'timed-out probe process cleaned up');
   } finally {
@@ -1564,5 +1566,225 @@ test('FEEDBACK-061i: a resumed agy turn without a conversation id keeps the requ
     assert.equal(fresh.continuationAvailable, false);
   } finally {
     delete process.env.coagent8_FIXTURE_MODE;
+  }
+});
+
+test('#254/#263: agy probe retries once with a longer timeout and distinguishes transient errors from missing CLIs', async t => {
+  const { probeVersion } = require('../../../src/backends/probe.ts');
+  const launchLog = path.join(tempDir, 'probe-retry-launch.jsonl');
+  const onceFile = path.join(tempDir, 'probe-once.marker');
+  const savedAgyPath = process.env.AGY_PATH;
+  t.after(() => {
+    delete process.env.AGY_FIXTURE_MODE;
+    delete process.env.AGY_FIXTURE_PROBE_DELAY_MS;
+    delete process.env.AGY_FIXTURE_PROBE_ONCE_FILE;
+    delete process.env.coagent8_FIXTURE_LAUNCH_LOG;
+    process.env.AGY_PATH = savedAgyPath;
+  });
+
+  // 1. Slow CLI answers after 1000 ms: first attempt (800 ms) times out, longer retry (2500 ms) succeeds.
+  fs.rmSync(launchLog, { force: true });
+  process.env.coagent8_FIXTURE_LAUNCH_LOG = launchLog;
+  process.env.AGY_FIXTURE_PROBE_DELAY_MS = '1000';
+  const recoveredFromSlow = await probeVersion('agy', 'Google Gemini (Antigravity agy)', 'Gemini probe', undefined, {
+    initialTimeoutMs: 800,
+    retryTimeoutMs: 2500,
+  });
+  assert.equal(recoveredFromSlow.resolved, true);
+  assert.equal(recoveredFromSlow.installed, true);
+  assert.equal(recoveredFromSlow.probeError, undefined);
+  assert.equal(recoveredFromSlow.version, '1.2.16');
+  const slowLaunches = fs.readFileSync(launchLog, 'utf8').trim().split('\n');
+  assert.equal(slowLaunches.length, 2, 'timed-out first attempt triggers one retry');
+  delete process.env.AGY_FIXTURE_PROBE_DELAY_MS;
+
+  // 2. When caller timeoutMs is exhausted by attempt 1, no retry runs (deadline is respected).
+  fs.rmSync(launchLog, { force: true });
+  process.env.AGY_FIXTURE_MODE = 'hang-probe';
+  const deadlineBounded = await probeAgy({ timeoutMs: 1200 });
+  assert.equal(deadlineBounded.installed, false);
+  assert.equal(deadlineBounded.probeError, 'timeout');
+  assert.equal(deadlineBounded.probeTimeoutMs, 1200);
+  assert.equal(fs.readFileSync(launchLog, 'utf8').trim().split('\n').length, 1, 'no retry once timeoutMs is exhausted');
+  delete process.env.AGY_FIXTURE_MODE;
+
+  // 3. First attempt exits abnormally, second attempt succeeds within caller timeoutMs.
+  fs.rmSync(launchLog, { force: true });
+  fs.rmSync(onceFile, { force: true });
+  process.env.AGY_FIXTURE_MODE = 'fail-probe-once';
+  process.env.AGY_FIXTURE_PROBE_ONCE_FILE = onceFile;
+  const recoveredFromFail = await probeAgy({ timeoutMs: 4000 });
+  assert.equal(recoveredFromFail.installed, true);
+  assert.equal(recoveredFromFail.probeError, undefined);
+  assert.equal(fs.readFileSync(launchLog, 'utf8').trim().split('\n').length, 2);
+  delete process.env.AGY_FIXTURE_PROBE_ONCE_FILE;
+
+  // 4. Persistent abnormal exit reports probeError='failed' after retrying once.
+  fs.rmSync(launchLog, { force: true });
+  process.env.AGY_FIXTURE_MODE = 'fail-probe';
+  const failedProbe = await probeAgy();
+  assert.equal(failedProbe.installed, false);
+  assert.equal(failedProbe.probeError, 'failed');
+  assert.equal(fs.readFileSync(launchLog, 'utf8').trim().split('\n').length, 2);
+  delete process.env.AGY_FIXTURE_MODE;
+  delete process.env.coagent8_FIXTURE_LAUNCH_LOG;
+
+  // 5. Missing executable reports installed:false without probeError (not transient).
+  process.env.AGY_PATH = path.join(tempDir, 'nonexistent-agy.exe');
+  const missingProbe = await probeAgy();
+  assert.equal(missingProbe.installed, false);
+  assert.equal(missingProbe.probeError, undefined);
+});
+
+test('#254/#263: probeVersion reports TIMEOUT when execution budget expires and preserves ABORTED for caller cancellation', async t => {
+  const { probeVersion } = require('../../../src/backends/probe.ts');
+  const { createExecutionBudget } = require('../../../src/execution/runtime/budget.ts');
+  const launchLog = path.join(tempDir, 'probe-budget-launch.jsonl');
+  t.after(() => {
+    delete process.env.AGY_FIXTURE_MODE;
+    delete process.env.coagent8_FIXTURE_LAUNCH_LOG;
+  });
+
+  // 1. Expired budget before attempt 1 (executionSignal is already aborted) -> TIMEOUT, no launch.
+  fs.rmSync(launchLog, { force: true });
+  process.env.coagent8_FIXTURE_LAUNCH_LOG = launchLog;
+  const expiredBudget = createExecutionBudget({ totalBudgetMs: 50, teardownAllowanceMs: 50 });
+  try {
+    assert.equal(expiredBudget.executionSignal.aborted, true);
+    assert.equal(expiredBudget.isExecutionExpired(), true);
+    await assert.rejects(
+      probeVersion('agy', 'Google Gemini (Antigravity agy)', 'Gemini probe', { budget: expiredBudget }),
+      err => err instanceof ToolError && err.code === 'TIMEOUT',
+    );
+    await assert.rejects(
+      probeVersion('agy', 'Google Gemini (Antigravity agy)', 'Gemini probe', {
+        abortSignal: expiredBudget.executionSignal,
+        budget: expiredBudget,
+      }),
+      err => err instanceof ToolError && err.code === 'TIMEOUT',
+    );
+    assert.equal(fs.existsSync(launchLog), false);
+  } finally {
+    expiredBudget.dispose();
+  }
+
+  // 2. Budget expires after attempt 1 fails and before retry preflight -> TIMEOUT, no retry launch.
+  fs.rmSync(launchLog, { force: true });
+  process.env.AGY_FIXTURE_MODE = 'fail-probe';
+  let fakeNow = 1000;
+  const baseRetryBudget = createExecutionBudget({
+    totalBudgetMs: 1000,
+    teardownAllowanceMs: 200,
+    clock: () => fakeNow,
+  });
+  let expirationChecks = 0;
+  const retryExpiredBudget = {
+    startedAtMs: baseRetryBudget.startedAtMs,
+    totalBudgetMs: baseRetryBudget.totalBudgetMs,
+    teardownAllowanceMs: baseRetryBudget.teardownAllowanceMs,
+    deadlineMs: baseRetryBudget.deadlineMs,
+    executionDeadlineMs: baseRetryBudget.executionDeadlineMs,
+    get executionSignal() {
+      return baseRetryBudget.executionSignal;
+    },
+    get teardownSignal() {
+      return baseRetryBudget.teardownSignal;
+    },
+    remainingTotalMs: () => baseRetryBudget.remainingTotalMs(),
+    remainingExecutionMs: () => baseRetryBudget.remainingExecutionMs(),
+    remainingTeardownMs: () => baseRetryBudget.remainingTeardownMs(),
+    isExecutionExpired: () => {
+      expirationChecks++;
+      const expired = baseRetryBudget.isExecutionExpired();
+      // Advance clock right after attempt 1's post-run check so retry preflight sees an expired budget.
+      if (expirationChecks === 3) fakeNow += 800;
+      return expired;
+    },
+    isTotalExpired: () => baseRetryBudget.isTotalExpired(),
+    isCallerAborted: () => baseRetryBudget.isCallerAborted(),
+    isTimedOut: () => baseRetryBudget.isTimedOut(),
+    status: () => baseRetryBudget.status(),
+    abortReason: () => baseRetryBudget.abortReason(),
+    dispose: () => baseRetryBudget.dispose(),
+  };
+  try {
+    await assert.rejects(
+      probeVersion('agy', 'Google Gemini (Antigravity agy)', 'Gemini probe', { budget: retryExpiredBudget }),
+      err => err instanceof ToolError && err.code === 'TIMEOUT',
+    );
+    assert.equal(baseRetryBudget.executionSignal.aborted, true);
+    assert.equal(fs.readFileSync(launchLog, 'utf8').trim().split('\n').length, 1, 'expired budget skips retry');
+  } finally {
+    baseRetryBudget.dispose();
+  }
+
+  // 3. Caller cancellation via parentSignal (before attempt 1 and before retry) preserves ABORTED,
+  // even if the clock advances past executionDeadlineMs afterwards.
+  fs.rmSync(launchLog, { force: true });
+  const caller1 = new AbortController();
+  let callerNow1 = 1000;
+  const callerBudget1 = createExecutionBudget({
+    totalBudgetMs: 1000,
+    teardownAllowanceMs: 200,
+    parentSignal: caller1.signal,
+    clock: () => callerNow1,
+  });
+  try {
+    caller1.abort(new Error('user-cancel'));
+    callerNow1 += 1000;
+    await assert.rejects(
+      probeVersion('agy', 'Google Gemini (Antigravity agy)', 'Gemini probe', { budget: callerBudget1 }),
+      err => err instanceof ToolError && err.code === 'ABORTED',
+    );
+    assert.equal(fs.existsSync(launchLog), false);
+  } finally {
+    callerBudget1.dispose();
+  }
+
+  fs.rmSync(launchLog, { force: true });
+  const caller2 = new AbortController();
+  const baseCallerBudget2 = createExecutionBudget({
+    totalBudgetMs: 5000,
+    teardownAllowanceMs: 200,
+    parentSignal: caller2.signal,
+  });
+  let postRunChecks2 = 0;
+  const callerBudget2 = {
+    startedAtMs: baseCallerBudget2.startedAtMs,
+    totalBudgetMs: baseCallerBudget2.totalBudgetMs,
+    teardownAllowanceMs: baseCallerBudget2.teardownAllowanceMs,
+    deadlineMs: baseCallerBudget2.deadlineMs,
+    executionDeadlineMs: baseCallerBudget2.executionDeadlineMs,
+    get executionSignal() {
+      return baseCallerBudget2.executionSignal;
+    },
+    get teardownSignal() {
+      return baseCallerBudget2.teardownSignal;
+    },
+    remainingTotalMs: () => baseCallerBudget2.remainingTotalMs(),
+    remainingExecutionMs: () => baseCallerBudget2.remainingExecutionMs(),
+    remainingTeardownMs: () => baseCallerBudget2.remainingTeardownMs(),
+    isExecutionExpired: () => {
+      postRunChecks2++;
+      const expired = baseCallerBudget2.isExecutionExpired();
+      // Caller cancels right after attempt 1's post-run check, before retry preflight.
+      if (postRunChecks2 === 3) caller2.abort(new Error('user-cancel-before-retry'));
+      return expired;
+    },
+    isTotalExpired: () => baseCallerBudget2.isTotalExpired(),
+    isCallerAborted: () => baseCallerBudget2.isCallerAborted(),
+    isTimedOut: () => baseCallerBudget2.isTimedOut(),
+    status: () => baseCallerBudget2.status(),
+    abortReason: () => baseCallerBudget2.abortReason(),
+    dispose: () => baseCallerBudget2.dispose(),
+  };
+  try {
+    await assert.rejects(
+      probeVersion('agy', 'Google Gemini (Antigravity agy)', 'Gemini probe', { budget: callerBudget2 }),
+      err => err instanceof ToolError && err.code === 'ABORTED',
+    );
+    assert.equal(fs.readFileSync(launchLog, 'utf8').trim().split('\n').length, 1, 'caller cancellation skips retry');
+  } finally {
+    baseCallerBudget2.dispose();
   }
 });

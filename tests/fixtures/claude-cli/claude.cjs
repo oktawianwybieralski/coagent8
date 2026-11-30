@@ -9,6 +9,18 @@ if (argv.includes('--version')) {
     setInterval(() => {}, 1000);
     return;
   }
+  if (env.CLAUDE_FIXTURE_MODE === 'fail-probe' || env.CLAUDE_FIXTURE_SCENARIO === 'fail-probe') {
+    console.error('claude probe failed');
+    process.exit(1);
+  }
+  const delayMs = Number(env.CLAUDE_FIXTURE_PROBE_DELAY_MS || 0);
+  if (Number.isFinite(delayMs) && delayMs > 0) {
+    setTimeout(() => {
+      console.log(env.CLAUDE_FIXTURE_VERSION || '2.1.289 (Claude Code)');
+      process.exit(0);
+    }, delayMs);
+    return;
+  }
   console.log(env.CLAUDE_FIXTURE_VERSION || '2.1.289 (Claude Code)');
   process.exit(0);
 }

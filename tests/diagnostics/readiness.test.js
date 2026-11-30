@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { decideReadiness, SUCCESS_EVIDENCE_MS } = require('../../src/diagnostics/readiness.ts');
+const { decideReadiness, READINESS_LABEL, SUCCESS_EVIDENCE_MS } = require('../../src/diagnostics/readiness.ts');
 
 // AX-005a: each fact decides one state, in order; unknown is never shown as failed.
 const now = Date.parse('2026-10-19T12:00:00Z');
@@ -16,6 +16,13 @@ const state = facts => decideReadiness({ ...base, ...facts }, now).state;
 
 test('AX-005a: the decision table distinguishes every failure from an unproven sign-in', () => {
   assert.equal(state({ installed: false }), 'not_installed');
+  const timedOut = decideReadiness({ ...base, installed: false, probeError: 'timeout' }, now);
+  assert.equal(timedOut.state, 'not_responding');
+  assert.match(timedOut.evidence, /CLI exists but did not answer its version probe/);
+  const failed = decideReadiness({ ...base, installed: false, probeError: 'failed' }, now);
+  assert.equal(failed.state, 'not_responding');
+  assert.match(failed.evidence, /CLI exists but its version probe failed/);
+  assert.equal(READINESS_LABEL.not_responding, 'not responding');
   assert.equal(state({ allowed: false, authStatus: 'authenticated' }), 'not_allowed');
   assert.equal(state({ readOnlyVerified: false, authStatus: 'authenticated' }), 'profile_unverified', 'sandbox rejection');
   assert.equal(state({ executionSupported: false }), 'profile_unverified');

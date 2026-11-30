@@ -25,7 +25,8 @@ import {
 } from '../../contracts/index.js';
 import { MIN_CLAUDE_VERSION, supportsClaudeVersion } from './version.js';
 import { turnEnvironment } from '../../execution/nested-turn.js';
-import { configuredBackendCommand, probeCommand } from '../executable.js';
+import { configuredBackendCommand } from '../executable.js';
+import { probeVersion } from '../probe.js';
 export const id = 'claude',
   name = 'Claude Code CLI';
 /**
@@ -83,31 +84,10 @@ function boundReadTimeout(context: BackendReadContext | undefined, defaultMs: nu
  * The tools of every run are checked against `system/init`.
  */
 export async function probe(context?: BackendReadContext): Promise<AdapterProbeResult> {
+  const versionProbe = await probeVersion(id, name, 'Claude probe', context, { emptyVersion: 'unknown' });
+  if (!versionProbe.resolved) return versionProbe.unresolved;
+  const { command, installed, version, probeError, probeTimeoutMs } = versionProbe;
   const abortSignal = context?.abortSignal ?? context?.budget?.executionSignal;
-  if (abortSignal?.aborted) {
-    throw new ToolError('ABORTED', 'Claude probe cancelled before launch.');
-  }
-  if (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut()) {
-    throw new ToolError('TIMEOUT', 'Execution budget expired before probing Claude.');
-  }
-  const resolved = probeCommand('claude', name);
-  if ('unresolved' in resolved) return resolved.unresolved;
-  const command = resolved.command;
-  const res = await runCommand(command, ['--version'], {
-    timeoutMs: boundReadTimeout(context, DEFAULT_PROBE_TIMEOUT_MS),
-    abortSignal,
-  });
-  if (abortSignal?.aborted || res.error?.code === 'ABORTED' || res.status === 'cancelled') {
-    if (context?.budget?.isTimedOut() || context?.budget?.isExecutionExpired()) {
-      throw new ToolError('TIMEOUT', 'Execution budget expired during Claude probe.');
-    }
-    throw new ToolError('ABORTED', 'Claude probe cancelled.');
-  }
-  if (res.status !== 'completed' && (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut())) {
-    throw new ToolError('TIMEOUT', 'Execution budget expired during Claude probe.');
-  }
-  const installed = res.status === 'completed';
-  const version = res.stdout.trim() || 'unknown';
   const executionSupported = installed && supportsClaudeVersion(version);
   let authStatus = 'unknown',
     authMethod: string | undefined;
@@ -146,7 +126,13 @@ export async function probe(context?: BackendReadContext): Promise<AdapterProbeR
         `claude auth status: loggedIn=${parsed.loggedIn}${authMethod ? `, authMethod=${authMethod}` : ''}; token validity is proven only by an execution.`,
       );
     }
-  } else authEvidence.push('Claude Code CLI not found.');
+  } else if (probeError === 'timeout') {
+    authEvidence.push('Claude Code CLI did not answer its version probe in time.');
+  } else if (probeError === 'failed') {
+    authEvidence.push('Claude Code CLI version probe failed.');
+  } else {
+    authEvidence.push('Claude Code CLI not found.');
+  }
   if (installed && !executionSupported)
     authEvidence.push(
       `Claude Code ${version} is older than ${MIN_CLAUDE_VERSION.join('.')}, which the restricted profile and model reporting need.`,
@@ -155,6 +141,8 @@ export async function probe(context?: BackendReadContext): Promise<AdapterProbeR
     id,
     name,
     installed,
+    ...(probeError ? { probeError } : {}),
+    ...(probeTimeoutMs !== undefined ? { probeTimeoutMs } : {}),
     version,
     command,
     configPath: claudeSettingsPath(),

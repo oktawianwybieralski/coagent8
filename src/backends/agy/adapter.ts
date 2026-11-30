@@ -10,7 +10,8 @@ import { redactDiagnostic } from '../../security/redaction.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 import { resolveCliCommand } from '../../execution/cli-resolver.js';
 import { turnEnvironment } from '../../execution/nested-turn.js';
-import { configuredBackendCommand, probeCommand } from '../executable.js';
+import { configuredBackendCommand } from '../executable.js';
+import { probeVersion } from '../probe.js';
 import { getAgyProfileDir } from '../../paths.js';
 import {
   DEFAULT_PROBE_TIMEOUT_MS,
@@ -402,26 +403,13 @@ export function parseGeminiUsage(parsed: unknown): AdapterProbeResult['quota'] {
 }
 
 export async function probe(context?: BackendReadContext): Promise<AdapterProbeResult> {
-  checkPreflight(context, 'Gemini probe');
-  const resolvedCommand = probeCommand('agy', name);
-  if ('unresolved' in resolvedCommand) return resolvedCommand.unresolved;
-  const rawCommand = resolvedCommand.command;
-  let installed = false;
-  let version = 'unknown';
-
-  // runCommand resolves the command and reports a missing or failing CLI in its result.
-  const res = await runCommand(rawCommand, ['--version'], {
-    timeoutMs: boundReadTimeout(context, DEFAULT_PROBE_TIMEOUT_MS),
-    abortSignal: effectiveAbortSignal(context),
+  const versionProbe = await probeVersion(id, name, 'Gemini probe', context, {
     // The user's own environment, as setup's checks: `--version` runs no turn and reads nothing a
     // turn loads, so a read-only doctor creates no agy profile (#224). The updater stays off.
     env: userAgyEnvironment(),
   });
-  checkPostRun(res, context, 'Gemini probe');
-  if (res.exitCode === 0) {
-    installed = true;
-    version = res.stdout.trim() || 'installed';
-  }
+  if (!versionProbe.resolved) return versionProbe.unresolved;
+  const { command: rawCommand, installed, version, probeError, probeTimeoutMs } = versionProbe;
 
   const authEvidence: string[] = [];
   // The user's own profile: the sign-in lives outside it (Windows Credential Manager) and
@@ -448,6 +436,8 @@ export async function probe(context?: BackendReadContext): Promise<AdapterProbeR
     name,
     command: rawCommand,
     installed,
+    ...(probeError ? { probeError } : {}),
+    ...(probeTimeoutMs !== undefined ? { probeTimeoutMs } : {}),
     version,
     executionSupported: installed,
     capabilities: {

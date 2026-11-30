@@ -12,6 +12,7 @@ import type {
   ExecutionOptions,
   BackendReadContext,
   ModelCatalog,
+  ProbeError,
 } from '../contracts/index.js';
 
 // Re-export shared contracts for consumers
@@ -22,6 +23,7 @@ export type {
   BackendReadContext,
   CatalogModel,
   ModelCatalog,
+  ProbeError,
   QuotaStatus,
   BackendQuota,
   QuotaReport,
@@ -30,7 +32,7 @@ export type {
 
 export type ReadContext = BackendReadContext;
 
-export { DEFAULT_PROBE_TIMEOUT_MS, DEFAULT_MODEL_LIST_TIMEOUT_MS } from '../contracts/index.js';
+export { DEFAULT_PROBE_TIMEOUT_MS, DEFAULT_PROBE_RETRY_TIMEOUT_MS, DEFAULT_MODEL_LIST_TIMEOUT_MS } from '../contracts/index.js';
 
 export interface AdapterProbeResult {
   /** Unique adapter identifier (e.g. 'codex', 'claude', 'agy'). */
@@ -39,6 +41,13 @@ export interface AdapterProbeResult {
   name?: string;
   /** Whether the CLI binary was detected on the host system. */
   installed: boolean;
+  /**
+   * Transient failure on a resolved CLI executable whose `--version` probe timed out or exited
+   * abnormally (`#254`, `#263`). Absent when installed or genuinely not found.
+   */
+  probeError?: ProbeError;
+  /** Timeout in milliseconds of the final `--version` probe attempt when `probeError` is set. */
+  probeTimeoutMs?: number;
   /** Resolved binary path or command name. */
   command?: string;
   /** Detected CLI version string. */

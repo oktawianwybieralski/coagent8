@@ -7,7 +7,7 @@ import {
   type ConfigProvenance,
   type ConfigSnapshot,
 } from '../config.js';
-import { PROVIDERS, ToolError, type ProviderId, type ModelCatalog } from '../contracts/index.js';
+import { PROVIDERS, ToolError, type ProbeError, type ProviderId, type ModelCatalog } from '../contracts/index.js';
 import { inspectQuotas } from '../backends/availability.js';
 import { catalogNames, listModelCandidates, type ModelCandidate, type ModelSelection, type ModelSource } from '../models/selection.js';
 import { selectModel } from '../execution/selection.js';
@@ -270,7 +270,11 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
           context: readContext,
           onCacheError: error => cacheNotes.push(`Quota cache not updated: ${redactDiagnostic(error.message, 512)}`),
         }),
-        Promise.all(selected.map(id => readModelCatalog(id, { fresh: true, context: readContext }))),
+        Promise.all(
+          selected.map(id =>
+            probes[id]!.installed ? readModelCatalog(id, { fresh: true, probe: probes[id], context: readContext }) : undefined,
+          ),
+        ),
         Promise.all(selected.map(id => (probes[id]!.installed ? adapterRegistry[id].inheritedTools?.(readContext) : undefined))),
       ]);
       cached = c;
@@ -278,6 +282,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       inherited = inh;
       // Prices of every listed and configured default model, read again when the list is a day old.
       const configuredDefaults = selected
+        .filter(id => probes[id]!.installed)
         .flatMap(id => [config.backends[id]?.defaultModel, probes[id]!.config?.defaultModel])
         .filter((model): model is string => typeof model === 'string');
       prices = await readPrices({
@@ -315,6 +320,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       const q = cached[id];
       readiness[id] = decideReadiness({
         installed: b.installed,
+        ...(b.probeError ? { probeError: b.probeError } : {}),
         allowed: config.routing.allowedBackends.includes(id),
         executionSupported: Boolean(b.executionSupported),
         readOnlyVerified: Boolean(b.capabilities?.readOnlyVerified),
@@ -334,6 +340,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     const recommendations = selected.flatMap(id => {
       const probe = probes[id]!;
       if (!probe.installed) {
+        if (probe.probeError) {
+          return [`${id}: CLI exists, but its version probe ${probe.probeError === 'timeout' ? 'timed out' : 'failed'}; retry.`];
+        }
         return [`${id} CLI missing; install it explicitly and authenticate with the provider.`];
       }
       const q = cached[id];
@@ -719,11 +728,13 @@ export function formatDoctorSummary(report: DoctorReport): string {
     ];
     for (const id of ids) {
       const probe = report.backends[id]!;
+      const readiness = report.readiness?.[id];
       if (!probe.installed) {
-        lines.push(`${id}: not installed`);
+        const label =
+          probe.probeError || readiness?.state === 'not_responding' ? READINESS_LABEL.not_responding : READINESS_LABEL.not_installed;
+        lines.push(`${id}: ${label}`);
         continue;
       }
-      const readiness = report.readiness?.[id];
       const state = readiness ? READINESS_LABEL[readiness.state] : report.ready_backends.includes(id) ? 'ready' : 'not ready';
       const lastTurn = readiness?.lastSuccess
         ? ` - last turn ${readiness.lastSuccess.at.slice(0, 16).replace('T', ' ')} UTC on ${readiness.lastSuccess.model}`
@@ -747,6 +758,8 @@ export function formatDoctorSummary(report: DoctorReport): string {
 /** One backend in the model report: whether it can run, its version, default and catalog source. */
 export interface ModelReportBackend {
   installed: boolean;
+  /** Transient probe error when the CLI exists but did not answer its version probe. */
+  probeError?: ProbeError;
   /** Permitted by `routing.allowedBackends`. */
   allowed: boolean;
   version?: string;
@@ -875,7 +888,9 @@ export async function runModelReport(options: DoctorOptions = {}): Promise<Model
     const recommendations: string[] = configError ? [configError] : [];
     try {
       catalogs = await Promise.all(
-        selected.map((id, index) => (probes[index].installed ? readModelCatalog(id, { context: readContext }) : undefined)),
+        selected.map((id, index) =>
+          probes[index].installed ? readModelCatalog(id, { probe: probes[index], context: readContext }) : undefined,
+        ),
       );
       defaults = await Promise.all(
         selected.map(async (id, index): Promise<ModelSelection | undefined> => {
@@ -912,6 +927,7 @@ export async function runModelReport(options: DoctorOptions = {}): Promise<Model
         fallback = defaults[index];
       backends[id] = {
         installed: probe.installed,
+        ...(probe.probeError ? { probeError: probe.probeError } : {}),
         allowed: config.routing.allowedBackends.includes(id),
         ...(probe.version ? { version: probe.version } : {}),
         ...(fallback ? { defaultModel: { ...fallback, ...defaultApproval(fallback.model, prices, config.governance) } } : {}),
@@ -1008,7 +1024,7 @@ export function formatModelSummary(report: ModelReport): string {
     for (const id of ids) {
       const backend = report.backends[id]!;
       if (!backend.installed) {
-        lines.push(`${id}: not installed`);
+        lines.push(`${id}: ${backend.probeError ? READINESS_LABEL.not_responding : READINESS_LABEL.not_installed}`);
         continue;
       }
       lines.push(

@@ -538,12 +538,40 @@ test('EXEC-001-T08d: probe, listModels, observeModel, and inspectQuota abort det
       delete process.env.CLAUDE_FIXTURE_MODE;
     }
 
-    // 10. Stalled probe ended by timeoutMs cleans up process and settles
+    // 10. Stalled probe ended by timeoutMs cleans up process and settles within timeoutMs
     process.env.CLAUDE_FIXTURE_MODE = 'hang-probe';
     try {
       const timedOutProbe = await probe({ timeoutMs: 150 });
       assert.equal(timedOutProbe.installed, false);
+      assert.equal(timedOutProbe.probeError, 'timeout');
+      assert.equal(timedOutProbe.probeTimeoutMs, 150);
       assert.equal(activeProcesses.size, 0, 'timed-out probe process cleaned up');
+    } finally {
+      delete process.env.CLAUDE_FIXTURE_MODE;
+    }
+
+    // 10b. Slow probe recovers on retry with longer timeout; failing probe reports probeError='failed'
+    const { probeVersion } = require('../../../src/backends/probe.ts');
+    process.env.CLAUDE_FIXTURE_PROBE_DELAY_MS = '600';
+    try {
+      const slowRecovered = await probeVersion('claude', 'Claude Code CLI', 'Claude probe', undefined, {
+        initialTimeoutMs: 400,
+        retryTimeoutMs: 1500,
+        emptyVersion: 'unknown',
+      });
+      assert.equal(slowRecovered.resolved, true);
+      assert.equal(slowRecovered.installed, true);
+      assert.equal(slowRecovered.probeError, undefined);
+      assert.equal(slowRecovered.version, '2.1.289 (Claude Code)');
+    } finally {
+      delete process.env.CLAUDE_FIXTURE_PROBE_DELAY_MS;
+    }
+
+    process.env.CLAUDE_FIXTURE_MODE = 'fail-probe';
+    try {
+      const failedProbe = await probe();
+      assert.equal(failedProbe.installed, false);
+      assert.equal(failedProbe.probeError, 'failed');
     } finally {
       delete process.env.CLAUDE_FIXTURE_MODE;
     }

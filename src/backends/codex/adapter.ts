@@ -3,7 +3,6 @@ import os from 'os';
 import fs from 'fs';
 import { runCommand } from '../../execution/process.js';
 import {
-  DEFAULT_PROBE_TIMEOUT_MS,
   type AdapterProbeResult,
   type ExecutionOptions,
   type BackendReadContext,
@@ -20,7 +19,8 @@ import { classifyCodexError } from './errors.js';
 import { parse as parseToml } from 'smol-toml';
 import { readBoundedFileSync } from '../../storage/read.js';
 import { turnEnvironment } from '../../execution/nested-turn.js';
-import { configuredBackendCommand, probeCommand } from '../executable.js';
+import { configuredBackendCommand } from '../executable.js';
+import { probeVersion } from '../probe.js';
 
 export const id = 'codex';
 export const name = 'OpenAI Codex CLI';
@@ -92,34 +92,10 @@ export function normalizeReasoningEffort(effort?: string | null, defaultEffort =
 }
 
 export async function probe(context?: BackendReadContext): Promise<AdapterProbeResult> {
-  const abortSignal = context?.abortSignal ?? context?.budget?.executionSignal;
-  if (abortSignal?.aborted) {
-    throw new ToolError('ABORTED', 'Codex probe cancelled before launch.');
-  }
-  if (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut()) {
-    throw new ToolError('TIMEOUT', 'Execution budget expired before probing Codex.');
-  }
+  const versionProbe = await probeVersion(id, name, 'Codex probe', context);
+  if (!versionProbe.resolved) return versionProbe.unresolved;
+  const { command, installed, version, probeError, probeTimeoutMs } = versionProbe;
   const config = readCodexConfig();
-  let installed = false;
-  let version = 'unknown';
-
-  const resolved = probeCommand('codex', 'OpenAI Codex CLI');
-  if ('unresolved' in resolved) return resolved.unresolved;
-  // runCommand reports a missing or failing CLI in its result; it does not reject.
-  const res = await runCommand(resolved.command, ['--version'], {
-    timeoutMs:
-      context?.timeoutMs !== undefined && Number.isFinite(context.timeoutMs) && context.timeoutMs > 0
-        ? context.timeoutMs
-        : DEFAULT_PROBE_TIMEOUT_MS,
-    abortSignal,
-  });
-  if (abortSignal?.aborted || res.error?.code === 'ABORTED' || res.status === 'cancelled') {
-    throw new ToolError('ABORTED', 'Codex probe cancelled.');
-  }
-  if (res.exitCode === 0) {
-    installed = true;
-    version = res.stdout.trim() || 'installed';
-  }
 
   const authEvidence: string[] = [];
   const codexDir = path.dirname(CODEX_CONFIG_PATH);
@@ -162,8 +138,10 @@ export async function probe(context?: BackendReadContext): Promise<AdapterProbeR
     id: 'codex',
     name: 'OpenAI Codex CLI',
     installed,
+    ...(probeError ? { probeError } : {}),
+    ...(probeTimeoutMs !== undefined ? { probeTimeoutMs } : {}),
     version,
-    command: resolved.command,
+    command,
     configPath: CODEX_CONFIG_PATH,
     config,
     // Models and their efforts come from the CLI itself (`listModels`), read on demand.

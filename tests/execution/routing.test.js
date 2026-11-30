@@ -203,3 +203,57 @@ test('CUR-004: a stale or undated measurement ranks like an unmeasured one; a fr
   write({ codex: quota(30, fresh), claude: quota(40, fresh), agy: quota(20, stale) });
   assert.equal((await resolveBackend('auto')).id, 'agy', 'a stale low measurement no longer penalizes its provider');
 });
+
+test('#254/#263: transient probe errors throw retryable TIMEOUT instead of CLI_NOT_FOUND and are skipped in auto when others are healthy', async t => {
+  const original = { ...adapterRegistry };
+  t.after(() => Object.assign(adapterRegistry, original));
+
+  const transientAgy = (probeError = 'timeout') => ({
+    id: 'agy',
+    name: 'Google Gemini (Antigravity agy)',
+    installed: false,
+    probeError,
+    probeTimeoutMs: 10_000,
+    executionSupported: false,
+    command: 'agy',
+  });
+
+  for (const id of ['codex', 'claude', 'agy']) {
+    adapterRegistry[id] = {
+      id,
+      name: id,
+      inspectQuota: async () => undefined,
+      probe: async () => (id === 'agy' ? transientAgy('timeout') : { id, installed: false, executionSupported: false }),
+      execute: async () => {
+        throw new Error('Not executed');
+      },
+    };
+  }
+
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['codex', 'claude', 'agy'] } });
+  await assert.rejects(
+    resolveBackend('agy'),
+    err => err.code === 'TIMEOUT' && /CLI exists/.test(err.message) && /10 s/.test(err.message) && /retry/i.test(err.message),
+  );
+  await assert.rejects(resolveBackend(), err => err.code === 'TIMEOUT');
+
+  adapterRegistry.agy.probe = async () => transientAgy('failed');
+  await assert.rejects(
+    resolveBackend('agy'),
+    err =>
+      err.code === 'TIMEOUT' &&
+      /CLI exists/.test(err.message) &&
+      /failed its version probe/.test(err.message) &&
+      /retry/i.test(err.message),
+  );
+
+  // Auto routing when nothing remains throws TIMEOUT (not CLI_NOT_FOUND) if any candidate was transient.
+  await saveConfig({ defaultBackend: null, routing: { strategy: 'fixed', allowedBackends: ['codex', 'claude', 'agy'] } });
+  adapterRegistry.agy.probe = async () => transientAgy('timeout');
+  await assert.rejects(resolveBackend('auto'), err => err.code === 'TIMEOUT' && /10 s/.test(err.message));
+
+  // Auto routing skips a transient backend when another permitted backend is available.
+  adapterRegistry.claude.probe = async () => ({ id: 'claude', installed: true, executionSupported: true });
+  const chosen = await resolveBackend('auto');
+  assert.equal(chosen.id, 'claude');
+});

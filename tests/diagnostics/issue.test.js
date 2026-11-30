@@ -81,6 +81,17 @@ test('the issue link fills the title and the fields of the bug report form', () 
     ),
   );
   assert.ok(!unknownVersionReport.body.includes('vunknown'));
+
+  const transientReport = generateBugReport({
+    errorMessage: 'Error',
+    doctorReport: {
+      backends: {
+        agy: { name: 'Google Gemini (Antigravity agy)', installed: false, probeError: 'timeout' },
+      },
+    },
+  });
+  assert.ok(transientReport.body.includes('  - **Google Gemini (Antigravity agy)**: Not responding'));
+  assert.ok(!transientReport.body.includes('Not installed'));
 });
 
 test('the issue URL round-trips any text and stays below the length ceiling', () => {

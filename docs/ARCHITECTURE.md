@@ -370,7 +370,9 @@ Codex auth is inferred from file/environment presence and its 5-hour/weekly
 windows come from app-server account/rateLimits/read (ChatGPT sign-in, no thread);
 Claude uses native login status. Unknown readiness is not proof that a turn will fail; successful execution
 does not prove universal profile isolation. `src/diagnostics/readiness.ts` decides one state per
-backend from these facts (`AX-005`): not installed, not allowed, read-only profile not verified,
+backend from these facts (`AX-005`): not installed, not responding (the CLI exists but its
+`--version` probe timed out or failed within the caller's deadline, one longer retry included;
+never cached, routing reports a retryable `TIMEOUT`, #254), not allowed, read-only profile not verified,
 signed out, rate limited, quota exhausted, ready, or sign-in unverified (nothing contradicts
 readiness, nothing proves sign-in). A turn completed within a day on the same CLI installation
 is sign-in evidence for the model it ran; doctor reports it as the last turn.

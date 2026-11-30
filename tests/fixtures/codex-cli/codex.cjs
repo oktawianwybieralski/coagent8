@@ -15,6 +15,18 @@ if (args.includes('--version')) {
     setInterval(() => {}, 1000);
     return;
   }
+  if (mode === 'fail-probe') {
+    console.error('codex probe failed');
+    process.exit(1);
+  }
+  const delayMs = Number(process.env.CODEX_FIXTURE_PROBE_DELAY_MS || 0);
+  if (Number.isFinite(delayMs) && delayMs > 0) {
+    setTimeout(() => {
+      console.log('codex-cli 0.162.0');
+      process.exit(0);
+    }, delayMs);
+    return;
+  }
   console.log('codex-cli 0.162.0');
   process.exit(0);
 }
