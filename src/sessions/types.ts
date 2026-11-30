@@ -59,6 +59,11 @@ export interface ReviewIdentity {
   scope: string;
   /** Resolved model; null when the provider default runs. */
   model: string | null;
+  /**
+   * SHA-256 hex digest of normalized (trimmed) instructions; absent in records written before #268,
+   * which match only a request with no instructions.
+   */
+  instructionsHash?: string;
 }
 
 /** A completed review turn: its identity and the server verdict it received. */

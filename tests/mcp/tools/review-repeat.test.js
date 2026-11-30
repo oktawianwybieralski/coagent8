@@ -102,9 +102,10 @@ test('an unchanged repeat review starts no model turn, refers to the earlier ver
   assert.match(
     repeat.answer,
     new RegExp(
-      `^No model turn: this request matches a completed review with complete coverage and input \\(same snapshot, scope, backend and model\\) in session ${first.sessionHandle}, completed `,
+      `^No model turn: this request matches a completed review with complete coverage and input \\(same snapshot, scope, instructions, backend and model\\) in session ${first.sessionHandle}, completed `,
     ),
   );
+  assert.match(repeat.answer, /Change the code, the scope or the instructions, or choose another backend or model, to review again/);
   assert.equal(repeat.verdict, first.verdict, 'the earlier server verdict is reported');
   assert.equal(repeat.reason, first.reason);
   assert.equal(repeat.sessionHandle, first.sessionHandle, 'retains the workspace session_handle in the refusal footer (FEEDBACK-060f4)');
@@ -655,4 +656,137 @@ test('ENVELOPE-001: a server-terminated review is judged and deduplicated; a len
   assert.match(blocked.reason, /stopped at its output length limit/);
   await handleReview('review', {}, limited.repo, null, null, approve);
   assert.equal(limitedTurns, 2, 'a length-limited review is never recorded as judged');
+});
+
+test('changed instructions start a new model turn while same normalized instructions reuse (#268)', async () => {
+  const { repo } = fixtureRepo('instructions-change');
+  let round = 0;
+  const turns = installReviewers((snapshot, mark) => {
+    round++;
+    if (round === 1) {
+      return [
+        'REVIEW: 1',
+        `SNAPSHOT: ${snapshot}`,
+        'COVERAGE: COMPLETE',
+        'VERDICT: BLOCKED',
+        `Reviewed: a.ts (${mark})`,
+        '[P1] a.ts:1',
+        'Problem: Out-of-scope finding',
+        'Evidence: a.ts:1',
+        'Fix: Address or defer',
+        'CHECKS: typecheck=PASS; tests=PASS',
+        'END_REVIEW',
+      ].join('\n');
+    }
+    return [
+      `REVIEW: ${round}`,
+      `SNAPSHOT: ${snapshot}`,
+      'COVERAGE: COMPLETE',
+      'VERDICT: READY',
+      `Reviewed: a.ts (${mark})`,
+      'CHECKS: typecheck=PASS; tests=PASS',
+      'END_REVIEW',
+    ].join('\n');
+  });
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+
+  const first = readResult(await handleReview('review', { instructions: 'Check all changes' }, repo, null, null, approve));
+  assert.equal(turns.agy, 1);
+  assert.equal(first.verdict, 'BLOCKED');
+
+  // Same instructions reuse the cached verdict
+  const sameRepeat = readResult(await handleReview('review', { instructions: 'Check all changes' }, repo, null, null, approve));
+  assert.equal(turns.agy, 1);
+  assert.equal(sameRepeat.verdict, 'BLOCKED');
+  assert.match(sameRepeat.answer, /^No model turn/);
+
+  // Whitespace-only differences normalize to the same instructions and reuse
+  const trimmedRepeat = readResult(await handleReview('review', { instructions: '  Check all changes \n' }, repo, null, null, approve));
+  assert.equal(turns.agy, 1);
+  assert.equal(trimmedRepeat.verdict, 'BLOCKED');
+  assert.match(trimmedRepeat.answer, /^No model turn/);
+
+  // Changed instructions without session_handle start a new model turn (reproduces #268)
+  const freshChanged = readResult(
+    await handleReview('review', { instructions: 'Check all changes; deferred finding to #269' }, repo, null, null, approve),
+  );
+  assert.equal(turns.agy, 2, 'changed instructions without session_handle start a new turn');
+  assert.equal(freshChanged.verdict, 'READY');
+
+  // Same new instructions now reuse the new READY verdict
+  const sameNewRepeat = readResult(
+    await handleReview('review', { instructions: 'Check all changes; deferred finding to #269' }, repo, null, null, approve),
+  );
+  assert.equal(turns.agy, 2);
+  assert.equal(sameNewRepeat.verdict, 'READY');
+
+  // Changed instructions with explicit session_handle also start a new model turn
+  const handleChanged = readResult(
+    await handleReview(
+      'review',
+      { session_handle: first.sessionHandle, instructions: 'Focus on error handling' },
+      repo,
+      null,
+      null,
+      approve,
+    ),
+  );
+  assert.equal(turns.agy, 3, 'changed instructions with session_handle start a new turn');
+  assert.equal(handleChanged.sessionHandle, first.sessionHandle);
+  assert.equal(handleChanged.verdict, 'READY');
+
+  // Request with no instructions starts a new model turn when prior reviews all had instructions
+  const absentInstructions = readResult(await handleReview('review', {}, repo, null, null, approve));
+  assert.equal(turns.agy, 4, 'omitted instructions do not match a review with instructions');
+  assert.equal(absentInstructions.verdict, 'READY');
+
+  // Empty and whitespace-only instructions match absent instructions
+  const emptyRepeat = readResult(await handleReview('review', { instructions: '' }, repo, null, null, approve));
+  assert.equal(turns.agy, 4, 'empty instructions match omitted instructions');
+  assert.match(emptyRepeat.answer, /^No model turn/);
+  const blankRepeat = readResult(await handleReview('review', { instructions: '   \t\n ' }, repo, null, null, approve));
+  assert.equal(turns.agy, 4, 'whitespace-only instructions match omitted instructions');
+  assert.match(blankRepeat.answer, /^No model turn/);
+});
+
+test('a legacy session record without instructionsHash reuses for no instructions and runs when instructions are given (#268)', async () => {
+  const { repo } = fixtureRepo('legacy-instructions-hash');
+  const turns = installReviewers();
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+
+  const first = readResult(await handleReview('review', {}, repo, null, null, approve));
+  assert.equal(turns.agy, 1);
+  const s = getSession(first.sessionHandle);
+  assert.ok(s && s.lastReview);
+  const snapshot = s.lastReview.snapshot;
+
+  // Replace with a legacy session record whose lastReview has coverage: COMPLETE but no instructionsHash field
+  await updateSession(first.sessionHandle, { lastReview: undefined });
+  const legacySession = createSession('agy', repo, '11111111-2222-3333-4444-555555555577');
+  await updateSession(legacySession.sessionHandle, {
+    lastReview: {
+      snapshot,
+      scope: 'Uncommitted working changes (staged, unstaged, untracked)',
+      model: 'fixture-model',
+      verdict: 'READY',
+      coverage: 'COMPLETE',
+      completedAt: new Date().toISOString(),
+    },
+  });
+
+  // Request with no instructions reuses the legacy record
+  const repeatNoInstr = readResult(await handleReview('review', {}, repo, null, null, approve));
+  assert.equal(turns.agy, 1, 'legacy record without instructionsHash reuses when no instructions are given');
+  assert.equal(repeatNoInstr.sessionHandle, legacySession.sessionHandle);
+  assert.match(repeatNoInstr.answer, /^No model turn/);
+
+  // Request with empty/whitespace instructions also reuses the legacy record
+  const repeatBlankInstr = readResult(await handleReview('review', { instructions: '  ' }, repo, null, null, approve));
+  assert.equal(turns.agy, 1, 'legacy record without instructionsHash reuses for whitespace-only instructions');
+  assert.match(repeatBlankInstr.answer, /^No model turn/);
+
+  // Request with non-empty instructions does not match the legacy record and runs a new turn
+  const withInstr = readResult(await handleReview('review', { instructions: 'Focus on edge cases' }, repo, null, null, approve));
+  assert.equal(turns.agy, 2, 'legacy record without instructionsHash does not match a request with instructions');
+  assert.equal(withInstr.verdict, 'READY');
 });

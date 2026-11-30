@@ -21,7 +21,7 @@ import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode } from './as
 import { snapshotRoot, withReviewSnapshot, type ReviewSnapshot } from '../../review/snapshot.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { MAX_REVIEW_PARTS, splitReviewDiff, type ReviewPart } from '../../review/parts.js';
-import { getSession } from '../../sessions/session.js';
+import { getSession, hashReviewInstructions } from '../../sessions/session.js';
 import type { TaskExecutionResult } from '../../contracts/execution.js';
 import type { ReviewGateContext, StateEnvelopeEvaluation } from '../../review/gate.js';
 
@@ -52,7 +52,7 @@ export function getCanonicalReviewToolDefinition() {
  * Collects the Git review input, executes or reuses a review verdict, and formats the result.
  *
  * @remarks
- * When the collected snapshot, scope, backend and model match a completed review in a live
+ * When the collected snapshot, scope, instructions, backend and model match a completed review in a live
  * session of the same workspace, no model turn is started and the refusal footer retains the
  * workspace's valid `session_handle` so the caller can read history or continue after editing.
  * When `mode` is `'async'`, returns a task handle immediately once the turn starts and stores the
@@ -73,7 +73,8 @@ export async function handleReview(
     args.timeout_ms !== undefined || !options.budget ? resolveTurnTimeout(mode, args.timeout_ms, limits) : undefined;
   if (mode === 'async') {
     const scopeLabel = args.scope || args.target || 'uncommitted';
-    const instructions = args.instructions || 'Review correctness, security, edge cases and architecture.';
+    const normalizedInstructions = typeof args.instructions === 'string' ? args.instructions.trim() : '';
+    const instructions = normalizedInstructions || 'Review correctness, security, edge cases and architecture.';
     const started = await startBackgroundTask({
       role: 'review',
       publicInput: `Review ${scopeLabel}\n${instructions}`,
@@ -147,7 +148,8 @@ export async function executeReview(
   }
 
   call.assertLive('Request cancelled after review Git work.');
-  const instructions = args.instructions || 'Review correctness, security, edge cases and architecture.';
+  const normalizedInstructions = typeof args.instructions === 'string' ? args.instructions.trim() : '';
+  const instructions = normalizedInstructions || 'Review correctness, security, edge cases and architecture.';
   // Checks the user allowed run on the reviewed state before the turn; their results decide (REVIEW-003).
   const checkCommands = (Array.isArray((args as { checks?: unknown }).checks) ? ((args as { checks?: unknown[] }).checks ?? []) : [])
     .filter((check): check is string => typeof check === 'string' && check.trim().length > 0)
@@ -384,7 +386,9 @@ export async function executeReview(
           beforeExtraTurn: options.beforeExtraTurn,
           reviewContext: { ...context, readToken },
           // A repeat with checks runs again: a verdict reached with other check results must not return.
-          ...(serverChecks?.length ? {} : { reviewIdentity: { snapshot, scope: scopeInfo.label } }),
+          ...(serverChecks?.length
+            ? {}
+            : { reviewIdentity: { snapshot, scope: scopeInfo.label, instructionsHash: hashReviewInstructions(normalizedInstructions) } }),
           onTiming: options.onTiming,
           clock: options.clock,
           budget: budget,
