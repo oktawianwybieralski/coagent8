@@ -23,8 +23,8 @@ test('publish workflows trigger on release published and manual workflow_dispatc
     assert.match(content, /github\.event\.release\.tag_name \|\| inputs\.tag/, `${name} resolves TAG from release or dispatch input`);
     assert.match(
       content,
-      /startsWith\(github\.event\.release\.tag_name \|\| inputs\.tag,\s*'v'\)/,
-      `${name} runs only for tags starting with v`,
+      /^\s+if:\s*github\.repository == 'oktawianwybieralski\/coagent8' && startsWith\(github\.event\.release\.tag_name \|\| inputs\.tag,\s*'v'\)/m,
+      `${name} runs only in oktawianwybieralski/coagent8 for tags starting with v`,
     );
   }
 });
@@ -51,7 +51,7 @@ test('publish workflows require a published non-draft GitHub Release before down
     if (downloadPos !== -1) {
       assert.ok(releasePos < downloadPos, `${name} verifies published release before downloading release assets`);
     }
-    const publishPos = content.search(/(?:ovsx@1\.4\.0 publish|@vscode\/vsce@4\.0\.0 publish|\.\/mcp-publisher publish)\b/);
+    const publishPos = content.search(/(?:ovsx@1\.4\.0 publish|@vscode\/vsce@4\.1\.1 publish|\.\/mcp-publisher publish)\b/);
     assert.ok(publishPos > releasePos, `${name} verifies published release before publishing`);
   }
 });
@@ -88,18 +88,29 @@ test('mcp-registry-publish.yml uses OIDC, verifies cosign signature and waits fo
   assert.match(content, /\.\/mcp-publisher publish\b/);
 });
 
-test('marketplace-publish.yml preserves its repository variable and secret gates', () => {
+test('marketplace-publish.yml uses OIDC trusted publishing and verifies release provenance', () => {
   const content = readWorkflow('marketplace-publish.yml');
-  assert.match(content, /vars\.MARKETPLACE_PUBLISHING == 'true'/);
-  assert.match(content, /secrets\.VSCE_PAT\b/);
+  assert.match(content, /^permissions:\s*\r?\n[\s\S]*?^\s+contents:\s*read\b/m);
+  assert.match(content, /^permissions:\s*\r?\n[\s\S]*?^\s+id-token:\s*write\b/m);
+  assert.match(content, /^permissions:\s*\r?\n[\s\S]*?^\s+attestations:\s*read\b/m);
+  assert.doesNotMatch(content, /\bvars\./, 'marketplace-publish.yml has no repository-variable gate');
+  assert.doesNotMatch(content, /^\s+environment:/m, 'marketplace-publish.yml has no GitHub environment gate');
+  assert.match(content, /gh release download\b/);
+  assert.match(content, /sha256sum --check --ignore-missing --strict SHA256SUMS/);
   assert.match(content, /gh attestation verify\b/);
+  assert.match(content, /--signer-workflow "\$GITHUB_REPOSITORY\/\.github\/workflows\/release\.yml"/);
+  assert.match(content, /@vscode\/vsce@4\.1\.1 publish\b/);
+  assert.match(content, /--oidc\b/);
+  assert.match(content, /--skip-duplicate\b/);
 });
 
-test('no workflow references secrets.OVSX_PAT', () => {
+test('no workflow references secrets.OVSX_PAT, secrets.VSCE_PAT or vars.MARKETPLACE_PUBLISHING', () => {
   const files = fs.readdirSync(workflowsDir).filter(name => name.endsWith('.yml') || name.endsWith('.yaml'));
   assert.ok(files.length > 0);
   for (const name of files) {
     const content = readWorkflow(name);
     assert.doesNotMatch(content, /secrets\.OVSX_PAT/, `${name} must not reference secrets.OVSX_PAT`);
+    assert.doesNotMatch(content, /secrets\.VSCE_PAT/, `${name} must not reference secrets.VSCE_PAT`);
+    assert.doesNotMatch(content, /vars\.MARKETPLACE_PUBLISHING/, `${name} must not reference vars.MARKETPLACE_PUBLISHING`);
   }
 });
