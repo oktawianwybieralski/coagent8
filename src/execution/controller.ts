@@ -43,6 +43,7 @@ import {
   setExecutionCanceller,
   assertSessionNotExpired,
   findCompletedReview,
+  hashReviewInstructions,
   getSession,
   isRecordedProcessAlive,
   roleProfile,
@@ -120,10 +121,11 @@ export interface TaskOptions {
   /** Rechecks the workspace after the turn; a change or failed read blocks readiness. */
   verifyReviewSnapshot?: () => Promise<string | undefined>;
   /**
-   * Collected review snapshot and scope. With the resolved backend and model they identify the
-   * request: an equal completed review in this workspace answers without a model turn (`AX-007c`).
+   * Collected review snapshot, scope and normalized instructions hash. With the resolved backend
+   * and model they identify the request: an equal completed review in this workspace answers
+   * without a model turn (`AX-007c`, `#268`).
    */
-  reviewIdentity?: { snapshot: string; scope: string };
+  reviewIdentity?: { snapshot: string; scope: string; instructionsHash?: string };
   /** Optional observer callback receiving the timing trace, including on early errors. */
   onTiming?: TimingObserver;
   /** Optional custom monotonic clock for timing. */
@@ -354,7 +356,13 @@ async function executeTaskInternal(
     // An unchanged repeat review costs no turn: the earlier server verdict for the same input
     // and reviewer stands (AX-007c). A failed lookup is reported and the review runs.
     const repeatWarnings: string[] = [];
-    const reviewIdentity = options.reviewIdentity ? { ...options.reviewIdentity, model: prepared.model || null } : undefined;
+    const reviewIdentity = options.reviewIdentity
+      ? {
+          ...options.reviewIdentity,
+          instructionsHash: options.reviewIdentity.instructionsHash || hashReviewInstructions(''),
+          model: prepared.model || null,
+        }
+      : undefined;
     if (reviewIdentity) {
       let previous: ReturnType<typeof findCompletedReview> = null;
       try {
@@ -391,7 +399,7 @@ async function executeTaskInternal(
           result: {
             status: 'completed',
             isError: false,
-            output: `No model turn: this request matches a completed review with complete coverage and input (same snapshot, scope, backend and model) in session ${previous.sessionHandle}, completed ${previous.review.completedAt}. Its server verdict below still applies. Change the code or the scope, or choose another backend or model, to review again (incomplete or failed reviews can be retried).`,
+            output: `No model turn: this request matches a completed review with complete coverage and input (same snapshot, scope, instructions, backend and model) in session ${previous.sessionHandle}, completed ${previous.review.completedAt}. Its server verdict below still applies. Change the code, the scope or the instructions, or choose another backend or model, to review again (incomplete or failed reviews can be retried).`,
             ...(prepared.model ? { model: prepared.model } : {}),
             truncated: false,
             continuationAvailable,

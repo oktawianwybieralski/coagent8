@@ -35,11 +35,22 @@ const DEFAULT_SESSION_TTL_MS = 2 * 3600 * 1000;
 export const MAX_REVIEW_REASON_CHARS = 600;
 const boundedString = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= max;
+/**
+ * Normalizes review instructions (trimmed; absent and empty are identical) and returns their
+ * SHA-256 hex digest (`#268`).
+ */
+export function hashReviewInstructions(instructions?: string | null): string {
+  const normalized = typeof instructions === 'string' ? instructions.trim() : '';
+  return crypto.createHash('sha256').update(normalized).digest('hex');
+}
+const EMPTY_INSTRUCTIONS_HASH = hashReviewInstructions('');
 /** A stored review outcome, or undefined when absent or malformed; a malformed one never invalidates the session. */
 function parseCompletedReview(raw: unknown): CompletedReview | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const r = raw as CompletedReview;
   if (!boundedString(r.snapshot, 512) || !boundedString(r.scope, 512) || (r.model !== null && !boundedString(r.model, 256)))
+    return undefined;
+  if (r.instructionsHash !== undefined && (typeof r.instructionsHash !== 'string' || !/^[a-f0-9]{64}$/.test(r.instructionsHash)))
     return undefined;
   if ((r.verdict !== 'READY' && r.verdict !== 'BLOCKED') || !Number.isFinite(Date.parse(r.completedAt))) return undefined;
   if (r.reason !== undefined && !boundedString(r.reason, MAX_REVIEW_REASON_CHARS)) return undefined;
@@ -48,6 +59,7 @@ function parseCompletedReview(raw: unknown): CompletedReview | undefined {
     snapshot: r.snapshot,
     scope: r.scope,
     model: r.model,
+    ...(r.instructionsHash ? { instructionsHash: r.instructionsHash } : {}),
     verdict: r.verdict,
     ...(r.coverage ? { coverage: r.coverage } : {}),
     ...(r.reason ? { reason: r.reason } : {}),
@@ -660,9 +672,17 @@ export function findCompletedReview(
   identity: ReviewIdentity,
 ): { sessionHandle: string; review: CompletedReview; continuationAvailable: boolean } | null {
   let found: { sessionHandle: string; review: CompletedReview; continuationAvailable: boolean } | null = null;
+  const requestedInstructionsHash = identity.instructionsHash ?? EMPTY_INSTRUCTIONS_HASH;
   for (const s of listSessions(workspace)) {
     const r = s.lastReview;
-    if (!r || s.backend !== backend || r.snapshot !== identity.snapshot || r.scope !== identity.scope || r.model !== identity.model)
+    if (
+      !r ||
+      s.backend !== backend ||
+      r.snapshot !== identity.snapshot ||
+      r.scope !== identity.scope ||
+      r.model !== identity.model ||
+      (r.instructionsHash ?? EMPTY_INSTRUCTIONS_HASH) !== requestedInstructionsHash
+    )
       continue;
     // Only a completed review with complete coverage suppresses an unchanged repeat (FEEDBACK-061j).
     if (r.coverage !== 'COMPLETE') continue;
