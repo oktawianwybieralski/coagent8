@@ -1,0 +1,81 @@
+name: Open VSX publish
+
+# Phase E of the release process. Publishing the verified GitHub Release publishes its exact
+# VSIX, never a rebuild, on Open VSX under `okidev` through trusted publishing (OIDC), with
+# no GitHub environment or repository-variable gate. A manual workflow_dispatch run can also
+# publish an existing release tag.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, vX.Y.Z
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: read
+
+jobs:
+  publish:
+    name: Publish ${{ github.event.release.tag_name || inputs.tag }} on Open VSX
+    if: startsWith(github.event.release.tag_name || inputs.tag, 'v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+
+      - name: Download the release VSIX and checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not vX.Y.Z"; exit 1; }
+          is_draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease -q '.isDraft' || true)"
+          [ "$is_draft" = "false" ] || { echo "::error::$TAG is not a published GitHub Release"; exit 1; }
+          version="${TAG#v}"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir release \
+            --pattern "coagent8-mcp-$version.vsix" --pattern SHA256SUMS
+
+      # The same file the owner verified: its checksum, the provenance of release.yml, the
+      # version of the tag and the normal channel.
+      - name: Verify checksum, build provenance and manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          vsix="release/coagent8-mcp-$version.vsix"
+          (cd release && sha256sum --check --ignore-missing --strict SHA256SUMS)
+          grep -q " coagent8-mcp-$version.vsix\$" release/SHA256SUMS \
+            || { echo "::error::SHA256SUMS lists no coagent8-mcp-$version.vsix"; exit 1; }
+          gh attestation verify "$vsix" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          manifest_version="$(unzip -p "$vsix" extension/package.json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).version))")"
+          [ "$manifest_version" = "$version" ] \
+            || { echo "::error::the VSIX carries version $manifest_version, not $version"; exit 1; }
+          # Read the manifest first: under pipefail, `grep -q` closing a pipe early could make
+          # unzip fail with SIGPIPE and turn a match into a pass.
+          vsixmanifest="$(unzip -p "$vsix" extension.vsixmanifest)"
+          if grep -q 'Microsoft.VisualStudio.Code.PreRelease" Value="true"' <<< "$vsixmanifest"; then
+            echo "::error::the VSIX is marked pre-release; releases use the normal channel"; exit 1
+          fi
+
+      # --skip-duplicate makes a re-run after a partial failure safe; OIDC exchanges the ID token.
+      - name: Publish the VSIX
+        shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          npx --yes ovsx@1.4.0 publish --packagePath "release/coagent8-mcp-$version.vsix" --trusted-publishing --skip-duplicate
