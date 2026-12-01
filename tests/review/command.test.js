@@ -359,3 +359,22 @@ test('the workspace fallback counts untracked lines by the effective diff attrib
   fs.writeFileSync(path.join(dir, 'never.raw'), 'one\ntwo\n');
   assert.equal(await countChangedLines(await collectGitScope('uncommitted', dir), dir), 3);
 });
+
+test('untracked files are text or binary by their diff attribute and named driver, in the prompt and the count', async () => {
+  const { dir, git } = repo();
+  git('config', 'diff.plain.binary', 'false');
+  fs.writeFileSync(path.join(dir, '.gitattributes'), '*.dat diff\n*.drv diff=plain\n');
+  git('add', '.gitattributes');
+  git('commit', '-qm', 'attributes');
+  const nulText = Buffer.concat([Buffer.from([0]), Buffer.from('\nline\nline\n')]);
+  fs.writeFileSync(path.join(dir, 'forced.dat'), nulText);
+  fs.writeFileSync(path.join(dir, 'driver.drv'), nulText);
+  fs.writeFileSync(path.join(dir, 'plain.bin'), nulText);
+  const info = await collectGitScope('uncommitted', dir);
+  assert.deepEqual(
+    info.binaryFiles.map(file => file.path),
+    ['plain.bin'],
+    'only the file without a text attribute is binary',
+  );
+  assert.equal(await countChangedLines(info, dir), 6);
+});

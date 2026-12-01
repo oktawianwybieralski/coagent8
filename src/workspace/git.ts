@@ -511,6 +511,7 @@ export async function collectGitScope(
           ? (context.abortSignal ?? context.budget?.teardownSignal)
           : (context?.budget?.executionSignal ?? context?.abortSignal);
       const effectiveSignal = combineSignals(abortSignal, contextSignal);
+      const untrackedModes = await attributeTextModes(git, untracked);
       for (const filename of untracked) {
         assertNotExpired(effectiveSignal, context, 'Untracked file collection');
         if (isExcludedPath(filename)) continue;
@@ -534,8 +535,9 @@ export async function collectGitScope(
             continue;
           }
           const text = await readBoundedFile(file, 256 * 1024);
-          // Binary as Git calls it: a NUL among the first bytes it probes.
-          const binary = Buffer.from(text).subarray(0, GIT_BINARY_PROBE_BYTES).includes(0);
+          // Binary as Git calls it: by its attributes, else by a NUL among the first bytes it probes.
+          const mode = untrackedModes.get(filename);
+          const binary = mode === 'binary' || (mode !== 'text' && Buffer.from(text).subarray(0, GIT_BINARY_PROBE_BYTES).includes(0));
           if (binary) untrackedBinaries.push(filename);
           else untrackedLayout!.files.push({ path: filename, offset: diff.length + 1 });
           diff += binary ? `\n[Binary file not collected: ${filename}]` : `\n--- ${filename} ---\n${text}\n`;
@@ -747,16 +749,7 @@ export async function countChangedLines(
   if (scope.type !== 'uncommitted') return total;
   const root = await fs.realpath(cwd);
   const untracked = (await git(['ls-files', '-z', '--others', '--exclude-standard', '--', '.'])).split('\0').filter(Boolean);
-  // Text or binary as Git decides it: the effective \`diff\` attribute first (\`diff\` forces text,
-  // \`-diff\` and \`binary\` force binary), the NUL probe only when it is unspecified.
-  const textMode = new Map<string, 'text' | 'binary'>();
-  for (let start = 0; start < untracked.length; start += 100) {
-    const fields = (await git(['check-attr', '-z', 'diff', '--', ...untracked.slice(start, start + 100)])).split('\0');
-    for (let i = 0; i + 2 < fields.length; i += 3) {
-      if (fields[i + 2] === 'set') textMode.set(fields[i]!, 'text');
-      else if (fields[i + 2] === 'unset') textMode.set(fields[i]!, 'binary');
-    }
-  }
+  const textMode = await attributeTextModes(git, untracked);
   for (const file of untracked) {
     assertNotExpired(stopSignal, context, 'Counting changed lines');
     const full = path.resolve(root, file);
@@ -771,6 +764,39 @@ export async function countChangedLines(
     else if (stat?.isSymbolicLink()) total += 1;
   }
   return total;
+}
+
+/**
+ * Text or binary as Git's attributes decide it, for files relative to the directory `git` runs in:
+ * \`diff\` makes a file text and \`-diff\` (or \`binary\`) binary; a named diff driver decides by its
+ * \`diff.<name>.binary\` setting. A file missing from the map is decided by its content (Git's NUL probe).
+ */
+async function attributeTextModes(
+  git: (args: string[]) => Promise<string>,
+  files: readonly string[],
+): Promise<Map<string, 'text' | 'binary'>> {
+  const modes = new Map<string, 'text' | 'binary'>();
+  const drivers = new Map<string, 'text' | 'binary' | undefined>();
+  const driverMode = async (name: string) => {
+    if (!/^[A-Za-z0-9_.-]+$/.test(name)) return undefined;
+    if (!drivers.has(name)) {
+      const value = await git(['config', '--type=bool', '--get', `diff.${name}.binary`]).catch((err: unknown) => {
+        if (err instanceof ToolError) throw err;
+        return '';
+      });
+      drivers.set(name, value.trim() === 'true' ? 'binary' : value.trim() === 'false' ? 'text' : undefined);
+    }
+    return drivers.get(name);
+  };
+  for (let start = 0; start < files.length; start += 100) {
+    const fields = (await git(['check-attr', '-z', 'diff', '--', ...files.slice(start, start + 100)])).split('\0');
+    for (let i = 0; i + 2 < fields.length; i += 3) {
+      const [file, , value] = [fields[i]!, fields[i + 1], fields[i + 2]!];
+      const mode = value === 'set' ? 'text' : value === 'unset' ? 'binary' : value === 'unspecified' ? undefined : await driverMode(value);
+      if (mode) modes.set(file, mode);
+    }
+  }
+  return modes;
 }
 
 /** Lines of a text file, read in chunks; a file Git calls binary counts none, unless its attributes make it text. */
