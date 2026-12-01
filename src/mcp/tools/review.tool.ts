@@ -3,7 +3,7 @@ import { EXECUTION_PARAMETERS } from '../schema.js';
 import type { TaskOptions } from '../../execution/controller.js';
 import { openCallScope, runTask, type CallScopeOptions } from '../../execution/task.js';
 import { collectReviewInput } from '../../review/index.js';
-import { assertReviewWorkspace, countChangedLines, type GitScopeInfo } from '../../workspace/git.js';
+import { assertReviewWorkspace, countChangedLines, countSnapshotLines, type GitScopeInfo } from '../../workspace/git.js';
 import { CANONICAL_TOOL_NAMES, HOST_TOOL_GUIDANCE } from '../constants.js';
 import { formatExecutionResult } from '../result.js';
 import type { BackendReadContext } from '../../contracts/execution.js';
@@ -138,17 +138,6 @@ export async function executeReview(
     scopeInfo = input.info;
     context = input.context;
     if (needsWorkspace(scopeInfo, checkCommands)) await assertReviewWorkspace(scopeInfo, workspaceCwd, abortSignal, reviewReadContext);
-    // The only bound on what a reviewer reads is one the user set (#282).
-    const maxDiffLines = config.review?.maxDiffLines;
-    if (maxDiffLines !== undefined) {
-      const lines = await countChangedLines(scopeInfo, workspaceCwd, abortSignal, reviewReadContext);
-      if (lines > maxDiffLines) {
-        throw new ToolError(
-          'INPUT_LIMIT',
-          `This change has ${lines} added and removed lines, above review.maxDiffLines (${maxDiffLines}) in the CoAgent8 config. No model turn started. Review a narrower scope, or raise or remove that setting.`,
-        );
-      }
-    }
   } catch (err) {
     gitHandle.end();
     call.close();
@@ -304,6 +293,20 @@ export async function executeReview(
   let startedTurn = false;
   const reviewIn = async (workTree: ReviewSnapshot | undefined, skipped?: string): Promise<TaskExecutionResult> => {
     const workTreeNote = skipped ? `The reviewer ran in the workspace: ${redactDiagnostic(skipped, 256)}.` : undefined;
+    // The only bound on what a reviewer reads is one the user set (#282), counted where the
+    // reviewer runs: in a snapshot exactly what its command shows.
+    const maxDiffLines = config.review?.maxDiffLines;
+    if (maxDiffLines !== undefined) {
+      const lines = workTree
+        ? await countSnapshotLines(scopeInfo.base, workTree.cwd, abortSignal, reviewReadContext)
+        : await countChangedLines(scopeInfo, workspaceCwd, abortSignal, reviewReadContext);
+      if (lines > maxDiffLines) {
+        throw new ToolError(
+          'INPUT_LIMIT',
+          `This change has ${lines} added and removed lines, above review.maxDiffLines (${maxDiffLines}) in the CoAgent8 config. No model turn started. Review a narrower scope, or raise or remove that setting.`,
+        );
+      }
+    }
     startedTurn = true;
     const outcome = await runTask('review', {
       prompt: prompt(Boolean(workTree)),
@@ -336,7 +339,11 @@ export async function executeReview(
     return await withReviewSnapshot(scopeInfo, workspaceCwd, reviewReadContext, reviewIn);
   } catch (err) {
     // A snapshot cancelled, out of time, or refused before the turn reports the trace, as an early end does.
-    if (!startedTurn && err instanceof ToolError && (err.code === 'TIMEOUT' || err.code === 'ABORTED' || err.code === 'POLICY_DENIED')) {
+    if (
+      !startedTurn &&
+      err instanceof ToolError &&
+      (err.code === 'TIMEOUT' || err.code === 'ABORTED' || err.code === 'POLICY_DENIED' || err.code === 'INPUT_LIMIT')
+    ) {
       call.close();
     }
     throw err;

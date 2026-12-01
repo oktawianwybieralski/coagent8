@@ -88,6 +88,8 @@ function isExcludedPath(relPath: string): boolean {
 }
 
 const SNAPSHOT_BYTES = 3 * 1024 * 1024;
+/** The bytes Git looks at to call a file binary: a NUL among the first 8,000. */
+const GIT_BINARY_PROBE_BYTES = 8000;
 function boundedSnapshot(text: string, omissions: string[]): string {
   if (Buffer.byteLength(text.trim()) > SNAPSHOT_BYTES) omissions.push('Total snapshot byte budget reached.');
   return truncateToByteLength(text.trim(), SNAPSHOT_BYTES, '\n[Incomplete snapshot: total prompt budget reached.]');
@@ -520,9 +522,11 @@ export async function collectGitScope(
             continue;
           }
           const text = await readBoundedFile(file, 256 * 1024);
-          if (text.includes('\0')) untrackedBinaries.push(filename);
-          if (!text.includes('\0')) untrackedLayout!.files.push({ path: filename, offset: diff.length + 1 });
-          diff += text.includes('\0') ? `\n[Binary file not collected: ${filename}]` : `\n--- ${filename} ---\n${text}\n`;
+          // Binary as Git calls it: a NUL among the first bytes it probes.
+          const binary = Buffer.from(text).subarray(0, GIT_BINARY_PROBE_BYTES).includes(0);
+          if (binary) untrackedBinaries.push(filename);
+          else untrackedLayout!.files.push({ path: filename, offset: diff.length + 1 });
+          diff += binary ? `\n[Binary file not collected: ${filename}]` : `\n--- ${filename} ---\n${text}\n`;
         } catch {
           omissions.push(`Unreadable or oversized file: ${filename}`);
           diff += `\n[Omitted unreadable or oversized file: ${filename}]`;
@@ -732,9 +736,6 @@ export async function countChangedLines(
   return total;
 }
 
-/** The bytes Git looks at to call a file binary: a NUL among the first 8,000. */
-const GIT_BINARY_PROBE_BYTES = 8000;
-
 /** Lines of a text file, read in chunks; a file Git calls binary counts none. */
 async function countTextLines(file: string, assertLive: () => void): Promise<number> {
   const handle = await fs.open(file, 'r');
@@ -758,6 +759,37 @@ async function countTextLines(file: string, assertLive: () => void): Promise<num
   } finally {
     await handle.close();
   }
+}
+
+/**
+ * Added plus removed lines of the change in a review snapshot, where HEAD is the reviewed state:
+ * Git's numstat of exactly the comparison the reviewer's command shows, with the snapshot's own
+ * attributes, renames detected and binary files as Git calls them (#282).
+ */
+export async function countSnapshotLines(
+  base: string | undefined,
+  snapshotCwd: string,
+  signalOrContext?: AbortSignal | null | BackendReadContext,
+  explicitContext?: BackendReadContext,
+): Promise<number> {
+  const { abortSignal, context } = normalizeSignalAndContext(signalOrContext, explicitContext);
+  const comparison = base ? ['diff', base, 'HEAD'] : ['show', '--format=', 'HEAD'];
+  const numstat = await runGit(
+    [...comparison, '--numstat', '-z', '--no-ext-diff', '--no-textconv', '--', '.'],
+    snapshotCwd,
+    abortSignal,
+    15000,
+    () => {
+      throw new ToolError('INPUT_LIMIT', 'The change is too large to count against review.maxDiffLines. No model turn started.');
+    },
+    context,
+  );
+  let total = 0;
+  for (const entry of numstat.split('\0')) {
+    const match = /^(\d+)\t(\d+)\t/.exec(entry.replace(/^\n/, ''));
+    if (match) total += Number(match[1]) + Number(match[2]);
+  }
+  return total;
 }
 
 /** Refuses a revision review when direct file reads would see another tree. */

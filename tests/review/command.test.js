@@ -307,3 +307,24 @@ test('an untracked file with a NUL byte after Git binary probe counts its lines,
   fs.writeFileSync(path.join(dir, 'early-nul.bin'), Buffer.from([0, 1, 2, 10]));
   assert.equal(await countChangedLines(await collectGitScope('uncommitted', dir), dir), 2002);
 });
+
+test('review.maxDiffLines counts in the snapshot, so live attributes cannot hide committed lines', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'big.txt'), 'line\n'.repeat(101));
+  git('add', 'big.txt');
+  git('commit', '-qm', 'big');
+  // The work tree beside the commit calls .txt binary; the reviewed commit does not.
+  fs.writeFileSync(path.join(dir, '.gitattributes'), '*.txt -diff\n');
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review: { maxDiffLines: 50 } });
+  const f = fixture();
+  try {
+    await assert.rejects(
+      executeReview({ backend: 'agy', scope: 'HEAD' }, dir),
+      err => err.code === 'INPUT_LIMIT' && /This change has 101 added and removed lines/.test(err.message),
+    );
+    assert.equal(f.seen.length, 0, 'no model turn');
+  } finally {
+    f.restore();
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review: undefined });
+  }
+});
