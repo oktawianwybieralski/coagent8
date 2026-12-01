@@ -732,19 +732,24 @@ export async function countChangedLines(
   return total;
 }
 
-/** Lines of a text file, read in chunks; a binary file (a NUL byte) counts none. */
+/** The bytes Git looks at to call a file binary: a NUL among the first 8,000. */
+const GIT_BINARY_PROBE_BYTES = 8000;
+
+/** Lines of a text file, read in chunks; a file Git calls binary counts none. */
 async function countTextLines(file: string, assertLive: () => void): Promise<number> {
   const handle = await fs.open(file, 'r');
   try {
     const chunk = Buffer.alloc(64 * 1024);
     let lines = 0;
     let last = -1;
+    let first = true;
     for (;;) {
       assertLive();
       const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
       if (bytesRead === 0) break;
       const view = chunk.subarray(0, bytesRead);
-      if (view.includes(0)) return 0;
+      if (first && view.subarray(0, GIT_BINARY_PROBE_BYTES).includes(0)) return 0;
+      first = false;
       for (const byte of view) if (byte === 0x0a) lines++;
       last = view[bytesRead - 1]!;
     }

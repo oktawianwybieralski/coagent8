@@ -230,7 +230,7 @@ export async function executeReview(
         : []),
       ...(scopeInfo.generatedPaths.length
         ? [
-            `These changed files are generated (lockfiles, source maps, dist/); check that they agree with the rest of the change rather than line by line: ${scopeInfo.generatedPaths.join(', ')}.`,
+            `${scopeInfo.generatedPaths.length > LISTED_CHANGED_FILES ? `${scopeInfo.generatedPaths.length} changed files are` : 'These changed files are'} generated (lockfiles, source maps, dist/); check that they agree with the rest of the change rather than line by line${scopeInfo.generatedPaths.length > LISTED_CHANGED_FILES ? '.' : `: ${scopeInfo.generatedPaths.join(', ')}.`}`,
           ]
         : []),
       "Read the whole change and any other file you need to judge it, as you would for a colleague's pull request. When a command's output is cut, read that file or hunk again in smaller pieces until you have seen every changed line.",

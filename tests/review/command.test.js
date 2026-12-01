@@ -297,3 +297,13 @@ test('a committed gitlink, added or removed, makes the input incomplete: its con
   const removed = await collectGitScope('HEAD', dir);
   assert.equal(removed.inputComplete, false, 'a removed gitlink is reported too');
 });
+
+test('an untracked file with a NUL byte after Git binary probe counts its lines, as Git shows them', async () => {
+  const { dir } = repo();
+  fs.writeFileSync(
+    path.join(dir, 'late-nul.txt'),
+    Buffer.concat([Buffer.from('line\n'.repeat(2000)), Buffer.from([0]), Buffer.from('\nend\n')]),
+  );
+  fs.writeFileSync(path.join(dir, 'early-nul.bin'), Buffer.from([0, 1, 2, 10]));
+  assert.equal(await countChangedLines(await collectGitScope('uncommitted', dir), dir), 2002);
+});
