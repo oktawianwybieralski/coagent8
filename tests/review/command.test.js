@@ -378,3 +378,20 @@ test('untracked files are text or binary by their diff attribute and named drive
   );
   assert.equal(await countChangedLines(info, dir), 6);
 });
+
+test('the binary probe reads the file bytes, and a driver name may hold any printable character', async () => {
+  const { dir, git } = repo();
+  // 3,000 invalid UTF-8 bytes would grow when decoded; the NUL is within Git's first 8,000 bytes.
+  fs.writeFileSync(path.join(dir, 'grows.bin'), Buffer.concat([Buffer.alloc(3000, 0xff), Buffer.from([0]), Buffer.from('\n')]));
+  git('config', 'diff.foo/bar.binary', 'false');
+  fs.writeFileSync(path.join(dir, '.gitattributes'), '*.drv diff=foo/bar\n');
+  git('add', '.gitattributes');
+  git('commit', '-qm', 'attributes');
+  fs.writeFileSync(path.join(dir, 'slashed.drv'), Buffer.concat([Buffer.from([0]), Buffer.from('\nline\n')]));
+  const info = await collectGitScope('uncommitted', dir);
+  assert.deepEqual(
+    info.binaryFiles.map(file => file.path),
+    ['grows.bin'],
+  );
+  assert.equal(await countChangedLines(info, dir), 2);
+});

@@ -537,7 +537,7 @@ export async function collectGitScope(
           const text = await readBoundedFile(file, 256 * 1024);
           // Binary as Git calls it: by its attributes, else by a NUL among the first bytes it probes.
           const mode = untrackedModes.get(filename);
-          const binary = mode === 'binary' || (mode !== 'text' && Buffer.from(text).subarray(0, GIT_BINARY_PROBE_BYTES).includes(0));
+          const binary = mode === 'binary' || (mode !== 'text' && (await startsBinary(file)));
           if (binary) untrackedBinaries.push(filename);
           else untrackedLayout!.files.push({ path: filename, offset: diff.length + 1 });
           diff += binary ? `\n[Binary file not collected: ${filename}]` : `\n--- ${filename} ---\n${text}\n`;
@@ -766,6 +766,18 @@ export async function countChangedLines(
   return total;
 }
 
+/** Git's binary probe on a file's own bytes: a NUL among the first {@link GIT_BINARY_PROBE_BYTES}. */
+async function startsBinary(file: string): Promise<boolean> {
+  const handle = await fs.open(file, 'r');
+  try {
+    const probe = Buffer.alloc(GIT_BINARY_PROBE_BYTES);
+    const { bytesRead } = await handle.read(probe, 0, probe.length, 0);
+    return probe.subarray(0, bytesRead).includes(0);
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * Text or binary as Git's attributes decide it, for files relative to the directory `git` runs in:
  * \`diff\` makes a file text and \`-diff\` (or \`binary\`) binary; a named diff driver decides by its
@@ -778,7 +790,8 @@ async function attributeTextModes(
   const modes = new Map<string, 'text' | 'binary'>();
   const drivers = new Map<string, 'text' | 'binary' | undefined>();
   const driverMode = async (name: string) => {
-    if (!/^[A-Za-z0-9_.-]+$/.test(name)) return undefined;
+    // Git allows any name but a control character; it is one argument, never a shell word.
+    if (/[\0-\x1f\x7f]/.test(name)) return undefined;
     if (!drivers.has(name)) {
       const value = await git(['config', '--type=bool', '--get', `diff.${name}.binary`]).catch((err: unknown) => {
         if (err instanceof ToolError) throw err;
