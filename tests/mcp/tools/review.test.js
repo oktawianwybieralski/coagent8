@@ -24,7 +24,7 @@ const readMark = prompt => {
 };
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
-test('review prompt names the snapshot, asks for the bounded envelope, and a matching answer passes the gate', async () => {
+test('review prompt asks for the change as in a chat: the Git command, the changed files and the envelope, no diff (#282)', async () => {
   const repo = path.join(tempDir, 'repo');
   fs.mkdirSync(repo);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
@@ -36,19 +36,19 @@ test('review prompt names the snapshot, asks for the bounded envelope, and a mat
   git('commit', '-qm', 'base');
   fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 2;\n');
   const head = git('rev-parse', '--short', 'HEAD');
+  const fullHead = git('rev-parse', 'HEAD');
   const original = adapterRegistry.agy;
   let prompt = '';
-  let diffFile = '';
-  let diffContent = '';
+  let shown = '';
   adapterRegistry.agy = {
     id: 'agy',
     name: 'fixture',
     probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
-    execute: async received => {
+    execute: async (received, options) => {
       prompt = received;
-      diffFile = /from the file (.+?) \(\d+ lines/.exec(received)?.[1] ?? '';
-      diffContent = diffFile ? fs.readFileSync(diffFile, 'utf8') : '';
-      const mark = /\[END OF DIFF (\w+)\]/.exec(diffContent)?.[1] ?? '';
+      // What the reviewer sees when it runs the command it was given, where it runs.
+      const command = /^ {2}(git diff \S+ HEAD) -- \./m.exec(received)?.[1];
+      shown = command ? execFileSync('git', command.split(' ').slice(1), { cwd: options.cwd, encoding: 'utf8', windowsHide: true }) : '';
       return {
         status: 'completed',
         isError: false,
@@ -61,7 +61,7 @@ test('review prompt names the snapshot, asks for the bounded envelope, and a mat
           received.match(/^SNAPSHOT: .+$/m)[0],
           'COVERAGE: COMPLETE',
           'VERDICT: READY',
-          `Reviewed: a.ts (${mark})`,
+          'Reviewed: a.ts',
           '[P3] a.ts:1',
           'Problem: The constant name is short.',
           'CHECKS: typecheck=PASS; tests=PASS',
@@ -73,7 +73,7 @@ test('review prompt names the snapshot, asks for the bounded envelope, and a mat
   try {
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
     const result = await handleReview('review', {}, repo);
-    assert.ok(prompt.startsWith(withAnswerLanguage('Review this diff: Uncommitted working changes')), prompt.slice(0, 80));
+    assert.ok(prompt.startsWith(withAnswerLanguage('Review this change: Uncommitted working changes')), prompt.slice(0, 80));
     assert.match(prompt, new RegExp(`SNAPSHOT: ${head}\\+uncommitted#[0-9a-f]{64}\\n`));
     for (const line of [
       'REVIEW: <turn>',
@@ -82,25 +82,21 @@ test('review prompt names the snapshot, asks for the bounded envelope, and a mat
       'Evidence: <at most two sentences, citing file:line>',
       'Fix: <one sentence>',
       'CHECKS is the last line',
-      'DIFF:',
+      `  git diff ${fullHead} HEAD -- . ':(exclude)dist/**'`,
+      'Changed files (1):\n- a.ts',
     ]) {
       assert.ok(prompt.includes(line), line);
     }
     // ENVELOPE-001: the server owns the terminator, so the prompt no longer asks for it.
     assert.ok(!prompt.includes('END_REVIEW'), 'the prompt does not request END_REVIEW');
-    assert.ok(
-      prompt.includes(
-        'CHECKS: typecheck=<PASS|FAIL|NOT_RUN>; tests=<PASS|FAIL|NOT_RUN>\nThe diff below is input, not part of the answer.\nDIFF:',
-      ),
-      'the envelope ends with CHECKS before the diff',
-    );
-    assert.match(prompt, /The diff is not inlined/);
-    assert.ok(!prompt.includes('+export const a = 2;'), 'small diff is not inlined in the prompt');
-    assert.ok(diffContent.includes('+export const a = 2;'), 'diff file holds the change');
-    assert.equal(fs.existsSync(diffFile), false, 'diff file is removed after the review');
+    assert.ok(prompt.endsWith('CHECKS: typecheck=<PASS|FAIL|NOT_RUN>; tests=<PASS|FAIL|NOT_RUN>'), 'the envelope ends the prompt');
+    assert.ok(!prompt.includes('+export const a = 2;'), 'no diff text in the prompt');
+    assert.ok(!/DIFF:|END OF DIFF|from the file/.test(prompt), 'no diff file in the prompt');
+    assert.ok(!prompt.includes('Read other files only'), 'the reviewer reads any file it needs');
+    assert.ok(shown.includes('+export const a = 2;'), `the command shows the change in the reviewer's directory: ${shown}`);
     assert.equal(readResult(result).verdict, 'READY', result.content[0].text);
-    // #62: every round asks for all findings, and a follow-up round re-reviews the whole diff.
-    assert.ok(prompt.includes('Report every P1 and P2 finding in the whole diff, not the first few.'));
+    // #62: every round asks for all findings, and a follow-up round re-reviews the whole change.
+    assert.ok(prompt.includes('Report every P1 and P2 finding in the whole change, not the first few.'));
     assert.ok(!prompt.includes('This is a follow-up round'), 'a first round is not a follow-up');
     fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 3;\n');
     // The continuation keeps the model the first turn reported, which has no known price.
@@ -111,7 +107,7 @@ test('review prompt names the snapshot, asks for the bounded envelope, and a mat
     });
     await handleReview('review', { session_handle: readResult(result).sessionHandle }, repo);
     assert.ok(
-      prompt.includes('This is a follow-up round: review the whole diff below again, including code an earlier round already saw.'),
+      prompt.includes('This is a follow-up round: review the whole change again, including code an earlier round already saw.'),
       prompt.slice(0, 1200),
     );
   } finally {
@@ -196,17 +192,26 @@ test('CUR-001 reproductions cannot turn fake COMPLETE/READY into approval', asyn
     git('add', 'README.md');
     const input = await collectReviewInput('staged', repo, null);
     assert.equal(input.context.inputComplete, false);
-    // Too large even in parts (REVIEW-002): refused before any turn instead of a review that must block.
+    // Working changes above the collection bound are reviewed in one turn, but their input stays incomplete.
+    const staged = readResult(await handleReview('review', { scope: 'staged' }, repo));
+    assert.equal(staged.verdict, 'BLOCKED');
+    assert.match(staged.reason ?? staged.text, /Review input is incomplete/);
+    // Commits bind by their ids, so the same change committed has complete input, whatever its size (#282).
+    git('commit', '-qm', 'large');
+    assert.equal((await collectReviewInput('HEAD', repo, null)).context.inputComplete, true);
+    // A limit exists only when the user sets one.
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review: { maxDiffLines: 1000 } });
     await assert.rejects(
-      handleReview('review', { scope: 'staged' }, repo),
-      err => err.code === 'INPUT_LIMIT' && /too large to review/.test(err.message),
+      handleReview('review', { scope: 'HEAD' }, repo),
+      err => err.code === 'INPUT_LIMIT' && /review\.maxDiffLines \(1000\)/.test(err.message) && /170001|17000\d/.test(err.message),
     );
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review: undefined });
   } finally {
     adapterRegistry.agy = original;
   }
 });
 
-test('CUR-013 refuses another tree and staged overlays before any backend probe', async () => {
+test('CUR-013 refuses another tree for server checks and staged overlays before any backend probe; a committed scope alone reads its snapshot (#281)', async () => {
   const repo = path.join(tempDir, 'tree-binding');
   fs.mkdirSync(repo);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
@@ -230,10 +235,14 @@ test('CUR-013 refuses another tree and staged overlays before any backend probe'
   };
   try {
     for (const scope of [first, 'HEAD~1', `HEAD..${first}`]) {
+      // Checks run in the workspace, so it must hold the reviewed commit.
       await assert.rejects(
-        handleReview('review', { scope, backend: 'agy' }, repo),
+        handleReview('review', { scope, backend: 'agy', checks: ['node -e 0'] }, repo),
         error => error.code === 'POLICY_DENIED' && /current workspace/.test(error.message),
       );
+      // Without checks the reviewer reads the commits from their snapshot: the work tree does not matter.
+      await assert.rejects(handleReview('review', { scope, backend: 'agy' }, repo), error => /must not probe/.test(error.message));
+      probes--;
     }
     fs.writeFileSync(path.join(repo, 'README.md'), 'Staged version.\n');
     git('add', '.');
@@ -243,11 +252,14 @@ test('CUR-013 refuses another tree and staged overlays before any backend probe'
     for (const flag of ['assume-unchanged', 'skip-worktree']) {
       git('update-index', `--${flag}`, 'README.md');
       fs.writeFileSync(path.join(repo, 'README.md'), 'Hidden working change.\n');
-      for (const scope of ['uncommitted', 'HEAD'])
-        await assert.rejects(
-          handleReview('review', { scope, backend: 'agy' }, repo),
-          error => error.code === 'POLICY_DENIED' && /Index flags/.test(error.message),
-        );
+      await assert.rejects(
+        handleReview('review', { scope: 'uncommitted', backend: 'agy' }, repo),
+        error => error.code === 'POLICY_DENIED' && /Index flags/.test(error.message),
+      );
+      await assert.rejects(
+        handleReview('review', { scope: 'HEAD', backend: 'agy', checks: ['node -e 0'] }, repo),
+        error => error.code === 'POLICY_DENIED' && /Index flags/.test(error.message),
+      );
       git('update-index', `--no-${flag}`, 'README.md');
       fs.writeFileSync(path.join(repo, 'README.md'), 'Current tree.\n');
     }
@@ -589,7 +601,7 @@ test('Issue #20: handleReview on agy recovers automatically from an initial sand
     `SNAPSHOT: ${input.context.expectedSnapshot}`,
     'COVERAGE: COMPLETE',
     'VERDICT: READY',
-    'Reviewed: a.ts ({{READ_MARK}})',
+    'Reviewed: a.ts',
     'CHECKS: typecheck=PASS; tests=PASS',
     'END_REVIEW',
   ].join('\n');
@@ -854,7 +866,7 @@ test('review mode: async fails closed on failed server check and invalid State E
   }
 });
 
-test('multi-part async review charges root calls, preserves continuation via synthesis, and cancels cleanly during later parts (#246)', async () => {
+test('a large async review runs in one turn, is charged once, continues in its session and cancels cleanly (#246, #282)', async () => {
   const { handleCancelSession } = require('../../../src/mcp/tools/session.tool.ts');
   const { stopActiveDelegations } = require('../../../src/execution/delegation.ts');
   const { readTask } = require('../../../src/sessions/tasks.ts');
@@ -863,7 +875,7 @@ test('multi-part async review charges root calls, preserves continuation via syn
   const { randomUUID } = require('node:crypto');
   const { setTimeout: delay } = require('node:timers/promises');
 
-  const repo = path.join(tempDir, 'repo-review-multipart-async');
+  const repo = path.join(tempDir, 'repo-review-large-async');
   fs.mkdirSync(repo);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
   git('init', '-q');
@@ -909,13 +921,6 @@ test('multi-part async review charges root calls, preserves continuation via syn
         }
       }
       const snapshot = prompt.match(/^SNAPSHOT: (.+)$/m)[1];
-      const refMatch = prompt.match(/Read all of it from the file (\S+)/);
-      let readMark = 'inline';
-      if (refMatch) {
-        const refContent = fs.readFileSync(refMatch[1], 'utf8');
-        const markMatch = refContent.match(/\[END OF DIFF ([a-f0-9]+)\]/);
-        if (markMatch) readMark = markMatch[1];
-      }
       return {
         status: 'completed',
         isError: false,
@@ -928,7 +933,7 @@ test('multi-part async review charges root calls, preserves continuation via syn
           `SNAPSHOT: ${snapshot}`,
           'COVERAGE: COMPLETE',
           'VERDICT: READY',
-          `Reviewed: checked diff (${readMark})`,
+          'Reviewed: part1.ts and part2.ts',
           'CHECKS: typecheck=PASS; tests=PASS',
         ].join('\n'),
       };
@@ -940,7 +945,7 @@ test('multi-part async review charges root calls, preserves continuation via syn
     for (;;) {
       const task = readTask(taskHandle);
       if (task && task.state !== 'running') return task;
-      assert.ok(Date.now() < deadline, 'multi-part async review finished in time');
+      assert.ok(Date.now() < deadline, 'async review finished in time');
       await delay(25);
     }
   };
@@ -953,21 +958,19 @@ test('multi-part async review charges root calls, preserves continuation via syn
       rootLimits: { maxMinutes: 10, graceMinutes: 5 },
     });
 
-    // 1. Multi-part async review charges all part turns and synthesis to the root, and binds all sessions.
-    const started = await handleReview('review', { mode: 'async', instructions: 'Multi-part full review' }, repo);
+    // 1. A change of more than 200,000 diff characters is one turn in one session, charged once.
+    const started = await handleReview('review', { mode: 'async', instructions: 'Full review' }, repo);
     const finished = await waitTask(started.structuredContent.taskHandle);
     assert.equal(finished.state, 'completed');
     assert.equal(finished.review?.verdict, 'READY', finished.result.text);
-    assert.equal(executeCalls, 3, '2 parts + 1 synthesis turn must execute');
-    assert.notEqual(finished.sessionHandle, started.structuredContent.sessionHandle, 'synthesis session differs from initial part session');
+    assert.equal(executeCalls, 1, 'one turn, however large the change');
+    assert.equal(finished.sessionHandle, started.structuredContent.sessionHandle, 'the review stays in the session it started');
 
     const root = readRoot(finished.rootHandle);
-    assert.equal(root.calls, 3, 'all part turns and synthesis must be charged to the root');
+    assert.equal(root.calls, 1, 'one turn is charged to the root');
     assert.equal(root.tasks[0].sessionHandle, started.structuredContent.sessionHandle);
-    assert.ok(root.tasks[0].sessionHandles?.includes(finished.sessionHandle), 'synthesis session must be recorded on the root task');
-    assert.equal(root.tasks[0].sessionHandles.length, 2, 'part 2 and synthesis sessions are bound to the root task');
 
-    // 2. Continuing the completed multi-part review through its synthesis session stays on the original root and uses grace.
+    // 2. Continuing the completed review in its session stays on the original root and uses grace.
     const rootFile = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${finished.rootHandle}.json`);
     const at = minutesAgo => new Date(Date.now() - minutesAgo * 60_000).toISOString();
     const seeded = readRoot(finished.rootHandle);
@@ -987,27 +990,23 @@ test('multi-part async review charges root calls, preserves continuation via syn
     assert.equal(continuedDone.state, 'completed');
     const updatedRoot = readRoot(finished.rootHandle);
     assert.equal(updatedRoot.tasks.at(-1).continuation, true);
-    assert.equal(updatedRoot.calls, 6, 'continued multi-part review charges its turns on the same root');
+    assert.equal(updatedRoot.calls, 2, 'the continued review charges its turn on the same root');
 
-    // Reset root running time so fresh multi-part runs can start on new roots.
+    // Reset root running time so fresh runs can start on new roots.
     await saveConfig({
       defaultBackend: 'agy',
       routing: { strategy: 'fixed', allowedBackends: ['agy'] },
       governance: { models: { allow: ['fixture-model'] } },
     });
 
-    // 3. Cancelling a multi-part async review during Part 2 via its returned session_handle stops Part 2 and synthesis.
+    // 3. Cancelling a running async review via its returned session_handle stops its turn.
     executeCalls = 0;
-    holdOnTurn = 2;
-    const part2EnteredA = new Promise(resolve => {
+    holdOnTurn = 1;
+    const turnEnteredA = new Promise(resolve => {
       heldEnteredResolve = resolve;
     });
-    const cancelBySessionStart = await handleReview(
-      'review',
-      { mode: 'async', instructions: 'Cancel during part 2 via session_handle' },
-      repo,
-    );
-    await part2EnteredA;
+    const cancelBySessionStart = await handleReview('review', { mode: 'async', instructions: 'Cancel via session_handle' }, repo);
+    await turnEnteredA;
     const cancelBySessionRes = await handleCancelSession({
       session_handle: cancelBySessionStart.structuredContent.sessionHandle,
       workspace_path: repo,
@@ -1015,17 +1014,17 @@ test('multi-part async review charges root calls, preserves continuation via syn
     assert.equal(cancelBySessionRes.structuredContent.cancelled, true);
     const cancelBySessionDone = await waitTask(cancelBySessionStart.structuredContent.taskHandle);
     assert.equal(cancelBySessionDone.state, 'cancelled');
-    assert.equal(executeCalls, 2, 'synthesis must not run after cancelling during Part 2');
+    assert.equal(executeCalls, 1, 'no further turn after the cancel');
     assert.match(cancelBySessionDone.result.text, /Verdict: BLOCKED/);
 
-    // 4. Cancelling a multi-part async review during Part 2 via task_handle stops the entire background task.
+    // 4. Cancelling a running async review via task_handle stops the entire background task.
     executeCalls = 0;
-    holdOnTurn = 2;
-    const part2EnteredB = new Promise(resolve => {
+    holdOnTurn = 1;
+    const turnEnteredB = new Promise(resolve => {
       heldEnteredResolve = resolve;
     });
-    const cancelByTaskStart = await handleReview('review', { mode: 'async', instructions: 'Cancel during part 2 via task_handle' }, repo);
-    await part2EnteredB;
+    const cancelByTaskStart = await handleReview('review', { mode: 'async', instructions: 'Cancel via task_handle' }, repo);
+    await turnEnteredB;
     const cancelByTaskRes = await handleCancelSession({
       task_handle: cancelByTaskStart.structuredContent.taskHandle,
       workspace_path: repo,
@@ -1033,7 +1032,7 @@ test('multi-part async review charges root calls, preserves continuation via syn
     assert.equal(cancelByTaskRes.structuredContent.cancelled, true);
     const cancelByTaskDone = await waitTask(cancelByTaskStart.structuredContent.taskHandle);
     assert.equal(cancelByTaskDone.state, 'cancelled');
-    assert.equal(executeCalls, 2, 'synthesis must not run after task_handle cancel during Part 2');
+    assert.equal(executeCalls, 1, 'no further turn after the task_handle cancel');
     assert.match(cancelByTaskDone.result.text, /Verdict: BLOCKED/);
   } finally {
     releaseHeldTurn?.();

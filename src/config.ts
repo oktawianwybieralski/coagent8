@@ -63,11 +63,19 @@ export interface CoAgent8Config {
   rootLimits?: Partial<RootLimits>;
   /** Turn timeout defaults and caps in milliseconds for synchronous and asynchronous calls. */
   limits?: Partial<ExecutionLimits>;
+  /** Review settings the user chose; unset means the reviewer gets the whole change (#282). */
+  review?: ReviewSettings;
   routing: RoutingConfig;
   /** Per-backend settings; doctor records a default model here when it finds none. */
   backends: Partial<Record<ProviderId, BackendSettings>>;
   /** Which models run, run after the user's approval, or never run; an approval with "remember" adds to `models.allow`. */
   governance: GovernanceSettings;
+}
+
+/** Review settings; every one is optional and unset means no limit. */
+export interface ReviewSettings {
+  /** Added plus removed lines above which a review is refused before any turn; unset: none. */
+  maxDiffLines?: number;
 }
 
 /** Longest `governance.models` list. */
@@ -223,6 +231,18 @@ export function validateConfig(value: unknown): CoAgent8Config {
         throw new Error(
           `Configuration Error: Invalid rootLimits.${key.slice(0, 40)}: expected a whole number from ${least}${most ? ` to ${most}` : ''}.`,
         );
+      }
+    }
+  }
+
+  const review = config.review;
+  if (review !== undefined) {
+    if (!review || typeof review !== 'object' || Array.isArray(review)) {
+      throw new Error('Configuration Error: Invalid review: expected an object.');
+    }
+    for (const [key, value] of Object.entries(review)) {
+      if (key !== 'maxDiffLines' || !Number.isSafeInteger(value) || (value as number) < 1) {
+        throw new Error(`Configuration Error: Invalid review.${key.slice(0, 40)}: expected maxDiffLines, a whole number from 1.`);
       }
     }
   }
@@ -385,6 +405,7 @@ export function validateConfig(value: unknown): CoAgent8Config {
     ...(allowedChecks === undefined ? {} : { allowedChecks: allowedChecks as string[] }),
     ...(rootLimits === undefined ? {} : { rootLimits: rootLimits as Partial<RootLimits> }),
     ...(validatedLimits === undefined ? {} : { limits: validatedLimits }),
+    ...(review === undefined ? {} : { review: review as ReviewSettings }),
     routing: {
       strategy,
       allowedBackends,
@@ -504,6 +525,7 @@ function computeChangeIdentity(config: CoAgent8Config, provenance: ConfigProvena
     allowedChecks: config.allowedChecks,
     rootLimits: config.rootLimits,
     limits: config.limits,
+    review: config.review,
     routing: config.routing,
     backends: config.backends,
     governance: config.governance,

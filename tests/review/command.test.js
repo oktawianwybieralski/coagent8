@@ -1,0 +1,249 @@
+'use strict';
+
+/**
+ * #282: the reviewer gets the change the way a person would ask for it in a chat. The prompt holds
+ * no diff text and no diff file: it names the Git command that shows the change where the reviewer
+ * runs, and the changed files. These tests run that command in the reviewer's directory for every
+ * scope and check that it shows exactly the change, in one turn however large it is.
+ */
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-command-'));
+process.env.coagent8_DIR = path.join(tempDir, 'data');
+
+const { executeReview, reviewCommands } = require('../../src/mcp/tools/review.tool.ts');
+const { collectGitScope, countChangedLines } = require('../../src/workspace/git.ts');
+const { adapterRegistry } = require('../../src/backends/registry.ts');
+const { saveConfig } = require('../../src/config.ts');
+
+test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+function repo() {
+  const dir = fs.mkdtempSync(path.join(tempDir, 'repo-'));
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  git('config', 'core.autocrlf', 'false');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'one\n');
+  fs.writeFileSync(path.join(dir, 'b.txt'), 'one\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  return { dir, git };
+}
+
+/** The commands of a prompt, run where the reviewer runs, joined: what the reviewer sees. */
+function shownBy(prompt, cwd) {
+  const commands = prompt
+    .split('\n')
+    .filter(line => line.startsWith('  git '))
+    .map(line => line.trim().split(/\s{3}/)[0]);
+  assert.ok(commands.length > 0, `the prompt names a command: ${prompt.slice(0, 600)}`);
+  return commands
+    .map(command => {
+      const args = command
+        .split(' ')
+        .slice(1)
+        .map(arg => arg.replace(/^'(.*)'$/, '$1'));
+      return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
+    })
+    .join('\n');
+}
+
+function fixture() {
+  const seen = [];
+  const original = adapterRegistry.agy;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async (prompt, options) => {
+      seen.push({ prompt, cwd: options.cwd, shown: shownBy(prompt, options.cwd) });
+      const snapshot = /SNAPSHOT: (\S+)/.exec(prompt)[1];
+      const text = [
+        'REVIEW: 1',
+        `SNAPSHOT: ${snapshot}`,
+        'COVERAGE: COMPLETE',
+        'VERDICT: READY',
+        'Reviewed: the change',
+        'CHECKS: typecheck=NOT_RUN; tests=NOT_RUN',
+      ].join('\n');
+      options.onEvent({ type: 'assistant_message', messageId: 'm', text });
+      return {
+        status: 'completed',
+        isError: false,
+        output: text,
+        nativeSessionId: `11111111-2222-3333-4444-55555555555${seen.length % 10}`,
+        model: 'fixture-model',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  return { seen, restore: () => (adapterRegistry.agy = original) };
+}
+
+async function reviewOnce(dir, scope) {
+  const f = fixture();
+  try {
+    const outcome = await executeReview({ backend: 'agy', ...(scope ? { scope } : {}) }, dir);
+    assert.equal(f.seen.length, 1, `${scope}: one turn`);
+    return { outcome, ...f.seen[0] };
+  } finally {
+    f.restore();
+  }
+}
+
+test('every scope names a command that shows exactly its change where the reviewer runs, and no diff text', async () => {
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  const { dir, git } = repo();
+  const baseBranch = git('rev-parse', '--abbrev-ref', 'HEAD');
+  const base = git('rev-parse', 'HEAD');
+  git('checkout', '-qb', 'feature');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'feature-change\n');
+  git('commit', '-qam', 'feature change');
+  const commit = git('rev-parse', 'HEAD');
+  // The base branch moves on: a branch or three-dot review still shows only the feature's change.
+  git('checkout', '-q', baseBranch);
+  fs.writeFileSync(path.join(dir, 'b.txt'), 'base-moved-on\n');
+  git('commit', '-qam', 'base moves on');
+  git('checkout', '-q', 'feature');
+
+  for (const scope of [commit, baseBranch, `${base}..${commit}`, `${baseBranch}...${commit}`]) {
+    const { outcome, prompt, cwd, shown } = await reviewOnce(dir, scope);
+    assert.ok(!prompt.includes('+feature-change'), `${scope}: no diff text in the prompt`);
+    assert.ok(!/DIFF:|END OF DIFF/.test(prompt), `${scope}: no diff file`);
+    assert.match(prompt, /^Changed files \(1\):\n- a\.txt$/m, scope);
+    assert.ok(shown.includes('+feature-change'), `${scope}: ${shown}`);
+    assert.ok(!shown.includes('base-moved-on'), `${scope}: only the change`);
+    assert.ok(!cwd.startsWith(dir), `${scope}: the reviewer runs in the snapshot`);
+    assert.equal(outcome.review.verdict, 'READY', scope);
+  }
+
+  // Staged changes, with the work tree matching the index.
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'staged-change\n');
+  git('add', 'a.txt');
+  const staged = await reviewOnce(dir, 'staged');
+  assert.ok(staged.shown.includes('+staged-change'), staged.shown);
+  assert.ok(!staged.prompt.includes('+staged-change'));
+  git('commit', '-qm', 'staged');
+
+  // Uncommitted changes: modified and untracked files, in the snapshot's HEAD commit.
+  fs.writeFileSync(path.join(dir, 'b.txt'), 'uncommitted-change\n');
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'untracked-file\n');
+  const uncommitted = await reviewOnce(dir);
+  assert.ok(uncommitted.shown.includes('+uncommitted-change'), uncommitted.shown);
+  assert.ok(uncommitted.shown.includes('+untracked-file'), 'untracked files are part of the shown change');
+  assert.match(uncommitted.prompt, /^Changed files \(2\):\n- b\.txt\n- new\.txt$/m);
+});
+
+test('a merge commit shows what it brought onto its first parent, and a root commit shows all its files', async () => {
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  const { dir, git } = repo();
+  const main = git('rev-parse', '--abbrev-ref', 'HEAD');
+  const root = git('rev-parse', 'HEAD');
+  git('checkout', '-qb', 'side');
+  fs.writeFileSync(path.join(dir, 'b.txt'), 'side-change\n');
+  git('commit', '-qam', 'side');
+  git('checkout', '-q', main);
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'main-change\n');
+  git('commit', '-qam', 'main');
+  git('merge', '-q', '--no-edit', 'side');
+  const merge = git('rev-parse', 'HEAD');
+  // Git's combined diff of a clean merge is empty; the first-parent comparison is not.
+  assert.equal(git('show', '--format=', merge), '');
+  const merged = await reviewOnce(dir, merge);
+  assert.ok(merged.shown.includes('+side-change'), merged.shown);
+  assert.ok(!merged.shown.includes('main-change'), 'only what the merge brought onto its first parent');
+
+  const first = await reviewOnce(dir, root);
+  assert.match(first.prompt, /^ {2}git show --format= HEAD -- \./m);
+  assert.ok(first.shown.includes('+one'), first.shown);
+});
+
+test('a change far above 200,000 diff characters is one turn with complete input (#282)', async () => {
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  const { dir, git } = repo();
+  const line = 'x'.repeat(100) + '\n';
+  for (let i = 0; i < 8; i++) fs.writeFileSync(path.join(dir, `big-${i}.txt`), line.repeat(1000));
+  git('add', '.');
+  git('commit', '-qm', 'big');
+  const info = await collectGitScope('HEAD', dir);
+  assert.equal(info.inputComplete, true);
+  assert.equal(info.diff, '', 'a committed scope collects no diff text');
+  const { outcome, prompt, shown } = await reviewOnce(dir, 'HEAD');
+  assert.ok(shown.length > 800_000, `the command shows the whole change: ${shown.length}`);
+  assert.ok(prompt.length < 10_000, 'the prompt stays small');
+  assert.equal(outcome.review.verdict, 'READY');
+});
+
+test('without a snapshot, working changes name the workspace commands, which show the change', async () => {
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  const { dir, git } = repo();
+  // A checkout filter keeps the review in the workspace.
+  git('config', 'filter.fixture.clean', 'cat');
+  fs.writeFileSync(path.join(dir, '.gitattributes'), '*.md filter=fixture\n');
+  git('add', '.');
+  git('commit', '-qm', 'attributes');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'workspace-change\n');
+  fs.writeFileSync(path.join(dir, 'c.txt'), 'untracked\n');
+  const { prompt, cwd, outcome } = await reviewOnce(dir);
+  assert.equal(path.resolve(cwd), path.resolve(dir));
+  assert.match(prompt, /^ {2}git diff HEAD -- \./m);
+  assert.match(prompt, /^ {2}git ls-files --others --exclude-standard -- \./m);
+  assert.ok(shownBy(prompt, cwd).includes('+workspace-change'));
+  assert.ok((outcome.warnings ?? []).some(warning => /ran in the workspace/.test(warning)));
+  assert.deepEqual(reviewCommands({ type: 'staged', base: 'abc' }, false), [
+    "git diff --cached -- . ':(exclude)dist/**' ':(exclude)*.map' ':(exclude)*-lock.json' ':(exclude)package-lock.json' ':(exclude)pnpm-lock.yaml' ':(exclude)yarn.lock'",
+  ]);
+});
+
+test('countChangedLines counts added and removed lines of committed and working changes', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'two\nthree\n');
+  git('commit', '-qam', 'edit');
+  // One line removed, two added; a lockfile is not counted.
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), '{}\n');
+  assert.equal(await countChangedLines(await collectGitScope('HEAD', dir), dir), 3);
+  fs.writeFileSync(path.join(dir, 'b.txt'), 'changed\n');
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'n1\nn2\n');
+  assert.equal(await countChangedLines(await collectGitScope('uncommitted', dir), dir), 4);
+});
+
+test('executeReview refuses a historical range in a repo with a checkout filter while uncommitted keeps working', async () => {
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  const { dir, git } = repo();
+  git('config', 'filter.fixture.clean', 'cat');
+  fs.writeFileSync(path.join(dir, '.gitattributes'), '*.txt filter=fixture\n');
+  fs.mkdirSync(path.join(dir, 'pkg'));
+  fs.writeFileSync(path.join(dir, 'pkg', 'sub.txt'), 'same\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
+  git('commit', '-qam', 'two');
+  const two = git('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'three\n');
+  git('commit', '-qam', 'three');
+
+  const f = fixture();
+  try {
+    await assert.rejects(
+      executeReview({ backend: 'agy', scope: `${base}..${two}` }, path.join(dir, 'pkg')),
+      err => err.code === 'POLICY_DENIED' && /checkout filter/.test(err.message),
+    );
+    assert.equal(f.seen.length, 0, 'no model turn started for refused historical range');
+    fs.writeFileSync(path.join(dir, 'pkg', 'sub.txt'), 'edited\n');
+    const uncommittedOutcome = await executeReview({ backend: 'agy', scope: 'uncommitted' }, path.join(dir, 'pkg'));
+    assert.equal(uncommittedOutcome.review.verdict, 'READY');
+    assert.equal(f.seen.length, 1);
+  } finally {
+    f.restore();
+  }
+});

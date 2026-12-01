@@ -541,3 +541,12 @@ test('limits configuration validates bounds, sync/async ordering, VS Code schema
     await saveConfig({ defaultBackend: null, routing: { strategy: 'fixed', allowedBackends: ['codex', 'claude', 'agy'] } });
   }
 });
+
+test('review.maxDiffLines is optional, unset by default, and a whole number from 1 (#282)', () => {
+  const { validateConfig } = require('../src/config.ts');
+  assert.equal(validateConfig({}).review, undefined, 'no review limit unless the user sets one');
+  assert.deepEqual(validateConfig({ review: { maxDiffLines: 5000 } }).review, { maxDiffLines: 5000 });
+  for (const review of [{ maxDiffLines: 0 }, { maxDiffLines: 1.5 }, { maxDiffLines: '100' }, { maxParts: 3 }, [], null]) {
+    assert.throws(() => validateConfig({ review }), /Invalid review/, JSON.stringify(review));
+  }
+});

@@ -50,7 +50,7 @@ tags, publication and repository settings stay the owner's.
 | --- | --- | --- |
 | Execution | Seven tools, three CLI adapters on the host behind a one-time consent (#208, #211), explicit model/effort, asynchronous `delegate`, `review` and `consult` (#246) with task records and `wait`, a server-owned loop, parallel workers under one root budget, coordinated by the calling agent | Delivered: async review and consult, longer async turns (#246); turns isolated from the user's CoAgent8 files (#248) |
 | Safety | Owned cleanup, hidden Windows launches, per-call Windows containment, redaction, explicit model and check consent, agy turns without the user's MCP servers on Windows, turns isolated from the user's CoAgent8 files (#248) | Delivered: Dependabot alerts (#120 closed: its last alert is dev-only and dismissed) |
-| Review | Completeness, snapshot gate, post-turn recheck, reviews in parts with part coverage, checks the server runs before the turn, diff passed as a file (#247) | Delivered: no diff in the prompt (#247) |
+| Review | Completeness, snapshot gate, post-turn recheck, checks the server runs before the turn, the reviewer reads the whole change itself in one turn as in a chat (#282), committed scopes independent of the work tree (#281) | 0.8.2: review as in a chat (#282, #281) |
 | Integrations | Shared config, setup with stable runtime launcher (#250), VSIX, owned registration/uninstall, client skills including `coagent8-coordinate` (#234), Claude Code wake-up | Delivered: one restart per update (#250), the coordinator skill (#234) |
 
 ## 0.8.0 plan

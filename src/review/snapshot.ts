@@ -74,7 +74,10 @@ export function snapshotPath(workspace: string): string {
  * The revision a committed scope reviews.
  * @returns The target revision, or null for the uncommitted and staged scopes.
  */
-export function targetRevision(info: Pick<GitScopeInfo, 'type' | 'revision'>): string | null {
+export function targetRevision(info: Pick<GitScopeInfo, 'type' | 'revision' | 'head'>): string | null {
+  if (info.type === 'uncommitted' || info.type === 'staged') return null;
+  // The commit resolved at collection: a branch name that moved since must not change the snapshot.
+  if (info.head) return info.head;
   if (info.type === 'commit') return info.revision ?? null;
   if (info.type === 'branch') return 'HEAD';
   if (info.type === 'range') {

@@ -34,6 +34,18 @@
       "items": { "type": "string" },
       "description": "Commands the server may run after a delegated change without asking, each exactly as written in the call. They run with your account's rights, outside any sandbox, and execute code the worker may have changed."
     },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Review settings. Unset means no limit: the reviewer reads the whole change with its own tools.",
+      "properties": {
+        "maxDiffLines": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Added plus removed lines above which a review is refused before any model turn. Unset: no limit."
+        }
+      }
+    },
     "rootLimits": {
       "type": "object",
       "additionalProperties": false,

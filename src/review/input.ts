@@ -59,27 +59,32 @@ export async function collectReviewInput(
   const span = tracer?.startPhase('git_collection');
   try {
     const info = await collectGitScope(scope, cwd, signal, context);
-    const working = info.type === 'uncommitted' ? info : await collectGitScope('uncommitted', cwd, signal, context);
+    // A committed scope is its commits, read in a snapshot of them: the work tree beside it is no
+    // part of the reviewed state (#281). Staged changes are reviewed with the work tree around them.
+    const working =
+      info.type === 'uncommitted' ? info : info.type === 'staged' ? await collectGitScope('uncommitted', cwd, signal, context) : undefined;
     const identity = await snapshotId(info, cwd, signal, context);
-    const workingIdentity = await snapshotId(working, cwd, signal, context);
+    const workingIdentity = working ? await snapshotId(working, cwd, signal, context) : undefined;
     const digest = createHash('sha256')
       .update(
         JSON.stringify({
           identity,
+          base: info.base,
+          head: info.head,
           workingIdentity,
           diff: info.diff,
-          workspace: working.diff,
+          workspace: working?.diff,
           changedPaths: info.changedPaths,
-          omissions: [...info.omissions, ...working.omissions],
+          omissions: [...info.omissions, ...(working?.omissions ?? [])],
           // Binary contents are not in the diff text; their identities bind the snapshot to them.
           binaryFiles: info.binaryFiles,
-          workingBinaryFiles: working.binaryFiles,
+          workingBinaryFiles: working?.binaryFiles,
         }),
       )
       .digest('hex');
     const reviewGateContext: ReviewGateContext = {
       expectedSnapshot: `${identity}#${digest}`,
-      inputComplete: info.inputComplete && working.inputComplete,
+      inputComplete: info.inputComplete && (working?.inputComplete ?? true),
       ...(info.binaryFiles.length ? { unreviewedBinaryFiles: info.binaryFiles.length } : {}),
       requiredChecks: proseOnly(info) ? [] : ['typecheck', 'tests'],
       requiredFiles: info.changedPaths,
