@@ -328,3 +328,34 @@ test('review.maxDiffLines counts in the snapshot, so live attributes cannot hide
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review: undefined });
   }
 });
+
+test('untracked bytes bind the identity exactly, even when they do not decode as UTF-8', async () => {
+  const { collectReviewInput } = require('../../src/review/input.ts');
+  const { dir } = repo();
+  const identity = async () => (await collectReviewInput('uncommitted', dir, null)).context.expectedSnapshot;
+  fs.writeFileSync(path.join(dir, 'odd.txt'), Buffer.from([0xff, 0x61, 0x0a]));
+  const first = await identity();
+  // Another invalid byte decodes to the same replacement character.
+  fs.writeFileSync(path.join(dir, 'odd.txt'), Buffer.from([0xfe, 0x61, 0x0a]));
+  assert.notEqual(await identity(), first);
+});
+
+test('a committed change is binary or text by the reviewed commit, not by attributes in the work tree', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'changed\n');
+  git('commit', '-qam', 'text change');
+  fs.writeFileSync(path.join(dir, '.gitattributes'), '*.txt -diff\n');
+  const info = await collectGitScope('HEAD', dir);
+  assert.deepEqual(info.binaryFiles, [], 'the commit shows a.txt as text');
+});
+
+test('the workspace fallback counts untracked lines by the effective diff attribute', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, '.gitattributes'), '*.dat diff\n*.raw -diff\n');
+  git('add', '.gitattributes');
+  git('commit', '-qm', 'attributes');
+  // An early NUL: binary by Git's probe, text by the attribute.
+  fs.writeFileSync(path.join(dir, 'forced.dat'), Buffer.concat([Buffer.from([0]), Buffer.from('\nline\nline\n')]));
+  fs.writeFileSync(path.join(dir, 'never.raw'), 'one\ntwo\n');
+  assert.equal(await countChangedLines(await collectGitScope('uncommitted', dir), dir), 3);
+});

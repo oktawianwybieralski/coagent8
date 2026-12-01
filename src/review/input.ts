@@ -78,6 +78,10 @@ export async function collectReviewInput(
           // Named to the reviewer, so a change to one is a different review.
           generatedPaths: info.generatedPaths,
           generatedIds: info.generatedIds,
+          // The exact bytes of untracked text files, which the decoded diff text may not keep.
+          untrackedIds: info.untrackedIds,
+          workingUntrackedIds: working?.untrackedIds,
+          workingGeneratedIds: working?.generatedIds,
           omissions: [...info.omissions, ...(working?.omissions ?? [])],
           // Binary contents are not in the diff text; their identities bind the snapshot to them.
           binaryFiles: info.binaryFiles,

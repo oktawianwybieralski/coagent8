@@ -44,6 +44,8 @@ export interface GitScopeInfo {
    * the collected diff leaves out, so that editing one changes the review's identity.
    */
   generatedIds?: string[];
+  /** Git blob ids of the unfiltered bytes of the untracked text files collected in `diff`. */
+  untrackedIds?: string[];
   /**
    * Binary files the scope changes: named, with an identity of their content, but not
    * collected, since a model cannot review them as text (`FEEDBACK-070d`).
@@ -344,8 +346,18 @@ export async function collectGitScope(
     const options = ['-z', '--no-renames', '--relative', '--no-ext-diff', '--no-textconv'];
     // Per file: its status and the identities of each reviewed state; `worktree` is hashed below.
     const found = new Map<string, { status: BinaryChange['status']; ids: string[]; worktree: boolean; regular: boolean }>();
+    // A committed scope is binary or text by the reviewed commit's attributes, as in its snapshot,
+    // not by the work tree beside it; Git before 2.40 has no --attr-source and uses the work tree's.
+    const numstatOf = async (comparison: string[]) => {
+      const args = [...comparison, '--numstat', ...options, '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS];
+      if (!info.head) return git(args);
+      return git([`--attr-source=${info.head}`, ...args]).catch((err: unknown) => {
+        if (err instanceof ToolError || !/attr-source/i.test((err as Error).message)) throw err;
+        return git(args);
+      });
+    };
     for (const comparison of comparisons) {
-      const numstat = (await git([...comparison, '--numstat', ...options, '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS])).split('\0');
+      const numstat = (await numstatOf(comparison)).split('\0');
       const binary = new Set(
         numstat.map(entry => /^-\t-\t([\s\S]+)$/.exec(entry.replace(/^\n/, ''))?.[1]).filter((file): file is string => Boolean(file)),
       );
@@ -535,6 +547,15 @@ export async function collectGitScope(
     }
 
     const base = hasHead ? await optionalCommit('HEAD') : undefined;
+    // The text of an untracked file is decoded for the diff, which may lose bytes; its Git blob id,
+    // of the unfiltered bytes, binds it exactly.
+    const untrackedText = untrackedLayout?.files.map(file => file.path) ?? [];
+    const untrackedIds: string[] = [];
+    for (let start = 0; start < untrackedText.length; start += 100) {
+      const batch = untrackedText.slice(start, start + 100);
+      const hashes = (await git(['hash-object', '--no-filters', '--', ...batch])).split(/\r?\n/);
+      batch.forEach((file, index) => untrackedIds.push(`${file}:${hashes[index] ?? 'unknown'}`));
+    }
     return describe({
       type: 'uncommitted',
       label: 'Uncommitted working changes (staged, unstaged, untracked)',
@@ -542,6 +563,7 @@ export async function collectGitScope(
       ...(base ? { base } : {}),
       nativeArgs: ['--uncommitted'],
       ...(untrackedLayout ? { untracked: untrackedLayout } : {}),
+      ...(untrackedIds.length ? { untrackedIds } : {}),
     });
   }
 
@@ -725,19 +747,34 @@ export async function countChangedLines(
   if (scope.type !== 'uncommitted') return total;
   const root = await fs.realpath(cwd);
   const untracked = (await git(['ls-files', '-z', '--others', '--exclude-standard', '--', '.'])).split('\0').filter(Boolean);
+  // Text or binary as Git decides it: the effective \`diff\` attribute first (\`diff\` forces text,
+  // \`-diff\` and \`binary\` force binary), the NUL probe only when it is unspecified.
+  const textMode = new Map<string, 'text' | 'binary'>();
+  for (let start = 0; start < untracked.length; start += 100) {
+    const fields = (await git(['check-attr', '-z', 'diff', '--', ...untracked.slice(start, start + 100)])).split('\0');
+    for (let i = 0; i + 2 < fields.length; i += 3) {
+      if (fields[i + 2] === 'set') textMode.set(fields[i]!, 'text');
+      else if (fields[i + 2] === 'unset') textMode.set(fields[i]!, 'binary');
+    }
+  }
   for (const file of untracked) {
     assertNotExpired(stopSignal, context, 'Counting changed lines');
     const full = path.resolve(root, file);
     const stat = await fs.lstat(full).catch(() => undefined);
-    if (stat?.isFile()) total += await countTextLines(full, () => assertNotExpired(stopSignal, context, 'Counting changed lines'));
+    if (stat?.isFile() && textMode.get(file) !== 'binary')
+      total += await countTextLines(
+        full,
+        () => assertNotExpired(stopSignal, context, 'Counting changed lines'),
+        textMode.get(file) === 'text',
+      );
     // Git shows a link as one line, its target.
     else if (stat?.isSymbolicLink()) total += 1;
   }
   return total;
 }
 
-/** Lines of a text file, read in chunks; a file Git calls binary counts none. */
-async function countTextLines(file: string, assertLive: () => void): Promise<number> {
+/** Lines of a text file, read in chunks; a file Git calls binary counts none, unless its attributes make it text. */
+async function countTextLines(file: string, assertLive: () => void, forcedText = false): Promise<number> {
   const handle = await fs.open(file, 'r');
   try {
     const chunk = Buffer.alloc(64 * 1024);
@@ -749,7 +786,7 @@ async function countTextLines(file: string, assertLive: () => void): Promise<num
       const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
       if (bytesRead === 0) break;
       const view = chunk.subarray(0, bytesRead);
-      if (first && view.subarray(0, GIT_BINARY_PROBE_BYTES).includes(0)) return 0;
+      if (first && !forcedText && view.subarray(0, GIT_BINARY_PROBE_BYTES).includes(0)) return 0;
       first = false;
       for (const byte of view) if (byte === 0x0a) lines++;
       last = view[bytesRead - 1]!;
