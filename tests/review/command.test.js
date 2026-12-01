@@ -142,11 +142,11 @@ test('every scope names a command that shows exactly its change where the review
   assert.ok(uncommitted.shown.includes('+untracked-file'), 'untracked files are part of the shown change');
   assert.match(uncommitted.prompt, /^Changed files \(2\):\n- b\.txt\n- new\.txt$/m);
 
-  // Generated files are left out of the command but named, so the reviewer knows they changed.
+  // Generated files are in the command's output like every changed file, and named as generated.
   fs.writeFileSync(path.join(dir, 'package-lock.json'), '{}\n');
   const generated = await reviewOnce(dir);
-  assert.match(generated.prompt, /^Generated files changed and left out of that command .*: package-lock\.json\.$/m);
-  assert.ok(!generated.shown.includes('package-lock.json'));
+  assert.match(generated.prompt, /^These changed files are generated .*: package-lock\.json\.$/m);
+  assert.ok(generated.shown.includes('package-lock.json'), 'the reviewer sees the whole change');
   // Editing the generated file changes the review: no earlier verdict is reused for it.
   fs.writeFileSync(path.join(dir, 'package-lock.json'), '{"edited": true}\n');
   await reviewOnce(dir);
@@ -208,26 +208,30 @@ test('without a snapshot, working changes name the workspace commands, which sho
   assert.match(prompt, /^ {2}git ls-files --others --exclude-standard -- \./m);
   assert.ok(shownBy(prompt, cwd).includes('+workspace-change'));
   assert.ok((outcome.warnings ?? []).some(warning => /ran in the workspace/.test(warning)));
-  assert.deepEqual(reviewCommands({ type: 'staged', base: 'abc' }, false), [
-    "git diff --no-ext-diff --no-textconv --cached -- . ':(exclude)dist/**' ':(exclude)*.map' ':(exclude)*-lock.json' ':(exclude)package-lock.json' ':(exclude)pnpm-lock.yaml' ':(exclude)yarn.lock'",
-  ]);
+  assert.deepEqual(reviewCommands({ type: 'staged', base: 'abc' }, false), ['git diff --no-ext-diff --no-textconv --cached -- .']);
 });
 
 test('countChangedLines counts added and removed lines of committed and working changes', async () => {
   const { dir, git } = repo();
   fs.writeFileSync(path.join(dir, 'a.txt'), 'two\nthree\n');
   git('commit', '-qam', 'edit');
-  // One line removed, two added; a lockfile is not counted.
+  // One line removed, two added.
   fs.writeFileSync(path.join(dir, 'package-lock.json'), '{}\n');
   assert.equal(await countChangedLines(await collectGitScope('HEAD', dir), dir), 3);
   fs.writeFileSync(path.join(dir, 'b.txt'), 'changed\n');
   fs.writeFileSync(path.join(dir, 'new.txt'), 'n1\nn2\n');
-  assert.equal(await countChangedLines(await collectGitScope('uncommitted', dir), dir), 4);
+  // Two lines of b.txt, two of new.txt and the generated lockfile's one: the reviewer sees all of them.
+  assert.equal(await countChangedLines(await collectGitScope('uncommitted', dir), dir), 5);
   // Every line of an untracked file counts, blank ones and ones that look like diff headers too.
   fs.writeFileSync(path.join(dir, 'blank.txt'), '\n\n--- a ---\n+++ b\n');
-  assert.equal(await countChangedLines(await collectGitScope('uncommitted', dir), dir), 8);
+  assert.equal(await countChangedLines(await collectGitScope('uncommitted', dir), dir), 9);
   git('add', '-A');
-  assert.equal(await countChangedLines(await collectGitScope('staged', dir), dir), 8);
+  assert.equal(await countChangedLines(await collectGitScope('staged', dir), dir), 9);
+  // A rename counts what the command shows: no added or removed lines.
+  git('commit', '-qm', 'all');
+  git('mv', 'new.txt', 'renamed.txt');
+  git('commit', '-qm', 'rename');
+  assert.equal(await countChangedLines(await collectGitScope('HEAD', dir), dir), 0);
 });
 
 test('executeReview refuses a historical range in a repo with a checkout filter while uncommitted keeps working', async () => {
@@ -278,4 +282,18 @@ test('a generated file in a subdirectory workspace binds its contents, untracked
   const staged = await identity();
   fs.writeFileSync(path.join(sub, 'package-lock.json'), '{"v": 3}\n');
   assert.notEqual(await identity(), staged, 'editing a staged generated file changes the identity');
+});
+
+test('a committed gitlink, added or removed, makes the input incomplete: its contents are no part of the commits', async () => {
+  const { dir, git } = repo();
+  const target = git('rev-parse', 'HEAD');
+  git('update-index', '--add', '--cacheinfo', `160000,${target},module`);
+  git('commit', '-qm', 'add a gitlink');
+  const added = await collectGitScope('HEAD', dir);
+  assert.equal(added.inputComplete, false);
+  assert.ok(added.omissions.includes('Submodule contents were omitted.'));
+  git('rm', '-q', '--cached', 'module');
+  git('commit', '-qm', 'remove the gitlink');
+  const removed = await collectGitScope('HEAD', dir);
+  assert.equal(removed.inputComplete, false, 'a removed gitlink is reported too');
 });

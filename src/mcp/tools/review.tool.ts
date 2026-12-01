@@ -3,7 +3,7 @@ import { EXECUTION_PARAMETERS } from '../schema.js';
 import type { TaskOptions } from '../../execution/controller.js';
 import { openCallScope, runTask, type CallScopeOptions } from '../../execution/task.js';
 import { collectReviewInput } from '../../review/index.js';
-import { assertReviewWorkspace, countChangedLines, GIT_DIFF_PATHSPEC_EXCLUSIONS, type GitScopeInfo } from '../../workspace/git.js';
+import { assertReviewWorkspace, countChangedLines, type GitScopeInfo } from '../../workspace/git.js';
 import { CANONICAL_TOOL_NAMES, HOST_TOOL_GUIDANCE } from '../constants.js';
 import { formatExecutionResult } from '../result.js';
 import type { BackendReadContext } from '../../contracts/execution.js';
@@ -230,7 +230,7 @@ export async function executeReview(
         : []),
       ...(scopeInfo.generatedPaths.length
         ? [
-            `Generated files changed and left out of that command (lockfiles, source maps, dist/); look at them with git when they matter: ${scopeInfo.generatedPaths.join(', ')}.`,
+            `These changed files are generated (lockfiles, source maps, dist/); check that they agree with the rest of the change rather than line by line: ${scopeInfo.generatedPaths.join(', ')}.`,
           ]
         : []),
       "Read the whole change and any other file you need to judge it, as you would for a colleague's pull request. When a command's output is cut, read that file or hunk again in smaller pieces until you have seen every changed line.",
@@ -359,8 +359,6 @@ function needsWorkspace(info: GitScopeInfo, checks: readonly string[]): boolean 
   return checks.length > 0 || !isCommittedScope(info);
 }
 
-/** Quoted for both PowerShell and POSIX shells; the exclusions hold no single quote. */
-const EXCLUSION_ARGS = GIT_DIFF_PATHSPEC_EXCLUSIONS.map(entry => `'${entry}'`).join(' ');
 /** No configured diff driver or text conversion changes what the reviewer sees. */
 const RAW = '--no-ext-diff --no-textconv';
 
@@ -372,15 +370,11 @@ const RAW = '--no-ext-diff --no-textconv';
  */
 export function reviewCommands(info: Pick<GitScopeInfo, 'type' | 'base'>, inSnapshot: boolean): string[] {
   if (inSnapshot) {
-    return [
-      info.base ? `git diff ${RAW} ${info.base} HEAD -- . ${EXCLUSION_ARGS}` : `git show ${RAW} --format= HEAD -- . ${EXCLUSION_ARGS}`,
-    ];
+    return [info.base ? `git diff ${RAW} ${info.base} HEAD -- .` : `git show ${RAW} --format= HEAD -- .`];
   }
-  if (info.type === 'staged') return [`git diff ${RAW} --cached -- . ${EXCLUSION_ARGS}`];
+  if (info.type === 'staged') return [`git diff ${RAW} --cached -- .`];
   return [
-    ...(info.base
-      ? [`git diff ${RAW} HEAD -- . ${EXCLUSION_ARGS}`]
-      : [`git diff ${RAW} --cached -- . ${EXCLUSION_ARGS}`, `git diff ${RAW} -- . ${EXCLUSION_ARGS}`]),
+    ...(info.base ? [`git diff ${RAW} HEAD -- .`] : [`git diff ${RAW} --cached -- .`, `git diff ${RAW} -- .`]),
     // Untracked files are part of the change: this lists them, and the reviewer reads each one.
     'git ls-files --others --exclude-standard -- .',
   ];

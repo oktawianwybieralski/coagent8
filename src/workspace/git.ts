@@ -294,7 +294,13 @@ export async function collectGitScope(
       // Relative to the repository root, as `git diff --name-only` gives the other paths.
       inventory += await git(['ls-files', '-z', '--full-name', '--others', '--exclude-standard', '--', '.']);
     } else if (info.type === 'staged') inventory = await git(['diff', '--cached', ...names, '--', '.']);
-    else inventory = await git([...committedComparison(info), ...names, '--', '.']);
+    else {
+      inventory = await git([...committedComparison(info), ...names, '--', '.']);
+      // A gitlink added, changed or removed by the commits: its contents are no part of them.
+      const raw = await git([...committedComparison(info), '--raw', '-z', '--no-renames', '--no-ext-diff', '--', '.']);
+      if (raw.split('\0').some(entry => /^\n?:(?:160000 \d{6}|\d{6} 160000) /.test(entry)))
+        omissions.push('Submodule contents were omitted.');
+    }
     const inventoried = [...new Set(inventory.split('\0').filter(Boolean))];
     const changedPaths = inventoried.filter(file => !isExcludedPath(file));
     const generatedPaths = inventoried.filter(file => isExcludedPath(file));
@@ -702,7 +708,8 @@ export async function countChangedLines(
       : scope.type === 'staged'
         ? ['diff', '--cached']
         : committedComparison(scope);
-  const options = ['--numstat', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS];
+  // The comparison the reviewer's command shows: renames detected, generated files included.
+  const options = ['--numstat', '-z', '--no-ext-diff', '--no-textconv', '--', '.'];
   const numstats = [await git([...comparison, ...options])];
   // Without a HEAD, unstaged edits of staged files are a second comparison.
   if (scope.type === 'uncommitted' && !scope.base) numstats.push(await git(['diff', ...options]));
@@ -713,14 +720,14 @@ export async function countChangedLines(
   }
   if (scope.type !== 'uncommitted') return total;
   const root = await fs.realpath(cwd);
-  const untracked = (await git(['ls-files', '-z', '--others', '--exclude-standard', '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS]))
-    .split('\0')
-    .filter(Boolean);
+  const untracked = (await git(['ls-files', '-z', '--others', '--exclude-standard', '--', '.'])).split('\0').filter(Boolean);
   for (const file of untracked) {
     assertNotExpired(stopSignal, context, 'Counting changed lines');
     const full = path.resolve(root, file);
     const stat = await fs.lstat(full).catch(() => undefined);
     if (stat?.isFile()) total += await countTextLines(full, () => assertNotExpired(stopSignal, context, 'Counting changed lines'));
+    // Git shows a link as one line, its target.
+    else if (stat?.isSymbolicLink()) total += 1;
   }
   return total;
 }

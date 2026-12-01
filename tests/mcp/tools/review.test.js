@@ -82,7 +82,7 @@ test('review prompt asks for the change as in a chat: the Git command, the chang
       'Evidence: <at most two sentences, citing file:line>',
       'Fix: <one sentence>',
       'CHECKS is the last line',
-      `  git diff --no-ext-diff --no-textconv ${fullHead} HEAD -- . ':(exclude)dist/**'`,
+      `  git diff --no-ext-diff --no-textconv ${fullHead} HEAD -- .\n`,
       'Changed files (1):\n- a.ts',
     ]) {
       assert.ok(prompt.includes(line), line);
