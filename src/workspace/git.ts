@@ -681,7 +681,7 @@ export async function countChangedLines(
 ): Promise<number> {
   const { abortSignal, context } = normalizeSignalAndContext(signalOrContext, explicitContext);
   // Reading untracked files stops at the call's cancellation and at its execution deadline.
-  const stopSignal = combineSignals(abortSignal, context?.budget?.executionSignal ?? context?.abortSignal);
+  const stopSignal = combineSignals(combineSignals(abortSignal, context?.abortSignal), context?.budget?.executionSignal);
   // A count cut at the output bound would let a larger change through the user's limit.
   const git = (args: string[]) =>
     runGit(
