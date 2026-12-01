@@ -30,7 +30,7 @@ export function getCanonicalReviewToolDefinition() {
         scope: { type: 'string', description: 'uncommitted (default), staged, a commit, a branch or a range a...b.' },
         // Accepted alias of scope.
         target: { type: 'string' },
-        instructions: { type: 'string', description: 'Review focus.' },
+        instructions: { type: 'string', description: 'Extra focus.' },
         checks: { type: 'array', items: { type: 'string' }, description: 'Server runs first.' },
         ...EXECUTION_PARAMETERS,
         // Said in full on consult; the budget of the tool definitions counts every copy.
@@ -237,7 +237,12 @@ export async function executeReview(
       ...changedFileLines(scopeInfo, inSnapshot),
       ...checkLines,
       HOST_TOOL_GUIDANCE,
-      'Focus: ' + instructions,
+      // A full review always: the caller's focus adds to it and never narrows it, so a coordinator
+      // asking "does the fix close the finding" still gets the whole change reviewed.
+      'Review the whole change neutrally for correctness, security, edge cases and architecture, every changed file.',
+      ...(normalizedInstructions
+        ? [`The caller also asks you to check the following; it adds to the full review and does not narrow it: ${normalizedInstructions}`]
+        : []),
       'P1: defect, security flaw, crash or breaking change. P2: logic bug, regression, missing error handling or edge case. Any P1 or P2 means VERDICT: BLOCKED, none means READY. P3: style or polish, one line without Evidence and Fix. Any other BLOCKED states its cause on the Blocked line.',
       // A round that reports a few findings and stops lets each fix batch reveal the next (#62).
       'Report every P1 and P2 finding in the whole change, not the first few. COVERAGE: COMPLETE means you read every changed file; otherwise PARTIAL.',

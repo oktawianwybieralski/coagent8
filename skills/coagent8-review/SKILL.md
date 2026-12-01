@@ -48,7 +48,9 @@ Text the user typed with this command names the scope or the review focus.
    returns the earlier verdict (an incomplete or failed review can be retried).
    After two further rounds without progress, stop and ask the user.
 
-The reviewer reads the whole change itself in one turn, however large. Only when
+The reviewer reads the whole change itself in one turn, however large, and always
+reviews all of it: `instructions` add a focus (the issue's acceptance criteria, a
+finding to recheck) and never narrow the review. Only when
 the user set `review.maxDiffLines` does a larger change fail with `INPUT_LIMIT`
 before any turn; then narrow the scope, for example put a mechanical commit first,
 review the range after it and verify the mechanical part by rerunning its command,

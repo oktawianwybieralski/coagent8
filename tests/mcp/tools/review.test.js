@@ -93,6 +93,11 @@ test('review prompt asks for the change as in a chat: the Git command, the chang
     assert.ok(!prompt.includes('+export const a = 2;'), 'no diff text in the prompt');
     assert.ok(!/DIFF:|END OF DIFF|from the file/.test(prompt), 'no diff file in the prompt');
     assert.ok(!prompt.includes('Read other files only'), 'the reviewer reads any file it needs');
+    assert.ok(
+      prompt.includes('Review the whole change neutrally for correctness, security, edge cases and architecture'),
+      'a full review by default',
+    );
+    assert.ok(!prompt.includes('The caller also asks'), 'no added focus without instructions');
     assert.ok(shown.includes('+export const a = 2;'), `the command shows the change in the reviewer's directory: ${shown}`);
     assert.equal(readResult(result).verdict, 'READY', result.content[0].text);
     // #62: every round asks for all findings, and a follow-up round re-reviews the whole change.
@@ -105,7 +110,17 @@ test('review prompt asks for the change as in a chat: the Git command, the chang
       routing: { strategy: 'fixed', allowedBackends: ['agy'] },
       governance: { models: { allow: ['gemini-test'] } },
     });
-    await handleReview('review', { session_handle: readResult(result).sessionHandle }, repo);
+    await handleReview(
+      'review',
+      { session_handle: readResult(result).sessionHandle, instructions: 'Check that the fix closes the finding.' },
+      repo,
+    );
+    // The caller's focus adds to the full review and never replaces it.
+    assert.ok(prompt.includes('Review the whole change neutrally'), prompt.slice(0, 1200));
+    assert.ok(
+      prompt.includes('it adds to the full review and does not narrow it: Check that the fix closes the finding.'),
+      prompt.slice(0, 1200),
+    );
     assert.ok(
       prompt.includes('This is a follow-up round: review the whole change again, including code an earlier round already saw.'),
       prompt.slice(0, 1200),

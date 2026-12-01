@@ -413,7 +413,9 @@ commit, the start or merge base of a range or branch, or HEAD of the workspace f
 staged changes; a root commit is `git show --format= HEAD`. Without a snapshot, which only
 working changes allow, the prompt names the workspace's commands (`git diff HEAD` and the
 untracked files, or `git diff --cached`). Generated files the collection leaves out (lockfiles,
-source maps, `dist/`) are named as left out, and the reviewer may look at them. The reviewer
+source maps, `dist/`) are named as left out, and the reviewer may look at them. The prompt always asks for a full, neutral review of every changed file; the caller's
+`instructions` add a focus to it and never narrow it, so a coordinator asking whether a fix closes a
+finding still gets the whole change reviewed. The reviewer
 reads the change and any other file with its own tools, in one turn and one session however large
 the change is; nothing splits it, and COVERAGE: PARTIAL still blocks, since the reviewer now has
 what it needs to finish, and a follow-up in the same session can finish it. The only bound on the
