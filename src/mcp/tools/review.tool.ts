@@ -225,7 +225,14 @@ export async function executeReview(
         : 'Your working directory is the workspace that holds the reviewed changes.',
       'See the change with:',
       ...reviewCommands(scopeInfo, inSnapshot).map(command => `  ${command}`),
-      `Lockfiles, source maps and dist/ are generated and left out of that command; look at them with git when they matter.`,
+      ...(!inSnapshot && scopeInfo.type === 'uncommitted'
+        ? ['The last command lists the untracked files; they are part of the change, so read each one.']
+        : []),
+      ...(scopeInfo.generatedPaths.length
+        ? [
+            `Generated files changed and left out of that command (lockfiles, source maps, dist/); look at them with git when they matter: ${scopeInfo.generatedPaths.join(', ')}.`,
+          ]
+        : []),
       "Read the whole change and any other file you need to judge it, as you would for a colleague's pull request. When a command's output is cut, read that file or hunk again in smaller pieces until you have seen every changed line.",
       ...changedFileLines(scopeInfo, inSnapshot),
       ...checkLines,
@@ -365,8 +372,15 @@ export function reviewCommands(info: Pick<GitScopeInfo, 'type' | 'base'>, inSnap
     ...(info.base
       ? [`git diff HEAD -- . ${EXCLUSION_ARGS}`]
       : [`git diff --cached -- . ${EXCLUSION_ARGS}`, `git diff -- . ${EXCLUSION_ARGS}`]),
-    'git ls-files --others --exclude-standard -- .   (untracked files are part of the change; read each one)',
+    // Untracked files are part of the change: this lists them, and the reviewer reads each one.
+    'git ls-files --others --exclude-standard -- .',
   ];
+}
+
+/** The command that lists every changed file of the scope where the reviewer runs, untracked ones included. */
+function listCommand(info: Pick<GitScopeInfo, 'type' | 'base'>, inSnapshot: boolean): string {
+  if (inSnapshot) return info.base ? `git diff --name-status ${info.base} HEAD -- .` : 'git show --name-status --format= HEAD -- .';
+  return info.type === 'staged' ? 'git diff --cached --name-status -- .' : 'git status --short --untracked-files=all -- .';
 }
 
 /** Changed paths listed in the prompt up to this many; beyond it the prompt gives the command that lists them. */
@@ -376,6 +390,5 @@ const LISTED_CHANGED_FILES = 300;
 function changedFileLines(info: GitScopeInfo, inSnapshot: boolean): string[] {
   const paths = info.changedPaths;
   if (paths.length <= LISTED_CHANGED_FILES) return [`Changed files (${paths.length}):`, ...paths.map(entry => `- ${entry}`)];
-  const [command] = reviewCommands(info, inSnapshot);
-  return [`${paths.length} changed files; list them with: ${command!.replace(/^git (diff|show)/, 'git $1 --name-status')}`];
+  return [`${paths.length} changed files; list them with: ${listCommand(info, inSnapshot)}`];
 }

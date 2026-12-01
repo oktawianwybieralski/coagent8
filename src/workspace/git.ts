@@ -37,6 +37,8 @@ export interface GitScopeInfo {
   omissions: string[];
   /** NUL-delimited Git inventory, decoded independently of human-readable diff headers. */
   changedPaths: string[];
+  /** Changed generated files (lockfiles, source maps, `dist/`) that the review command leaves out; named to the reviewer. */
+  generatedPaths: string[];
   /**
    * Binary files the scope changes: named, with an identity of their content, but not
    * collected, since a model cannot review them as text (`FEEDBACK-070d`).
@@ -265,7 +267,7 @@ export async function collectGitScope(
       context,
     );
   const describe = async (
-    info: Omit<GitScopeInfo, 'inputComplete' | 'omissions' | 'changedPaths' | 'binaryFiles'>,
+    info: Omit<GitScopeInfo, 'inputComplete' | 'omissions' | 'changedPaths' | 'generatedPaths' | 'binaryFiles'>,
   ): Promise<GitScopeInfo> => {
     if (/^GIT binary patch$|^Submodule |^[+-]Subproject commit |^(?:new|deleted) file mode 160000$/m.test(info.diff))
       omissions.push('Submodule contents were omitted.');
@@ -287,7 +289,9 @@ export async function collectGitScope(
       inventory += await git(['ls-files', '-z', '--others', '--exclude-standard', '--', '.']);
     } else if (info.type === 'staged') inventory = await git(['diff', '--cached', ...names, '--', '.']);
     else inventory = await git([...committedComparison(info), ...names, '--', '.']);
-    const changedPaths = [...new Set(inventory.split('\0').filter(Boolean))].filter(file => !isExcludedPath(file));
+    const inventoried = [...new Set(inventory.split('\0').filter(Boolean))];
+    const changedPaths = inventoried.filter(file => !isExcludedPath(file));
+    const generatedPaths = inventoried.filter(file => isExcludedPath(file));
     const diff = boundedSnapshot(info.diff, omissions);
     const binaryFiles = await identifyBinaries(info);
     // The snapshot is trimmed and may be cut: its offsets move with the trim and end at the cut.
@@ -300,6 +304,7 @@ export async function collectGitScope(
       ...info,
       diff,
       changedPaths,
+      generatedPaths,
       binaryFiles,
       inputComplete: omissions.length === 0,
       omissions,
@@ -629,9 +634,9 @@ export async function snapshotId(
 }
 
 /**
- * Added plus removed lines of a scope, binary files not counted, for the user's
- * `review.maxDiffLines` (#282). Committed scopes count Git's numstat of their commits; working
- * changes count the collected diff, whose untracked files count every line.
+ * Added plus removed lines of a scope, binary and generated files not counted, for the user's
+ * `review.maxDiffLines` (#282): Git's numstat of the scope's comparison, and for uncommitted
+ * changes every line of each untracked text file.
  */
 export async function countChangedLines(
   scope: GitScopeInfo,
@@ -639,38 +644,38 @@ export async function countChangedLines(
   signalOrContext?: AbortSignal | null | BackendReadContext,
   explicitContext?: BackendReadContext,
 ): Promise<number> {
-  if (scope.type === 'uncommitted' || scope.type === 'staged') {
-    const section = scope.untracked?.section ?? scope.diff.length;
-    const tracked = scope.diff.slice(0, section).split('\n');
-    const untracked = scope.diff.slice(section).split('\n');
-    return (
-      tracked.filter(line => /^[+-]/.test(line) && !/^(?:\+\+\+|---) /.test(line)).length +
-      untracked.filter(line => !/^--- .* ---$|^\[(?:Omitted|Binary|Additional)/.test(line) && line.trim()).length
-    );
-  }
   const { abortSignal, context } = normalizeSignalAndContext(signalOrContext, explicitContext);
-  const numstat = await runGit(
-    [
-      ...committedComparison(scope),
-      '--numstat',
-      '-z',
-      '--no-renames',
-      '--no-ext-diff',
-      '--no-textconv',
-      '--',
-      '.',
-      ...GIT_DIFF_PATHSPEC_EXCLUSIONS,
-    ],
-    cwd,
-    abortSignal,
-    15000,
-    undefined,
-    context,
-  );
+  const git = (args: string[]) => runGit(args, cwd, abortSignal, 15000, undefined, context);
+  const comparison =
+    scope.type === 'uncommitted'
+      ? scope.base
+        ? ['diff', 'HEAD']
+        : ['diff', '--cached']
+      : scope.type === 'staged'
+        ? ['diff', '--cached']
+        : committedComparison(scope);
+  const options = ['--numstat', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS];
+  const numstats = [await git([...comparison, ...options])];
+  // Without a HEAD, unstaged edits of staged files are a second comparison.
+  if (scope.type === 'uncommitted' && !scope.base) numstats.push(await git(['diff', ...options]));
   let total = 0;
-  for (const entry of numstat.split('\0')) {
+  for (const entry of numstats.join('\0').split('\0')) {
     const match = /^(\d+)\t(\d+)\t/.exec(entry.replace(/^\n/, ''));
     if (match) total += Number(match[1]) + Number(match[2]);
+  }
+  if (scope.type !== 'uncommitted') return total;
+  const root = await fs.realpath(cwd);
+  const untracked = (await git(['ls-files', '-z', '--others', '--exclude-standard', '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS]))
+    .split('\0')
+    .filter(Boolean);
+  for (const file of untracked) {
+    const full = path.resolve(root, file);
+    const stat = await fs.lstat(full).catch(() => undefined);
+    if (!stat?.isFile()) continue;
+    const bytes = await fs.readFile(full);
+    if (bytes.includes(0)) continue;
+    const text = bytes.toString('utf8');
+    total += text.split('\n').length - (text.endsWith('\n') || text.length === 0 ? 1 : 0);
   }
   return total;
 }

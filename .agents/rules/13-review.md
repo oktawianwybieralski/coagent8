@@ -42,6 +42,14 @@ CHECKS: typecheck=<PASS|FAIL|NOT_RUN>; tests=<PASS|FAIL|NOT_RUN>
 END_REVIEW
 ```
 
+The reviewer is asked for the change the way a person asks an agent in a chat (owner
+decision 2026-12-01, #282): the prompt names the scope, the Git command that shows it
+and the changed files, and the reviewer reads the change itself, in one turn however
+large; only the user's `review.maxDiffLines` bounds its size. A commit, branch or range
+review without `checks` reads only its snapshot, so the work tree beside it may change
+(#281); working changes, and any review with `checks`, still need the work tree to hold
+the reviewed state.
+
 The reviewer ends with `CHECKS`; CoAgent8 appends `END_REVIEW` after it has
 verified that the turn completed (`ENVELOPE-001`). The runtime gate blocks
 incomplete input, a wrong snapshot, a changed workspace and failed CHECKS

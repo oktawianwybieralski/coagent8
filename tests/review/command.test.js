@@ -43,7 +43,7 @@ function shownBy(prompt, cwd) {
   const commands = prompt
     .split('\n')
     .filter(line => line.startsWith('  git '))
-    .map(line => line.trim().split(/\s{3}/)[0]);
+    .map(line => line.trim());
   assert.ok(commands.length > 0, `the prompt names a command: ${prompt.slice(0, 600)}`);
   return commands
     .map(command => {
@@ -141,6 +141,12 @@ test('every scope names a command that shows exactly its change where the review
   assert.ok(uncommitted.shown.includes('+uncommitted-change'), uncommitted.shown);
   assert.ok(uncommitted.shown.includes('+untracked-file'), 'untracked files are part of the shown change');
   assert.match(uncommitted.prompt, /^Changed files \(2\):\n- b\.txt\n- new\.txt$/m);
+
+  // Generated files are left out of the command but named, so the reviewer knows they changed.
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), '{}\n');
+  const generated = await reviewOnce(dir);
+  assert.match(generated.prompt, /^Generated files changed and left out of that command .*: package-lock\.json\.$/m);
+  assert.ok(!generated.shown.includes('package-lock.json'));
 });
 
 test('a merge commit shows what it brought onto its first parent, and a root commit shows all its files', async () => {
@@ -214,6 +220,11 @@ test('countChangedLines counts added and removed lines of committed and working 
   fs.writeFileSync(path.join(dir, 'b.txt'), 'changed\n');
   fs.writeFileSync(path.join(dir, 'new.txt'), 'n1\nn2\n');
   assert.equal(await countChangedLines(await collectGitScope('uncommitted', dir), dir), 4);
+  // Every line of an untracked file counts, blank ones and ones that look like diff headers too.
+  fs.writeFileSync(path.join(dir, 'blank.txt'), '\n\n--- a ---\n+++ b\n');
+  assert.equal(await countChangedLines(await collectGitScope('uncommitted', dir), dir), 8);
+  git('add', '-A');
+  assert.equal(await countChangedLines(await collectGitScope('staged', dir), dir), 8);
 });
 
 test('executeReview refuses a historical range in a repo with a checkout filter while uncommitted keeps working', async () => {
