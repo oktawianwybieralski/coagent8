@@ -261,3 +261,21 @@ test('executeReview refuses a historical range in a repo with a checkout filter 
     f.restore();
   }
 });
+
+test('a generated file in a subdirectory workspace binds its contents, untracked or tracked', async () => {
+  const { collectReviewInput } = require('../../src/review/input.ts');
+  const { dir, git } = repo();
+  const sub = path.join(dir, 'app');
+  fs.mkdirSync(sub);
+  fs.writeFileSync(path.join(sub, 'package-lock.json'), '{"v": 1}\n');
+  const identity = async () => (await collectReviewInput('uncommitted', sub, null)).context.expectedSnapshot;
+  const untracked = await collectGitScope('uncommitted', sub);
+  assert.deepEqual(untracked.generatedPaths, ['app/package-lock.json'], 'paths are relative to the repository root');
+  const first = await identity();
+  fs.writeFileSync(path.join(sub, 'package-lock.json'), '{"v": 2}\n');
+  assert.notEqual(await identity(), first, 'editing an untracked generated file changes the identity');
+  git('add', 'app/package-lock.json');
+  const staged = await identity();
+  fs.writeFileSync(path.join(sub, 'package-lock.json'), '{"v": 3}\n');
+  assert.notEqual(await identity(), staged, 'editing a staged generated file changes the identity');
+});

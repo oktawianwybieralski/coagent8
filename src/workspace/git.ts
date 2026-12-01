@@ -291,7 +291,8 @@ export async function collectGitScope(
     if (info.type === 'uncommitted') {
       inventory = await git(['diff', ...names, '--', '.']);
       inventory += await git(['diff', '--cached', ...names, '--', '.']);
-      inventory += await git(['ls-files', '-z', '--others', '--exclude-standard', '--', '.']);
+      // Relative to the repository root, as `git diff --name-only` gives the other paths.
+      inventory += await git(['ls-files', '-z', '--full-name', '--others', '--exclude-standard', '--', '.']);
     } else if (info.type === 'staged') inventory = await git(['diff', '--cached', ...names, '--', '.']);
     else inventory = await git([...committedComparison(info), ...names, '--', '.']);
     const inventoried = [...new Set(inventory.split('\0').filter(Boolean))];
@@ -403,6 +404,8 @@ export async function collectGitScope(
       for (const file of batch) {
         const stat = await fs.lstat(path.join(top, file)).catch(() => undefined);
         if (stat?.isFile()) present.push(file);
+        // A link is its target, as Git stores it.
+        else if (stat?.isSymbolicLink()) ids.push(`${file}:link:${await fs.readlink(path.join(top, file)).catch(() => 'unreadable')}`);
         else ids.push(`${file}:absent`);
       }
       if (present.length) {
@@ -677,6 +680,8 @@ export async function countChangedLines(
   explicitContext?: BackendReadContext,
 ): Promise<number> {
   const { abortSignal, context } = normalizeSignalAndContext(signalOrContext, explicitContext);
+  // Reading untracked files stops at the call's cancellation and at its execution deadline.
+  const stopSignal = combineSignals(abortSignal, context?.budget?.executionSignal ?? context?.abortSignal);
   // A count cut at the output bound would let a larger change through the user's limit.
   const git = (args: string[]) =>
     runGit(
@@ -712,23 +717,23 @@ export async function countChangedLines(
     .split('\0')
     .filter(Boolean);
   for (const file of untracked) {
-    if (abortSignal?.aborted) throw new ToolError('ABORTED', 'Request cancelled while counting changed lines.');
+    assertNotExpired(stopSignal, context, 'Counting changed lines');
     const full = path.resolve(root, file);
     const stat = await fs.lstat(full).catch(() => undefined);
-    if (stat?.isFile()) total += await countTextLines(full, abortSignal);
+    if (stat?.isFile()) total += await countTextLines(full, () => assertNotExpired(stopSignal, context, 'Counting changed lines'));
   }
   return total;
 }
 
 /** Lines of a text file, read in chunks; a binary file (a NUL byte) counts none. */
-async function countTextLines(file: string, abortSignal: AbortSignal | null | undefined): Promise<number> {
+async function countTextLines(file: string, assertLive: () => void): Promise<number> {
   const handle = await fs.open(file, 'r');
   try {
     const chunk = Buffer.alloc(64 * 1024);
     let lines = 0;
     let last = -1;
     for (;;) {
-      if (abortSignal?.aborted) throw new ToolError('ABORTED', 'Request cancelled while counting changed lines.');
+      assertLive();
       const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
       if (bytesRead === 0) break;
       const view = chunk.subarray(0, bytesRead);
