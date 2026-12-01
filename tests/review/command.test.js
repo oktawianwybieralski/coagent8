@@ -147,6 +147,9 @@ test('every scope names a command that shows exactly its change where the review
   const generated = await reviewOnce(dir);
   assert.match(generated.prompt, /^Generated files changed and left out of that command .*: package-lock\.json\.$/m);
   assert.ok(!generated.shown.includes('package-lock.json'));
+  // Editing the generated file changes the review: no earlier verdict is reused for it.
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), '{"edited": true}\n');
+  await reviewOnce(dir);
 });
 
 test('a merge commit shows what it brought onto its first parent, and a root commit shows all its files', async () => {
@@ -169,7 +172,7 @@ test('a merge commit shows what it brought onto its first parent, and a root com
   assert.ok(!merged.shown.includes('main-change'), 'only what the merge brought onto its first parent');
 
   const first = await reviewOnce(dir, root);
-  assert.match(first.prompt, /^ {2}git show --format= HEAD -- \./m);
+  assert.match(first.prompt, /^ {2}git show --no-ext-diff --no-textconv --format= HEAD -- \./m);
   assert.ok(first.shown.includes('+one'), first.shown);
 });
 
@@ -201,12 +204,12 @@ test('without a snapshot, working changes name the workspace commands, which sho
   fs.writeFileSync(path.join(dir, 'c.txt'), 'untracked\n');
   const { prompt, cwd, outcome } = await reviewOnce(dir);
   assert.equal(path.resolve(cwd), path.resolve(dir));
-  assert.match(prompt, /^ {2}git diff HEAD -- \./m);
+  assert.match(prompt, /^ {2}git diff --no-ext-diff --no-textconv HEAD -- \./m);
   assert.match(prompt, /^ {2}git ls-files --others --exclude-standard -- \./m);
   assert.ok(shownBy(prompt, cwd).includes('+workspace-change'));
   assert.ok((outcome.warnings ?? []).some(warning => /ran in the workspace/.test(warning)));
   assert.deepEqual(reviewCommands({ type: 'staged', base: 'abc' }, false), [
-    "git diff --cached -- . ':(exclude)dist/**' ':(exclude)*.map' ':(exclude)*-lock.json' ':(exclude)package-lock.json' ':(exclude)pnpm-lock.yaml' ':(exclude)yarn.lock'",
+    "git diff --no-ext-diff --no-textconv --cached -- . ':(exclude)dist/**' ':(exclude)*.map' ':(exclude)*-lock.json' ':(exclude)package-lock.json' ':(exclude)pnpm-lock.yaml' ':(exclude)yarn.lock'",
   ]);
 });
 

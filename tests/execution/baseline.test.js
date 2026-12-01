@@ -325,7 +325,7 @@ test('baseline: review workflow collects git diff, evaluates state envelope, and
       const snapshotMatch = prompt.match(/^SNAPSHOT:\s+(.+)$/m);
       const snapshot = snapshotMatch ? snapshotMatch[1] : 'unknown';
       // What the reviewer sees when it runs the command the prompt names (#282).
-      const command = /^ {2}git diff (\S+) HEAD -- \./m.exec(prompt)?.[1];
+      const command = /^ {2}git diff --no-ext-diff --no-textconv (\S+) HEAD -- \./m.exec(prompt)?.[1];
       reviewShown = command ? execFileSync('git', ['diff', command, 'HEAD'], { cwd: opts.cwd, encoding: 'utf8', windowsHide: true }) : '';
       return {
         status: 'completed',

@@ -77,6 +77,7 @@ export async function collectReviewInput(
           changedPaths: info.changedPaths,
           // Named to the reviewer, so a change to one is a different review.
           generatedPaths: info.generatedPaths,
+          generatedIds: info.generatedIds,
           omissions: [...info.omissions, ...(working?.omissions ?? [])],
           // Binary contents are not in the diff text; their identities bind the snapshot to them.
           binaryFiles: info.binaryFiles,

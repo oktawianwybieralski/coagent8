@@ -356,6 +356,8 @@ function needsWorkspace(info: GitScopeInfo, checks: readonly string[]): boolean 
 
 /** Quoted for both PowerShell and POSIX shells; the exclusions hold no single quote. */
 const EXCLUSION_ARGS = GIT_DIFF_PATHSPEC_EXCLUSIONS.map(entry => `'${entry}'`).join(' ');
+/** No configured diff driver or text conversion changes what the reviewer sees. */
+const RAW = '--no-ext-diff --no-textconv';
 
 /**
  * The Git commands that show the reviewed change. In a snapshot, HEAD is the reviewed state (the
@@ -365,13 +367,15 @@ const EXCLUSION_ARGS = GIT_DIFF_PATHSPEC_EXCLUSIONS.map(entry => `'${entry}'`).j
  */
 export function reviewCommands(info: Pick<GitScopeInfo, 'type' | 'base'>, inSnapshot: boolean): string[] {
   if (inSnapshot) {
-    return [info.base ? `git diff ${info.base} HEAD -- . ${EXCLUSION_ARGS}` : `git show --format= HEAD -- . ${EXCLUSION_ARGS}`];
+    return [
+      info.base ? `git diff ${RAW} ${info.base} HEAD -- . ${EXCLUSION_ARGS}` : `git show ${RAW} --format= HEAD -- . ${EXCLUSION_ARGS}`,
+    ];
   }
-  if (info.type === 'staged') return [`git diff --cached -- . ${EXCLUSION_ARGS}`];
+  if (info.type === 'staged') return [`git diff ${RAW} --cached -- . ${EXCLUSION_ARGS}`];
   return [
     ...(info.base
-      ? [`git diff HEAD -- . ${EXCLUSION_ARGS}`]
-      : [`git diff --cached -- . ${EXCLUSION_ARGS}`, `git diff -- . ${EXCLUSION_ARGS}`]),
+      ? [`git diff ${RAW} HEAD -- . ${EXCLUSION_ARGS}`]
+      : [`git diff ${RAW} --cached -- . ${EXCLUSION_ARGS}`, `git diff ${RAW} -- . ${EXCLUSION_ARGS}`]),
     // Untracked files are part of the change: this lists them, and the reviewer reads each one.
     'git ls-files --others --exclude-standard -- .',
   ];

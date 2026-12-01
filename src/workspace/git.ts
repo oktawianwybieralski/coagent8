@@ -40,6 +40,11 @@ export interface GitScopeInfo {
   /** Changed generated files (lockfiles, source maps, `dist/`) that the review command leaves out; named to the reviewer. */
   generatedPaths: string[];
   /**
+   * The index and working-file identities of the changed generated files of working changes, which
+   * the collected diff leaves out, so that editing one changes the review's identity.
+   */
+  generatedIds?: string[];
+  /**
    * Binary files the scope changes: named, with an identity of their content, but not
    * collected, since a model cannot review them as text (`FEEDBACK-070d`).
    */
@@ -267,7 +272,7 @@ export async function collectGitScope(
       context,
     );
   const describe = async (
-    info: Omit<GitScopeInfo, 'inputComplete' | 'omissions' | 'changedPaths' | 'generatedPaths' | 'binaryFiles'>,
+    info: Omit<GitScopeInfo, 'inputComplete' | 'omissions' | 'changedPaths' | 'generatedPaths' | 'generatedIds' | 'binaryFiles'>,
   ): Promise<GitScopeInfo> => {
     if (/^GIT binary patch$|^Submodule |^[+-]Subproject commit |^(?:new|deleted) file mode 160000$/m.test(info.diff))
       omissions.push('Submodule contents were omitted.');
@@ -292,6 +297,8 @@ export async function collectGitScope(
     const inventoried = [...new Set(inventory.split('\0').filter(Boolean))];
     const changedPaths = inventoried.filter(file => !isExcludedPath(file));
     const generatedPaths = inventoried.filter(file => isExcludedPath(file));
+    // Commits bind their generated files by their ids; working changes need their contents named.
+    const generatedIds = info.type === 'uncommitted' || info.type === 'staged' ? await identifyGenerated(generatedPaths) : undefined;
     const diff = boundedSnapshot(info.diff, omissions);
     const binaryFiles = await identifyBinaries(info);
     // The snapshot is trimmed and may be cut: its offsets move with the trim and end at the cut.
@@ -305,6 +312,7 @@ export async function collectGitScope(
       diff,
       changedPaths,
       generatedPaths,
+      ...(generatedIds ? { generatedIds } : {}),
       binaryFiles,
       inputComplete: omissions.length === 0,
       omissions,
@@ -379,6 +387,30 @@ export async function collectGitScope(
       }
       return { path: file, status: change.status, id: change.ids.join('+') || 'unknown' };
     });
+  };
+  /**
+   * The index entry and, unfiltered, the working bytes of each generated file, by Git itself;
+   * paths are relative to the repository root, as the inventory gives them.
+   */
+  const identifyGenerated = async (files: readonly string[]): Promise<string[]> => {
+    if (!files.length) return [];
+    const top = (await git(['rev-parse', '--show-toplevel'])).trim();
+    const ids: string[] = [];
+    for (let start = 0; start < files.length; start += 100) {
+      const batch = files.slice(start, start + 100);
+      ids.push(await git(['ls-files', '-s', '-z', '--', ...batch.map(file => `:(top,literal)${file}`)]));
+      const present: string[] = [];
+      for (const file of batch) {
+        const stat = await fs.lstat(path.join(top, file)).catch(() => undefined);
+        if (stat?.isFile()) present.push(file);
+        else ids.push(`${file}:absent`);
+      }
+      if (present.length) {
+        const hashes = (await git(['hash-object', '--no-filters', '--', ...present.map(file => path.join(top, file))])).split(/\r?\n/);
+        present.forEach((file, index) => ids.push(`${file}:${hashes[index] ?? 'unknown'}`));
+      }
+    }
+    return ids;
   };
   const scope = typeof rawScope === 'string' && rawScope.trim() ? rawScope.trim() : 'uncommitted';
 
@@ -645,7 +677,18 @@ export async function countChangedLines(
   explicitContext?: BackendReadContext,
 ): Promise<number> {
   const { abortSignal, context } = normalizeSignalAndContext(signalOrContext, explicitContext);
-  const git = (args: string[]) => runGit(args, cwd, abortSignal, 15000, undefined, context);
+  // A count cut at the output bound would let a larger change through the user's limit.
+  const git = (args: string[]) =>
+    runGit(
+      args,
+      cwd,
+      abortSignal,
+      15000,
+      () => {
+        throw new ToolError('INPUT_LIMIT', 'The change is too large to count against review.maxDiffLines. No model turn started.');
+      },
+      context,
+    );
   const comparison =
     scope.type === 'uncommitted'
       ? scope.base
@@ -669,15 +712,35 @@ export async function countChangedLines(
     .split('\0')
     .filter(Boolean);
   for (const file of untracked) {
+    if (abortSignal?.aborted) throw new ToolError('ABORTED', 'Request cancelled while counting changed lines.');
     const full = path.resolve(root, file);
     const stat = await fs.lstat(full).catch(() => undefined);
-    if (!stat?.isFile()) continue;
-    const bytes = await fs.readFile(full);
-    if (bytes.includes(0)) continue;
-    const text = bytes.toString('utf8');
-    total += text.split('\n').length - (text.endsWith('\n') || text.length === 0 ? 1 : 0);
+    if (stat?.isFile()) total += await countTextLines(full, abortSignal);
   }
   return total;
+}
+
+/** Lines of a text file, read in chunks; a binary file (a NUL byte) counts none. */
+async function countTextLines(file: string, abortSignal: AbortSignal | null | undefined): Promise<number> {
+  const handle = await fs.open(file, 'r');
+  try {
+    const chunk = Buffer.alloc(64 * 1024);
+    let lines = 0;
+    let last = -1;
+    for (;;) {
+      if (abortSignal?.aborted) throw new ToolError('ABORTED', 'Request cancelled while counting changed lines.');
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      const view = chunk.subarray(0, bytesRead);
+      if (view.includes(0)) return 0;
+      for (const byte of view) if (byte === 0x0a) lines++;
+      last = view[bytesRead - 1]!;
+    }
+    // A last line without its newline is a line too.
+    return last !== -1 && last !== 0x0a ? lines + 1 : lines;
+  } finally {
+    await handle.close();
+  }
 }
 
 /** Refuses a revision review when direct file reads would see another tree. */

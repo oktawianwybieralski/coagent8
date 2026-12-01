@@ -47,7 +47,7 @@ test('review prompt asks for the change as in a chat: the Git command, the chang
     execute: async (received, options) => {
       prompt = received;
       // What the reviewer sees when it runs the command it was given, where it runs.
-      const command = /^ {2}(git diff \S+ HEAD) -- \./m.exec(received)?.[1];
+      const command = /^ {2}(git diff --no-ext-diff --no-textconv \S+ HEAD) -- \./m.exec(received)?.[1];
       shown = command ? execFileSync('git', command.split(' ').slice(1), { cwd: options.cwd, encoding: 'utf8', windowsHide: true }) : '';
       return {
         status: 'completed',
@@ -82,7 +82,7 @@ test('review prompt asks for the change as in a chat: the Git command, the chang
       'Evidence: <at most two sentences, citing file:line>',
       'Fix: <one sentence>',
       'CHECKS is the last line',
-      `  git diff ${fullHead} HEAD -- . ':(exclude)dist/**'`,
+      `  git diff --no-ext-diff --no-textconv ${fullHead} HEAD -- . ':(exclude)dist/**'`,
       'Changed files (1):\n- a.ts',
     ]) {
       assert.ok(prompt.includes(line), line);
