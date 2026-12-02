@@ -2096,7 +2096,7 @@ test('a model-only default for the VS Code setting is still written when the con
       configFile,
       JSON.stringify({
         ...(codex?.stored ? { backends: { codex: { defaultEffort: codex.stored } } } : {}),
-        governance: { models: { allow: [], ask: [], deny: [] } },
+        governance: { models: { allow: [], ask: [], deny: codex?.deny ?? [] } },
       }),
     );
     const before = fs.readFileSync(configFile, 'utf8');
@@ -2160,6 +2160,16 @@ test('a model-only default for the VS Code setting is still written when the con
       ),
     );
   }
+  // The effort that stays configured is checked with the new model: with `high` stored and
+  // `gpt-6-astra-high` denied, picking `low` that cannot be saved is refused, not run as high.
+  const deniedRetained = await runWithLockDenied('EACCES', { pick: 'low', stored: 'high', deny: ['gpt-6-astra-high'] });
+  assert.equal(deniedRetained.errors.length, 1);
+  assert.match(
+    deniedRetained.errors[0],
+    /Model 'gpt-6-astra' with the configured reasoning effort 'high' is denied by the user, and the chosen effort low could not be saved because .*config\.json cannot be written, so the default model stays as it was/,
+  );
+  assert.deepEqual(deniedRetained.settingUpdates, []);
+  assert.deepEqual(deniedRetained.warnings, []);
   // Another lock failure on an effort change still fails, and the setting is not written.
   const effortFailed = await runWithLockDenied('EIO', { pick: 'high' });
   assert.equal(effortFailed.errors.length, 1);

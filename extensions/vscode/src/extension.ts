@@ -1772,7 +1772,17 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
             // A read-only config directory: the setting is written as before #294, after the deny
             // check above; only a changed effort warns that it was not saved.
             if (settingStarted || !isUnwritableConfigError(error)) throw error;
-            if (chosen !== (configuredEffort(id) ?? null)) effortNotSaved = error;
+            const retained = configuredEffort(id);
+            if (chosen !== (retained ?? null)) {
+              // The stored effort stays configured, so the new default runs with it: refuse a denied pair.
+              if (retained && readGovernance(file).models.deny.some(listed => namesModelRun(listed, model, { effort: retained }))) {
+                throw new Error(
+                  `Model '${redactDiagnostic(model, 64)}' with the configured reasoning effort '${retained}' is denied by the user, and the chosen effort ${chosen ?? 'CLI default'} could not be saved because ${where} cannot be written, so the default model stays as it was.`,
+                  { cause: error },
+                );
+              }
+              effortNotSaved = error;
+            }
             await updateSetting();
           }
         });
