@@ -941,7 +941,7 @@ test('cleanup Git commands are bounded by remaining teardown allowance and stop 
       "  const child = spawn(realGit, args, { stdio: 'inherit', windowsHide: true });",
       "  child.on('exit', (code, signal) => { if (signal) process.kill(process.pid, signal); else process.exit(code ?? 1); });",
       '};',
-      "if (args[0] === 'update-ref' && args[1] === '-d') setTimeout(run, 5000); else run();",
+      "if (args[0] === 'update-ref' && args.includes('-d')) setTimeout(run, 5000); else run();",
     ].join('\n'),
   );
 
@@ -987,11 +987,11 @@ test('cleanup deadline uses monotonic time even when Date.now rolls back or call
       'const run = () => {',
       "  const child = spawn(realGit, args, { stdio: 'inherit', windowsHide: true });",
       "  child.on('exit', (code, signal) => {",
-      "    if (!signal && code === 0 && args[0] === 'update-ref' && args[1] === '-d') fs.writeFileSync(deleteMarker, '1');",
+      "    if (!signal && code === 0 && args[0] === 'update-ref' && args.includes('-d')) fs.writeFileSync(deleteMarker, '1');",
       '    if (signal) process.kill(process.pid, signal); else process.exit(code ?? 1);',
       '  });',
       '};',
-      "if (args[0] === 'update-ref' && args[1] === '-d') setTimeout(run, 4000); else run();",
+      "if (args[0] === 'update-ref' && args.includes('-d')) setTimeout(run, 4000); else run();",
     ].join('\n'),
   );
 
@@ -1082,7 +1082,7 @@ test('leftover removal propagates cancellation before deleting directories', asy
       "  const child = spawn(realGit, args, { stdio: 'inherit', windowsHide: true });",
       "  child.on('exit', (code, signal) => { if (signal) process.kill(process.pid, signal); else process.exit(code ?? 1); });",
       '};',
-      "if (args[0] === 'update-ref' && args[1] === '-d') { fs.writeFileSync(deleteStarted, '1'); setTimeout(run, 5000); } else run();",
+      "if (args[0] === 'update-ref' && args.includes('-d')) { fs.writeFileSync(deleteStarted, '1'); setTimeout(run, 5000); } else run();",
     ].join('\n'),
   );
 
@@ -1090,6 +1090,7 @@ test('leftover removal propagates cancellation before deleting directories', asy
   const controller = new AbortController();
   const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
   const savedPath = process.env[pathKey];
+  const hasReclaim = () => fs.readdirSync(snapshotRoot()).some(f => f.startsWith(`${deadName}.reclaim-`));
   try {
     process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
     const call = withReviewSnapshot(scope, dir, { abortSignal: controller.signal }, async () => {});
@@ -1101,10 +1102,14 @@ test('leftover removal propagates cancellation before deleting directories', asy
     controller.abort();
     await assert.rejects(call, err => err instanceof ToolError && err.code === 'ABORTED');
     assert.equal(fs.existsSync(deadDir), true, 'snapshot directory was not deleted after cancellation');
-    assert.equal(fs.existsSync(`${deadDir}.owner`), true, 'ownership marker kept when leftover removal cancelled');
+    assert.equal(hasReclaim(), true, 'reclaim claim file kept when leftover removal cancelled');
   } finally {
     process.env[pathKey] = savedPath;
-    fs.rmSync(`${deadDir}.owner`, { force: true });
+    for (const f of fs.readdirSync(snapshotRoot())) {
+      if (f.startsWith(`${deadName}.owner`) || f.startsWith(`${deadName}.reclaim-`)) {
+        fs.rmSync(path.join(snapshotRoot(), f), { force: true });
+      }
+    }
     fs.rmSync(deadDir, { recursive: true, force: true });
     try {
       git('update-ref', '-d', deadHeadRef);
@@ -1143,7 +1148,7 @@ test('slow directory removal continues in background and keeps active token and 
     return originalPromisesRm(targetPath, options);
   };
 
-  const budget1 = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 300 });
+  const budget1 = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 1_000 });
   let slowPath;
   let failPath;
   try {
@@ -1188,7 +1193,7 @@ test('slow directory removal continues in background and keeps active token and 
     const failGate = new Promise(resolve => {
       releaseFailGate = resolve;
     });
-    const budget2 = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 300 });
+    const budget2 = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 1_000 });
     fs.promises.rm = async (targetPath, options) => {
       if (trackedTarget && path.resolve(String(targetPath)) === path.resolve(trackedTarget) && mode === 'reject-after-wait') {
         await failGate;
@@ -1260,6 +1265,7 @@ test('reclaiming a leftover deletes its directory in background within remaining
     return originalPromisesRm(targetPath, options);
   };
 
+  const hasReclaim = () => fs.readdirSync(snapshotRoot()).some(f => f.startsWith(`${deadName}.reclaim-`));
   try {
     fs.writeFileSync(path.join(dir, 'a.txt'), 'leftover bg\n');
     const scope = await collectGitScope('uncommitted', dir);
@@ -1267,7 +1273,7 @@ test('reclaiming a leftover deletes its directory in background within remaining
       assert.ok(snapshot);
       assert.equal(deadRmCalls, 1, 'leftover deletion started in background');
       assert.equal(git('for-each-ref', deadHeadRef), '', 'leftover pin ref already removed');
-      assert.equal(fs.existsSync(`${deadDir}.owner`), true, 'marker retained while background rm runs');
+      assert.equal(hasReclaim(), true, 'reclaim claim retained while background rm runs');
 
       // Concurrent review must not reclaim deadDir a second time while background removal holds its reservation.
       await withReviewSnapshot(scope, dir, undefined, async nested => {
@@ -1278,15 +1284,472 @@ test('reclaiming a leftover deletes its directory in background within remaining
 
     releaseDeadRm();
     const waitDeadline = Date.now() + 5_000;
-    while (fs.existsSync(`${deadDir}.owner`) && Date.now() < waitDeadline) {
+    while (hasReclaim() && Date.now() < waitDeadline) {
       await new Promise(resolve => setTimeout(resolve, 20));
     }
     assert.equal(fs.existsSync(deadDir), false, 'background leftover rm completed');
-    assert.equal(fs.existsSync(`${deadDir}.owner`), false, 'marker deleted once directory was gone');
+    assert.equal(hasReclaim(), false, 'reclaim claim deleted once directory was gone');
   } finally {
     releaseDeadRm?.();
     fs.promises.rm = originalPromisesRm;
-    fs.rmSync(`${deadDir}.owner`, { force: true });
+    for (const f of fs.readdirSync(snapshotRoot())) {
+      if (f.startsWith(`${deadName}.owner`) || f.startsWith(`${deadName}.reclaim-`)) {
+        fs.rmSync(path.join(snapshotRoot(), f), { force: true });
+      }
+    }
     fs.rmSync(deadDir, { recursive: true, force: true });
+  }
+});
+
+test('[P1] repository-local Git routing env vars (GIT_DIR, GIT_INDEX_FILE) do not redirect snapshot commands to the source repository', async () => {
+  const { dir, git } = repo();
+  const { snapshotChanged } = require('../../src/review/snapshot.ts');
+  const { countSnapshotLines } = require('../../src/workspace/git.ts');
+  const headBefore = git('rev-parse', 'HEAD');
+  const headSymbolicBefore = git('symbolic-ref', 'HEAD');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'env-isolation\n');
+  const indexBefore = git('ls-files', '-s');
+
+  const saved = {
+    GIT_DIR: process.env.GIT_DIR,
+    GIT_WORK_TREE: process.env.GIT_WORK_TREE,
+    GIT_INDEX_FILE: process.env.GIT_INDEX_FILE,
+  };
+  process.env.GIT_DIR = path.join(dir, '.git');
+  process.env.GIT_WORK_TREE = dir;
+  process.env.GIT_INDEX_FILE = path.join(dir, '.git', 'index');
+  try {
+    const scope = await collectGitScope('uncommitted', dir);
+    await withReviewSnapshot(scope, dir, undefined, async snapshot => {
+      assert.ok(snapshot);
+      // Verify the source repo stayed on its branch and kept its original index intact.
+      assert.equal(git('symbolic-ref', 'HEAD'), headSymbolicBefore, 'source HEAD stayed attached to its branch');
+      assert.equal(git('rev-parse', 'HEAD'), headBefore, 'source HEAD commit unchanged');
+      assert.equal(git('ls-files', '-s'), indexBefore, 'source index was not rewritten by snapshot checkout');
+      assert.equal(await snapshotChanged(snapshot), undefined, 'snapshotChanged inspects the copy, not the source');
+      assert.equal(await countSnapshotLines(scope.base, snapshot.cwd), 2, 'countSnapshotLines inspects the copy, not the source');
+    });
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test('[P1] legacy registered worktree is left untouched when on a branch, dirty, or missing/mismatched legacy ref', async () => {
+  const { dir, git } = repo();
+  const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+  const legacyDir = path.join(snapshotRoot(), key);
+  const legacyRef = `refs/coagent8/review/${key}`;
+  fs.mkdirSync(snapshotRoot(), { recursive: true });
+
+  // 1. User worktree on a branch at <root>/<key> (even with matching ref) must NOT be deleted.
+  git('branch', 'user-branch');
+  git('update-ref', legacyRef, 'HEAD');
+  git('worktree', 'add', legacyDir, 'user-branch');
+  try {
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'check-branch\n');
+    await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshot => {
+      assert.ok(snapshot);
+      assert.notEqual(snapshot.path, legacyDir);
+      assert.equal(fs.existsSync(legacyDir), true, 'branched user worktree preserved');
+    });
+  } finally {
+    git('worktree', 'remove', '--force', '--force', legacyDir);
+    git('branch', '-D', 'user-branch');
+    git('update-ref', '-d', legacyRef);
+  }
+
+  // 2. Detached worktree with dirty/untracked user files at <root>/<key> must NOT be deleted.
+  git('update-ref', legacyRef, 'HEAD');
+  git('worktree', 'add', '--detach', legacyDir, 'HEAD');
+  fs.writeFileSync(path.join(legacyDir, 'user-note.txt'), 'important\n');
+  try {
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'check-dirty\n');
+    await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshot => {
+      assert.ok(snapshot);
+      assert.equal(fs.existsSync(path.join(legacyDir, 'user-note.txt')), true, 'dirty detached worktree preserved');
+    });
+  } finally {
+    git('worktree', 'remove', '--force', '--force', legacyDir);
+    git('update-ref', '-d', legacyRef);
+  }
+
+  // 3. Detached clean worktree without matching legacy ref must NOT be deleted.
+  git('worktree', 'add', '--detach', legacyDir, 'HEAD');
+  try {
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'check-no-ref\n');
+    await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshot => {
+      assert.ok(snapshot);
+      assert.equal(fs.existsSync(legacyDir), true, 'detached worktree without legacy ref preserved');
+    });
+  } finally {
+    git('worktree', 'remove', '--force', '--force', legacyDir);
+  }
+});
+
+test('[P1] atomic reclamation via rename prevents concurrent servers from racing and cleans abandoned reclaim files', async () => {
+  const { dir, git } = repo();
+  const deadPid = findDeadPid();
+  const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+  const deadName = `${key}-atomic01`;
+  const deadDir = path.join(snapshotRoot(), deadName);
+  const headSha = git('rev-parse', 'HEAD');
+  fs.mkdirSync(snapshotRoot(), { recursive: true });
+  fs.writeFileSync(`${deadDir}.owner`, JSON.stringify({ pid: deadPid, token: 'tok1', workspaceKey: key, headSha }));
+  git('update-ref', `refs/coagent8/review/${deadName}/head`, headSha);
+  execFileSync('git', ['clone', '--shared', '--no-checkout', dir, deadDir], { cwd: snapshotRoot(), windowsHide: true });
+
+  // Also seed an abandoned `.reclaim-<deadPid>-<tok>` left by a crashed reclaimer.
+  const abandonedName = `${key}-reclm02`;
+  const abandonedDir = path.join(snapshotRoot(), abandonedName);
+  fs.writeFileSync(
+    path.join(snapshotRoot(), `${abandonedName}.reclaim-${deadPid}-01dc1a13`),
+    JSON.stringify({ pid: deadPid, token: 'tok2', workspaceKey: key, headSha }),
+  );
+  git('update-ref', `refs/coagent8/review/${abandonedName}/head`, headSha);
+  execFileSync('git', ['clone', '--shared', '--no-checkout', dir, abandonedDir], { cwd: snapshotRoot(), windowsHide: true });
+
+  try {
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'atomic-reclaim\n');
+    const scope = await collectGitScope('uncommitted', dir);
+    // Launch two concurrent cleanups/reviews at the exact same time.
+    await Promise.all([
+      withReviewSnapshot(scope, dir, undefined, async s => assert.ok(s)),
+      withReviewSnapshot(scope, dir, undefined, async s => assert.ok(s)),
+    ]);
+    assert.equal(fs.existsSync(deadDir), false, 'stale allocation removed');
+    assert.equal(fs.existsSync(`${deadDir}.owner`), false, 'stale marker removed');
+    assert.equal(fs.existsSync(abandonedDir), false, 'abandoned reclaim directory removed');
+    assert.equal(
+      fs.readdirSync(snapshotRoot()).some(f => f.startsWith(`${abandonedName}.reclaim-`)),
+      false,
+      'abandoned reclaim file removed',
+    );
+  } finally {
+    for (const f of fs.readdirSync(snapshotRoot())) {
+      if (f.startsWith(`${deadName}.`) || f.startsWith(`${abandonedName}.`)) {
+        fs.rmSync(path.join(snapshotRoot(), f), { force: true });
+      }
+    }
+    fs.rmSync(deadDir, { recursive: true, force: true });
+    fs.rmSync(abandonedDir, { recursive: true, force: true });
+  }
+});
+
+test('[P1] pre-existing unmarked directory at preferredName is never deleted on allocation or failure', async () => {
+  const { dir } = repo();
+  const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+  const preferredName = `${key}-preexist`;
+  const preExistingDir = path.join(snapshotRoot(), preferredName);
+  const userFile = path.join(preExistingDir, 'important.txt');
+  fs.mkdirSync(preExistingDir, { recursive: true });
+  fs.writeFileSync(userFile, 'do not delete\n');
+
+  try {
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'preexist-check\n');
+    const scope = await collectGitScope('uncommitted', dir);
+    await withReviewSnapshot(
+      scope,
+      dir,
+      undefined,
+      async snapshot => {
+        assert.ok(snapshot);
+        assert.notEqual(snapshot.path, preExistingDir, 'did not adopt pre-existing directory');
+        assert.ok(snapshot.fallbackWarning, 'warned about fallback');
+      },
+      { preferredName },
+    );
+    assert.equal(fs.existsSync(userFile), true, 'pre-existing directory and its contents were never deleted');
+    assert.equal(fs.existsSync(`${preExistingDir}.owner`), false, 'no stray marker left on pre-existing directory');
+  } finally {
+    fs.rmSync(preExistingDir, { recursive: true, force: true });
+  }
+});
+
+test('[P1] pin cleanup deletes only expected SHA and leaves a ref moved by another actor untouched', async () => {
+  const { dir, git } = repo();
+  const firstSha = git('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'second\n');
+  git('commit', '-qam', 'second');
+  const secondSha = git('rev-parse', 'HEAD');
+
+  const deadPid = findDeadPid();
+  const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+  const movedName = `${key}-moved001`;
+  const movedDir = path.join(snapshotRoot(), movedName);
+  const movedRef = `refs/coagent8/review/${movedName}/head`;
+  fs.mkdirSync(snapshotRoot(), { recursive: true });
+  fs.writeFileSync(`${movedDir}.owner`, JSON.stringify({ pid: deadPid, token: 'moved1', workspaceKey: key, headSha: firstSha }));
+  // External actor moved the ref to secondSha.
+  git('update-ref', movedRef, secondSha);
+  execFileSync('git', ['clone', '--shared', '--no-checkout', dir, movedDir], { cwd: snapshotRoot(), windowsHide: true });
+
+  try {
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'pin-check\n');
+    await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshot => {
+      assert.ok(snapshot);
+    });
+    assert.equal(git('rev-parse', '--verify', movedRef), secondSha, 'ref pointing to another SHA was not deleted');
+  } finally {
+    fs.rmSync(`${movedDir}.owner`, { force: true });
+    fs.rmSync(movedDir, { recursive: true, force: true });
+    try {
+      git('update-ref', '-d', movedRef);
+    } catch {
+      /* ignore */
+    }
+  }
+});
+
+test('[P1] clone receives source info/attributes and local core.attributesFile and checks filters in the clone before checkout', async () => {
+  const { dir, git } = repo();
+  const attrFile = path.join(tempDir, 'local-filter-attrs.txt');
+  fs.writeFileSync(attrFile, '*.txt filter=fixture\n');
+  git('config', 'filter.fixture.smudge', 'false');
+  git('config', 'filter.fixture.required', 'true');
+  git('config', 'core.attributesFile', attrFile);
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'attr-check\n');
+
+  // 1. Committed scope is refused in clone preflight without checkout ever running the smudge filter.
+  let entered = false;
+  await assert.rejects(
+    inSnapshot(dir, 'HEAD', async () => {
+      entered = true;
+    }),
+    err => err instanceof ToolError && err.code === 'POLICY_DENIED' && /checkout filter/.test(err.message),
+  );
+  assert.equal(entered, false);
+
+  // 2. Non-filter info/attributes in source is copied into the clone.
+  const { dir: plainDir, git: plainGit } = repo();
+  const infoAttrRel = plainGit('rev-parse', '--git-path', 'info/attributes');
+  const infoAttrPath = path.resolve(plainDir, infoAttrRel);
+  fs.mkdirSync(path.dirname(infoAttrPath), { recursive: true });
+  fs.writeFileSync(infoAttrPath, '*.dat diff\n');
+  fs.writeFileSync(path.join(plainDir, 'a.txt'), 'copy-info-attrs\n');
+  await inSnapshot(plainDir, 'uncommitted', async snapshot => {
+    assert.ok(snapshot);
+    const cloneInfo = path.join(snapshot.path, '.git', 'info', 'attributes');
+    assert.equal(fs.readFileSync(cloneInfo, 'utf8'), '*.dat diff\n', 'source info/attributes copied into clone');
+  });
+});
+
+test('[P1] replace refs (git replace) are disabled across collection, snapshot copy, and reviewer prompt commands', async () => {
+  const { dir, git } = repo();
+  const { adapterRegistry } = require('../../src/backends/registry.ts');
+  const { saveConfig } = require('../../src/config.ts');
+  const { executeReview } = require('../../src/mcp/tools/review.tool.ts');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'original-commit\n');
+  git('commit', '-qam', 'original commit');
+  const originalCommit = git('rev-parse', 'HEAD');
+  // Create a replacement commit with different content and point `git replace` at originalCommit.
+  git('checkout', '-qb', 'replacement', 'HEAD~1');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'replaced-content\n');
+  git('commit', '-qam', 'replacement commit');
+  const replacementCommit = git('rev-parse', 'HEAD');
+  git('checkout', '-q', '-');
+  git('replace', originalCommit, replacementCommit);
+
+  const original = adapterRegistry.agy;
+  let seenContent;
+  let seenCommandDiff;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async (prompt, options) => {
+      seenContent = fs.readFileSync(path.join(options.cwd, 'a.txt'), 'utf8');
+      const cmdLine = prompt
+        .split('\n')
+        .find(l => l.startsWith('  git --no-replace-objects '))
+        ?.trim();
+      seenCommandDiff = cmdLine ? execFileSync('git', cmdLine.split(' ').slice(1), { cwd: options.cwd, encoding: 'utf8' }) : '';
+      return {
+        status: 'completed',
+        isError: false,
+        output: ['REVIEW: 1', 'COVERAGE: COMPLETE', 'VERDICT: READY', 'Reviewed: a.txt', 'CHECKS: typecheck=NOT_RUN; tests=NOT_RUN'].join(
+          '\n',
+        ),
+        nativeSessionId: '11111111-2222-3333-4444-5555555555bb',
+        model: 'fixture-model',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  try {
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+    const outcome = await executeReview({ backend: 'agy', scope: originalCommit }, dir);
+    assert.equal(outcome.review.verdict, 'READY');
+    assert.equal(seenContent, 'original-commit\n', 'snapshot copy checked out original commit, not replacement');
+    assert.match(seenCommandDiff, /\+original-commit/, 'prompt command showed original commit diff');
+    assert.doesNotMatch(seenCommandDiff, /replaced-content/);
+  } finally {
+    adapterRegistry.agy = original;
+  }
+});
+
+test('[P2] snapshotChanged blocks on new or modified .gitattributes or info/attributes while allowing ordinary untracked outputs', async () => {
+  const { dir } = repo();
+  const { snapshotChanged } = require('../../src/review/snapshot.ts');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'attr-monitor\n');
+  const scope = await collectGitScope('uncommitted', dir);
+
+  await withReviewSnapshot(scope, dir, undefined, async snapshot => {
+    assert.ok(snapshot);
+    // Ordinary untracked build output stays allowed.
+    fs.writeFileSync(path.join(snapshot.path, 'build.log'), 'ok\n');
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    // Ignored untracked `.gitattributes` in a subdirectory blocks.
+    fs.writeFileSync(path.join(snapshot.path, '.gitignore'), '.gitattributes\n');
+    fs.mkdirSync(path.join(snapshot.path, 'sub'), { recursive: true });
+    const subAttr = path.join(snapshot.path, 'sub', '.gitattributes');
+    fs.writeFileSync(subAttr, '* -diff\n');
+    assert.match(await snapshotChanged(snapshot), /changed attributes/);
+    fs.rmSync(subAttr);
+    fs.rmSync(path.join(snapshot.path, '.gitignore'));
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    // Adding or modifying `.git/info/attributes` blocks.
+    const infoAttr = path.join(snapshot.path, '.git', 'info', 'attributes');
+    fs.mkdirSync(path.dirname(infoAttr), { recursive: true });
+    fs.writeFileSync(infoAttr, '*.txt -diff\n');
+    assert.match(await snapshotChanged(snapshot), /changed attributes/);
+  });
+});
+
+test('[P2] lone unreferenced legacy ref refs/coagent8/review/<key> is removed before legacy follow-up pinning', async () => {
+  const { dir, git } = repo();
+  const { adapterRegistry } = require('../../src/backends/registry.ts');
+  const { saveConfig } = require('../../src/config.ts');
+  const { executeReview } = require('../../src/mcp/tools/review.tool.ts');
+  const { createSession } = require('../../src/sessions/session.ts');
+
+  // Create a dangling synthetic commit not checked out in any worktree and pin it with the legacy ref.
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'dangling-legacy\n');
+  git('add', 'a.txt');
+  const tree = git('write-tree');
+  const dangling = git('commit-tree', tree, '-p', 'HEAD', '-m', 'dangling');
+  git('reset', '-q', 'HEAD', '--', 'a.txt');
+  const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+  const legacyRef = `refs/coagent8/review/${key}`;
+  git('update-ref', legacyRef, dangling);
+
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'follow-up-edit\n');
+  const original = adapterRegistry.agy;
+  const seenCwds = [];
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async (_prompt, options) => {
+      seenCwds.push(options.cwd);
+      return {
+        status: 'completed',
+        isError: false,
+        output: ['REVIEW: 1', 'COVERAGE: COMPLETE', 'VERDICT: READY', 'Reviewed: a.txt', 'CHECKS: typecheck=PASS; tests=PASS'].join('\n'),
+        nativeSessionId: '11111111-2222-3333-4444-5555555555cc',
+        model: 'fixture-model',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  try {
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+    const legacySess = createSession('agy', dir, '11111111-2222-3333-4444-5555555555cc');
+    const outcome = await executeReview({ backend: 'agy', session_handle: legacySess.sessionHandle, instructions: 'after lone ref' }, dir);
+    assert.equal(outcome.review.verdict, 'READY');
+    assert.equal(seenCwds[0], path.join(snapshotRoot(), key), 'lone legacy ref removed so <key>/head succeeded');
+    assert.equal(git('for-each-ref', 'refs/coagent8'), '');
+  } finally {
+    adapterRegistry.agy = original;
+    try {
+      git('update-ref', '-d', legacyRef);
+    } catch {
+      /* ignore */
+    }
+  }
+});
+
+test('[P2] failed follow-up in a fallback directory does not overwrite threadId with a new native session id', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'first\n');
+  const { adapterRegistry } = require('../../src/backends/registry.ts');
+  const { saveConfig } = require('../../src/config.ts');
+  const { executeReview } = require('../../src/mcp/tools/review.tool.ts');
+  const { getSession } = require('../../src/sessions/session.ts');
+  const original = adapterRegistry.agy;
+  let failTurn = false;
+  const seenCwds = [];
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async (_prompt, options) => {
+      seenCwds.push(options.cwd);
+      if (failTurn) {
+        return {
+          status: 'failed',
+          isError: true,
+          error: { code: 'PROCESS_ERROR', message: 'fallback failed', retryable: false },
+          output: '',
+          nativeSessionId: '22222222-2222-3333-4444-555555555522',
+          model: 'fixture-model',
+          truncated: false,
+          continuationAvailable: false,
+        };
+      }
+      return {
+        status: 'completed',
+        isError: false,
+        output: ['REVIEW: 1', 'COVERAGE: COMPLETE', 'VERDICT: READY', 'Reviewed: a.txt', 'CHECKS: typecheck=PASS; tests=PASS'].join('\n'),
+        nativeSessionId: '11111111-2222-3333-4444-555555555511',
+        model: 'fixture-model',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  try {
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+    const first = await executeReview({ backend: 'agy' }, dir);
+    const originalName = path.basename(seenCwds[0]);
+    assert.equal(getSession(first.sessionHandle).threadId, '11111111-2222-3333-4444-555555555511');
+    assert.equal(getSession(first.sessionHandle).snapshotName, originalName);
+
+    const sibling = spawnLiveSibling();
+    const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+    fs.writeFileSync(`${seenCwds[0]}.owner`, JSON.stringify({ pid: sibling.pid, token: 'busy0004', workspaceKey: key }));
+    git('update-ref', `refs/coagent8/review/${originalName}/head`, 'HEAD');
+    execFileSync('git', ['clone', '--shared', '--no-checkout', dir, seenCwds[0]], { cwd: snapshotRoot(), windowsHide: true });
+    failTurn = true;
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'fallback-fail\n');
+    try {
+      const failed = await executeReview({ backend: 'agy', session_handle: first.sessionHandle, instructions: 'fallback fail' }, dir);
+      assert.equal(failed.isError, true);
+      assert.notEqual(seenCwds[1], seenCwds[0], 'ran in fallback directory');
+      const sessAfter = getSession(first.sessionHandle);
+      assert.equal(sessAfter.snapshotName, originalName, 'kept original snapshotName');
+      assert.equal(
+        sessAfter.threadId,
+        '11111111-2222-3333-4444-555555555511',
+        'kept original native threadId paired with original snapshotName',
+      );
+    } finally {
+      sibling.stop();
+      fs.rmSync(`${seenCwds[0]}.owner`, { force: true });
+      fs.rmSync(seenCwds[0], { recursive: true, force: true });
+      try {
+        git('update-ref', '-d', `refs/coagent8/review/${originalName}/head`);
+      } catch {
+        /* ignore */
+      }
+    }
+  } finally {
+    adapterRegistry.agy = original;
   }
 });

@@ -161,6 +161,11 @@ export interface TaskOptions {
    * Such a turn warns, cannot judge a review READY and is not remembered as a completed review (#211).
    */
   treeUnconfirmed?: () => boolean;
+  /**
+   * Keeps the session's earlier native thread id when this turn fails (used when a review fell
+   * back to a fresh snapshot directory so a failed turn cannot pair a new native id with the old path).
+   */
+  preserveThreadOnFailure?: boolean;
 }
 
 const activeExecutionTasks = new Set<Promise<unknown>>();
@@ -697,7 +702,8 @@ async function executeTaskInternal(
       try {
         const raw = result as ExecutionResult;
         const protocolTrusted = !result.error || result.error.code !== 'PROTOCOL_ERROR';
-        if (protocolTrusted && (raw.nativeSessionId || raw.threadId)) {
+        const turnSucceeded = !result.isError && result.status === 'completed';
+        if (protocolTrusted && (raw.nativeSessionId || raw.threadId) && (!options.preserveThreadOnFailure || turnSucceeded)) {
           await doUpdateSession(
             handle,
             {

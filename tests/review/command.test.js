@@ -170,7 +170,7 @@ test('a merge commit shows what it brought onto its first parent, and a root com
   assert.ok(!merged.shown.includes('main-change'), 'only what the merge brought onto its first parent');
 
   const first = await reviewOnce(dir, root);
-  assert.match(first.prompt, /^ {2}git show --no-ext-diff --no-textconv --format= HEAD -- \./m);
+  assert.match(first.prompt, /^ {2}git --no-replace-objects show --no-ext-diff --no-textconv --format= HEAD -- \./m);
   assert.ok(first.shown.includes('+one'), first.shown);
 });
 
@@ -202,11 +202,13 @@ test('without a snapshot, working changes name the workspace commands, which sho
   fs.writeFileSync(path.join(dir, 'c.txt'), 'untracked\n');
   const { prompt, cwd, outcome } = await reviewOnce(dir);
   assert.equal(path.resolve(cwd), path.resolve(dir));
-  assert.match(prompt, /^ {2}git diff --no-ext-diff --no-textconv HEAD -- \./m);
+  assert.match(prompt, /^ {2}git --no-replace-objects diff --no-ext-diff --no-textconv HEAD -- \./m);
   assert.match(prompt, /^ {2}git ls-files --others --exclude-standard -- \./m);
   assert.ok(shownBy(prompt, cwd).includes('+workspace-change'));
   assert.ok((outcome.warnings ?? []).some(warning => /ran in the workspace/.test(warning)));
-  assert.deepEqual(reviewCommands({ type: 'staged', base: 'abc' }, false), ['git diff --no-ext-diff --no-textconv --cached -- .']);
+  assert.deepEqual(reviewCommands({ type: 'staged', base: 'abc' }, false), [
+    'git --no-replace-objects diff --no-ext-diff --no-textconv --cached -- .',
+  ]);
 });
 
 test('countChangedLines counts added and removed lines of committed and working changes', async () => {
@@ -482,7 +484,7 @@ test('an uncommitted review with staged changes tells the reviewer how to see wh
   assert.ok(prompt.includes('Some changes are staged.'), prompt.slice(0, 800));
   assert.ok(
     prompt.includes(
-      'run `git diff --no-ext-diff --no-textconv --cached -- .` in the workspace, whose path is this JSON string: ' +
+      'run `git --no-replace-objects diff --no-ext-diff --no-textconv --cached -- .` in the workspace, whose path is this JSON string: ' +
         JSON.stringify(dir) +
         '.',
     ),

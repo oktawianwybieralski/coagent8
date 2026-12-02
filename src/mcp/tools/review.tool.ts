@@ -223,7 +223,7 @@ export async function executeReview(
       ...(scopeInfo.type === 'uncommitted' && scopeInfo.hasStaged
         ? [
             // The path is data for the reviewer, never spliced into a command a shell would expand.
-            `Some changes are staged. To see what \`git commit\` would record, run \`git diff --no-ext-diff --no-textconv --cached -- .\` in the workspace, whose path is this JSON string: ${JSON.stringify(workspaceCwd)}. Review it too where it differs from the files' final state.`,
+            `Some changes are staged. To see what \`git commit\` would record, run \`git --no-replace-objects diff ${RAW} --cached -- .\` in the workspace, whose path is this JSON string: ${JSON.stringify(workspaceCwd)}. Review it too where it differs from the files' final state.`,
           ]
         : []),
       ...(scopeInfo.generatedPaths.length
@@ -365,7 +365,10 @@ export async function executeReview(
         cwd: workspaceCwd,
         abortSignal,
         onProgress,
-        options: turnOptions,
+        options: {
+          ...turnOptions,
+          ...(workTree?.fallbackWarning && path.basename(workTree.path) !== recordedSnapshotName ? { preserveThreadOnFailure: true } : {}),
+        },
       });
     const turnOptions = {
       tracker,
@@ -531,16 +534,22 @@ const RAW = '--no-ext-diff --no-textconv';
 /**
  * The Git commands that show the reviewed change. In a snapshot, HEAD is the reviewed state (the
  * reviewed commit, or a commit of the working or staged changes on top of the base), so every
- * scope is `git diff <base> HEAD`; a merge commit compares with its first parent. Without a
- * snapshot, which only working changes allow, the workspace's own commands.
+ * scope is `git --no-replace-objects diff <base> HEAD`; a merge commit compares with its first
+ * parent. Without a snapshot, which only working changes allow, the workspace's own commands.
  */
 export function reviewCommands(info: Pick<GitScopeInfo, 'type' | 'base'>, inSnapshot: boolean): string[] {
   if (inSnapshot) {
-    return [info.base ? `git diff ${RAW} ${info.base} HEAD -- .` : `git show ${RAW} --format= HEAD -- .`];
+    return [
+      info.base
+        ? `git --no-replace-objects diff ${RAW} ${info.base} HEAD -- .`
+        : `git --no-replace-objects show ${RAW} --format= HEAD -- .`,
+    ];
   }
-  if (info.type === 'staged') return [`git diff ${RAW} --cached -- .`];
+  if (info.type === 'staged') return [`git --no-replace-objects diff ${RAW} --cached -- .`];
   return [
-    ...(info.base ? [`git diff ${RAW} HEAD -- .`] : [`git diff ${RAW} --cached -- .`, `git diff ${RAW} -- .`]),
+    ...(info.base
+      ? [`git --no-replace-objects diff ${RAW} HEAD -- .`]
+      : [`git --no-replace-objects diff ${RAW} --cached -- .`, `git --no-replace-objects diff ${RAW} -- .`]),
     // Untracked files are part of the change: this lists them, and the reviewer reads each one.
     'git ls-files --others --exclude-standard -- .',
   ];
@@ -548,8 +557,14 @@ export function reviewCommands(info: Pick<GitScopeInfo, 'type' | 'base'>, inSnap
 
 /** The command that lists every changed file of the scope where the reviewer runs, untracked ones included. */
 function listCommand(info: Pick<GitScopeInfo, 'type' | 'base'>, inSnapshot: boolean): string {
-  if (inSnapshot) return info.base ? `git diff --name-status ${info.base} HEAD -- .` : 'git show --name-status --format= HEAD -- .';
-  return info.type === 'staged' ? 'git diff --cached --name-status -- .' : 'git status --short --untracked-files=all -- .';
+  if (inSnapshot) {
+    return info.base
+      ? `git --no-replace-objects diff --name-status ${info.base} HEAD -- .`
+      : 'git --no-replace-objects show --name-status --format= HEAD -- .';
+  }
+  return info.type === 'staged'
+    ? 'git --no-replace-objects diff --cached --name-status -- .'
+    : 'git status --short --untracked-files=all -- .';
 }
 
 /** Changed paths listed in the prompt up to this many; beyond it the prompt gives the command that lists them. */
