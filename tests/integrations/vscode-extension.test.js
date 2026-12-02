@@ -4356,7 +4356,53 @@ test('recheck before changed.fire() defers restart if a task starts during runti
   assert.ok(result.notifications.some(item => item.message.includes(digestV2.slice(0, 8))));
 });
 
-test('activation replaces an unpinned equal-version pointer after waiting for running tasks (#295)', async () => {
+test('remote window defers changed.fire() on changed bundle while a CoAgent8 task is running (#295)', async () => {
+  const bundleV1 = '// remote-build-1\n';
+  const bundleV2 = '// remote-build-2\n';
+
+  let defChangesWhileRunning;
+  const result = await runExtension({
+    activationOnly: true,
+    remoteName: 'ssh-remote',
+    runtimeBundle: bundleV1,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, storage, fireExtensionsChange, getDefinitionChanges }) => {
+      const tasksDir = path.join(storage, 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_55555555555555555555555555555555.json');
+      const taskRecord = {
+        schemaVersion: 1,
+        taskHandle: 'task_55555555555555555555555555555555',
+        state: 'running',
+        workspace: storage,
+        sessionHandle: 'syn_sess_remote_1',
+        backend: 'agy',
+        model: null,
+        serverPid: process.pid,
+        startedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+
+      const pending = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 90));
+      defChangesWhileRunning = getDefinitionChanges();
+
+      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      await pending;
+    },
+  });
+
+  assert.equal(defChangesWhileRunning, 0, 'remote window deferred changed.fire() while task ran');
+  assert.equal(result.definitionChanges, 1, 'remote window fired changed.fire() after task finished');
+  assert.ok(
+    result.notifications.some(
+      item => item.message === 'A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.',
+    ),
+  );
+});
+
+test('activation replaces an unpinned equal-version pointer without waiting for running tasks (#295)', async () => {
   const { createHash } = require('node:crypto');
   const pkgVersion = require('../../package.json').version;
   const { installAndSelectVerifiedRuntime } = require('../../src/integrations/runtime-manager.ts');
@@ -4392,7 +4438,7 @@ test('activation replaces an unpinned equal-version pointer after waiting for ru
       taskHandle: 'task_44444444444444444444444444444444',
       state: 'running',
       workspace: home,
-      sessionHandle: 'sess_act',
+      sessionHandle: 'syn_sess_act_1',
       backend: 'agy',
       model: null,
       serverPid: process.pid,
@@ -4400,28 +4446,28 @@ test('activation replaces an unpinned equal-version pointer after waiting for ru
     };
     fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
 
-    let pointerWhileRunning;
-    let pointerAfterFinish;
+    let pointerAtActivate;
     const result = await runExtension({
       home,
       activationOnly: true,
       runtimeBundle: bundleV2,
       runtimeSwitchTimings: { pollMs: 25 },
-      onAfterActivate: async ({ whenIdle }) => {
-        await new Promise(resolve => setTimeout(resolve, 90));
-        pointerWhileRunning = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
-        fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
-        await whenIdle();
-        pointerAfterFinish = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      onAfterActivate: async () => {
+        pointerAtActivate = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
       },
     });
 
-    assert.equal(pointerWhileRunning.digest, digestV1, 'activation deferred equal-version replacement while task ran');
-    assert.equal(pointerAfterFinish.digest, digestV2, 'activation replaced equal-version unpinned pointer after task finished');
-    assert.ok(
+    assert.equal(
+      pointerAtActivate.digest,
+      digestV2,
+      'activation replaced equal-version unpinned pointer without blocking on running tasks',
+    );
+    assert.equal(
       result.notifications.some(
         item => item.message === 'A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.',
       ),
+      false,
+      'activation pointer update shows no task-wait notice',
     );
   } finally {
     fs.rmSync(home, { recursive: true, force: true });

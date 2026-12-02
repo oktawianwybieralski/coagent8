@@ -593,12 +593,30 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       const { bundlePath, bundleVersion } = installedExtensionBundle();
       const diskDigest = readBundleDigest(bundlePath);
       const bundleChanged = Boolean(diskDigest && diskDigest !== servingBundle.digest);
-      if (bundleChanged) {
-        servingBundle = { bundlePath, bundleVersion, digest: diskDigest };
+      if (!bundleChanged) {
+        const synced = syncProfile();
+        if (extensionPathsChanged) changed.fire();
+        return synced;
       }
-      const synced = syncProfile();
-      if (extensionPathsChanged || bundleChanged) changed.fire();
-      return synced;
+      runtimeSwitch = runtimeSwitch.then(async () => {
+        if (isDeactivating) return;
+        let waitNotified = false;
+        const notifyWait = () => {
+          if (waitNotified || isDeactivating) return;
+          waitNotified = true;
+          void vscode.window.showInformationMessage('A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.');
+        };
+        if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+        const latest = installedExtensionBundle();
+        const latestDigest = readBundleDigest(latest.bundlePath);
+        if (!latestDigest || latestDigest === servingBundle.digest) return;
+        servingBundle = { bundlePath: latest.bundlePath, bundleVersion: latest.bundleVersion, digest: latestDigest };
+        await syncProfile();
+        if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+        changed.fire();
+      });
+      trackTask(runtimeSwitch);
+      return runtimeSwitch;
     }
     const { bundlePath, bundleVersion } = installedExtensionBundle();
     const diskDigest = readBundleDigest(bundlePath);
@@ -677,12 +695,13 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
         }
       }
 
-      // Final task re-check before committing servingBundle, syncing profile, and firing definition change.
+      // Re-check for tasks before committing servingBundle and syncing profile.
       if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
       refusedSwitch = undefined;
       servingBundle = { bundlePath: switchedPath, bundleVersion: switchedVersion, digest: switchedDigest };
       await syncProfile();
-      if (isDeactivating) return;
+      // Re-check once more right before firing changed so a task started during syncProfile is not interrupted.
+      if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
       changed.fire();
       void vscode.window.showInformationMessage(
         `CoAgent8 switched to the newly installed build ${switchedVersion} (${switchedDigest.slice(0, 8)}).`,
@@ -2596,24 +2615,12 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     activationPointer.digest !== servingBundle.digest &&
     compareSemver(servingBundle.bundleVersion, activationPointer.version) === 0,
   );
-  const deferActivationPathSync = activationEqualVersionReplace && hasActiveCoagentTasks();
   runtimeInstall = vscode.env.remoteName
     ? Promise.resolve(true)
     : trackTask(
         (async () => {
           const nodePath = vscode.workspace.getConfiguration('coagent8').get<string>('nodePath', 'node').trim();
           if (!nodePath) throw new Error('Configure coagent8.nodePath with a Node.js 24+ executable.');
-          if (activationEqualVersionReplace) {
-            let waitNotified = false;
-            const cleared = await waitForRunningTasksToFinish(() => {
-              if (waitNotified || isDeactivating) return;
-              waitNotified = true;
-              void vscode.window.showInformationMessage(
-                'A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.',
-              );
-            });
-            if (!cleared || isDeactivating) return false;
-          }
           const res = await installAndSelectVerifiedRuntime({
             home: os.homedir(),
             runtimeSource: servingBundlePath(),
@@ -2785,5 +2792,5 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       }),
     );
   }
-  return Promise.all([activated, deferActivationPathSync ? Promise.resolve() : pathSync]).then(() => undefined);
+  return Promise.all([activated, pathSync]).then(() => undefined);
 }

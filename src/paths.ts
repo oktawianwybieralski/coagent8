@@ -71,13 +71,20 @@ export const RUNTIME_BUILD_REPLACED_LABEL = 'build replaced on disk; restart to 
 interface RuntimeStatSnapshot {
   size: number;
   mtimeMs: number;
+  ctimeMs: number;
+  birthtimeMs?: number;
 }
 
 function readRuntimeStat(runtimePath: string): RuntimeStatSnapshot | undefined {
   try {
     const stat = fs.statSync(runtimePath);
     if (!stat.isFile() || stat.size > MAX_RUNTIME_HASH_BYTES) return undefined;
-    return { size: stat.size, mtimeMs: stat.mtimeMs };
+    return {
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      ctimeMs: stat.ctimeMs,
+      ...(Number.isFinite(stat.birthtimeMs) && stat.birthtimeMs > 0 ? { birthtimeMs: stat.birthtimeMs } : {}),
+    };
   } catch {
     return undefined;
   }
@@ -122,7 +129,13 @@ export function getRuntimeBuildDigest(runtimePath?: string): string | undefined 
   if (runtimeBuildDigestCache.has(target)) return runtimeBuildDigestCache.get(target);
   if (target === startupRuntimePath && startupRuntimeStat) {
     const current = readRuntimeStat(target);
-    if (!current || current.size !== startupRuntimeStat.size || current.mtimeMs !== startupRuntimeStat.mtimeMs) {
+    if (
+      !current ||
+      current.size !== startupRuntimeStat.size ||
+      current.mtimeMs !== startupRuntimeStat.mtimeMs ||
+      current.ctimeMs !== startupRuntimeStat.ctimeMs ||
+      current.birthtimeMs !== startupRuntimeStat.birthtimeMs
+    ) {
       runtimeBuildDigestCache.set(target, RUNTIME_BUILD_REPLACED_LABEL);
       return RUNTIME_BUILD_REPLACED_LABEL;
     }
