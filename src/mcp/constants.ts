@@ -57,3 +57,9 @@ export const HOST_TOOL_GUIDANCE =
 /** Every consult prompt carries this; a plain question gets nothing more (CONTEXT-001). */
 export const LEAVE_WORKSPACE_GUIDANCE =
   'Leave the workspace as you found it: do not edit, stage, commit, stash, reset or delete anything in it.';
+
+/**
+ * Tool guidance for a read-only `review` (`reviewer_checks: "none"`, #296): reading files and
+ * running git or search commands is allowed, while project checks are not.
+ */
+export const READ_ONLY_REVIEW_TOOL_GUIDANCE = `You can read files and run git and search commands to check what you need. ${LEAVE_WORKSPACE_GUIDANCE}`;

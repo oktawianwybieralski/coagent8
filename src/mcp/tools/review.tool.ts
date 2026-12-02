@@ -4,7 +4,7 @@ import type { TaskOptions } from '../../execution/controller.js';
 import { openCallScope, runTask, type CallScopeOptions } from '../../execution/task.js';
 import { collectReviewInput } from '../../review/index.js';
 import { assertReviewWorkspace, countChangedLines, countSnapshotLines, countStagedDrift, type GitScopeInfo } from '../../workspace/git.js';
-import { CANONICAL_TOOL_NAMES, HOST_TOOL_GUIDANCE } from '../constants.js';
+import { CANONICAL_TOOL_NAMES, HOST_TOOL_GUIDANCE, READ_ONLY_REVIEW_TOOL_GUIDANCE } from '../constants.js';
 import { formatExecutionResult } from '../result.js';
 import type { BackendReadContext } from '../../contracts/execution.js';
 import { combineSignals } from '../../storage/lock.js';
@@ -245,13 +245,13 @@ export async function executeReview(
       ...(reviewerChecks === 'none'
         ? [
             serverChecks?.length
-              ? 'Read the change with Git, files and searches only. Do not run typecheck, tests, builds or other project commands; rely on the server checks below, and report checks as not run by the reviewer unless mapping those server checks.'
+              ? 'Read the change with Git, files and searches only. Do not run typecheck, tests, builds or other project commands; rely on the server checks below, map them to PASS or FAIL in the CHECKS line, and report NOT_RUN where no server check covers that kind.'
               : 'Read the change with Git, files and searches only. Do not run typecheck, tests, builds or other project commands; rely on the server checks when given, and report `CHECKS: not run by the reviewer`.',
           ]
         : []),
       ...changedFileLines(scopeInfo, inSnapshot),
       ...checkLines,
-      HOST_TOOL_GUIDANCE,
+      reviewerChecks === 'none' ? READ_ONLY_REVIEW_TOOL_GUIDANCE : HOST_TOOL_GUIDANCE,
       // A full review always: the caller's focus adds to it and never narrows it, so a coordinator
       // asking "does the fix close the finding" still gets the whole change reviewed.
       'Review the whole change neutrally for correctness, security, edge cases and architecture, every changed file.',
@@ -270,7 +270,7 @@ export async function executeReview(
           : []),
       reviewerChecks === 'none'
         ? serverChecks?.length
-          ? `Required checks for this scope: ${(context.requiredChecks ?? []).join(', ') || 'none (prose only)'}. Do not run checks yourself; rely on the server checks above (or report CHECKS: not run by the reviewer). Never infer PASS from reading code. The server applies the check outcomes; do not set BLOCKED for a check that did not run.`
+          ? `Required checks for this scope: ${(context.requiredChecks ?? []).join(', ') || 'none (prose only)'}. Do not run checks yourself; map the server checks above to PASS or FAIL in the CHECKS line and report NOT_RUN where no server check covers that kind. Never infer PASS from reading code. The server applies the check outcomes; do not set BLOCKED for a check that did not run.`
           : `Required checks for this scope: ${(context.requiredChecks ?? []).join(', ') || 'none (prose only)'}. Do not run them; report CHECKS: not run by the reviewer. The server applies the check outcomes; do not set BLOCKED for a check that did not run.`
         : `Required checks for this scope: ${(context.requiredChecks ?? []).join(', ') || 'none (prose only)'}. Report NOT_RUN when no check was executed; never infer PASS from reading code. A check that cannot run here is NOT_RUN, not FAIL. The server applies the check outcomes; do not set BLOCKED for a check that did not run.`,
       `Collected input: ${context.inputComplete ? 'COMPLETE' : 'PARTIAL'}. Omitted input prevents READY regardless of reported coverage.`,

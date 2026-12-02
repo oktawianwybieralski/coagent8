@@ -263,6 +263,7 @@ export function evaluateStateEnvelopeGate(
       ((endReviewCount === 1 && isEndReviewLast) || serverTerminated);
 
     const checks = /^typecheck=(PASS|FAIL|NOT_RUN);\s*tests=(PASS|FAIL|NOT_RUN)$/i.exec(checksVal);
+    // Deliberately accepted regardless of reviewer_checks: it maps to NOT_RUN for both checks.
     const notRunByReviewer = /^not\s+run\s+by\s+(?:the\s+)?reviewer\.?$/i.test(checksVal);
     const checksValid = Boolean(checks || notRunByReviewer);
     const checkValues = checks

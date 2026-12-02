@@ -1494,6 +1494,9 @@ test('reviewer_checks parameter and review.reviewerChecks config control reviewe
     assert.match(lastPrompt, /Read the change with Git, files and searches only/);
     assert.match(lastPrompt, /Do not run typecheck, tests, builds or other project commands/);
     assert.match(lastPrompt, /rely on the server checks when given/);
+    assert.ok(!lastPrompt.includes('run commands (git, tests, builds)'), 'none prompt omits HOST_TOOL_GUIDANCE tests/builds wording');
+    assert.match(lastPrompt, /You can read files and run git and search commands/);
+    assert.match(lastPrompt, /Leave the workspace as you found it/);
     assert.ok(lastPrompt.endsWith('CHECKS: not run by the reviewer'));
 
     // 2. Explicit reviewer_checks: 'run' overrides default 'none'
@@ -1501,6 +1504,7 @@ test('reviewer_checks parameter and review.reviewerChecks config control reviewe
     const runResult = readResult(await handleReview('review', { reviewer_checks: 'run', instructions: 'case-explicit-run' }, repo));
     assert.equal(runResult.verdict, 'READY');
     assert.doesNotMatch(lastPrompt, /Do not run typecheck, tests, builds or other project commands/);
+    assert.ok(lastPrompt.includes('run commands (git, tests, builds)'), 'run prompt keeps HOST_TOOL_GUIDANCE');
     assert.ok(lastPrompt.endsWith('CHECKS: typecheck=<PASS|FAIL|NOT_RUN>; tests=<PASS|FAIL|NOT_RUN>'));
 
     // 3. Configured review.reviewerChecks: 'run' applies when param is omitted
@@ -1513,6 +1517,7 @@ test('reviewer_checks parameter and review.reviewerChecks config control reviewe
     const configRunResult = readResult(await handleReview('review', { instructions: 'case-config-run' }, repo));
     assert.equal(configRunResult.verdict, 'READY');
     assert.doesNotMatch(lastPrompt, /Do not run typecheck, tests, builds or other project commands/);
+    assert.ok(lastPrompt.includes('run commands (git, tests, builds)'), 'configured run prompt keeps HOST_TOOL_GUIDANCE');
     assert.ok(lastPrompt.endsWith('CHECKS: typecheck=<PASS|FAIL|NOT_RUN>; tests=<PASS|FAIL|NOT_RUN>'));
 
     // 4. Explicit reviewer_checks: 'none' overrides configured review.reviewerChecks: 'run'
@@ -1524,9 +1529,10 @@ test('reviewer_checks parameter and review.reviewerChecks config control reviewe
     assert.equal(overrideNoneResult.reason, 'typecheck and tests not run');
     assert.match(lastPrompt, /Read the change with Git, files and searches only/);
     assert.match(lastPrompt, /Do not run typecheck, tests, builds or other project commands/);
+    assert.ok(!lastPrompt.includes('run commands (git, tests, builds)'));
     assert.ok(lastPrompt.endsWith('CHECKS: not run by the reviewer'));
 
-    // 5. reviewer_checks: 'none' with server checks tells reviewer to rely on them and accepts not-run CHECKS
+    // 5. reviewer_checks: 'none' with server checks tells reviewer to rely on them and map to CHECKS
     const withServerChecks = readResult(
       await handleReview(
         'review',
@@ -1536,7 +1542,11 @@ test('reviewer_checks parameter and review.reviewerChecks config control reviewe
     );
     assert.equal(withServerChecks.verdict, 'READY');
     assert.match(lastPrompt, /Read the change with Git, files and searches only/);
-    assert.match(lastPrompt, /Do not run typecheck, tests, builds or other project commands; rely on the server checks below/);
+    assert.match(
+      lastPrompt,
+      /Do not run typecheck, tests, builds or other project commands; rely on the server checks below, map them to PASS or FAIL in the CHECKS line, and report NOT_RUN where no server check covers that kind\./,
+    );
+    assert.ok(!lastPrompt.includes('run commands (git, tests, builds)'));
     assert.match(lastPrompt, /The server ran these checks on exactly this change/);
 
     // 6. Invalid reviewer_checks value is rejected with INPUT_LIMIT
