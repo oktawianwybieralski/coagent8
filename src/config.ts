@@ -1015,13 +1015,21 @@ export async function withDefaultModelLease(model: string, file: string, write: 
     // A lock file that cannot be created (read-only config directory) must not block a setting
     // that lives in VS Code: write it as before the lease, after the caller's deny check.
     // Other failures, such as another window holding the lease past the timeout, still fail.
-    if (entered || !UNWRITABLE_LOCK_CODES.includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    if (entered || !isUnwritableConfigError(error)) throw error;
     await write();
   }
 }
 
-/** File system errors of a lock file that cannot be created. */
-const UNWRITABLE_LOCK_CODES = ['EACCES', 'EPERM', 'EROFS'];
+/** File system errors of a lock file or configuration file that cannot be created. */
+const UNWRITABLE_CONFIG_CODES = ['EACCES', 'EPERM', 'EROFS'];
+
+/**
+ * Returns whether `error` says the configuration directory cannot be written (`EACCES`,
+ * `EPERM`, `EROFS`), for example when its lock file cannot be created.
+ */
+export function isUnwritableConfigError(error: unknown): boolean {
+  return UNWRITABLE_CONFIG_CODES.includes((error as NodeJS.ErrnoException | undefined)?.code ?? '');
+}
 
 /**
  * Reads `backends.<id>.defaultEffort` from one configuration file.

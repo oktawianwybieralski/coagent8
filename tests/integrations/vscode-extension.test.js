@@ -2087,12 +2087,18 @@ test('a model-only default for the VS Code setting is still written when the con
   const extraAgyModels = [{ model: 'gemini-4-hydrogen', output: 10, efforts: ['high', 'xhigh', 'medium', 'low'], effortRequired: true }];
   const steps = [{ label: /Antigravity CLI$/ }, { label: /gemini-4-hydrogen$/ }, { label: '$(star) Set as Default' }, { label: 'high' }];
   // One run with creating config.json's lock file refused with `code`, as in a read-only config directory.
-  const runWithLockDenied = async code => {
+  const runWithLockDenied = async (code, codex) => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-default-readonly-'));
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
     const configFile = path.join(home, '.coagent8/config.json');
     fs.mkdirSync(path.dirname(configFile), { recursive: true });
-    fs.writeFileSync(configFile, JSON.stringify({ governance: { models: { allow: [], ask: [], deny: [] } } }));
+    fs.writeFileSync(
+      configFile,
+      JSON.stringify({
+        ...(codex?.stored ? { backends: { codex: { defaultEffort: codex.stored } } } : {}),
+        governance: { models: { allow: [], ask: [], deny: [] } },
+      }),
+    );
     const before = fs.readFileSync(configFile, 'utf8');
     fsp.writeFile = (file, ...rest) =>
       String(file).includes('config.json.lease.tmp.')
@@ -2102,9 +2108,17 @@ test('a model-only default for the VS Code setting is still written when the con
       const run = await runExtension({
         home,
         command: 'coagent8.manageModelApprovals',
-        extraAgyModels,
-        editorSettings: { 'agy.defaultModel': 'gemini-3.8-flash-low' },
-        steps: [...steps], // the harness consumes its steps
+        ...(codex
+          ? {
+              codexEfforts: ['low', 'medium', 'high', 'xhigh'],
+              editorSettings: { 'codex.defaultModel': 'gpt-6-luna' },
+              steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: codex.pick }],
+            }
+          : {
+              extraAgyModels,
+              editorSettings: { 'agy.defaultModel': 'gemini-3.8-flash-low' },
+              steps: [...steps], // the harness consumes its steps
+            }),
       });
       assert.equal(fs.readFileSync(configFile, 'utf8'), before, `${code}: config.json is not touched`);
       return run;
@@ -2122,6 +2136,34 @@ test('a model-only default for the VS Code setting is still written when the con
   assert.equal(failed.errors.length, 1);
   assert.match(failed.errors[0], /Setting default model failed/);
   assert.deepEqual(failed.settingUpdates, []);
+
+  // Codex, whose picker always yields an effort: an unchanged effort (CLI default with none
+  // stored, or the stored one) is no config.json write, so the setting is written as before.
+  const astra = [{ key: 'codex.defaultModel', value: 'gpt-6-astra', target: 1 }];
+  for (const codex of [{ pick: 'CLI default' }, { pick: 'medium', stored: 'medium' }]) {
+    const unchanged = await runWithLockDenied('EACCES', codex);
+    assert.deepEqual(unchanged.errors, [], JSON.stringify(codex));
+    assert.deepEqual(unchanged.warnings, [], JSON.stringify(codex));
+    assert.deepEqual(unchanged.settingUpdates, astra, JSON.stringify(codex));
+  }
+  // A changed effort that cannot be saved: the setting is written as before, and a warning says
+  // plainly that the effort was not saved.
+  for (const codex of [{ pick: 'high' }, { pick: 'CLI default', stored: 'medium' }]) {
+    const notSaved = await runWithLockDenied('EROFS', codex);
+    assert.deepEqual(notSaved.errors, [], JSON.stringify(codex));
+    assert.deepEqual(notSaved.settingUpdates, astra, JSON.stringify(codex));
+    assert.equal(notSaved.warnings.length, 1);
+    assert.match(
+      notSaved.warnings[0],
+      new RegExp(
+        `default model set to gpt-6-astra in VS Code setting coagent8\\.codex\\.defaultModel, but the default effort ${codex.pick} was not saved, because .*config\\.json cannot be written: (Error: )?EROFS`,
+      ),
+    );
+  }
+  // Another lock failure on an effort change still fails, and the setting is not written.
+  const effortFailed = await runWithLockDenied('EIO', { pick: 'high' });
+  assert.equal(effortFailed.errors.length, 1);
+  assert.deepEqual(effortFailed.settingUpdates, []);
 });
 
 test('Manage Model Approvals sets default models in config.json or VS Code settings, picks required efforts, and blocks denied models', async t => {

@@ -29,6 +29,7 @@ import {
   setBackendExecutable,
   setDefaultEffort,
   withDefaultModelLease,
+  isUnwritableConfigError,
   setDefaultModel,
   setModelRule,
   setPriceRules,
@@ -1745,22 +1746,33 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       // goes to config.json (deny checks for the model and the pair under its lease). The setting
       // is written while that lease is held (also without an effort choice, after the deny recheck),
       // so Set as Default in another window waits for both writes. A failed setting write is
-      // reported; the effort stays as written.
+      // reported; the effort stays as written. An effort equal to the stored one (CLI default
+      // with none stored, too) is no config.json write.
       const chosen = effort as ReasoningEffort | null | undefined;
+      const effortChanges = chosen !== undefined && chosen !== (configuredEffort(id) ?? null);
       const updateSetting = async () => {
         await configuration.update(settingKey, model, vscode.ConfigurationTarget.Global);
       };
       let effortWritten = false;
+      let effortNotSaved: unknown;
       try {
         await startTracked(async () => {
-          if (chosen === undefined) return withDefaultModelLease(model, file, updateSetting);
-          await setDefaultEffort(id, chosen, file, {
-            model,
-            afterWrite: () => {
-              effortWritten = true;
-              return updateSetting();
-            },
-          });
+          if (!effortChanges) return withDefaultModelLease(model, file, updateSetting);
+          try {
+            await setDefaultEffort(id, chosen ?? null, file, {
+              model,
+              afterWrite: () => {
+                effortWritten = true;
+                return updateSetting();
+              },
+            });
+          } catch (error) {
+            // A read-only config directory: the setting is written as before #294, after the deny
+            // check above, and the user is told the effort was not saved.
+            if (effortWritten || !isUnwritableConfigError(error)) throw error;
+            effortNotSaved = error;
+            await updateSetting();
+          }
         });
       } catch (error) {
         if (!effortWritten) throw error;
@@ -1768,6 +1780,12 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           `The default effort ${chosen ?? 'CLI default'} was saved in ${where}, but the VS Code setting coagent8.${settingKey} could not be written, so the default model stays as it was: ${error instanceof Error ? error.message : String(error)}`,
           { cause: error },
         );
+      }
+      if (effortNotSaved !== undefined) {
+        void vscode.window.showWarningMessage(
+          `${backendLabel(id)} default model set to ${model} in VS Code setting coagent8.${settingKey}, but the default effort ${chosen ?? 'CLI default'} was not saved, because ${where} cannot be written: ${effortNotSaved instanceof Error ? effortNotSaved.message : String(effortNotSaved)}`,
+        );
+        return;
       }
       void vscode.window.showInformationMessage(
         `${backendLabel(id)} default model set to ${model} in VS Code setting coagent8.${settingKey}${effort === undefined ? '' : `, default effort ${effort ?? 'CLI default'} in ${where}`}. New requests use it; running sessions keep theirs.`,
