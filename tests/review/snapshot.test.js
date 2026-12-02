@@ -1347,3 +1347,307 @@ test('leftover removal propagates cancellation before deleting unregistered dire
     }
   }
 });
+
+test('leftover cleanup fails closed and deletes nothing when a worktree registry entry is incomplete', async () => {
+  const { dir, git } = repo();
+  const gitCommonDir = path.resolve(dir, git('rev-parse', '--git-common-dir'));
+  const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+  const siblingName = `${key}-keep0001`;
+  const siblingDir = path.join(snapshotRoot(), siblingName);
+  const siblingRef = `refs/coagent8/review/${siblingName}`;
+  const brokenAdminDir = path.join(gitCommonDir, 'worktrees', 'broken-admin');
+  fs.mkdirSync(siblingDir, { recursive: true });
+  fs.writeFileSync(path.join(siblingDir, 'marker.txt'), 'live');
+  git('update-ref', siblingRef, 'HEAD');
+  // Make <gitCommonDir>/worktrees/broken-admin/gitdir an empty file so readWorktreeRegistry marks the scan incomplete.
+  fs.mkdirSync(brokenAdminDir, { recursive: true });
+  fs.writeFileSync(path.join(brokenAdminDir, 'gitdir'), '');
+
+  try {
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'fail-closed check\n');
+    const scope = await collectGitScope('uncommitted', dir);
+    const ownPath = await withReviewSnapshot(scope, dir, undefined, async snapshot => {
+      assert.ok(snapshot);
+      assert.equal(fs.existsSync(siblingDir), true, 'sibling directory preserved when registry scan is incomplete');
+      assert.ok(git('for-each-ref', siblingRef).includes(siblingRef), 'sibling ref preserved when registry scan is incomplete');
+      return snapshot.path;
+    });
+    assert.equal(fs.existsSync(ownPath), false, 'own snapshot removed cleanly while incomplete registry skipped leftover deletion');
+  } finally {
+    fs.rmSync(brokenAdminDir, { recursive: true, force: true });
+    fs.rmSync(siblingDir, { recursive: true, force: true });
+    try {
+      git('update-ref', '-d', siblingRef);
+    } catch {
+      /* ignore */
+    }
+  }
+});
+
+test('creates snapshot already locked with reason and falls back only when --reason is unsupported', async () => {
+  const { dir } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'lock-on-add\n');
+
+  const binDir = path.join(tempDir, 'add-lock-bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const logFile = path.join(binDir, 'git-calls.log');
+  const rejectReasonFlag = path.join(binDir, 'reject-reason.flag');
+  const findRealGit = () => {
+    const extensions = process.platform === 'win32' ? ['.exe'] : [''];
+    for (const d of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      for (const ext of extensions) {
+        const candidate = path.join(d, `git${ext}`);
+        if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      }
+    }
+    throw new Error('git executable not found on PATH');
+  };
+  const realGit = findRealGit();
+  const wrapperJs = path.join(binDir, 'git-wrapper.cjs');
+  fs.writeFileSync(
+    wrapperJs,
+    [
+      "const { spawn } = require('node:child_process');",
+      "const fs = require('node:fs');",
+      `const realGit = ${JSON.stringify(realGit)};`,
+      `const logFile = ${JSON.stringify(logFile)};`,
+      `const rejectReasonFlag = ${JSON.stringify(rejectReasonFlag)};`,
+      'const args = process.argv.slice(2);',
+      "fs.appendFileSync(logFile, JSON.stringify(args) + '\\n');",
+      "if (fs.existsSync(rejectReasonFlag) && args.includes('worktree') && args.includes('add') && args.includes('--reason')) {",
+      '  process.stderr.write("error: unknown option `reason\'\\nusage: git worktree add [-f] [--detach] [--lock] <path> [<commit-ish>]\\n");',
+      '  process.exit(129);',
+      '}',
+      "const child = spawn(realGit, args, { stdio: 'inherit', windowsHide: true });",
+      "child.on('exit', (code, signal) => { if (signal) process.kill(process.pid, signal); else process.exit(code ?? 1); });",
+    ].join('\n'),
+  );
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, 'git.cmd'), '@echo off\r\nnode "%~dp0git-wrapper.cjs" %*\r\n');
+  } else {
+    const sh = path.join(binDir, 'git');
+    fs.writeFileSync(sh, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(wrapperJs)} "$@"\n`);
+    fs.chmodSync(sh, 0o755);
+  }
+
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const savedPath = process.env[pathKey];
+  try {
+    process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
+
+    // 1. Modern Git creates and locks in one command with no separate worktree lock call.
+    const firstPath = await inSnapshot(dir, 'uncommitted', async snapshot => {
+      assert.ok(snapshot);
+      return snapshot.path;
+    });
+    assert.equal(fs.existsSync(firstPath), false);
+    const firstCalls = fs
+      .readFileSync(logFile, 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .map(line => JSON.parse(line));
+    assert.ok(
+      firstCalls.some(args => args.includes('worktree') && args.includes('add') && args.includes('--lock') && args.includes('--reason')),
+      'worktree add passed --lock --reason directly',
+    );
+    assert.equal(
+      firstCalls.some(args => args[0] === 'worktree' && args[1] === 'lock'),
+      false,
+      'no separate worktree lock call needed when worktree add accepts --reason',
+    );
+
+    // 2. When --reason is rejected by an older Git, falls back to add then lock.
+    fs.writeFileSync(logFile, '');
+    fs.writeFileSync(rejectReasonFlag, '1');
+    const secondPath = await inSnapshot(dir, 'uncommitted', async snapshot => {
+      assert.ok(snapshot);
+      return snapshot.path;
+    });
+    assert.equal(fs.existsSync(secondPath), false);
+    const secondCalls = fs
+      .readFileSync(logFile, 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .map(line => JSON.parse(line));
+    assert.ok(
+      secondCalls.some(args => args.includes('worktree') && args.includes('add') && !args.includes('--reason')),
+      'retried worktree add without --reason after option rejection',
+    );
+    assert.ok(
+      secondCalls.some(args => args[0] === 'worktree' && args[1] === 'lock' && args.includes('--reason')),
+      'locked worktree separately after fallback worktree add',
+    );
+  } finally {
+    process.env[pathKey] = savedPath;
+  }
+});
+
+test('skips directory deletion after Git removal failure when cleanup allowance is exhausted', async () => {
+  const { dir } = repo();
+  const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
+  const scope = await collectGitScope('uncommitted', dir);
+
+  const binDir = path.join(tempDir, 'slow-rm-bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const findRealGit = () => {
+    const extensions = process.platform === 'win32' ? ['.exe'] : [''];
+    for (const d of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      for (const ext of extensions) {
+        const candidate = path.join(d, `git${ext}`);
+        if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      }
+    }
+    throw new Error('git executable not found on PATH');
+  };
+  const realGit = findRealGit();
+  const wrapperJs = path.join(binDir, 'git-wrapper.cjs');
+  fs.writeFileSync(
+    wrapperJs,
+    [
+      "const { spawn } = require('node:child_process');",
+      `const realGit = ${JSON.stringify(realGit)};`,
+      'const args = process.argv.slice(2);',
+      "if (args[0] === 'worktree' && args[1] === 'remove') {",
+      "  setTimeout(() => { process.stderr.write('fatal: simulated removal failure\\n'); process.exit(1); }, 450);",
+      '} else {',
+      "  const child = spawn(realGit, args, { stdio: 'inherit', windowsHide: true });",
+      "  child.on('exit', (code, signal) => { if (signal) process.kill(process.pid, signal); else process.exit(code ?? 1); });",
+      '}',
+    ].join('\n'),
+  );
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, 'git.cmd'), '@echo off\r\nnode "%~dp0git-wrapper.cjs" %*\r\n');
+  } else {
+    const sh = path.join(binDir, 'git');
+    fs.writeFileSync(sh, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(wrapperJs)} "$@"\n`);
+    fs.chmodSync(sh, 0o755);
+  }
+
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const savedPath = process.env[pathKey];
+  const budget = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 350 });
+  let leftPath;
+  try {
+    process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
+    leftPath = await withReviewSnapshot(scope, dir, { budget }, async snapshot => {
+      assert.ok(snapshot);
+      return snapshot.path;
+    });
+    assert.equal(fs.existsSync(leftPath), true, 'directory deletion skipped once cleanup allowance ran out');
+  } finally {
+    process.env[pathKey] = savedPath;
+    budget.dispose();
+  }
+  await inSnapshot(dir, 'uncommitted', async snapshot => {
+    assert.ok(snapshot);
+    assert.equal(fs.existsSync(leftPath), false, 'later review reclaimed leftover directory');
+  });
+});
+
+test('cleanup deadline uses monotonic time even when Date.now rolls back or caller cancels', async () => {
+  const { dir } = repo();
+  const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
+  const scope = await collectGitScope('uncommitted', dir);
+
+  const binDir = path.join(tempDir, 'monotonic-cleanup-bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const unlockMarker = path.join(binDir, 'unlocked.txt');
+  const findRealGit = () => {
+    const extensions = process.platform === 'win32' ? ['.exe'] : [''];
+    for (const d of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      for (const ext of extensions) {
+        const candidate = path.join(d, `git${ext}`);
+        if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      }
+    }
+    throw new Error('git executable not found on PATH');
+  };
+  const realGit = findRealGit();
+  const wrapperJs = path.join(binDir, 'git-wrapper.cjs');
+  fs.writeFileSync(
+    wrapperJs,
+    [
+      "const { spawn } = require('node:child_process');",
+      "const fs = require('node:fs');",
+      `const realGit = ${JSON.stringify(realGit)};`,
+      `const unlockMarker = ${JSON.stringify(unlockMarker)};`,
+      'const args = process.argv.slice(2);',
+      'const run = () => {',
+      "  const child = spawn(realGit, args, { stdio: 'inherit', windowsHide: true });",
+      "  child.on('exit', (code, signal) => {",
+      "    if (!signal && code === 0 && args[0] === 'worktree' && args[1] === 'unlock') fs.writeFileSync(unlockMarker, '1');",
+      '    if (signal) process.kill(process.pid, signal); else process.exit(code ?? 1);',
+      '  });',
+      '};',
+      "if (args[0] === 'worktree' && args[1] === 'unlock') setTimeout(run, 4000); else run();",
+    ].join('\n'),
+  );
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, 'git.cmd'), '@echo off\r\nnode "%~dp0git-wrapper.cjs" %*\r\n');
+  } else {
+    const sh = path.join(binDir, 'git');
+    fs.writeFileSync(sh, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(wrapperJs)} "$@"\n`);
+    fs.chmodSync(sh, 0o755);
+  }
+
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const savedPath = process.env[pathKey];
+
+  // 1. Date.now() stepped backward during cleanup cannot extend the monotonic deadline.
+  const originalDateNow = Date.now;
+  let clockOffsetMs = 0;
+  Date.now = () => originalDateNow() + clockOffsetMs;
+  const rollbackBudget = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 300 });
+  let rollbackLeftPath;
+  try {
+    process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
+    let cleanupStartedPerf;
+    rollbackLeftPath = await withReviewSnapshot(scope, dir, { budget: rollbackBudget }, async snapshot => {
+      assert.ok(snapshot);
+      clockOffsetMs = -60_000;
+      cleanupStartedPerf = performance.now();
+      return snapshot.path;
+    });
+    const elapsedMs = performance.now() - cleanupStartedPerf;
+    assert.ok(elapsedMs < 2_500, `monotonic cleanup stopped despite Date.now rollback (took ${Math.round(elapsedMs)}ms)`);
+    assert.equal(fs.existsSync(unlockMarker), false);
+    assert.equal(fs.existsSync(rollbackLeftPath), true);
+  } finally {
+    Date.now = originalDateNow;
+    process.env[pathKey] = savedPath;
+    rollbackBudget.dispose();
+  }
+  await inSnapshot(dir, 'uncommitted', async snapshot => {
+    assert.ok(snapshot);
+    assert.equal(fs.existsSync(rollbackLeftPath), false, 'later review reclaimed rolled-back snapshot');
+  });
+
+  // 2. After caller cancellation, cleanup still honors the budget's monotonic clock.
+  let fakeNow = 0;
+  const controller = new AbortController();
+  const cancelBudget = createExecutionBudget({
+    totalBudgetMs: 15_000,
+    teardownAllowanceMs: 400,
+    clock: () => fakeNow,
+    parentSignal: controller.signal,
+  });
+  let cancelLeftPath;
+  try {
+    process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
+    cancelLeftPath = await withReviewSnapshot(scope, dir, { abortSignal: controller.signal, budget: cancelBudget }, async snapshot => {
+      assert.ok(snapshot);
+      controller.abort();
+      fakeNow = 15_100;
+      return snapshot.path;
+    });
+    assert.equal(fs.existsSync(unlockMarker), false, 'caller-aborted cleanup stopped when budget clock expired');
+    assert.equal(fs.existsSync(cancelLeftPath), true, 'snapshot left for later leftover cleanup when post-cancel budget expired');
+  } finally {
+    process.env[pathKey] = savedPath;
+    cancelBudget.dispose();
+  }
+  await inSnapshot(dir, 'uncommitted', async snapshot => {
+    assert.ok(snapshot);
+    assert.equal(fs.existsSync(cancelLeftPath), false, 'later review reclaimed post-cancel snapshot');
+  });
+});
