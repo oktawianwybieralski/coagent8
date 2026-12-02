@@ -403,12 +403,13 @@ snapshot is locked with `git worktree lock --reason "CoAgent8 review snapshot, p
 (#287), so repository cleanup hooks and `git worktree prune` skip active snapshots; an
 in-memory set tracks active tokens of this server process, and per-snapshot cleanup verifies
 ownership directly from that worktree's `locked` file (`<gitdir>/locked`) without needing
-`git worktree list`. At the start of a review, snapshots of that workspace whose lock names a
-process that is no longer running (checked with `process.kill(pid, 0)`), whose PID is this
-server with an inactive token (such as one left after cleanup lock contention or teardown
-expiry), or that are unlocked are removed along with their refs (skipping the leftover scan if
-the worktree listing exceeds Git's output bound); snapshots of other live processes or with an
-unrecognized lock reason are untouched. The checkout is detached and runs no hooks; a
+`git worktree list`. At the start of a review, snapshots of that workspace registered in the
+common Git directory's `worktrees/` registry whose lock names a process that is no longer
+running (checked with `process.kill(pid, 0)`), whose PID is this server with an inactive token
+(such as one left after cleanup lock contention or teardown expiry), or that are unlocked are
+removed along with their refs, stopping before any directory deletion if cancelled or out of time;
+snapshots of other live processes or with an unrecognized lock reason are untouched. The checkout
+is detached and runs no hooks; a
 workspace in a subdirectory runs in the same subdirectory of the snapshot. A repository whose
 attributes name any filter (Git LFS and the like, in any attribute file the snapshot has,
 `info/attributes`, or the system or global file Git reports), submodules, untracked files over
@@ -417,9 +418,9 @@ or staged review in the workspace with a warning; no filter runs. A commit, bran
 review is refused in those cases (`POLICY_DENIED`, no model turn), because the workspace may not
 hold the reviewed state and comparing it could run a filter. Line endings follow the
 repository's attributes, as in any checkout. The snapshot is unlocked and removed after the
-turn, also after a cancellation, bounded by the call's remaining teardown allowance (leaving
-it locked with its token removed from the active set if teardown time runs out); server checks
-still run in the workspace. Review Git commands
+turn, also after a cancellation, under a single cleanup deadline bounded by the call's remaining
+teardown allowance (leaving it locked with its token removed from the active set if teardown time
+runs out); server checks still run in the workspace. Review Git commands
 (collection, snapshot materialization, line counting and post-turn verification) are bounded by
 the call's execution budget or teardown budget during teardown (`reviewGitTimeout`), keeping
 15 s only when no budget exists (#286). The snapshot is a working directory, not a boundary: the

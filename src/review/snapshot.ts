@@ -10,13 +10,14 @@
  * root (`c8wt`), checked out detached without hooks and locked with
  * `CoAgent8 review snapshot, pid <pid>, token <token>` so repository cleanup hooks and
  * `git worktree prune` do not treat an active snapshot as abandoned (#287, #290). An in-memory
- * set tracks active tokens of this process, and per-snapshot cleanup verifies the worktree's own
- * `locked` file without relying on `git worktree list` and runs within the call's remaining
- * teardown allowance. A short file lock per Git repository serializes only worktree registration,
- * leftover cleanup and removal so concurrent reviews of the same workspace run independently. At
- * the start of a review, snapshots of this workspace whose lock names a process that is no longer
- * running, whose PID is this process with an inactive token, or that are unlocked are removed with
- * their refs (skipping the leftover scan when `git worktree list` exceeds the output bound). A
+ * set tracks active tokens of this process, and both leftover cleanup and per-snapshot checks
+ * inspect `<gitCommonDir>/worktrees/` directly without relying on `git worktree list`, running
+ * within one wall-clock teardown deadline bounded by the call's remaining teardown allowance. A
+ * short file lock per Git repository serializes only worktree registration, leftover cleanup and
+ * removal so concurrent reviews of the same workspace run independently. At the start of a review,
+ * snapshots of this workspace whose lock names a process that is no longer running, whose PID is
+ * this process with an inactive token, or that are unlocked are removed with their refs (stopping
+ * before deleting directories on cancellation or timeout). A
  * repository whose attributes name any filter (such as Git LFS) is not materialized: neither its
  * clean nor its smudge filter runs; nor is one with submodules. Uncommitted and staged reviews
  * fall back to running in the workspace when a snapshot cannot be materialized; commit, branch
@@ -29,7 +30,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { reviewGitTimeout, runGit, type GitScopeInfo } from '../workspace/git.js';
+import { assertNotExpired, combineSignals, reviewGitTimeout, runGit, type GitScopeInfo } from '../workspace/git.js';
 import { canonicalPath } from '../workspace/identity.js';
 import type { BackendReadContext } from '../contracts/execution.js';
 import { ToolError } from '../contracts/error.js';
@@ -258,28 +259,6 @@ async function runInSnapshot<T>(
         cut = true;
       }).then(out => (cut ? reject(new Error('a Git listing exceeded its output bound')) : resolve(out)), reject);
     });
-  const tryList = (args: string[]) =>
-    new Promise<string | null>((resolve, reject) => {
-      let cut = false;
-      runGit(args, workspace, context, reviewGitTimeout(context), () => {
-        cut = true;
-      }).then(out => resolve(cut ? null : out), reject);
-    });
-  // Cleanup is bounded by the call's remaining teardown allowance; cancelled calls still clean up
-  // within that remaining allowance instead of aborting cleanup on caller cancellation.
-  const teardownContext: BackendReadContext | undefined = context?.budget
-    ? { budget: context.budget, phase: 'teardown' }
-    : context?.timeoutMs !== undefined && Number.isFinite(context.timeoutMs)
-      ? { timeoutMs: context.timeoutMs }
-      : undefined;
-  const cleanupGit = (args: string[]) => {
-    if (context?.budget?.isCallerAborted()) {
-      const remaining = reviewGitTimeout(teardownContext);
-      if (remaining <= 0) return Promise.reject(new ToolError('TIMEOUT', 'Teardown deadline expired before snapshot cleanup.'));
-      return runGit(args, workspace, null, remaining);
-    }
-    return runGit(args, workspace, teardownContext ?? null, reviewGitTimeout(teardownContext));
-  };
   const key = workspaceKey(workspace);
   const requestedName = options?.preferredName ?? (options?.followUp ? key : undefined);
   const preferredTarget =
@@ -299,13 +278,13 @@ async function runInSnapshot<T>(
   let snapshot: ReviewSnapshot | undefined;
   let skipped: string | undefined;
   try {
-    const made = await materialize(info, workspace, git, list, tryList, cleanupGit, key, context, state, preferredTarget);
+    const made = await materialize(info, workspace, git, list, key, context, state, preferredTarget);
     if (typeof made === 'string') skipped = made;
     else snapshot = made;
   } catch (err) {
     try {
       if (state.created) {
-        await cleanUp(cleanupGit, state.lockPath, state.target, state.ref, state.token, state.gitCommonDir, context);
+        await cleanUp(workspace, state.lockPath, state.target, state.ref, state.token, state.gitCommonDir, context);
       }
     } finally {
       activeSnapshotTokens.delete(state.token);
@@ -323,7 +302,7 @@ async function runInSnapshot<T>(
     return await fn(snapshot, skipped);
   } finally {
     try {
-      if (snapshot) await cleanUp(cleanupGit, state.lockPath, state.target, state.ref, state.token, state.gitCommonDir, context);
+      if (snapshot) await cleanUp(workspace, state.lockPath, state.target, state.ref, state.token, state.gitCommonDir, context);
     } finally {
       activeSnapshotTokens.delete(state.token);
     }
@@ -336,8 +315,6 @@ async function materialize(
   workspace: string,
   git: (args: string[], env?: NodeJS.ProcessEnv) => Promise<string>,
   list: (args: string[]) => Promise<string>,
-  tryList: (args: string[]) => Promise<string | null>,
-  cleanupGit: (args: string[]) => Promise<string>,
   key: string,
   context: BackendReadContext | undefined,
   state: WorktreeState,
@@ -366,7 +343,7 @@ async function materialize(
   state.gitCommonDir = gitCommonDir;
   state.lockPath = path.join(snapshotRoot(), `${pathKey(gitCommonDir)}.lock`);
   // Remove crashed-server leftovers for this workspace before checking filters or creating a new worktree.
-  await cleanLeftovers(git, tryList, state.lockPath, key, context);
+  await cleanLeftovers(git, gitCommonDir, state.lockPath, key, context);
   // Exactly as Git prints it, without its trailing slash: a directory name may start with a space.
   const prefix = prefixLine.replace(/\/+$/, '');
   // Any filter in any attribute source keeps the review in the workspace, before a filter could run.
@@ -405,7 +382,7 @@ async function materialize(
   fs.mkdirSync(hooks, { recursive: true });
   let fallbackWarning: string | undefined;
   await withWorktreeLock(state.lockPath, context, async () => {
-    if (preferredTarget && (fs.existsSync(preferredTarget) || (await isRegisteredWorktree(tryList, preferredTarget)))) {
+    if (preferredTarget && (fs.existsSync(preferredTarget) || isRegisteredWorktree(gitCommonDir, preferredTarget))) {
       state.target = snapshotPath(workspace);
       state.ref = snapshotRef(path.basename(state.target));
       fallbackWarning =
@@ -435,9 +412,9 @@ async function materialize(
     } catch (err) {
       // Clean up the failed allocation while still holding the creation lock so another review
       // cannot allocate the same path in the gap.
-      await performCleanUp(cleanupGit, state.target, state.ref, state.token, state.gitCommonDir, cleanupLockTimeoutMs(context)).catch(
-        () => undefined,
-      );
+      const deadlineMs = Date.now() + cleanupAllowanceMs(context);
+      const boundedCleanupGit = createCleanupGit(workspace, deadlineMs, context);
+      await performCleanUp(boundedCleanupGit, state.target, state.ref, state.token, state.gitCommonDir).catch(() => undefined);
       activeSnapshotTokens.delete(state.token);
       state.created = false;
       throw err;
@@ -509,29 +486,44 @@ interface WorktreeEntry {
   reason?: string;
 }
 
-/** Parses `git worktree list --porcelain -z` into per-worktree entries. */
-function parseWorktreeList(porcelainZ: string): WorktreeEntry[] {
+/**
+ * Reads registered linked worktrees directly from `<gitCommonDir>/worktrees/<name>/` (`gitdir`
+ * and optional `locked` files), avoiding `git worktree list` output bounds.
+ */
+function readWorktreeRegistry(gitCommonDir: string): WorktreeEntry[] {
+  const worktreesDir = path.join(gitCommonDir, 'worktrees');
+  let items: fs.Dirent[];
+  try {
+    items = fs.readdirSync(worktreesDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
   const entries: WorktreeEntry[] = [];
-  let current: WorktreeEntry | null = null;
-  for (const field of porcelainZ.split('\0')) {
-    if (!field) {
-      if (current) {
-        entries.push(current);
-        current = null;
-      }
+  for (const item of items) {
+    if (!item.isDirectory()) continue;
+    const adminDir = path.join(worktreesDir, item.name);
+    let rawGitdir: string;
+    try {
+      rawGitdir = fs.readFileSync(path.join(adminDir, 'gitdir'), 'utf8').trim();
+    } catch {
       continue;
     }
-    if (field.startsWith('worktree ')) {
-      current = { path: field.slice('worktree '.length), locked: false };
-    } else if (current) {
-      if (field === 'locked') current.locked = true;
-      else if (field.startsWith('locked ')) {
-        current.locked = true;
-        current.reason = field.slice('locked '.length);
+    if (!rawGitdir) continue;
+    const dotGit = path.resolve(adminDir, rawGitdir);
+    const wtPath = path.dirname(dotGit);
+    const lockedFile = path.join(adminDir, 'locked');
+    try {
+      const reason = fs.readFileSync(lockedFile, 'utf8').trim();
+      entries.push({ path: wtPath, locked: true, reason });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        entries.push({ path: wtPath, locked: false });
+      } else {
+        // Unreadable lock file: treat as locked with unknown reason so cleanup never touches it.
+        entries.push({ path: wtPath, locked: true });
       }
     }
   }
-  if (current) entries.push(current);
   return entries;
 }
 
@@ -545,33 +537,31 @@ async function withWorktreeLock<T>(lockPath: string, context: BackendReadContext
   );
 }
 
-/** Whether `target` appears in Git's registered worktree list; returns true if the listing is truncated. */
-async function isRegisteredWorktree(tryList: (args: string[]) => Promise<string | null>, target: string): Promise<boolean> {
-  const listOut = await tryList(['worktree', 'list', '--porcelain', '-z']);
-  if (listOut === null) return true;
+/** Whether `target` appears in `<gitCommonDir>/worktrees/`. */
+function isRegisteredWorktree(gitCommonDir: string, target: string): boolean {
   const targetCanonical = canonicalPath(target);
-  return parseWorktreeList(listOut).some(entry => canonicalPath(entry.path) === targetCanonical);
+  return readWorktreeRegistry(gitCommonDir).some(entry => canonicalPath(entry.path) === targetCanonical);
 }
 
 /**
  * Removes snapshots and refs left behind for this workspace by crashed servers (dead PID in lock
- * reason, unlocked worktrees, or orphaned directories/refs), keeping live reviews untouched.
- * Skips cleanup when the worktree listing exceeds Git's output bound so live snapshots are not missed.
+ * reason, inactive own-PID token, unlocked worktrees, or orphaned directories/refs), keeping live
+ * reviews and unrecognized locks untouched. Propagates cancellation/timeout before any deletion.
  */
 async function cleanLeftovers(
   git: (args: string[]) => Promise<string>,
-  tryList: (args: string[]) => Promise<string | null>,
+  gitCommonDir: string,
   lockPath: string,
   key: string,
   context: BackendReadContext | undefined,
 ): Promise<void> {
+  const budgetSignal = context?.phase === 'teardown' ? context.budget?.teardownSignal : context?.budget?.executionSignal;
+  const effectiveSignal = combineSignals(context?.abortSignal, budgetSignal);
   await withWorktreeLock(lockPath, context, async () => {
     const root = snapshotRoot();
     const rootCanonical = canonicalPath(root);
     const liveBases = new Set<string>();
-    const listOut = await tryList(['worktree', 'list', '--porcelain', '-z']);
-    if (listOut === null) return;
-    for (const entry of parseWorktreeList(listOut)) {
+    for (const entry of readWorktreeRegistry(gitCommonDir)) {
       const rel = path.relative(rootCanonical, canonicalPath(entry.path));
       if (!rel || rel === '.' || rel === '..' || rel.includes(path.sep) || rel.includes('/') || path.isAbsolute(rel)) continue;
       if (!isWorkspaceSnapshotName(rel, key)) continue;
@@ -594,19 +584,25 @@ async function cleanLeftovers(
           continue;
         }
       }
-      await removeWorkTree(git, entry.path).catch(() => undefined);
-      await git(['update-ref', '-d', snapshotRef(base)]).catch(() => undefined);
+      await removeWorkTree(git, entry.path);
+      await git(['update-ref', '-d', snapshotRef(base)]).catch((err: unknown) => {
+        if (err instanceof ToolError) throw err;
+      });
     }
+    assertNotExpired(effectiveSignal, context, 'Snapshot leftover cleanup');
     let removedUnregistered = false;
     if (fs.existsSync(root)) {
       for (const item of fs.readdirSync(root, { withFileTypes: true })) {
         if (!item.isDirectory() || !isWorkspaceSnapshotName(item.name, key) || liveBases.has(item.name)) continue;
+        assertNotExpired(effectiveSignal, context, 'Snapshot leftover cleanup');
         fs.rmSync(path.join(root, item.name), { recursive: true, force: true, maxRetries: 3 });
         removedUnregistered = true;
       }
     }
     if (removedUnregistered) {
-      await git(['worktree', 'prune']).catch(() => undefined);
+      await git(['worktree', 'prune']).catch((err: unknown) => {
+        if (err instanceof ToolError) throw err;
+      });
     }
     const refsOut = await git(['for-each-ref', '--format=%(refname)', SNAPSHOT_REF_PREFIX]).catch((err: unknown) => {
       if (err instanceof ToolError) throw err;
@@ -615,12 +611,14 @@ async function cleanLeftovers(
     for (const refName of refsOut.split(/\r?\n/).filter(Boolean)) {
       const base = refName.slice(SNAPSHOT_REF_PREFIX.length);
       if (!isWorkspaceSnapshotName(base, key) || liveBases.has(base)) continue;
-      await git(['update-ref', '-d', refName]).catch(() => undefined);
+      await git(['update-ref', '-d', refName]).catch((err: unknown) => {
+        if (err instanceof ToolError) throw err;
+      });
     }
   });
 }
 
-function cleanupLockTimeoutMs(context: BackendReadContext | undefined): number {
+function cleanupAllowanceMs(context: BackendReadContext | undefined): number {
   if (context?.budget) {
     return reviewGitTimeout({ budget: context.budget, phase: 'teardown' });
   }
@@ -628,6 +626,24 @@ function cleanupLockTimeoutMs(context: BackendReadContext | undefined): number {
     return Math.max(0, Math.min(15000, context.timeoutMs));
   }
   return 15000;
+}
+
+function createCleanupGit(
+  workspace: string,
+  cleanupDeadlineMs: number,
+  context: BackendReadContext | undefined,
+): (args: string[]) => Promise<string> {
+  return (args: string[]) => {
+    const left = Math.max(0, cleanupDeadlineMs - Date.now());
+    if (left <= 0) {
+      return Promise.reject(new ToolError('TIMEOUT', 'Teardown deadline expired during snapshot cleanup.'));
+    }
+    if (context?.budget && !context.budget.isCallerAborted()) {
+      const teardownCtx: BackendReadContext = { budget: context.budget, phase: 'teardown', timeoutMs: left };
+      return runGit(args, workspace, teardownCtx, left);
+    }
+    return runGit(args, workspace, null, left);
+  };
 }
 
 type WorktreeLockState = { status: 'locked'; reason: string } | { status: 'unlocked' } | { status: 'unreadable' };
@@ -680,19 +696,22 @@ async function performCleanUp(
   ref: string,
   token: string,
   gitCommonDir: string | undefined,
-  remainingMs: number,
 ): Promise<void> {
-  if (remainingMs <= 0) return;
   const lockState = readWorktreeLockReason(target, gitCommonDir);
   if (lockState.status === 'unreadable') return;
   if (lockState.status === 'locked' && parseSnapshotLockToken(lockState.reason) !== token) return;
-  const completed = await removeWorkTree(git, target).catch(() => false);
-  if (completed) await git(['update-ref', '-d', ref]).catch(() => undefined);
+  await removeWorkTree(git, target);
+  await git(['update-ref', '-d', ref]).catch((err: unknown) => {
+    if (err instanceof ToolError) throw err;
+  });
 }
 
-/** Removes the snapshot's ref and work tree under the teardown-bounded lock; leaves it for later leftover cleanup if busy or out of time. */
+/**
+ * Removes the snapshot's ref and work tree under a single cleanup deadline bounded by the call's
+ * remaining teardown allowance; leaves the locked snapshot for later leftover cleanup if busy or out of time.
+ */
 async function cleanUp(
-  git: (args: string[]) => Promise<string>,
+  workspace: string,
   lockPath: string,
   target: string,
   ref: string,
@@ -700,43 +719,44 @@ async function cleanUp(
   gitCommonDir: string | undefined,
   context: BackendReadContext | undefined,
 ): Promise<void> {
-  const waitMs = cleanupLockTimeoutMs(context);
-  if (waitMs <= 0) return;
+  const allowanceMs = cleanupAllowanceMs(context);
+  if (allowanceMs <= 0) return;
+  const cleanupDeadlineMs = Date.now() + allowanceMs;
+  const boundedGit = createCleanupGit(workspace, cleanupDeadlineMs, context);
   try {
     fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-    await withFileLock(lockPath, () => performCleanUp(git, target, ref, token, gitCommonDir, cleanupLockTimeoutMs(context)), waitMs);
+    await withFileLock(lockPath, () => performCleanUp(boundedGit, target, ref, token, gitCommonDir), allowanceMs);
   } catch {
-    // Lock could not be taken in time (or directory inaccessible); leave the locked snapshot for a
-    // later review's leftover cleanup instead of blocking past teardown or racing without the lock.
+    // Lock could not be taken in time, teardown expired, or directory inaccessible; leave the locked
+    // snapshot for a later review's leftover cleanup instead of blocking past teardown.
   }
 }
 
-/** Removes a snapshot work tree and its registration; returns false when stopped by teardown timeout/abort. */
-async function removeWorkTree(git: (args: string[]) => Promise<string>, target: string): Promise<boolean> {
-  let stopped = false;
-  const stopOnBudget = (err: unknown) => {
-    if (err instanceof ToolError) stopped = true;
+/**
+ * Removes a snapshot work tree and its registration; propagates `ToolError` (`ABORTED`/`TIMEOUT`)
+ * before touching the directory on disk.
+ */
+async function removeWorkTree(git: (args: string[]) => Promise<string>, target: string): Promise<void> {
+  const rethrowIfBudget = (err: unknown) => {
+    if (err instanceof ToolError) throw err;
   };
-  await git(['worktree', 'unlock', target]).catch(stopOnBudget);
-  if (stopped) return false;
+  await git(['worktree', 'unlock', target]).catch(rethrowIfBudget);
   let removed = false;
   if (fs.existsSync(target)) {
     removed = await git(['worktree', 'remove', '--force', target]).then(
       () => true,
       err => {
-        stopOnBudget(err);
+        rethrowIfBudget(err);
         return false;
       },
     );
   }
-  if (stopped) return false;
   // A directory Git no longer knows, or one already removed from disk: clean it and prune its registration.
   if (fs.existsSync(target)) {
     fs.rmSync(target, { recursive: true, force: true, maxRetries: 3 });
     removed = false;
   }
   if (!removed) {
-    await git(['worktree', 'prune']).catch(stopOnBudget);
+    await git(['worktree', 'prune']).catch(rethrowIfBudget);
   }
-  return !stopped;
 }

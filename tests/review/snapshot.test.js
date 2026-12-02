@@ -502,21 +502,13 @@ test('a review turn that leaves an untracked file in the snapshot stays READY, w
     id: 'agy',
     name: 'fixture',
     probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
-    execute: async (prompt, options) => {
+    execute: async (_prompt, options) => {
       fs.writeFileSync(path.join(options.cwd, 'build-output.log'), 'tests passed\n');
       if (mutateTracked) fs.writeFileSync(path.join(options.cwd, 'a.txt'), 'tampered\n');
-      const snapshot = prompt.match(/^SNAPSHOT: (.+)$/m)[1];
       return {
         status: 'completed',
         isError: false,
-        output: [
-          'REVIEW: 1',
-          `SNAPSHOT: ${snapshot}`,
-          'COVERAGE: COMPLETE',
-          'VERDICT: READY',
-          'Reviewed: a.txt',
-          'CHECKS: typecheck=PASS; tests=PASS',
-        ].join('\n'),
+        output: ['REVIEW: 1', 'COVERAGE: COMPLETE', 'VERDICT: READY', 'Reviewed: a.txt', 'CHECKS: typecheck=PASS; tests=PASS'].join('\n'),
         nativeSessionId: '11111111-2222-3333-4444-555555555577',
         model: 'fixture-model',
         truncated: false,
@@ -551,20 +543,12 @@ test('follow-up review via session_handle reuses the same snapshot directory, an
     id: 'agy',
     name: 'fixture',
     probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
-    execute: async (prompt, options) => {
+    execute: async (_prompt, options) => {
       seenCwds.push(options.cwd);
-      const snapshot = prompt.match(/^SNAPSHOT: (.+)$/m)[1];
       return {
         status: 'completed',
         isError: false,
-        output: [
-          'REVIEW: 1',
-          `SNAPSHOT: ${snapshot}`,
-          'COVERAGE: COMPLETE',
-          'VERDICT: READY',
-          'Reviewed: a.txt',
-          'CHECKS: typecheck=PASS; tests=PASS',
-        ].join('\n'),
+        output: ['REVIEW: 1', 'COVERAGE: COMPLETE', 'VERDICT: READY', 'Reviewed: a.txt', 'CHECKS: typecheck=PASS; tests=PASS'].join('\n'),
         nativeSessionId: '11111111-2222-3333-4444-555555555588',
         model: 'fixture-model',
         truncated: false,
@@ -708,7 +692,7 @@ test('per-repository worktree lock wait uses reviewGitTimeout (> 15 s) and respe
   }
 });
 
-test('truncated git worktree list skips leftover cleanup instead of deleting unseen snapshots', async () => {
+test('inspects git worktree registry directly when git worktree list is truncated', async () => {
   const { dir, git } = repo();
   const binDir = path.join(tempDir, 'trunc-bin');
   fs.mkdirSync(binDir, { recursive: true });
@@ -749,37 +733,88 @@ test('truncated git worktree list skips leftover cleanup instead of deleting uns
     fs.chmodSync(sh, 0o755);
   }
 
-  // Create a snapshot directory and ref for this workspace that would be deleted if cleanup ran on a truncated list.
-  const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
-  const unseenDir = path.join(snapshotRoot(), `${key}-unseen01`);
-  const unseenRef = `refs/coagent8/review/${key}-unseen01`;
-  fs.mkdirSync(unseenDir, { recursive: true });
-  git('update-ref', unseenRef, 'HEAD');
+  let deadPid = 999999;
+  for (;;) {
+    try {
+      process.kill(deadPid, 0);
+      deadPid += 1;
+    } catch (err) {
+      if (err.code === 'ESRCH') break;
+      deadPid += 1;
+    }
+  }
 
+  const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+  const deadName = `${key}-dead0001`;
+  const deadDir = path.join(snapshotRoot(), deadName);
+  const deadRef = `refs/coagent8/review/${deadName}`;
+  git('update-ref', deadRef, 'HEAD');
+  git('worktree', 'add', '--detach', deadDir, 'HEAD');
+  git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${deadPid}, token dead0001`, deadDir);
+
+  const liveName = `${key}-live0001`;
+  const freeName = `${key}-free0001`;
   const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
   const savedPath = process.env[pathKey];
   try {
     process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
     fs.writeFileSync(path.join(dir, 'a.txt'), 'truncation check\n');
-    const ownPath = await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshot => {
-      assert.ok(snapshot);
-      assert.equal(fs.existsSync(unseenDir), true, 'unseen snapshot directory was not deleted when worktree list was truncated');
-      assert.ok(git('for-each-ref', unseenRef).includes(unseenRef), 'unseen ref was not deleted when worktree list was truncated');
-      return snapshot.path;
-    });
-    // Per-snapshot cleanup verifies <gitdir>/locked directly, so the review's own snapshot and ref
-    // are still removed even though git worktree list exceeded the output bound.
-    assert.equal(fs.existsSync(ownPath), false, 'review own snapshot directory removed despite truncated worktree list');
+    const scope = await collectGitScope('uncommitted', dir);
+    const outerPath = await withReviewSnapshot(
+      scope,
+      dir,
+      undefined,
+      async outer => {
+        assert.ok(outer);
+        assert.equal(path.basename(outer.path), liveName, 'free preferred name reused without relying on git worktree list');
+        assert.equal(outer.fallbackWarning, undefined);
+        assert.equal(fs.existsSync(deadDir), false, 'dead-PID leftover snapshot directory reclaimed despite truncated worktree list');
+        assert.equal(git('for-each-ref', deadRef), '', 'dead-PID leftover ref reclaimed despite truncated worktree list');
+
+        // A nested follow-up targeting the active sibling must still see it in <gitCommonDir>/worktrees/ and fall back.
+        const innerBusyPath = await withReviewSnapshot(
+          scope,
+          dir,
+          undefined,
+          async busy => {
+            assert.ok(busy);
+            assert.notEqual(busy.path, outer.path, 'active sibling detected in worktree registry without git worktree list');
+            assert.ok(busy.fallbackWarning, 'fallback warning reported when preferred worktree is busy');
+            return busy.path;
+          },
+          { preferredName: liveName },
+        );
+        assert.equal(fs.existsSync(innerBusyPath), false, 'fallback snapshot removed after its turn');
+
+        // A follow-up with a free preferred name must not spuriously fall back when git worktree list overflows.
+        const innerFreePath = await withReviewSnapshot(
+          scope,
+          dir,
+          undefined,
+          async free => {
+            assert.ok(free);
+            assert.equal(path.basename(free.path), freeName);
+            assert.equal(free.fallbackWarning, undefined);
+            return free.path;
+          },
+          { preferredName: freeName },
+        );
+        assert.equal(fs.existsSync(innerFreePath), false, 'free preferred snapshot removed after its turn');
+        return outer.path;
+      },
+      { preferredName: liveName },
+    );
+    assert.equal(fs.existsSync(outerPath), false, 'outer snapshot directory removed despite truncated worktree list');
     assert.equal(
-      git('for-each-ref', `refs/coagent8/review/${path.basename(ownPath)}`),
+      git('for-each-ref', `refs/coagent8/review/${path.basename(outerPath)}`),
       '',
-      'review own ref removed despite truncated worktree list',
+      'outer snapshot ref removed despite truncated worktree list',
     );
   } finally {
     process.env[pathKey] = savedPath;
-    fs.rmSync(unseenDir, { recursive: true, force: true });
+    fs.rmSync(deadDir, { recursive: true, force: true });
     try {
-      git('update-ref', '-d', unseenRef);
+      git('update-ref', '-d', deadRef);
     } catch {
       /* ignore */
     }
@@ -799,20 +834,12 @@ test('legacy review session without snapshotName reuses bare workspace key and f
     id: 'agy',
     name: 'fixture',
     probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
-    execute: async (prompt, options) => {
+    execute: async (_prompt, options) => {
       seenCwds.push(options.cwd);
-      const snapshot = prompt.match(/^SNAPSHOT: (.+)$/m)[1];
       return {
         status: 'completed',
         isError: false,
-        output: [
-          'REVIEW: 1',
-          `SNAPSHOT: ${snapshot}`,
-          'COVERAGE: COMPLETE',
-          'VERDICT: READY',
-          'Reviewed: a.txt',
-          'CHECKS: typecheck=PASS; tests=PASS',
-        ].join('\n'),
+        output: ['REVIEW: 1', 'COVERAGE: COMPLETE', 'VERDICT: READY', 'Reviewed: a.txt', 'CHECKS: typecheck=PASS; tests=PASS'].join('\n'),
         nativeSessionId: '11111111-2222-3333-4444-555555555599',
         model: 'fixture-model',
         truncated: false,
@@ -895,18 +922,10 @@ test('failed follow-up review does not overwrite recorded snapshotName with fall
           continuationAvailable: false,
         };
       }
-      const snapshot = prompt.match(/^SNAPSHOT: (.+)$/m)[1];
       return {
         status: 'completed',
         isError: false,
-        output: [
-          'REVIEW: 1',
-          `SNAPSHOT: ${snapshot}`,
-          'COVERAGE: COMPLETE',
-          'VERDICT: READY',
-          'Reviewed: a.txt',
-          'CHECKS: typecheck=PASS; tests=PASS',
-        ].join('\n'),
+        output: ['REVIEW: 1', 'COVERAGE: COMPLETE', 'VERDICT: READY', 'Reviewed: a.txt', 'CHECKS: typecheck=PASS; tests=PASS'].join('\n'),
         nativeSessionId: '11111111-2222-3333-4444-5555555555aa',
         model: 'fixture-model',
         truncated: false,
@@ -1142,4 +1161,189 @@ test('cleanup Git commands are bounded by remaining teardown allowance and stop 
     assert.equal(fs.existsSync(slowLeftPath), false, 'later review reclaimed snapshot after slow teardown cutoff');
   });
   assert.equal((git('worktree', 'list', '--porcelain').match(/^worktree /gm) ?? []).length, 1);
+});
+
+test('cleanup shares one wall-clock deadline across lock wait and Git commands even under a frozen clock', async () => {
+  const { dir, git } = repo();
+  const { withFileLock } = require('../../src/storage/lock.ts');
+  const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
+  const gitCommonDir = path.resolve(dir, git('rev-parse', '--git-common-dir'));
+  const repoKey = crypto.createHash('sha256').update(canonicalPath(gitCommonDir)).digest('hex').slice(0, 12);
+  const lockPath = path.join(snapshotRoot(), `${repoKey}.lock`);
+
+  const binDir = path.join(tempDir, 'single-deadline-bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const unlockMarker = path.join(binDir, 'unlocked.txt');
+  const findRealGit = () => {
+    const extensions = process.platform === 'win32' ? ['.exe'] : [''];
+    for (const d of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      for (const ext of extensions) {
+        const candidate = path.join(d, `git${ext}`);
+        if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      }
+    }
+    throw new Error('git executable not found on PATH');
+  };
+  const realGit = findRealGit();
+  const wrapperJs = path.join(binDir, 'git-wrapper.cjs');
+  fs.writeFileSync(
+    wrapperJs,
+    [
+      "const { spawn } = require('node:child_process');",
+      "const fs = require('node:fs');",
+      `const realGit = ${JSON.stringify(realGit)};`,
+      `const unlockMarker = ${JSON.stringify(unlockMarker)};`,
+      'const args = process.argv.slice(2);',
+      'const run = () => {',
+      "  const child = spawn(realGit, args, { stdio: 'inherit', windowsHide: true });",
+      "  child.on('exit', (code, signal) => {",
+      "    if (!signal && code === 0 && args[0] === 'worktree' && args[1] === 'unlock') fs.writeFileSync(unlockMarker, '1');",
+      '    if (signal) process.kill(process.pid, signal); else process.exit(code ?? 1);',
+      '  });',
+      '};',
+      "if (args[0] === 'worktree' && args[1] === 'unlock') setTimeout(run, 1500); else run();",
+    ].join('\n'),
+  );
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, 'git.cmd'), '@echo off\r\nnode "%~dp0git-wrapper.cjs" %*\r\n');
+  } else {
+    const sh = path.join(binDir, 'git');
+    fs.writeFileSync(sh, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(wrapperJs)} "$@"\n`);
+    fs.chmodSync(sh, 0o755);
+  }
+
+  const scope = await collectGitScope('uncommitted', dir);
+  const frozenBudget = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 1_000, clock: () => 0 });
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const savedPath = process.env[pathKey];
+  let holderPromise;
+  let leftPath;
+  try {
+    process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
+    await withReviewSnapshot(scope, dir, { budget: frozenBudget }, async snapshot => {
+      assert.ok(snapshot);
+      leftPath = snapshot.path;
+      let lockedReady;
+      const ready = new Promise(resolve => {
+        lockedReady = resolve;
+      });
+      holderPromise = withFileLock(
+        lockPath,
+        async () => {
+          lockedReady();
+          await new Promise(resolve => setTimeout(resolve, 700));
+        },
+        { timeoutMs: 5_000 },
+      );
+      await ready;
+    });
+    assert.equal(fs.existsSync(unlockMarker), false, 'unlock had only the ~300ms remaining after the 700ms lock wait');
+    assert.equal(fs.existsSync(leftPath), true, 'snapshot stays locked when remaining teardown budget runs out');
+  } finally {
+    process.env[pathKey] = savedPath;
+    frozenBudget.dispose();
+    await holderPromise;
+  }
+  await inSnapshot(dir, 'uncommitted', async snapshot => {
+    assert.ok(snapshot);
+    assert.equal(fs.existsSync(leftPath), false, 'later review reclaims the left-locked snapshot');
+  });
+});
+
+test('leftover removal propagates cancellation before deleting unregistered directories', async () => {
+  const { dir, git } = repo();
+  let deadPid = 999999;
+  for (;;) {
+    try {
+      process.kill(deadPid, 0);
+      deadPid += 1;
+    } catch (err) {
+      if (err.code === 'ESRCH') break;
+      deadPid += 1;
+    }
+  }
+  const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+  const deadName = `${key}-deadcanc`;
+  const deadDir = path.join(snapshotRoot(), deadName);
+  const deadRef = `refs/coagent8/review/${deadName}`;
+  const unregDir = path.join(snapshotRoot(), `${key}-unreg01`);
+  git('update-ref', deadRef, 'HEAD');
+  git('worktree', 'add', '--detach', deadDir, 'HEAD');
+  git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${deadPid}, token deadcanc`, deadDir);
+  fs.mkdirSync(unregDir, { recursive: true });
+  fs.writeFileSync(path.join(unregDir, 'marker.txt'), 'keep');
+
+  const binDir = path.join(tempDir, 'cancel-leftover-bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const unlockStarted = path.join(binDir, 'unlock-started.txt');
+  const findRealGit = () => {
+    const extensions = process.platform === 'win32' ? ['.exe'] : [''];
+    for (const d of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      for (const ext of extensions) {
+        const candidate = path.join(d, `git${ext}`);
+        if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      }
+    }
+    throw new Error('git executable not found on PATH');
+  };
+  const realGit = findRealGit();
+  const wrapperJs = path.join(binDir, 'git-wrapper.cjs');
+  fs.writeFileSync(
+    wrapperJs,
+    [
+      "const { spawn } = require('node:child_process');",
+      "const fs = require('node:fs');",
+      `const realGit = ${JSON.stringify(realGit)};`,
+      `const unlockStarted = ${JSON.stringify(unlockStarted)};`,
+      'const args = process.argv.slice(2);',
+      'const run = () => {',
+      "  const child = spawn(realGit, args, { stdio: 'inherit', windowsHide: true });",
+      "  child.on('exit', (code, signal) => { if (signal) process.kill(process.pid, signal); else process.exit(code ?? 1); });",
+      '};',
+      "if (args[0] === 'worktree' && args[1] === 'unlock') { fs.writeFileSync(unlockStarted, '1'); setTimeout(run, 5000); } else run();",
+    ].join('\n'),
+  );
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, 'git.cmd'), '@echo off\r\nnode "%~dp0git-wrapper.cjs" %*\r\n');
+  } else {
+    const sh = path.join(binDir, 'git');
+    fs.writeFileSync(sh, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(wrapperJs)} "$@"\n`);
+    fs.chmodSync(sh, 0o755);
+  }
+
+  const scope = await collectGitScope('uncommitted', dir);
+  const controller = new AbortController();
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const savedPath = process.env[pathKey];
+  try {
+    process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
+    const call = withReviewSnapshot(scope, dir, { abortSignal: controller.signal }, async () => {});
+    const deadline = Date.now() + 10_000;
+    while (!fs.existsSync(unlockStarted) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(fs.existsSync(unlockStarted), true, 'leftover unlock started before abort');
+    controller.abort();
+    await assert.rejects(call, err => err instanceof ToolError && err.code === 'ABORTED');
+    assert.equal(fs.existsSync(unregDir), true, 'unregistered directory was not deleted after cancellation');
+  } finally {
+    process.env[pathKey] = savedPath;
+    fs.rmSync(unregDir, { recursive: true, force: true });
+    try {
+      git('worktree', 'unlock', deadDir);
+    } catch {
+      /* ignore */
+    }
+    fs.rmSync(deadDir, { recursive: true, force: true });
+    try {
+      git('worktree', 'prune');
+    } catch {
+      /* ignore */
+    }
+    try {
+      git('update-ref', '-d', deadRef);
+    } catch {
+      /* ignore */
+    }
+  }
 });
