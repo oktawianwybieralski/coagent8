@@ -36,13 +36,19 @@ Text the user typed with this command names the scope or the review focus.
    in the footer is the gate decision. `NOT_RUN` means no judgement was reached
    (a refusal before the turn, timeout, cancellation, rate limit or error) and the
    review can be retried after resolving the cause.
-6. A reviewer may run commands itself, but only the server's checks are evidence. Pass
-   typecheck and tests in `checks` (such as `npm test`): the server runs them on exactly the reviewed change
-   before the turn, gives the reviewer their results, and a failure blocks.
-   They run with the user's rights, outside any sandbox, so the user approves
-   each on a form or lists it in `allowedChecks`; you cannot approve them.
-   Without `checks`, run them yourself and report their results separately.
-   Repeating the same review does not change the verdict.
+6. **Checks and `reviewer_checks`.** By default (`reviewer_checks: "none"`, or
+   the user's `review.reviewerChecks` setting in `config.json`), the reviewer
+   reads the change with Git, files and searches only and does not run
+   typecheck, tests, builds or other project commands; it reports
+   `CHECKS: not run by the reviewer` and relies on any server `checks` results.
+   Pass `reviewer_checks: "run"` only when you want the reviewer to run project
+   commands itself. Even then, only the server's `checks` are evidence. Pass
+   typecheck and tests in `checks` (such as `npm test`): the server runs them on
+   exactly the reviewed change before the turn, gives the reviewer their
+   results, and a failure blocks. They run with the user's rights, outside any
+   sandbox, so the user approves each on a form or lists it in `allowedChecks`;
+   you cannot approve them. Without `checks`, run them yourself and report their
+   results separately. Repeating the same review does not change the verdict.
 7. Fix the findings you accept, then review again. Pass the `session_handle`
    from the footer so the reviewer compares with its previous round. Any code
    change invalidates the previous verdict; do not repeat a review of unchanged

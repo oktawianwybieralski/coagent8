@@ -447,7 +447,16 @@ command's output (about 10,000 tokens), so reviewers saw only some of each part 
 PARTIAL, and the end mark proved only that the last line was read.
 
 **Checks in review (`REVIEW-003`, owner decision 2026-11-03).** A reviewer's own CHECKS line is not
-evidence (since #211 it may run commands, but the server does not observe them). `review` takes `checks`, approved like those of the
+evidence (since #211 it may run commands, but the server does not observe them). `review` takes
+`reviewer_checks` (`"none"` | `"run"`, #296), defaulting from `review.reviewerChecks` in `config.json`
+and itself defaulting to `"none"`. With `"none"`, the prompt instructs the reviewer to read the change
+with Git, files and searches only, not to run typecheck, tests, builds or other project commands, to
+rely on the server `checks` results when given, and to report `CHECKS: not run by the reviewer`; the
+envelope gate accepts that line as unrun checks without turning the verdict into `NOT_RUN` or `BLOCKED`
+for that alone, and when server `checks` are present the caveat reports plainly that the reviewer
+ran no checks alongside how many server checks passed without claiming which check kinds they
+covered. With `"run"`, the reviewer may run project commands in its snapshot as before. `review`
+takes `checks`, approved like those of the
 `delegate` loop (an exact entry of `allowedChecks` or the user's form). The server runs them in
 the work tree, which `assertReviewWorkspace` has made the reviewed state, before the turn; a check
 that changes the collected input is refused before any turn. Their results go into the prompt,

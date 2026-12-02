@@ -61,7 +61,9 @@ export function getCanonicalDelegateToolDefinition() {
         // Said in full on consult; the budget of the tool definitions counts every copy.
         backend: { ...EXECUTION_PARAMETERS.backend, description: 'As in consult.' },
         reasoning_effort: { ...EXECUTION_PARAMETERS.reasoning_effort, description: 'As in consult.' },
+        output_price_below: { ...EXECUTION_PARAMETERS.output_price_below, description: 'As in consult.' },
         mode: { ...EXECUTION_PARAMETERS.mode, description: 'async (default) or sync; see consult.' },
+        timeout_ms: { ...EXECUTION_PARAMETERS.timeout_ms, description: 'As in consult.' },
       },
       required: ['task'],
     },
