@@ -664,3 +664,44 @@ test('a continuation without a usable envelope keeps the earlier findings', asyn
     adapterRegistry.agy = original;
   }
 });
+
+test('a reviewer that changes its snapshot cannot get READY', async () => {
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'reviewed\n');
+  git('commit', '-qam', 'reviewed');
+  const original = adapterRegistry.agy;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async (prompt, options) => {
+      fs.writeFileSync(path.join(options.cwd, 'a.txt'), 'edited by the reviewer\n');
+      const text = [
+        'REVIEW: 1',
+        `SNAPSHOT: ${/SNAPSHOT: (\S+)/.exec(prompt)[1]}`,
+        'COVERAGE: COMPLETE',
+        'VERDICT: READY',
+        'Reviewed: a.txt',
+        'CHECKS: typecheck=NOT_RUN; tests=NOT_RUN',
+      ].join('\n');
+      options.onEvent({ type: 'assistant_message', messageId: 'm', text });
+      return {
+        status: 'completed',
+        isError: false,
+        output: text,
+        nativeSessionId: '11111111-2222-3333-4444-555555555555',
+        model: 'fixture-model',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  try {
+    const outcome = await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
+    assert.equal(outcome.review.verdict, 'BLOCKED');
+    assert.match(outcome.review.reason, /changed files in the snapshot/);
+  } finally {
+    adapterRegistry.agy = original;
+  }
+});

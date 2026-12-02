@@ -401,7 +401,9 @@ because the workspace may not hold the reviewed state and comparing it could run
 includes a second concurrent review of such a scope in the same workspace. Line endings follow the
 repository's attributes, as in any checkout. The snapshot is removed after the turn, also after a
 cancellation; server checks still run in the workspace. It is a working directory, not a boundary:
-the reviewer is told to leave the workspace alone, and nothing enforces that until #215.
+the reviewer is told to leave the workspace alone, and nothing stops a change until #215, but after
+every turn the server checks that the snapshot still shows the reviewed commit with no tracked or
+untracked file changed (ignored files apart), and a turn that changed it cannot end READY.
 
 **The change as in a chat (`REVIEW-002`, owner decision 2026-12-01, #282).** The reviewer is asked
 for the change the way a person would ask an agent in a chat. The prompt holds no diff text and

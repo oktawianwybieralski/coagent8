@@ -14,7 +14,7 @@ import type { CheckResult } from '../../contracts/execution.js';
 import { DEFAULT_REVIEW_CONTINUATIONS, loadConfig, resolveExecutionLimits, resolveTurnTimeout } from '../../config.js';
 import { startBackgroundTask } from '../../execution/delegation.js';
 import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode } from './async-task.js';
-import { withReviewSnapshot, type ReviewSnapshot } from '../../review/snapshot.js';
+import { snapshotChanged, withReviewSnapshot, type ReviewSnapshot } from '../../review/snapshot.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { hashReviewInstructions } from '../../sessions/session.js';
 import type { StateEnvelopeEvaluation } from '../../review/gate.js';
@@ -284,7 +284,13 @@ export async function executeReview(
     phase: 'teardown',
   };
 
+  // The snapshot the turns run in, once made: a reviewer that changed it read another state.
+  let activeSnapshot: ReviewSnapshot | undefined;
   const verifyReviewSnapshot = async () => {
+    if (activeSnapshot) {
+      const changed = await snapshotChanged(activeSnapshot, teardownReadContext);
+      if (changed) return changed;
+    }
     // Commits do not change, and the reviewer read them in their snapshot: nothing in the work tree can change what it reviewed.
     if (committed) return undefined;
     const verifyHandle = tracker.startPhase('git_collection');
@@ -305,6 +311,7 @@ export async function executeReview(
   let startedTurn = false;
   const reviewIn = async (workTree: ReviewSnapshot | undefined, skipped?: string): Promise<TaskExecutionResult> => {
     const workTreeNote = skipped ? `The reviewer ran in the workspace: ${redactDiagnostic(skipped, 256)}.` : undefined;
+    activeSnapshot = workTree;
     // The only bound on what a reviewer reads is one the user set (#282), counted where the
     // reviewer runs: in a snapshot exactly what its command shows.
     const maxDiffLines = config.review?.maxDiffLines;

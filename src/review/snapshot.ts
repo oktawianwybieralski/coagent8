@@ -45,6 +45,22 @@ export interface ReviewSnapshot {
   commit: string;
 }
 
+/**
+ * Why a snapshot no longer shows the reviewed state after a turn, if it does not: its HEAD moved
+ * off the reviewed commit, or a tracked or untracked file in it changed. Ignored files, such as
+ * installed dependencies or build output, do not count.
+ * @param snapshot - The snapshot the reviewer ran in.
+ * @param context - The call's read context.
+ * @returns The reason, or undefined when the snapshot is as it was made.
+ */
+export async function snapshotChanged(snapshot: ReviewSnapshot, context?: BackendReadContext): Promise<string | undefined> {
+  const git = (args: string[]) => runGit(args, snapshot.path, context, 15000);
+  const head = (await git(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
+  if (head !== snapshot.commit) return 'The reviewer moved the snapshot off the reviewed commit';
+  const status = await git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none']);
+  return status.trim() ? 'The reviewer changed files in the snapshot of the reviewed state' : undefined;
+}
+
 /** A fixed identity for the snapshot commit, which no one but the review sees. */
 const COMMIT_ENV = {
   GIT_AUTHOR_NAME: 'CoAgent8',
