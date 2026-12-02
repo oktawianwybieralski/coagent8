@@ -537,6 +537,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     profileSync = profileSync.then(async () => {
       if (isDeactivating) return;
       try {
+        const selectedDigest = vscode.env.remoteName ? undefined : readSelectedPointer(servingBundle.bundleVersion)?.digest;
         profileRegistration = await syncVscodeRegistration({
           storagePath: storage,
           bundle: servingBundlePath(),
@@ -544,6 +545,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           home: os.homedir(),
           installation: path.dirname(context.extensionPath),
           version: servingBundle.bundleVersion,
+          ...(selectedDigest ? { selectedDigest } : {}),
           adopt,
           folders: folders(),
           restore,
@@ -606,7 +608,12 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           waitNotified = true;
           void vscode.window.showInformationMessage('A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.');
         };
-        if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+        for (;;) {
+          await profileSync;
+          if (isDeactivating) return;
+          if (!hasActiveCoagentTasks()) break;
+          if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+        }
         const latest = installedExtensionBundle();
         const latestDigest = readBundleDigest(latest.bundlePath);
         if (!latestDigest || latestDigest === servingBundle.digest) return;
@@ -695,8 +702,14 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
         }
       }
 
-      // Re-check for tasks before committing servingBundle and syncing profile.
-      if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+      // Re-check for tasks with profileSync settled immediately before committing servingBundle
+      // and calling syncProfile(), because writing mcp.json can itself restart the server.
+      for (;;) {
+        await profileSync;
+        if (isDeactivating) return;
+        if (!hasActiveCoagentTasks()) break;
+        if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+      }
       refusedSwitch = undefined;
       servingBundle = { bundlePath: switchedPath, bundleVersion: switchedVersion, digest: switchedDigest };
       await syncProfile();
@@ -717,19 +730,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       provideMcpServerDefinitions() {
         if (profileRegistration === 'declined' || hasManualVscodeRegistration(storage, folders())) return [];
         const { command, env } = server();
-        if (vscode.env.remoteName) {
-          const { bundlePath, bundleVersion } = installedExtensionBundle();
-          return [
-            new vscode.McpStdioServerDefinition(
-              'CoAgent8',
-              command,
-              [bundlePath, 'mcp'],
-              env,
-              `${bundleVersion}#${readBundleDigest(bundlePath) ?? ''}`,
-            ),
-          ];
-        }
-        const bundlePath = servingBundlePath();
+        const bundlePath = vscode.env.remoteName ? servingBundle.bundlePath : servingBundlePath();
         return [
           new vscode.McpStdioServerDefinition(
             'CoAgent8',
@@ -2623,7 +2624,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           if (!nodePath) throw new Error('Configure coagent8.nodePath with a Node.js 24+ executable.');
           const res = await installAndSelectVerifiedRuntime({
             home: os.homedir(),
-            runtimeSource: servingBundlePath(),
+            runtimeSource: servingBundle.bundlePath,
             version: servingBundle.bundleVersion,
             ...(activationEqualVersionReplace ? { replaceEqualVersion: true } : {}),
             nodePath,

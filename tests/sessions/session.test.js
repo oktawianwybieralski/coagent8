@@ -785,3 +785,51 @@ test('lastReview instructionsHash validation and matching in session records (#2
   assert.ok(loaded, 'session stays valid');
   assert.equal(loaded.lastReview, undefined, 'malformed instructionsHash drops only lastReview');
 });
+
+test('hasActiveSessionTurns honours coagent8_SESSIONS_DIR and coagent8_SESSIONS overrides', async t => {
+  const { hasActiveSessionTurns } = require('../../src/sessions/activity.ts');
+  const overrideRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-sessions-override-'));
+  const unusedDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-unused-datadir-'));
+  t.after(() => {
+    fs.rmSync(overrideRoot, { recursive: true, force: true });
+    fs.rmSync(unusedDataDir, { recursive: true, force: true });
+  });
+
+  const activeDir = path.join(overrideRoot, 'custom-sessions');
+  fs.mkdirSync(activeDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(activeDir, 'syn_sess_override_1.json'),
+    JSON.stringify({
+      sessionHandle: 'syn_sess_override_1',
+      activeTurnAt: Date.now(),
+      activePid: process.pid,
+    }),
+  );
+
+  const prevDir = process.env.coagent8_SESSIONS_DIR;
+  const prevSessions = process.env.coagent8_SESSIONS;
+  t.after(() => {
+    if (prevDir === undefined) delete process.env.coagent8_SESSIONS_DIR;
+    else process.env.coagent8_SESSIONS_DIR = prevDir;
+    if (prevSessions === undefined) delete process.env.coagent8_SESSIONS;
+    else process.env.coagent8_SESSIONS = prevSessions;
+  });
+
+  delete process.env.coagent8_SESSIONS;
+  process.env.coagent8_SESSIONS_DIR = activeDir;
+  assert.equal(hasActiveSessionTurns(unusedDataDir), true, 'honours coagent8_SESSIONS_DIR');
+
+  delete process.env.coagent8_SESSIONS_DIR;
+  const jsonSessions = path.join(overrideRoot, 'from-json', 'sessions');
+  fs.mkdirSync(jsonSessions, { recursive: true });
+  fs.writeFileSync(
+    path.join(jsonSessions, 'syn_sess_override_2.json'),
+    JSON.stringify({
+      sessionHandle: 'syn_sess_override_2',
+      activeTurnAt: Date.now(),
+      activePid: process.pid,
+    }),
+  );
+  process.env.coagent8_SESSIONS = path.join(overrideRoot, 'from-json', 'legacy.json');
+  assert.equal(hasActiveSessionTurns(unusedDataDir), true, 'honours coagent8_SESSIONS');
+});

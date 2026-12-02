@@ -20,14 +20,16 @@ export type { SessionActivityChecker };
 
 /**
  * Returns the resolved directory path where session metadata files are stored.
+ *
+ * @param dataDir - CoAgent8 data directory to inspect when no sessions env override is set; defaults to {@link getDataDir}.
  */
-export function getSessionsDir(): string {
+export function getSessionsDir(dataDir = getDataDir()): string {
   const explicit = process.env.coagent8_SESSIONS_DIR || process.env.coagent8_SESSIONS;
   return explicit
     ? explicit.endsWith('.json')
       ? path.join(path.dirname(explicit), 'sessions')
       : explicit
-    : path.join(getDataDir(), 'sessions');
+    : path.join(path.resolve(dataDir), 'sessions');
 }
 
 /**
@@ -187,7 +189,7 @@ export function isSessionActive(handle: string): boolean {
  * @returns True when at least one session has an active turn with a live owner process.
  */
 export function hasActiveSessionTurns(dataDir = getDataDir()): boolean {
-  const dir = path.join(path.resolve(dataDir), 'sessions');
+  const dir = getSessionsDir(dataDir);
   let names: string[];
   try {
     names = fs.readdirSync(dir);
