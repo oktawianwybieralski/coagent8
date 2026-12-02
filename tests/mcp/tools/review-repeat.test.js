@@ -875,3 +875,22 @@ test('changing reviewer_checks (none -> run and run -> none) starts a new review
   assert.equal(turns2.agy, 2, 'run -> none starts a new turn');
   assert.equal(switchToNone.verdict, 'READY');
 });
+
+test('pre-#296 lastReview without reviewerChecks never matches a new review request', async () => {
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review: undefined });
+
+  const { repo } = fixtureRepo('legacy-no-reviewer-checks');
+  const turns = installReviewers();
+  const initial = readResult(await handleReview('review', {}, repo, null, null, approve));
+  assert.equal(turns.agy, 1);
+
+  // Strip reviewerChecks from the stored record to simulate a pre-#296 session file.
+  const recorded = getSession(initial.sessionHandle, { workspace: repo });
+  assert.ok(recorded?.lastReview);
+  const { reviewerChecks: _dropped, ...legacyReview } = recorded.lastReview;
+  await updateSession(initial.sessionHandle, { lastReview: legacyReview });
+
+  const afterUpgrade = readResult(await handleReview('review', { reviewer_checks: 'none' }, repo, null, null, approve));
+  assert.equal(turns.agy, 2, 'legacy record without reviewerChecks must not satisfy a new none request');
+  assert.equal(afterUpgrade.verdict, 'READY');
+});

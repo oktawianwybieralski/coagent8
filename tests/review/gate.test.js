@@ -665,7 +665,7 @@ test('gate accepts CHECKS: not run by the reviewer without turning READY into NO
   );
 
   // Server checks still govern pass/fail when present alongside CHECKS: not run by the reviewer,
-  // and the READY caveat omits "not run" for kinds the server ran.
+  // and the READY caveat states plainly that the reviewer ran no checks and how many server checks passed.
   assert.deepEqual(
     evaluateStateEnvelopeGate(
       envelope('not run by the reviewer'),
@@ -685,7 +685,7 @@ test('gate accepts CHECKS: not run by the reviewer without turning READY into NO
       judged: true,
       coverage: 'COMPLETE',
       appendTerminator: true,
-      reason: '2 checks passed on the server',
+      reason: 'checks not run by the reviewer; 2 checks passed on the server',
     },
   );
   assert.deepEqual(
@@ -693,7 +693,7 @@ test('gate accepts CHECKS: not run by the reviewer without turning READY into NO
       envelope('not run by the reviewer'),
       false,
       true,
-      { ...context, serverChecks: [{ command: 'npm test', status: 'passed' }] },
+      { ...context, serverChecks: [{ command: 'node --check tests/example.js', status: 'passed' }] },
       { completed: true },
     ),
     {
@@ -701,39 +701,7 @@ test('gate accepts CHECKS: not run by the reviewer without turning READY into NO
       judged: true,
       coverage: 'COMPLETE',
       appendTerminator: true,
-      reason: 'typecheck not run; 1 check passed on the server',
-    },
-  );
-  assert.deepEqual(
-    evaluateStateEnvelopeGate(
-      envelope('not run by the reviewer'),
-      false,
-      true,
-      { ...context, serverChecks: [{ command: 'tsc --noEmit', status: 'passed' }] },
-      { completed: true },
-    ),
-    {
-      verdict: 'READY',
-      judged: true,
-      coverage: 'COMPLETE',
-      appendTerminator: true,
-      reason: 'tests not run; 1 check passed on the server',
-    },
-  );
-  assert.deepEqual(
-    evaluateStateEnvelopeGate(
-      envelope('not run by the reviewer'),
-      false,
-      true,
-      { ...context, serverChecks: [{ command: 'node -e "process.exit(0)"', status: 'passed' }] },
-      { completed: true },
-    ),
-    {
-      verdict: 'READY',
-      judged: true,
-      coverage: 'COMPLETE',
-      appendTerminator: true,
-      reason: 'typecheck and tests not run; 1 check passed on the server',
+      reason: 'checks not run by the reviewer; 1 check passed on the server',
     },
   );
   assert.equal(

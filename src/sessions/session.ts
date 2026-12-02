@@ -681,12 +681,13 @@ export function findCompletedReview(
     if (
       !r ||
       !r.instructionsHash ||
+      !r.reviewerChecks ||
       s.backend !== backend ||
       r.snapshot !== identity.snapshot ||
       r.scope !== identity.scope ||
       r.model !== identity.model ||
       r.instructionsHash !== requestedInstructionsHash ||
-      (r.reviewerChecks ?? 'none') !== requestedReviewerChecks
+      r.reviewerChecks !== requestedReviewerChecks
     )
       continue;
     // Only a completed review with complete coverage and a judged verdict suppresses an unchanged repeat (FEEDBACK-061j, #284).
