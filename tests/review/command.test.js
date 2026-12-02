@@ -614,3 +614,53 @@ test('a continuation that runs out of time ends the call as timed out, with the 
     adapterRegistry.agy = original;
   }
 });
+
+test('a continuation without a usable envelope keeps the earlier findings', async () => {
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'unusable\n');
+  git('commit', '-qam', 'unusable');
+  const original = adapterRegistry.agy;
+  let calls = 0;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async (prompt, options) => {
+      calls++;
+      const text =
+        calls > 1
+          ? 'I looked at more files but ran out of room.'
+          : [
+              'REVIEW: 1',
+              `SNAPSHOT: ${/SNAPSHOT: (\S+)/.exec(prompt)[1]}`,
+              'COVERAGE: PARTIAL',
+              'VERDICT: BLOCKED',
+              'Reviewed: half of a.txt',
+              '[P2] a.txt:1',
+              'Problem: The finding to keep.',
+              'Evidence: a.txt:1.',
+              'Fix: Change it.',
+              'CHECKS: typecheck=NOT_RUN; tests=NOT_RUN',
+            ].join('\n');
+      options.onEvent({ type: 'assistant_message', messageId: `m${calls}`, text });
+      return {
+        status: 'completed',
+        isError: false,
+        output: text,
+        nativeSessionId: '11111111-2222-3333-4444-555555555555',
+        model: 'fixture-model',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  try {
+    const outcome = await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
+    assert.equal(calls, 2);
+    assert.match(outcome.result.output, /The finding to keep/);
+    assert.ok(outcome.warnings.some(w => /no usable review envelope/.test(w)));
+  } finally {
+    adapterRegistry.agy = original;
+  }
+});

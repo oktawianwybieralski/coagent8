@@ -375,11 +375,17 @@ export async function executeReview(
             status: next.result.status,
             error: next.result.error ?? { code: 'PROCESS_ERROR', message: 'no answer', retryable: false },
           };
+        } else if (!(next.review as StateEnvelopeEvaluation | undefined)?.judged) {
+          // An answer the gate could not judge (cut off, no complete envelope) is no better than the earlier one.
+          failed = {
+            status: 'completed',
+            error: { code: 'PROTOCOL_ERROR', message: 'the continuation gave no usable review envelope', retryable: true },
+          };
         } else outcome = next;
       } catch (err) {
         const code = err instanceof ToolError ? err.code : 'PROCESS_ERROR';
         failed = {
-          status: code === 'ABORTED' ? 'cancelled' : code === 'TIMEOUT' ? 'timed_out' : 'failed',
+          status: 'failed',
           error: { code, message: err instanceof Error ? err.message : String(err), retryable: false },
         };
       }
@@ -387,12 +393,18 @@ export async function executeReview(
       // A continuation that failed keeps the earlier turn's findings; one that was cancelled or ran
       // out of time also ends the call that way, with those findings as its partial answer.
       continuationFailure = `A continuation of the review failed (${failed.error.code}: ${redactDiagnostic(failed.error.message, 200)}); the findings are the earlier turn's.`;
-      if (failed.status === 'cancelled' || failed.status === 'timed_out') {
-        outcome = {
-          ...outcome,
-          isError: true,
-          result: { ...outcome.result, status: failed.status, isError: true, error: failed.error } as TaskExecutionResult['result'],
-        };
+      const stopped = stoppedStatus(failed.status, failed.error.code);
+      if (stopped) outcome = endedAs(outcome, stopped, failed.error);
+    }
+    // A call cancelled or out of time between turns ends that way too, with the findings it has.
+    if (!continuationFailure && unfinished(outcome) && continued < maxContinuations) {
+      const timedOut = budget.isTimedOut() && !budget.isCallerAborted();
+      if (timedOut || budget.isCallerAborted() || abortSignal?.aborted) {
+        outcome = endedAs(outcome, timedOut ? 'timed_out' : 'cancelled', {
+          code: timedOut ? 'TIMEOUT' : 'ABORTED',
+          message: `Review ${timedOut ? 'timed out' : 'cancelled'} before it could continue.`,
+          retryable: false,
+        });
       }
     }
     const notes = [
@@ -434,6 +446,26 @@ function unfinished(outcome: TaskExecutionResult): boolean {
     outcome.result.continuationAvailable &&
     !(outcome.result.denials?.length ?? 0)
   );
+}
+
+/** The terminal state of a stopped continuation, by its status or its error code; undefined when it simply failed. */
+function stoppedStatus(status: string, code: string): 'cancelled' | 'timed_out' | undefined {
+  if (status === 'cancelled' || code === 'ABORTED') return 'cancelled';
+  if (status === 'timed_out' || code === 'TIMEOUT') return 'timed_out';
+  return undefined;
+}
+
+/** The earlier outcome, its findings kept as the partial answer, ending as the call did. */
+function endedAs(
+  outcome: TaskExecutionResult,
+  status: 'cancelled' | 'timed_out',
+  error: { code: string; message: string; retryable: boolean },
+): TaskExecutionResult {
+  return {
+    ...outcome,
+    isError: true,
+    result: { ...outcome.result, status, isError: true, error } as TaskExecutionResult['result'],
+  };
 }
 
 /** Whether a scope is a commit, range or branch: reviewed from its commits, not from the work tree. */
