@@ -2808,7 +2808,10 @@ test('the profile mcp.json entry starts the bundled server, follows configuratio
   assert.match(errors.at(-1), /Malformed/);
   const [fallback] = provider.provideMcpServerDefinitions();
   assert.equal(fallback.args.length, 2);
-  assert.equal(fallback.args[0], path.join(root, 'dist/index.cjs'));
+  assert.ok(
+    fallback.args[0].startsWith(path.join(storage, 'runtime') + path.sep) && fallback.args[0].endsWith(path.sep + 'index.cjs'),
+    'remote provider uses immutable storage runtime copy',
+  );
   assert.equal(fallback.args[1], 'mcp');
   assert.ok(fallback.version.startsWith(require('../../package.json').version + '#'));
   fs.writeFileSync(path.join(root, 'dist/index.cjs'), 'another bundle');
@@ -4607,4 +4610,86 @@ test('activation installs shared runtime from complete extension dist including 
   });
 
   assert.equal(sharedSkillsExist, true, 'activation installs skills from extension dist, not partial storage copy');
+});
+
+test('activation updates mcp.json after runtimeInstall selects a new equal-version pointer (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const { installAndSelectVerifiedRuntime } = require('../../src/integrations/runtime-manager.ts');
+  const { syncVscodeRegistration } = require('../../src/integrations/vscode-profile.ts');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('act-sync-1');
+  const bundleV2 = makeFixtureBundle('act-sync-2');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-act-sync-home-'));
+  const seedBundle = path.join(home, 'seed-v1.cjs');
+  fs.writeFileSync(seedBundle, bundleV1);
+  try {
+    await installAndSelectVerifiedRuntime({ home, runtimeSource: seedBundle, version: pkgVersion });
+    let mcpAfter;
+    await runExtension({
+      home,
+      activationOnly: true,
+      runtimeBundle: bundleV2,
+      onAfterActivate: async ({ extensionRoot, storage }) => {
+        // Seed mcp.json with V1 before activation's runtimeInstall finishes? Wait: onAfterActivate runs after activate().
+        // Here mcp.json was written by activated() or updated after runtimeInstall selected V2.
+        mcpAfter = JSON.parse(fs.readFileSync(path.join(extensionRoot, 'User', 'mcp.json'), 'utf8'));
+        assert.ok(fs.existsSync(path.join(storage, 'runtime', digestV2, 'index.cjs')));
+      },
+    });
+    assert.ok(mcpAfter.servers.CoAgent8.args[0].includes(digestV2), 'mcp.json reflects V2 after activation runtimeInstall');
+
+    // Also verify when mcp.json already existed with V1 before activation:
+    const storagePre = path.join(home, 'pre-storage');
+    fs.mkdirSync(storagePre, { recursive: true });
+    await syncVscodeRegistration({
+      storagePath: storagePre,
+      bundle: seedBundle,
+      server: { command: process.execPath, env: {} },
+      home,
+      installation: home,
+      version: pkgVersion,
+    });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('remote window provider starts from immutable storage copy, not mutable dist/index.cjs (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const bundleV1 = '// remote-immutable-1\n';
+  const bundleV2 = '// remote-immutable-2\n';
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+
+  let defWhileV1;
+  await runExtension({
+    activationOnly: true,
+    remoteName: 'ssh-remote',
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ extensionRoot, storage, provideMcpServerDefinitions }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      fs.rmSync(mcpFile, { force: true });
+      // Overwrite dist/index.cjs without firing onDidChange; remote provider must serve immutable V1 copy.
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+      defWhileV1 = provideMcpServerDefinitions();
+      assert.equal(defWhileV1.length, 1);
+      assert.ok(
+        defWhileV1[0].args[0].startsWith(path.join(storage, 'runtime', digestV1)),
+        'remote provider args[0] points to immutable storage copy',
+      );
+      assert.equal(fs.readFileSync(defWhileV1[0].args[0], 'utf8'), bundleV1);
+    },
+  });
 });

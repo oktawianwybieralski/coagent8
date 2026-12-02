@@ -30,7 +30,7 @@ import {
 import { loadConfig, resolveExecutionLimits, resolveTurnTimeout } from '../config.js';
 import { redactDiagnostic } from '../security/index.js';
 import { parseResumeAfter } from '../backends/rate-limit.js';
-import { isRecordedProcessAlive, ownProcessIdentity } from '../sessions/activity.js';
+import { beginServerActivity, isRecordedProcessAlive, ownProcessIdentity } from '../sessions/activity.js';
 import { cancelSession } from '../sessions/session.js';
 import { acquireWriterLease } from '../sessions/writer.js';
 import { createExecutionBudget } from './runtime/budget.js';
@@ -1063,25 +1063,32 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     announce();
   };
   const beforeRound = () => reserveRootCall(rootHandle, taskHandle);
-  const operation = start.run({
-    signal: controller.signal,
-    budget,
-    context,
-    onTurnStart,
-    beforeRound,
-    onWriter: held => {
-      writer = held;
-    },
-    onTreeUnconfirmed: () => {
-      workerMayRun = true;
-    },
-    onBaseline: baseline => {
-      taskEntry.baseline = baseline;
-    },
-    // The evidence is stored while the writer is held; the state turns final after the release, so
-    // a woken caller can start the next delegation at once.
-    beforeRelease: outcome => storeResult(start.format({ ...outcome, budgetBound })),
-  });
+  const endBackgroundActivity = beginServerActivity();
+  let operation: ReturnType<BackgroundTaskStart['run']>;
+  try {
+    operation = start.run({
+      signal: controller.signal,
+      budget,
+      context,
+      onTurnStart,
+      beforeRound,
+      onWriter: held => {
+        writer = held;
+      },
+      onTreeUnconfirmed: () => {
+        workerMayRun = true;
+      },
+      onBaseline: baseline => {
+        taskEntry.baseline = baseline;
+      },
+      // The evidence is stored while the writer is held; the state turns final after the release, so
+      // a woken caller can start the next delegation at once.
+      beforeRelease: outcome => storeResult(start.format({ ...outcome, budgetBound })),
+    });
+  } catch (err) {
+    endBackgroundActivity();
+    throw err;
+  }
   const settled: Promise<{ outcome: TaskExecutionResult } | { error: unknown }> = operation.then(
     async outcome => {
       const boundedOutcome: TaskExecutionResult = { ...outcome, budgetBound };
@@ -1114,8 +1121,14 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
   );
   activeDelegations.set(settled, { controller, rootHandle });
   void settled.then(
-    () => resolveOutcomeStored(finalStored),
-    () => resolveOutcomeStored(finalStored),
+    () => {
+      endBackgroundActivity();
+      resolveOutcomeStored(finalStored);
+    },
+    () => {
+      endBackgroundActivity();
+      resolveOutcomeStored(finalStored);
+    },
   );
   void settled.then(() => {
     activeDelegations.delete(settled);

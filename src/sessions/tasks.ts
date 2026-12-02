@@ -17,7 +17,7 @@ import { getDataDir } from '../paths.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { atomicWrite, withFileLock } from '../storage/lock.js';
 import { readBoundedFileSync } from '../storage/read.js';
-import { hasActiveSessionTurns, isRecordedProcessAlive, ownProcessIdentity } from './activity.js';
+import { hasActiveServerCalls, hasActiveSessionTurns, isRecordedProcessAlive, ownProcessIdentity } from './activity.js';
 
 /**
  * State of a task. `rate_limited` is final like `failed`: the turn stopped at the provider's limit
@@ -394,7 +394,7 @@ export function rateLimitedNotice(task: DelegationTask): string {
  */
 export function hasRunningTasks(dataDir = getDataDir()): boolean {
   const resolvedDir = path.resolve(dataDir);
-  if (hasActiveSessionTurns(resolvedDir)) return true;
+  if (hasActiveServerCalls(resolvedDir) || hasActiveSessionTurns(resolvedDir)) return true;
   const dir = path.join(resolvedDir, 'delegations');
   let names: string[];
   try {

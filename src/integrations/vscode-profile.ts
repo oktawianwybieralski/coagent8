@@ -47,7 +47,7 @@ export interface VscodeServer {
  * (`current`), another CoAgent8 entry in the profile is the user's (`manual`), or the user
  * removed the extension's entry (`declined`).
  */
-export type VscodeRegistration = 'registered' | 'current' | 'manual' | 'declined';
+export type VscodeRegistration = 'registered' | 'current' | 'manual' | 'declined' | 'deferred';
 /**
  * Ownership per profile `mcp.json`: the digest of the entry written, or the user's removal;
  * `pending` is the digest of an entry being written, until the write completes.
@@ -307,6 +307,8 @@ export interface VscodeSyncOptions {
   onCleanupWarning?: (warning: string) => void;
   /** Optional lock wait bound (ms) for post-registration runtime pruning. */
   cleanupTimeoutMs?: number;
+  /** Optional precondition evaluated under the profile lock immediately before writing `mcp.json`. */
+  beforeWrite?: () => boolean | Promise<boolean>;
 }
 async function syncOnce({
   storagePath,
@@ -321,6 +323,7 @@ async function syncOnce({
   restore = false,
   onCleanupWarning,
   cleanupTimeoutMs,
+  beforeWrite,
 }: VscodeSyncOptions): Promise<VscodeRegistration> {
   const file = profileMcpFile(storagePath);
   const { text: recordText, record } = readRecord(home);
@@ -377,6 +380,7 @@ async function syncOnce({
     await pruneRuntimes(storagePath, home, runtime, { cleanupTimeoutMs, onCleanupWarning });
     return 'current';
   }
+  if (beforeWrite && !(await beforeWrite())) return 'deferred';
   const base = text ?? '{}\n';
   const after = applyEdits(
     base,

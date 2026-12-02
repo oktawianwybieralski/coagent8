@@ -38,6 +38,7 @@ import { listSessions, isBudgetExpired } from '../sessions/session.js';
 import { combineSignals } from '../storage/lock.js';
 import { canonicalPath } from '../workspace/identity.js';
 import { sanitizeHandle } from '../sessions/identity.js';
+import { beginServerActivity } from '../sessions/activity.js';
 import { getHistory } from '../sessions/history/index.js';
 import { composeExecutionCancellation, type ConsentPrompt } from '../execution/controller.js';
 import type { CheckApprovalPrompt } from '../execution/checks.js';
@@ -434,6 +435,7 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
     const name = request.params.name;
     const progress = createProgressReporter(server, request.params._meta?.progressToken);
     let budget: ExecutionBudget | undefined;
+    let endActivity: (() => void) | undefined;
     try {
       const definition = getAllCallableToolDefinitions().find(tool => tool.name === name);
       if (!definition) throw new ToolError('INPUT_LIMIT', `Unknown tool: ${name}`);
@@ -447,6 +449,7 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
         throw new ToolError('INPUT_LIMIT', COORDINATE_REMOVED);
       }
       const args = validateToolArguments(request.params.arguments, definition.inputSchema as Schema) as ToolArguments;
+      endActivity = beginServerActivity();
 
       switch (name) {
         case CANONICAL_TOOL_NAMES.DOCTOR:
@@ -574,6 +577,7 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
       }
       return { isError: true, content: [{ type: 'text', text: `${BRAND.NAME}: ${message}` }] };
     } finally {
+      endActivity?.();
       budget?.dispose();
       progress.close();
     }

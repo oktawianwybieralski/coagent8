@@ -215,3 +215,127 @@ export function hasActiveSessionTurns(dataDir = getDataDir()): boolean {
   }
   return false;
 }
+
+interface ServerActivityRecord {
+  pid: number;
+  identity: string | null;
+  active: number;
+  updatedAt: number;
+}
+
+let activeServerCalls = 0;
+let activeActivityFile: string | null = null;
+let exitHookRegistered = false;
+
+function activityDirForDataDir(dataDir = getDataDir()): string {
+  return path.join(path.resolve(dataDir), 'activity');
+}
+
+function activityFilePath(dataDir = getDataDir()): string {
+  const identity = ownProcessIdentity();
+  const safeIdentity = identity ? identity.replace(/[^A-Za-z0-9._-]/g, '_') : 'pid';
+  return path.join(activityDirForDataDir(dataDir), `${process.pid}-${safeIdentity}.json`);
+}
+
+function removeActivityFileSync(): void {
+  const file = activeActivityFile;
+  activeActivityFile = null;
+  if (!file) return;
+  try {
+    fs.rmSync(file, { force: true });
+  } catch {
+    // Ignore cleanup errors during shutdown.
+  }
+}
+
+function syncServerActivityFile(): void {
+  if (activeServerCalls <= 0) {
+    removeActivityFileSync();
+    return;
+  }
+  const file = activityFilePath();
+  if (activeActivityFile && activeActivityFile !== file) {
+    removeActivityFileSync();
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const payload: ServerActivityRecord = {
+    pid: process.pid,
+    identity: ownProcessIdentity() ?? null,
+    active: activeServerCalls,
+    updatedAt: Date.now(),
+  };
+  const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 10)}.tmp`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify(payload) + '\n', { mode: 0o600 });
+    fs.renameSync(temp, file);
+    activeActivityFile = file;
+  } finally {
+    try {
+      fs.rmSync(temp, { force: true });
+    } catch {
+      // Ignore temp cleanup failure.
+    }
+  }
+  if (!exitHookRegistered) {
+    exitHookRegistered = true;
+    process.once('exit', removeActivityFileSync);
+  }
+}
+
+/**
+ * Records an admitted server tool call or background task in `<dataDir>/activity/<pid>-<identity>.json`.
+ *
+ * @returns Idempotent completion callback that decrements the active counter and deletes the file at zero.
+ */
+export function beginServerActivity(): () => void {
+  activeServerCalls += 1;
+  try {
+    syncServerActivityFile();
+  } catch {
+    // Best-effort activity tracking must not block tool execution.
+  }
+  let finished = false;
+  return () => {
+    if (finished) return;
+    finished = true;
+    activeServerCalls = Math.max(0, activeServerCalls - 1);
+    try {
+      syncServerActivityFile();
+    } catch {
+      // Best-effort cleanup.
+    }
+  };
+}
+
+/**
+ * Checks whether any live server process in `dataDir` has active tool calls or background tasks
+ * recorded in `<dataDir>/activity`.
+ *
+ * @param dataDir - CoAgent8 data directory to inspect; defaults to {@link getDataDir}.
+ * @returns True when at least one activity record reports `active > 0` for a live process.
+ */
+export function hasActiveServerCalls(dataDir = getDataDir()): boolean {
+  const dir = activityDirForDataDir(dataDir);
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return false;
+  }
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const raw = readBoundedFileSync(path.join(dir, name), 4096);
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const rec = parsed as { pid?: unknown; identity?: unknown; active?: unknown };
+      if (typeof rec.active !== 'number' || !Number.isFinite(rec.active) || rec.active <= 0) continue;
+      const pid = typeof rec.pid === 'number' ? rec.pid : null;
+      const identity = typeof rec.identity === 'string' ? rec.identity : null;
+      if (pid !== null && isRecordedProcessAlive(pid, identity)) return true;
+    } catch {
+      // Ignore unreadable or vanished activity files.
+    }
+  }
+  return false;
+}
