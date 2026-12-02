@@ -27,22 +27,45 @@ function redactStrings(value: unknown): unknown {
   return value;
 }
 
+/** One configured `backends.<id>.defaultEffort` (#294) as doctor reports it. */
+export interface ConfiguredEffortEntry {
+  effort: string;
+  /** False for agy, whose models carry the effort in their name. */
+  used: boolean;
+}
+
+/** The configured default efforts by backend, read once per doctor call. */
+export type ConfiguredEfforts = Partial<Record<ProviderId, ConfiguredEffortEntry>>;
+
 /**
- * One line naming each configured `backends.<id>.defaultEffort` (#294), or an empty string
- * when none is set or the configuration cannot be read (doctor reports that itself).
+ * Reads each configured `backends.<id>.defaultEffort` (#294).
+ * @param backend - Only this backend, when given.
+ * @returns The efforts by backend; empty when none is set or the configuration cannot be read
+ * (doctor reports an unusable configuration itself).
  */
-export function formatConfiguredEfforts(backend?: ProviderId): string {
+export function readConfiguredEfforts(backend?: ProviderId): ConfiguredEfforts {
   let backends: ReturnType<typeof loadConfig>['backends'];
   try {
     backends = loadConfig().backends;
   } catch {
-    return '';
+    return {};
   }
-  const shown = PROVIDERS.filter(id => !backend || id === backend).flatMap(id => {
+  const result: ConfiguredEfforts = {};
+  for (const id of PROVIDERS) {
     const effort = backends[id]?.defaultEffort;
-    if (!effort) return [];
-    return [id === 'agy' ? `${id} ${effort} (not used: agy models carry the effort in their name)` : `${id} ${effort}`];
-  });
+    if (effort && (!backend || id === backend)) result[id] = { effort, used: id !== 'agy' };
+  }
+  return result;
+}
+
+/**
+ * One summary line naming the configured default efforts, or an empty string when there are none.
+ * @param efforts - What {@link readConfiguredEfforts} returned for this report.
+ */
+export function formatConfiguredEfforts(efforts: ConfiguredEfforts): string {
+  const shown = (Object.entries(efforts) as [ProviderId, ConfiguredEffortEntry][]).map(([id, entry]) =>
+    entry.used ? `${id} ${entry.effort}` : `${id} ${entry.effort} (not used: agy models carry the effort in their name)`,
+  );
   return shown.length
     ? `Configured default effort (used when a call names no reasoning_effort and the model accepts it): ${shown.join(', ')}`
     : '';
@@ -51,17 +74,18 @@ export function formatConfiguredEfforts(backend?: ProviderId): string {
 /**
  * The model view by default (`scope: "models"`, cached); `scope: "health"` runs the full
  * diagnosis. Summary text by default; `detail: "full"` returns the report as compact JSON and
- * structured content.
+ * structured content. Both carry the configured default efforts from one read (`configuredEfforts`).
  */
 export async function handleDoctor(args: { backend?: string; detail?: string; scope?: string } = {}, signal?: AbortSignal) {
   const backend = args.backend as ProviderId | undefined;
   const report = args.scope === 'health' ? await runDoctor({ backend, signal }) : await runModelReport({ backend, signal });
+  const configuredEfforts = readConfiguredEfforts(backend);
   if (args.detail !== 'full') {
-    const efforts = formatConfiguredEfforts(backend);
+    const efforts = formatConfiguredEfforts(configuredEfforts);
     const base = 'scope' in report ? formatModelSummary(report) : formatDoctorSummary(report);
-    const summary = efforts ? `${base}\n${efforts}` : base;
+    const summary = efforts ? [base, efforts].join('\n') : base;
     return { content: [{ type: 'text', text: redactDiagnostic(summary, DOCTOR_SUMMARY_MAX_BYTES) }] };
   }
-  const structuredContent = redactStrings(report) as Record<string, unknown>;
+  const structuredContent = redactStrings({ ...report, configuredEfforts }) as Record<string, unknown>;
   return { content: [{ type: 'text', text: JSON.stringify(structuredContent) }], structuredContent };
 }

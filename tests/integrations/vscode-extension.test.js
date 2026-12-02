@@ -120,6 +120,7 @@ async function runExtension({
   editorSettings = {},
   extraAgyModels = [],
   codexEfforts = [],
+  failSettingUpdate = false,
   runtimeBundle,
   extensionVersion,
   useRealSetup = false,
@@ -249,6 +250,7 @@ async function runExtension({
             return Object.hasOwn(editorValues, key) ? { globalValue: editorValues[key] } : {};
           },
           async update(key, value, target) {
+            if (failSettingUpdate) throw new Error('fixture: settings are read-only');
             settingUpdates.push({ key, value, target });
             if (value === undefined) delete editorValues[key];
             else editorValues[key] = value;
@@ -2316,14 +2318,29 @@ test('Manage Model Approvals offers a default effort for Codex models that take 
   );
   assert.equal(chosen.menus[4].title, 'gpt-6-astra', 'Back from the effort picker returns to the model action menu');
   assert.deepEqual(chosen.config.backends.codex, { defaultModel: 'gpt-6-astra', defaultEffort: 'high' });
-  assert.match(chosen.notifications.at(-1).message, /default effort set to high in .*config\.json/);
+  const defaultNotices = run => run.notifications.filter(notice => /default model set to/.test(notice.message));
+  assert.equal(defaultNotices(chosen).length, 1, 'one write, one notice');
+  assert.match(defaultNotices(chosen)[0].message, /default model set to gpt-6-astra with default effort high in .*config\.json/);
 
-  // 2. The picker shows the configured effort as current; CLI default removes it.
+  // 2. The picker shows the configured effort as current; CLI default removes it, also when another
+  // window wrote a different effort while the picker was open.
   const cleared = await runExtension({
     home,
     command,
     codexEfforts,
-    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: 'CLI default' }],
+    steps: [
+      { label: /Codex CLI$/ },
+      { label: /gpt-6-astra$/ },
+      { label: '$(star) Set as Default' },
+      {
+        label: 'CLI default',
+        before: () => {
+          const current = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+          current.backends.codex.defaultEffort = 'xhigh';
+          fs.writeFileSync(configFile, JSON.stringify(current));
+        },
+      },
+    ],
   });
   assert.deepEqual(cleared.errors, []);
   assert.equal(
@@ -2331,11 +2348,12 @@ test('Manage Model Approvals offers a default effort for Codex models that take 
     'current (effort: high) - choose effort for Codex CLI',
   );
   assert.equal(cleared.menus[3].items.find(item => item.label === 'high').description, 'current');
-  assert.notEqual(cleared.menus[3].items.find(item => item.label === 'CLI default').description, 'current');
-  assert.deepEqual(cleared.config.backends.codex, { defaultModel: 'gpt-6-astra' });
-  assert.match(cleared.notifications.at(-1).message, /default effort cleared: the CLI default applies/);
+  assert.equal(cleared.menus[3].items.find(item => item.label === 'CLI default').description, "the CLI's own setting");
+  assert.deepEqual(cleared.config.backends.codex, { defaultModel: 'gpt-6-astra' }, 'the effort written meanwhile is removed too');
+  assert.match(defaultNotices(cleared)[0].message, /with default effort CLI default/);
 
-  // 3. With a VS Code defaultModel setting the model goes there; the effort still goes to config.json.
+  // 3. With a VS Code defaultModel setting the model goes there; the effort still goes to config.json,
+  // and one notice names both after both writes.
   const editor = await runExtension({
     home,
     command,
@@ -2346,6 +2364,25 @@ test('Manage Model Approvals offers a default effort for Codex models that take 
   assert.deepEqual(editor.errors, []);
   assert.deepEqual(editor.settingUpdates, [{ key: 'codex.defaultModel', value: 'gpt-6-astra', target: 1 }]);
   assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'medium');
+  assert.equal(defaultNotices(editor).length, 1);
+  assert.match(defaultNotices(editor)[0].message, /coagent8\.codex\.defaultModel, default effort medium in .*config\.json/);
+
+  // 3b. When the VS Code setting cannot be written, no success is reported and the error names the partial state.
+  const failed = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    failSettingUpdate: true,
+    editorSettings: { 'codex.defaultModel': 'gpt-6-luna' },
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: 'low' }],
+  });
+  assert.equal(failed.errors.length, 1);
+  assert.match(
+    failed.errors[0],
+    /default effort low was saved in .*config\.json, but the VS Code setting coagent8\.codex\.defaultModel was not changed, so the default model stays as it was/,
+  );
+  assert.equal(defaultNotices(failed).length, 0);
+  assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'low');
 
   // 4. A model without efforts sets the default with no effort step.
   const noEfforts = await runExtension({
@@ -2355,8 +2392,26 @@ test('Manage Model Approvals offers a default effort for Codex models that take 
   });
   assert.deepEqual(noEfforts.errors, []);
   assert.equal(noEfforts.config.backends.codex.defaultModel, 'gpt-6-luna');
-  assert.equal(noEfforts.config.backends.codex.defaultEffort, 'medium', 'the configured effort stays');
+  assert.equal(noEfforts.config.backends.codex.defaultEffort, 'low', 'the configured effort stays');
   assert.equal(noEfforts.menus[3].title, 'Codex CLI Models', 'no effort picker');
+
+  // 5. A stored effort the model does not take is shown as inactive, and CLI default as current.
+  fs.writeFileSync(configFile, JSON.stringify({ backends: { codex: { defaultModel: 'gpt-6-astra', defaultEffort: 'max' } } }));
+  const inactive = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }],
+  });
+  assert.deepEqual(inactive.errors, []);
+  assert.equal(
+    inactive.menus[2].items.find(item => item.label === '$(star) Set as Default').description,
+    'current (effort: CLI default; configured max not taken) - choose effort for Codex CLI',
+  );
+  assert.deepEqual(
+    inactive.menus[3].items.filter(item => /current/.test(item.description ?? '')).map(item => [item.label, item.description]),
+    [['CLI default', 'current - configured max is not taken by gpt-6-astra']],
+  );
 });
 test('Manage Model Approvals opens in a multi-root window, where setup asks for one workspace', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-approvals-roots-'));

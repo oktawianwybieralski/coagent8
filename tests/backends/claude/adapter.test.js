@@ -105,6 +105,21 @@ test('Claude passes an explicit effort, else the configured defaultEffort, else 
     assert.ok(!events.some(e => e.type === 'warning' && /reasoning effort/.test(e.message)), 'without a warning');
   }));
 
+test('an applied Claude effort overrides an inherited CLAUDE_CODE_EFFORT_LEVEL; without one the inherited value stays (#294)', () =>
+  withFixture(async ({ dir, captured }) => {
+    process.env.CLAUDE_CODE_EFFORT_LEVEL = 'low';
+    await executeClaude('x', { cwd: dir, model: MODEL, defaultReasoningEffort: 'high' });
+    let capture = captured();
+    assert.equal(capture.argv[capture.argv.indexOf('--effort') + 1], 'high');
+    assert.equal(capture.effortLevel, 'high', 'the configured effort is not outranked by the inherited variable');
+    await executeClaude('x', { cwd: dir, model: MODEL, reasoningEffort: 'max' });
+    assert.equal(captured().effortLevel, 'max', 'an explicit effort too');
+    await executeClaude('x', { cwd: dir, model: MODEL });
+    capture = captured();
+    assert.ok(!capture.argv.includes('--effort'));
+    assert.equal(capture.effortLevel, 'low', "no applied effort keeps the user's own CLI default");
+  }));
+
 test('Claude continues a native session with --resume and rejects malformed or unknown sessions', () =>
   withFixture(async ({ dir, captured }) => {
     const session = '859bbd7d-81ae-440c-b76a-a80e596d0fa5';

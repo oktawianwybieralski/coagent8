@@ -220,9 +220,14 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   `max`, checked against the model's accepted efforts where the CLI lists them.
   Without one, a turn uses the session's effort, then
   `backends.<id>.defaultEffort`, then the CLI's own default (Codex:
-  `model_reasoning_effort` in `~/.codex/config.toml`). A `defaultEffort` the
-  model does not accept is left out with a warning. agy ignores it: its models
-  carry the effort in their name, chosen with the default model.
+  `model_reasoning_effort` in `~/.codex/config.toml`). `defaultEffort` is used
+  only when the CLI's model list shows that the model accepts it; otherwise the
+  turn runs with the CLI's default and a warning. Your rules in
+  `governance.models` apply to it as to an explicit effort, and the session
+  keeps only an explicit one. For Claude Code an applied effort also sets
+  `CLAUDE_CODE_EFFORT_LEVEL` for the turn. agy ignores it: its models carry the
+  effort in their name, chosen with the default model. `doctor` lists the
+  configured efforts.
 - Prices come from OpenRouter's public model list (no key, no user data) or
   from `coagent8_PRICES_URL`. They decide whether to ask; they are not a bill.
 - Your rules in `governance.models` come first: `deny` never runs a model,
@@ -535,8 +540,12 @@ a non-empty VS Code default model setting when one is set, or
 requires an effort (agy's `gemini-4-*`), it asks for the effort and stores it
 in the model's name. For a model that takes an optional effort (Codex, Claude
 Code), it offers the model's efforts and **CLI default**, marks the current
-one, and writes `backends.<id>.defaultEffort` in `config.json` (**CLI
-default** removes it). The default effort has no VS Code setting.
+one (a stored effort the model does not take is shown as not taken, with
+**CLI default** current), and writes `backends.<id>.defaultEffort` in
+`config.json` (**CLI default** removes it) in the same write as the model. The
+default effort has no VS Code setting: when the model goes to the VS Code
+setting, the effort is written to `config.json` first, and an error names what
+was saved if the setting cannot be written.
 
 Uninstalling the extension removes what it added: its chat entries, skills,
 runtime copies and storage, including its sessions and history. Your shared

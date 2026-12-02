@@ -58,8 +58,7 @@ import { isValidModelIdentifier } from '../models/identifier.js';
 import type { ExecutionOptions, ExecutionResult, TerminalExecutionResult } from '../backends/types.js';
 import { ToolError, errorCodeOf, type AdapterEvent, type ProviderId, type TaskRole } from '../contracts/index.js';
 import { recordQuotaCooldown, resetQuotaCooldown } from '../backends/availability.js';
-import { readModelCatalog, recordTurnSuccess } from '../backends/probe-cache.js';
-import { resolveConfiguredEffort } from '../backends/effort.js';
+import { recordTurnSuccess } from '../backends/probe-cache.js';
 import { createExecutionBudget } from './runtime/budget.js';
 import { parseResetTimestamp } from '../backends/rate-limit.js';
 import { stripAnsi } from './cli-output.js';
@@ -434,24 +433,9 @@ async function executeTaskInternal(
       throw new ToolError('INPUT_LIMIT', 'Invalid model identifier.');
     }
 
-    // Without an explicit effort, the backend's configured default effort (#294) runs ahead of the
-    // CLI's own; one the model does not accept is left out with a warning. The session keeps only
-    // an explicit effort, so a later change of the configured default applies to its next turn.
-    const configuredEffort = configSnapshot.config.backends[backend.id]?.defaultEffort;
-    const effortCatalog =
-      configuredEffort && reasoningEffort === undefined && !backend.adapter.effortReplacesModelSuffix
-        ? await readModelCatalog(backend.id, { probe: backend.probe, catalog: backend.catalog, context: executionContext }).catch(
-            () => undefined,
-          )
-        : undefined;
-    const defaultEffort = resolveConfiguredEffort(
-      backend.id,
-      configuredEffort,
-      reasoningEffort,
-      model,
-      effortCatalog,
-      backend.adapter.effortReplacesModelSuffix,
-    );
+    // The configured default effort (#294) was resolved in preparation, before the rules and
+    // consent; the session keeps only an explicit effort, so a later change applies to its next turn.
+    const defaultReasoningEffort = prepared.defaultReasoningEffort;
 
     const sessionContext: BackendReadContext = {
       ...executionContext,
@@ -632,7 +616,7 @@ async function executeTaskInternal(
           cwd: options.executionCwd ?? cwd,
           model,
           reasoningEffort,
-          ...(defaultEffort.effort ? { defaultReasoningEffort: defaultEffort.effort } : {}),
+          ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
           nativeSessionId: session.threadId,
           threadId: session.threadId,
           timeoutMs: remainingExecutionMs,
@@ -709,7 +693,7 @@ async function executeTaskInternal(
         ...(backend.warnings || []),
         ...repeatWarnings,
         ...consentWarnings,
-        ...(defaultEffort.warning ? [defaultEffort.warning] : []),
+        ...prepared.effortWarnings,
         ...adapterWarnings,
       ];
       const rawExecutionError = result.error;

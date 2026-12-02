@@ -29,6 +29,7 @@ import { resolveBackend, resolveBackendForModel, type ResolvedBackend } from './
 import { effortRun, selectModel, type ModelSelection, type PriceConstraint } from './selection.js';
 import { readModelCatalog } from '../backends/probe-cache.js';
 import { checkModelSelection } from '../models/catalog.js';
+import { resolveConfiguredEffort } from '../backends/effort.js';
 import { checkPriceLimit, findPrice, priceEvidence, readPrices } from '../models/prices.js';
 import { revalidateConsent } from './consent.js';
 import {
@@ -130,7 +131,15 @@ export interface ConfirmConsentResult {
 export interface PreparedTask {
   readonly backend: ResolvedBackend;
   readonly model: string;
+  /** The explicit effort of the call or its session; the only one the session keeps. */
   readonly reasoningEffort?: string;
+  /**
+   * `backends.<id>.defaultEffort` when it applies to this turn (#294): no explicit effort, and the
+   * catalog lists the model with it. The rules and consent already saw it.
+   */
+  readonly defaultReasoningEffort?: string;
+  /** Why a configured default effort was not applied, for the turn's warnings. */
+  readonly effortWarnings: string[];
   readonly previousSession: SessionRecord | null;
   readonly configSnapshot: ConfigSnapshot;
   readonly outputPriceBelow?: number;
@@ -341,11 +350,34 @@ export async function prepareTask(args: ExecutionRequest, cwd: string, options: 
   }
   assertNotCancelledOrExpired('model selection');
 
-  // A continuation keeps its session's selection: the effort follows the model it was chosen for.
-  const reasoningEffort =
-    args.reasoning_effort ??
-    (args.model === undefined || args.model === previousSession?.model ? previousSession?.reasoningEffort : undefined);
-  const run = effortRun(backend.id, reasoningEffort);
+  // A continuation keeps its session's selection: the effort follows the model it was chosen for,
+  // also when the call names that model by another spelling or alias (compared once resolved).
+  const sameModel = args.model === undefined || args.model === previousSession?.model || selection.model === previousSession?.model;
+  const reasoningEffort = args.reasoning_effort ?? (sameModel ? previousSession?.reasoningEffort : undefined);
+  // Without an explicit effort, the backend's configured default (#294) applies when the catalog
+  // lists the model with it. It is resolved here, so the rules and consent below govern the effort
+  // the turn runs, as for an explicit one; the session keeps only an explicit effort.
+  const configuredEffort = configSnapshot.config.backends[backend.id]?.defaultEffort;
+  const replacesSuffix = backend.adapter.effortReplacesModelSuffix === true;
+  let defaultReasoningEffort: string | undefined;
+  const effortWarnings: string[] = [];
+  if (configuredEffort && reasoningEffort === undefined && !replacesSuffix) {
+    let effortCatalog;
+    try {
+      effortCatalog = await withTimeoutClassification(
+        readModelCatalog(backend.id, { probe: backend.probe, catalog: backend.catalog, context: readContext }),
+        'reading model catalog',
+      );
+    } catch (err) {
+      if (errorCodeOf(err) === 'ABORTED' || errorCodeOf(err) === 'TIMEOUT') throw err;
+      effortCatalog = undefined;
+    }
+    assertNotCancelledOrExpired('reading model catalog');
+    const resolved = resolveConfiguredEffort(backend.id, configuredEffort, undefined, selection.model, effortCatalog, replacesSuffix);
+    defaultReasoningEffort = resolved.effort;
+    if (resolved.warning) effortWarnings.push(resolved.warning);
+  }
+  const run = effortRun(backend.id, reasoningEffort ?? defaultReasoningEffort);
   // A CLI that replaces effort suffixes (agy) runs the passed effort's variant: the rules, the
   // approval, a remembered approval, the price and the session name that variant.
   const model = run.replacesSuffix && run.effort !== undefined ? effortVariant(selection.model, run.effort) : selection.model;
@@ -598,6 +630,8 @@ export async function prepareTask(args: ExecutionRequest, cwd: string, options: 
     backend,
     model,
     reasoningEffort,
+    ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+    effortWarnings,
     previousSession,
     configSnapshot,
     outputPriceBelow: below,

@@ -615,6 +615,28 @@ test('backends.<id>.defaultEffort is validated, set, cleared and kept beside the
   await assert.rejects(() => setDefaultEffort('codex', 'ultra', isolated), { code: 'INPUT_LIMIT' });
   await assert.rejects(() => setDefaultEffort('unknown', 'high', isolated), { code: 'INPUT_LIMIT' });
 
+  // setDefaultModel writes the model and the effort together, against the file as it is under the lease.
+  fs.writeFileSync(isolated, JSON.stringify({ backends: { codex: { defaultModel: 'gpt-6-luna', defaultEffort: 'medium' } } }));
+  await setDefaultModel('codex', 'gpt-6-astra', isolated, { effort: 'xhigh' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(isolated, 'utf8')).backends.codex, { defaultModel: 'gpt-6-astra', defaultEffort: 'xhigh' });
+  // An effort written by another window after a picker opened is still removed by "CLI default" (null).
+  fs.writeFileSync(isolated, JSON.stringify({ backends: { codex: { defaultModel: 'gpt-6-astra', defaultEffort: 'max' } } }));
+  await setDefaultModel('codex', 'gpt-6-luna', isolated, { effort: null });
+  assert.deepEqual(JSON.parse(fs.readFileSync(isolated, 'utf8')).backends.codex, { defaultModel: 'gpt-6-luna' });
+  // An invalid effort or a denied model writes neither.
+  const unchanged = fs.readFileSync(isolated, 'utf8');
+  await assert.rejects(() => setDefaultModel('codex', 'gpt-6-astra', isolated, { effort: 'ultra' }), { code: 'INPUT_LIMIT' });
+  fs.writeFileSync(
+    isolated,
+    JSON.stringify({
+      backends: { codex: { defaultModel: 'gpt-6-luna' } },
+      governance: { models: { allow: [], ask: [], deny: ['gpt-7-nova'] } },
+    }),
+  );
+  await assert.rejects(() => setDefaultModel('codex', 'gpt-7-nova', isolated, { effort: 'high' }), { code: 'POLICY_DENIED' });
+  assert.equal(JSON.parse(fs.readFileSync(isolated, 'utf8')).backends.codex.defaultEffort, undefined);
+  assert.equal(JSON.parse(unchanged).backends.codex.defaultEffort, undefined);
+
   // The setting counts in the configuration's identity and provenance.
   const savedEnv = process.env.coagent8_CONFIG;
   process.env.coagent8_CONFIG = isolated;
@@ -640,12 +662,13 @@ test('backends.<id>.defaultEffort is validated, set, cleared and kept beside the
   assert.deepEqual(resolveConfiguredEffort('codex', 'high', undefined, 'gpt-6-astra', catalog), { effort: 'high' });
   assert.deepEqual(resolveConfiguredEffort('codex', 'high', 'low', 'gpt-6-astra', catalog), {});
   assert.deepEqual(resolveConfiguredEffort('codex', undefined, undefined, 'gpt-6-astra', catalog), {});
-  assert.deepEqual(
-    resolveConfiguredEffort('codex', 'high', undefined, 'gpt-6-astra', undefined),
-    { effort: 'high' },
-    'no catalog: the adapter decides',
-  );
-  assert.deepEqual(resolveConfiguredEffort('claude', 'high', undefined, 'unlisted', catalog), { effort: 'high' });
+  // Only the catalog establishes support: an unreadable catalog or an unlisted model keeps the CLI default, with a warning.
+  const unread = resolveConfiguredEffort('codex', 'high', undefined, 'gpt-6-astra', undefined);
+  assert.equal(unread.effort, undefined);
+  assert.match(unread.warning, /model list could not be read.*the CLI's default effort applies/);
+  const unlisted = resolveConfiguredEffort('claude', 'high', undefined, 'unlisted', catalog);
+  assert.equal(unlisted.effort, undefined);
+  assert.match(unlisted.warning, /does not list unlisted, so its efforts are unknown/);
   assert.deepEqual(resolveConfiguredEffort('agy', 'high', undefined, 'gemini-4-hydrogen-low', undefined, true), {});
   assert.match(
     resolveConfiguredEffort('codex', 'max', undefined, 'gpt-6-astra', catalog).warning,

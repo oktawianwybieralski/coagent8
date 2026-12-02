@@ -877,17 +877,25 @@ export async function recordDefaultModel(id: ProviderId, model: string): Promise
  * @param id - Backend.
  * @param model - The model identifier (with its effort suffix when required).
  * @param file - The configuration file; the VS Code extension passes the one it gives the runtime.
- * @throws `ToolError` (`INPUT_LIMIT`) on an unknown backend or invalid model identifier.
+ * @param options - `effort`, when present, sets (or with null removes) `backends.<id>.defaultEffort`
+ * in the same write, applied to the file as it is under the lease (#294).
+ * @throws `ToolError` (`INPUT_LIMIT`) on an unknown backend, invalid model identifier or effort.
  * @throws `ToolError` (`POLICY_DENIED`) when `model` is on `governance.models.deny`.
- * @throws When the configuration cannot be locked, read, validated or written.
+ * @throws When the configuration cannot be locked, read, validated or written; nothing is written then.
  */
-export async function setDefaultModel(id: ProviderId, model: string, file = getConfigFile()): Promise<void> {
+export async function setDefaultModel(
+  id: ProviderId,
+  model: string,
+  file = getConfigFile(),
+  options: { effort?: ReasoningEffort | null } = {},
+): Promise<void> {
   if (!(PROVIDERS as readonly string[]).includes(id)) {
     throw new ToolError('INPUT_LIMIT', `Invalid backend '${redactDiagnostic(String(id), 32)}'. Supported: ${PROVIDERS.join(', ')}.`);
   }
   if (!isValidModelIdentifier(model)) {
     throw new ToolError('INPUT_LIMIT', `Invalid model identifier: '${redactDiagnostic(model, 64)}'`);
   }
+  if ('effort' in options) assertEffortChoice(options.effort);
   ensureConfigDir(file);
   await withFileLock(file, async () => {
     const current = loadFileConfig(file);
@@ -897,11 +905,31 @@ export async function setDefaultModel(id: ProviderId, model: string, file = getC
         `Model '${redactDiagnostic(model, 64)}' is denied by the user and cannot be set as the default.`,
       );
     }
+    const settings = { ...current.backends[id], defaultModel: model };
     await writeConfig(
-      validateConfig({ ...current, backends: { ...current.backends, [id]: { ...current.backends[id], defaultModel: model } } }),
+      validateConfig({
+        ...current,
+        backends: { ...current.backends, [id]: 'effort' in options ? withDefaultEffort(settings, options.effort ?? null) : settings },
+      }),
       file,
     );
   });
+}
+
+/** Throws `INPUT_LIMIT` unless `effort` is null or an accepted effort name. */
+function assertEffortChoice(effort: unknown): void {
+  if (effort !== null && !isReasoningEffort(effort)) {
+    throw new ToolError(
+      'INPUT_LIMIT',
+      `Invalid reasoning effort '${redactDiagnostic(String(effort), 32)}'. Supported: ${REASONING_EFFORTS.join(', ')}.`,
+    );
+  }
+}
+
+/** Returns `settings` with `defaultEffort` set to `effort`, or without it for null. */
+function withDefaultEffort(settings: BackendSettings, effort: ReasoningEffort | null): BackendSettings {
+  const { defaultEffort: _previous, ...rest } = settings;
+  return effort === null ? rest : { ...rest, defaultEffort: effort };
 }
 
 /**
@@ -917,17 +945,11 @@ export async function setDefaultEffort(id: ProviderId, effort: ReasoningEffort |
   if (!(PROVIDERS as readonly string[]).includes(id)) {
     throw new ToolError('INPUT_LIMIT', `Invalid backend '${redactDiagnostic(String(id), 32)}'. Supported: ${PROVIDERS.join(', ')}.`);
   }
-  if (effort !== null && !isReasoningEffort(effort)) {
-    throw new ToolError(
-      'INPUT_LIMIT',
-      `Invalid reasoning effort '${redactDiagnostic(String(effort), 32)}'. Supported: ${REASONING_EFFORTS.join(', ')}.`,
-    );
-  }
+  assertEffortChoice(effort);
   ensureConfigDir(file);
   await withFileLock(file, async () => {
     const current = loadFileConfig(file);
-    const { defaultEffort: _previous, ...rest } = current.backends[id] ?? {};
-    const settings: BackendSettings = effort === null ? rest : { ...rest, defaultEffort: effort };
+    const settings = withDefaultEffort(current.backends[id] ?? {}, effort);
     await writeConfig(validateConfig({ ...current, backends: { ...current.backends, [id]: settings } }), file);
   });
 }

@@ -401,7 +401,74 @@ test('Codex runs an explicit effort, else the configured defaultEffort, else con
     );
   } finally {
     fs.rmSync(process.env.CODEX_CONFIG_PATH, { force: true });
-    await saveConfig({ defaultBackend: 'codex', routing: { strategy: 'fixed', allowedBackends: ['codex'] } });
+    await saveConfig({ defaultBackend: 'codex', routing: { strategy: 'fixed', allowedBackends: ['codex'] }, backends: { codex: {} } });
+  }
+});
+
+test('the user rules govern a configured default effort like an explicit one (#294)', async () => {
+  const routing = { strategy: 'fixed', allowedBackends: ['codex'] };
+  try {
+    for (const rule of ['deny', 'ask']) {
+      await saveConfig({
+        defaultBackend: 'codex',
+        routing,
+        backends: { codex: { defaultEffort: 'xhigh' } },
+        governance: { models: { allow: [], ask: [], deny: [], [rule]: ['gpt-6.1-sol-xhigh'] } },
+      });
+      fs.rmSync(process.env.CODEX_FIXTURE_CAPTURE, { force: true });
+      await assert.rejects(
+        executeTask('q', 'q', { backend: 'codex', model: options.model }, directory),
+        { code: 'POLICY_DENIED' },
+        `a configured xhigh is refused by the ${rule} rule for gpt-6.1-sol-xhigh`,
+      );
+      await assert.rejects(executeTask('q', 'q', { backend: 'codex', model: options.model, reasoning_effort: 'xhigh' }, directory), {
+        code: 'POLICY_DENIED',
+      });
+      // The catalog read may start the app-server; no turn may.
+      const capture = fs.existsSync(process.env.CODEX_FIXTURE_CAPTURE)
+        ? JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8'))
+        : { records: [] };
+      assert.ok(!capture.records.some(r => r.method === 'turn/start'), 'no turn reached the CLI');
+      // Another effort of the same model is not covered by the rule.
+      const other = await executeTask('q', 'q', { backend: 'codex', model: options.model, reasoning_effort: 'high' }, directory);
+      assert.equal(other.isError, false);
+    }
+  } finally {
+    await saveConfig({
+      defaultBackend: 'codex',
+      routing,
+      backends: { codex: {} },
+      governance: { models: { allow: [], ask: [], deny: [] } },
+    });
+  }
+});
+
+test('a session keeps only an explicit effort, also when resumed under another spelling of its model (#294)', async () => {
+  const routing = { strategy: 'fixed', allowedBackends: ['codex'] };
+  const turnEffort = () =>
+    JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8')).records.find(r => r.method === 'turn/start').params.effort;
+  try {
+    await saveConfig({ defaultBackend: 'codex', routing, backends: { codex: { defaultEffort: 'xhigh' } } });
+    // A configured effort runs but is not stored in the session.
+    const configured = await executeTask('q', 'q', { backend: 'codex', model: options.model }, directory);
+    assert.equal(turnEffort(), 'xhigh');
+    assert.equal(getSession(readResult(configured).sessionHandle).reasoningEffort, undefined);
+
+    // An explicit effort is stored and reused on resume, even with `gpt-6-1-sol` for `gpt-6.1-sol`.
+    const explicit = await executeTask('q', 'q', { backend: 'codex', model: options.model, reasoning_effort: 'high' }, directory);
+    const handle = readResult(explicit).sessionHandle;
+    assert.equal(getSession(handle).reasoningEffort, 'high');
+    const resumed = await executeTask('q', 'q', { session_handle: handle, model: 'gpt-6-1-sol' }, directory);
+    assert.equal(resumed.isError, false);
+    assert.equal(turnEffort(), 'high', 'the session effort, not the configured default');
+    assert.equal(getSession(handle).reasoningEffort, 'high', 'and it stays saved');
+  } finally {
+    await saveConfig({
+      defaultBackend: 'codex',
+      routing,
+      backends: { codex: {} },
+      governance: { models: { allow: [], ask: [], deny: [] } },
+    });
   }
 });
 
