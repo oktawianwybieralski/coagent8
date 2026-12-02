@@ -432,7 +432,7 @@ function partialReviewer({ completeAt, same = false }) {
   return { seen, restore: () => (adapterRegistry.agy = original) };
 }
 
-test('a review that ends PARTIAL continues in its session until COMPLETE, stops without progress, and can be turned off', async () => {
+test('a review that ends PARTIAL continues in its session until COMPLETE, stops after review.maxContinuations, and can be turned off', async () => {
   const config = review => saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review });
   const { dir, git } = repo();
   fs.writeFileSync(path.join(dir, 'a.txt'), 'changed\n');
@@ -456,7 +456,7 @@ test('a review that ends PARTIAL continues in its session until COMPLETE, stops 
   f = partialReviewer({ completeAt: 99, same: true });
   try {
     const outcome = await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
-    assert.equal(f.seen.length, 2, 'a round without progress ends the continuations');
+    assert.equal(f.seen.length, 4, 'at most three continuations by default');
     assert.equal(outcome.review.verdict, 'BLOCKED');
   } finally {
     f.restore();
@@ -483,7 +483,14 @@ test('an uncommitted review with staged changes tells the reviewer how to see wh
   fs.writeFileSync(path.join(dir, 'a.txt'), 'one\n');
   const { prompt } = await reviewOnce(dir);
   assert.ok(prompt.includes('Some changes are staged.'), prompt.slice(0, 800));
-  assert.ok(prompt.includes(`git -C "${dir}" diff --no-ext-diff --no-textconv --cached -- .`));
+  assert.ok(
+    prompt.includes(
+      'run `git diff --no-ext-diff --no-textconv --cached -- .` in the workspace, whose path is this JSON string: ' +
+        JSON.stringify(dir) +
+        '.',
+    ),
+  );
+  assert.ok(!prompt.includes('git -C'), 'the path is never part of a command');
 });
 
 test('a continuation that fails keeps the earlier turn findings, and a staged generated file counts as staged', async () => {
@@ -548,4 +555,62 @@ test('a continuation that fails keeps the earlier turn findings, and a staged ge
   fs.writeFileSync(path.join(dir, 'package-lock.json'), '{"staged": false}\n');
   const { prompt } = await reviewOnce(dir);
   assert.ok(prompt.includes('Some changes are staged.'), 'a staged generated file is named as staged');
+});
+
+test('a continuation that runs out of time ends the call as timed out, with the earlier findings as its partial answer', async () => {
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'late\n');
+  git('commit', '-qam', 'late');
+  const original = adapterRegistry.agy;
+  let calls = 0;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async (prompt, options) => {
+      calls++;
+      if (calls > 1) {
+        return {
+          status: 'timed_out',
+          isError: true,
+          output: '',
+          model: 'fixture-model',
+          truncated: false,
+          continuationAvailable: false,
+          error: { code: 'TIMEOUT', message: 'turn deadline', retryable: false },
+        };
+      }
+      const text = [
+        'REVIEW: 1',
+        `SNAPSHOT: ${/SNAPSHOT: (\S+)/.exec(prompt)[1]}`,
+        'COVERAGE: PARTIAL',
+        'VERDICT: BLOCKED',
+        'Reviewed: half of a.txt',
+        '[P2] a.txt:1',
+        'Problem: The finding before the timeout.',
+        'Evidence: a.txt:1.',
+        'Fix: Change it.',
+        'CHECKS: typecheck=NOT_RUN; tests=NOT_RUN',
+      ].join('\n');
+      options.onEvent({ type: 'assistant_message', messageId: 'm1', text });
+      return {
+        status: 'completed',
+        isError: false,
+        output: text,
+        nativeSessionId: '11111111-2222-3333-4444-555555555555',
+        model: 'fixture-model',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  try {
+    const outcome = await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
+    assert.equal(outcome.result.status, 'timed_out');
+    assert.equal(outcome.isError, true);
+    assert.match(outcome.result.output, /The finding before the timeout/);
+  } finally {
+    adapterRegistry.agy = original;
+  }
 });

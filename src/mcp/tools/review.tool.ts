@@ -221,7 +221,8 @@ export async function executeReview(
       // The final state of each file is shown; what is staged, which a commit would record, may differ.
       ...(scopeInfo.type === 'uncommitted' && scopeInfo.hasStaged
         ? [
-            `Some changes are staged. To see what \`git commit\` would record, run: git -C "${workspaceCwd}" diff --no-ext-diff --no-textconv --cached -- .   Review it too where it differs from the files' final state.`,
+            // The path is data for the reviewer, never spliced into a command a shell would expand.
+            `Some changes are staged. To see what \`git commit\` would record, run \`git diff --no-ext-diff --no-textconv --cached -- .\` in the workspace, whose path is this JSON string: ${JSON.stringify(workspaceCwd)}. Review it too where it differs from the files' final state.`,
           ]
         : []),
       ...(scopeInfo.generatedPaths.length
@@ -308,9 +309,14 @@ export async function executeReview(
     // reviewer runs: in a snapshot exactly what its command shows.
     const maxDiffLines = config.review?.maxDiffLines;
     if (maxDiffLines !== undefined) {
-      const lines = workTree
-        ? await countSnapshotLines(scopeInfo.base, workTree.cwd, abortSignal, reviewReadContext)
-        : await countChangedLines(scopeInfo, workspaceCwd, abortSignal, reviewReadContext);
+      const lines =
+        (workTree
+          ? await countSnapshotLines(scopeInfo.base, workTree.cwd, abortSignal, reviewReadContext)
+          : await countChangedLines(scopeInfo, workspaceCwd, abortSignal, reviewReadContext)) +
+        // The staged diff the prompt also asks the reviewer to read.
+        (scopeInfo.type === 'uncommitted' && scopeInfo.hasStaged
+          ? await countChangedLines({ ...scopeInfo, type: 'staged' }, workspaceCwd, abortSignal, reviewReadContext)
+          : 0);
       if (lines > maxDiffLines) {
         throw new ToolError(
           'INPUT_LIMIT',
@@ -348,7 +354,7 @@ export async function executeReview(
     };
     let outcome = await turn(null);
     // A reviewer that stopped before reading every file finishes in the same session, as a person
-    // would ask it to; it stops at COMPLETE, when a round makes no progress, or when the call ends (#282).
+    // would ask it to; it stops at COMPLETE, after review.maxContinuations turns, or when the call ends (#282).
     const maxContinuations = config.review?.maxContinuations ?? DEFAULT_REVIEW_CONTINUATIONS;
     let continued = 0;
     let continuationFailure: string | undefined;
@@ -360,16 +366,34 @@ export async function executeReview(
       !budget.isCallerAborted() &&
       !abortSignal?.aborted
     ) {
-      const next = await turn(outcome);
       continued++;
-      // A continuation that failed (a deadline, a limit) keeps the earlier turn's findings.
-      if (next.isError) {
-        continuationFailure = `A continuation of the review failed (${next.result.error?.code ?? 'error'}: ${redactDiagnostic(next.result.error?.message ?? 'no answer', 200)}); the result is the earlier turn's.`;
-        break;
+      let failed: { status: string; error: { code: string; message: string; retryable: boolean } } | undefined;
+      try {
+        const next = await turn(outcome);
+        if (next.isError) {
+          failed = {
+            status: next.result.status,
+            error: next.result.error ?? { code: 'PROCESS_ERROR', message: 'no answer', retryable: false },
+          };
+        } else outcome = next;
+      } catch (err) {
+        const code = err instanceof ToolError ? err.code : 'PROCESS_ERROR';
+        failed = {
+          status: code === 'ABORTED' ? 'cancelled' : code === 'TIMEOUT' ? 'timed_out' : 'failed',
+          error: { code, message: err instanceof Error ? err.message : String(err), retryable: false },
+        };
       }
-      const progressed = reviewedLine(next) !== reviewedLine(outcome);
-      outcome = next;
-      if (!progressed) break;
+      if (!failed) continue;
+      // A continuation that failed keeps the earlier turn's findings; one that was cancelled or ran
+      // out of time also ends the call that way, with those findings as its partial answer.
+      continuationFailure = `A continuation of the review failed (${failed.error.code}: ${redactDiagnostic(failed.error.message, 200)}); the findings are the earlier turn's.`;
+      if (failed.status === 'cancelled' || failed.status === 'timed_out') {
+        outcome = {
+          ...outcome,
+          isError: true,
+          result: { ...outcome.result, status: failed.status, isError: true, error: failed.error } as TaskExecutionResult['result'],
+        };
+      }
     }
     const notes = [
       ...(workTreeNote ? [workTreeNote] : []),
@@ -410,11 +434,6 @@ function unfinished(outcome: TaskExecutionResult): boolean {
     outcome.result.continuationAvailable &&
     !(outcome.result.denials?.length ?? 0)
   );
-}
-
-/** The reviewer's own account of what it read, to tell whether a continuation made progress. */
-function reviewedLine(outcome: TaskExecutionResult): string {
-  return /^Reviewed:.*$/m.exec(outcome.result.output ?? '')?.[0] ?? '';
 }
 
 /** Whether a scope is a commit, range or branch: reviewed from its commits, not from the work tree. */
