@@ -396,11 +396,18 @@ export function alignEnvelopeReviewTurn(output: string, turn: number): string {
  */
 export function alignEnvelopeSnapshot(output: string, snapshot: string | undefined): string {
   if (!snapshot) return output;
-  if (/^[^\S\r\n]*SNAPSHOT:/im.test(output)) {
-    return output.replace(/^([^\S\r\n]*)SNAPSHOT:.*$/im, (_match, indent: string) => `${indent}SNAPSHOT: ${snapshot}`);
-  }
   const eol = output.includes('\r\n') ? '\r\n' : '\n';
-  return output.replace(/^([^\S\r\n]*REVIEW:[^\S\r\n]+\S[^\r\n]*)$/im, (_match, line: string) => `${line}${eol}SNAPSHOT: ${snapshot}`);
+  const lines = output.split(/\r?\n/);
+  const review = lines.findIndex(line => /^\s*REVIEW:\s+\S/i.test(line));
+  if (review < 0) return output;
+  // Only the envelope header counts: the lines from REVIEW up to COVERAGE or VERDICT. A line that
+  // starts with SNAPSHOT inside a finding, such as quoted configuration, is the reviewer's text.
+  let headerEnd = lines.findIndex((line, index) => index > review && /^\s*(?:COVERAGE|VERDICT):/i.test(line));
+  if (headerEnd < 0) headerEnd = lines.length;
+  const own = lines.findIndex((line, index) => index > review && index < headerEnd && /^\s*SNAPSHOT:/i.test(line));
+  if (own >= 0) lines[own] = `${/^\s*/.exec(lines[own]!)![0]}SNAPSHOT: ${snapshot}`;
+  else lines.splice(review + 1, 0, `SNAPSHOT: ${snapshot}`);
+  return lines.join(eol);
 }
 
 const NOT_RUN_REASONS: Readonly<Record<string, string>> = Object.freeze({

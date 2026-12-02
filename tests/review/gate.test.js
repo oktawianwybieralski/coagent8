@@ -618,3 +618,23 @@ test('#285: server owns SNAPSHOT in the gate and formatted envelope', () => {
   assert.equal(notRunReason('failed', { code: 'RATE_LIMITED' }), 'rate limited');
   assert.equal(notRunReason('failed', { code: 'POLICY_DENIED' }), 'policy denied');
 });
+
+test('alignEnvelopeSnapshot writes the server snapshot in the header only, never into a finding (#285)', () => {
+  const { alignEnvelopeSnapshot } = require('../../src/review/gate.ts');
+  const answer = [
+    'REVIEW: 1',
+    'COVERAGE: COMPLETE',
+    'VERDICT: BLOCKED',
+    '[P2] config.yml:3',
+    'Problem: The key is wrong.',
+    'SNAPSHOT: quoted from config.yml',
+    'CHECKS: typecheck=PASS; tests=PASS',
+  ].join('\n');
+  const aligned = alignEnvelopeSnapshot(answer, 'server#1');
+  assert.match(aligned, /^REVIEW: 1\nSNAPSHOT: server#1\nCOVERAGE: COMPLETE/);
+  assert.ok(aligned.includes('SNAPSHOT: quoted from config.yml'), 'the finding keeps its text');
+  assert.equal(
+    alignEnvelopeSnapshot('REVIEW: 1\nSNAPSHOT: wrong\nCOVERAGE: COMPLETE', 'server#2'),
+    'REVIEW: 1\nSNAPSHOT: server#2\nCOVERAGE: COMPLETE',
+  );
+});
