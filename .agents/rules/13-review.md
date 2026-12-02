@@ -29,7 +29,6 @@ review or for bound release approval. The reviewer answers with:
 
 ```text
 REVIEW: <turn>
-SNAPSHOT: <sha>
 COVERAGE: COMPLETE | PARTIAL
 VERDICT: READY | BLOCKED
 
@@ -39,7 +38,6 @@ Evidence: <reproducible detail>
 Fix: <actionable remedy>
 
 CHECKS: typecheck=<PASS|FAIL|NOT_RUN>; tests=<PASS|FAIL|NOT_RUN>
-END_REVIEW
 ```
 
 The reviewer is asked for the change the way a person asks an agent in a chat (owner
@@ -51,10 +49,14 @@ review without `checks` reads only its snapshot, so the work tree beside it may 
 (#281); working changes, and any review with `checks`, still need the work tree to hold
 the reviewed state.
 
-The reviewer ends with `CHECKS`; CoAgent8 appends `END_REVIEW` after it has
-verified that the turn completed (`ENVELOPE-001`). The runtime gate blocks
-incomplete input, a wrong snapshot, a changed workspace and failed CHECKS
-(`CUR-001`). It validates reported outcomes but does not prove a model's PASS
+The reviewer ends with `CHECKS`; CoAgent8 writes `SNAPSHOT: <sha>` (replacing any
+model-written `SNAPSHOT` line or inserting it after `REVIEW`, #285) and appends
+`END_REVIEW` after verifying that the turn completed (`ENVELOPE-001`). The runtime gate
+ignores any `SNAPSHOT` value the model wrote and blocks incomplete input, a changed
+snapshot or workspace (`verifyReviewSnapshot`), and failed `CHECKS` (`CUR-001`). Errors,
+refusals before the turn, timeouts, cancellations and rate limits where no turn was judged
+report `Verdict: NOT_RUN (<reason>)`, not `BLOCKED` (#284). It validates reported outcomes
+but does not prove a model's PASS
 claim or bind a release artifact. A reviewer may run commands itself, but what it
 reports is not evidence; the server runs the approved `checks` of a `review` call
 before the turn, and one that does not pass blocks (`REVIEW-003`, [rule 11](11-security-and-sandboxes.md)).

@@ -32,8 +32,10 @@ Text the user typed with this command names the scope or the review focus.
    tree while the review runs. The finished task result includes the review and the
    server verdict.
 5. Read the result. The reviewer's `VERDICT:` in the body is its judgement; the
-   server's `Verdict: READY` or `Verdict: BLOCKED (reason)` in the footer is the
-   gate decision.
+   server's `Verdict: READY`, `Verdict: BLOCKED (reason)` or `Verdict: NOT_RUN (reason)`
+   in the footer is the gate decision. `NOT_RUN` means no judgement was reached
+   (a refusal before the turn, timeout, cancellation, rate limit or error) and the
+   review can be retried after resolving the cause.
 6. A reviewer may run commands itself, but only the server's checks are evidence. Pass
    typecheck and tests in `checks` (such as `npm test`): the server runs them on exactly the reviewed change
    before the turn, gives the reviewer their results, and a failure blocks.
