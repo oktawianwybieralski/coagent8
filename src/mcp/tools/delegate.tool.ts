@@ -17,6 +17,7 @@ import { executeReview } from './review.tool.js';
 import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode, waitCommand } from './async-task.js';
 import { findRootOfSession } from '../../sessions/roots.js';
 import type { ExecutionRequest, TaskOptions } from '../../execution/controller.js';
+import { stripAnsi } from '../../execution/cli-output.js';
 import type { TaskExecutionResult } from '../../contracts/execution.js';
 import { normalizeScopeEntry } from '../../workspace/changes.js';
 import { ToolError } from '../../contracts/error.js';
@@ -127,12 +128,12 @@ const RESULT_SECTION_LINE = /^(?:Changed|Check|Undone):/;
 const REQUIRED_RESULT_FIELDS = ['Changed', 'Check', 'Undone'] as const;
 const MISSING_RESULT_SECTION_WARNING = "The worker's answer has no RESULT section.";
 
-function trimBlankEdges(lines: string[]): string[] {
-  let start = 0;
-  while (start < lines.length && lines[start].trim() === '') start++;
-  let end = lines.length;
-  while (end > start && lines[end - 1].trim() === '') end--;
-  return lines.slice(start, end);
+function trimBlankEdgeRange(cleanLines: readonly string[], start: number, end: number): [number, number] {
+  let lo = start;
+  while (lo < end && cleanLines[lo].trim() === '') lo++;
+  let hi = end;
+  while (hi > lo && cleanLines[hi - 1].trim() === '') hi--;
+  return [lo, hi];
 }
 
 function joinOr(items: readonly string[]): string {
@@ -140,23 +141,56 @@ function joinOr(items: readonly string[]): string {
   return `${items.slice(0, -1).join(', ')} or ${items[items.length - 1]}`;
 }
 
+/** Finds the last exact `RESULT` line outside CommonMark fenced code blocks (backtick or tilde fences). */
+function findLastUnfencedResultIndex(cleanLines: readonly string[]): number {
+  let resultIndex = -1;
+  let fenceChar = '';
+  let fenceLen = 0;
+
+  for (let i = 0; i < cleanLines.length; i++) {
+    const line = cleanLines[i];
+    if (!fenceChar) {
+      const open = line.match(/^[ ]{0,3}(`{3,}|~{3,})(.*)$/);
+      if (open && (open[1][0] === '~' || !open[2].includes('`'))) {
+        fenceChar = open[1][0];
+        fenceLen = open[1].length;
+        continue;
+      }
+      if (line === 'RESULT') resultIndex = i;
+    } else {
+      const close = line.match(/^[ ]{0,3}(`{3,}|~{3,})[ ]*$/);
+      if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+    }
+  }
+  return resultIndex;
+}
+
+function hasFieldValue(line: string, field: (typeof REQUIRED_RESULT_FIELDS)[number]): boolean {
+  return line.startsWith(`${field}:`) && line.slice(field.length + 1).trim().length > 0;
+}
+
 /**
- * Extracts a complete trailing `RESULT` section (containing `Changed:`, `Check:`, and `Undone:`
- * lines after the last `RESULT` header line) from worker output so it can be presented as the
- * final block before the footer (#288). Missing or incomplete sections leave `output` unchanged
- * and return a warning describing what is missing.
+ * Extracts a complete trailing `RESULT` section (containing non-empty `Changed:`, `Check:`, and
+ * `Undone:` lines after the last unfenced `RESULT` header line) from worker output so it can be
+ * presented as the final block before the footer (#288). Detection strips ANSI sequences while
+ * keeping the remaining `output` text as it was. Missing or incomplete sections leave `output`
+ * unchanged and return a warning describing what is missing.
  * @param output - Raw worker answer text.
  * @returns Remaining worker prose, extracted `resultSection` when complete, and any `warning`.
  */
 export function extractResultSection(output: string): { output: string; resultSection?: string; warning?: string } {
-  const lines = output.split(/\r?\n/);
-  const resultIndex = lines.lastIndexOf('RESULT');
+  const rawLines = output.split(/\r?\n/);
+  const cleanLines = rawLines.map(stripAnsi);
+  const resultIndex = findLastUnfencedResultIndex(cleanLines);
   if (resultIndex < 0) return { output, warning: MISSING_RESULT_SECTION_WARNING };
 
   // Collect contiguous section lines (`Changed:`, `Check:`, `Undone:`, allowing blank lines between them).
   let sectionEnd = resultIndex + 1;
-  for (let i = resultIndex + 1; i < lines.length; i++) {
-    const line = lines[i];
+  for (let i = resultIndex + 1; i < cleanLines.length; i++) {
+    const line = cleanLines[i];
     if (RESULT_SECTION_LINE.test(line)) {
       sectionEnd = i + 1;
     } else if (line.trim() !== '') {
@@ -164,8 +198,9 @@ export function extractResultSection(output: string): { output: string; resultSe
     }
   }
 
-  const sectionBody = trimBlankEdges(lines.slice(resultIndex + 1, sectionEnd));
-  const missingFields = REQUIRED_RESULT_FIELDS.filter(field => !sectionBody.some(line => line.startsWith(`${field}:`)));
+  const [secLo, secHi] = trimBlankEdgeRange(cleanLines, resultIndex + 1, sectionEnd);
+  const sectionBody = cleanLines.slice(secLo, secHi);
+  const missingFields = REQUIRED_RESULT_FIELDS.filter(field => !sectionBody.some(line => hasFieldValue(line, field)));
   if (missingFields.length > 0) {
     return {
       output,
@@ -173,8 +208,10 @@ export function extractResultSection(output: string): { output: string; resultSe
     };
   }
 
-  const before = trimBlankEdges(lines.slice(0, resultIndex));
-  const after = trimBlankEdges(lines.slice(sectionEnd));
+  const [beforeLo, beforeHi] = trimBlankEdgeRange(cleanLines, 0, resultIndex);
+  const [afterLo, afterHi] = trimBlankEdgeRange(cleanLines, sectionEnd, rawLines.length);
+  const before = rawLines.slice(beforeLo, beforeHi);
+  const after = rawLines.slice(afterLo, afterHi);
   const prose = before.length && after.length ? [...before, '', ...after] : before.length ? before : after;
   return {
     output: prose.join('\n'),
@@ -184,7 +221,7 @@ export function extractResultSection(output: string): { output: string; resultSe
 
 function withResultSection(outcome: TaskExecutionResult, enabled: boolean): TaskExecutionResult {
   if (!enabled) return outcome;
-  const hasOutput = outcome.result.output.trim().length > 0;
+  const hasOutput = stripAnsi(outcome.result.output).trim().length > 0;
   if (!hasOutput && (outcome.result.error || outcome.isError)) return outcome;
 
   const { output, resultSection, warning } = extractResultSection(outcome.result.output);

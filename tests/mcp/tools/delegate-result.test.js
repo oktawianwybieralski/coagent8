@@ -105,6 +105,48 @@ test('extractResultSection extracts complete sections and flags missing or incom
   });
 });
 
+test('extractResultSection ignores fenced RESULT examples, rejects empty fields, and handles ANSI codes (#288)', () => {
+  const fencedOnly = ['Example:', '```text', 'RESULT', 'Changed: a.ts - demo', 'Check: none', 'Undone: none', '```'].join('\n');
+  assert.deepEqual(extractResultSection(fencedOnly), {
+    output: fencedOnly,
+    warning: "The worker's answer has no RESULT section.",
+  });
+
+  const tildeThenReal = [
+    'Template:',
+    '~~~',
+    'RESULT',
+    'Changed: a.ts - demo',
+    'Check: none',
+    'Undone: none',
+    '~~~',
+    '',
+    'Done.',
+    '',
+    'RESULT',
+    'Changed: real.ts - actual',
+    'Check: npm test: PASS',
+    'Undone: none',
+  ].join('\n');
+  assert.deepEqual(extractResultSection(tildeThenReal), {
+    output: ['Template:', '~~~', 'RESULT', 'Changed: a.ts - demo', 'Check: none', 'Undone: none', '~~~', '', 'Done.'].join('\n'),
+    resultSection: 'RESULT\nChanged: real.ts - actual\nCheck: npm test: PASS\nUndone: none',
+  });
+
+  const emptyField = 'Done.\n\nRESULT\nChanged:\nCheck:   \t\nUndone: none';
+  assert.deepEqual(extractResultSection(emptyField), {
+    output: emptyField,
+    warning: "The worker's RESULT section is incomplete: missing Changed or Check.",
+  });
+
+  const ansiWrapped =
+    '\x1b[32mDone editing.\x1b[0m\n\n\x1b[1mRESULT\x1b[0m\n\x1b[36mChanged:\x1b[0m a.ts - edit\nCheck: npm test: PASS\nUndone: none\n\n\x1b[33mTrailing note.\x1b[0m';
+  assert.deepEqual(extractResultSection(ansiWrapped), {
+    output: '\x1b[32mDone editing.\x1b[0m\n\n\x1b[33mTrailing note.\x1b[0m',
+    resultSection: 'RESULT\nChanged: a.ts - edit\nCheck: npm test: PASS\nUndone: none',
+  });
+});
+
 test('formatExecutionResult places resultSection after observed changes and loop report before footer (#288)', () => {
   const formatted = formatExecutionResult({
     isError: false,
