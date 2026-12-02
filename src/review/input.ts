@@ -59,30 +59,47 @@ export async function collectReviewInput(
   const span = tracer?.startPhase('git_collection');
   try {
     const info = await collectGitScope(scope, cwd, signal, context);
-    const working = info.type === 'uncommitted' ? info : await collectGitScope('uncommitted', cwd, signal, context);
+    // A committed scope is its commits, read in a snapshot of them: the work tree beside it is no
+    // part of the reviewed state (#281). Staged changes are reviewed with the work tree around them.
+    const working =
+      info.type === 'uncommitted' ? info : info.type === 'staged' ? await collectGitScope('uncommitted', cwd, signal, context) : undefined;
     const identity = await snapshotId(info, cwd, signal, context);
-    const workingIdentity = await snapshotId(working, cwd, signal, context);
+    const workingIdentity = working ? await snapshotId(working, cwd, signal, context) : undefined;
     const digest = createHash('sha256')
       .update(
         JSON.stringify({
           identity,
+          base: info.base,
+          head: info.head,
           workingIdentity,
           diff: info.diff,
-          workspace: working.diff,
+          // The text above is trimmed; this binds what Git gave, whitespace at its ends included.
+          diffDigest: info.diffDigest,
+          workingDiffDigest: working?.diffDigest,
+          workspace: working?.diff,
           changedPaths: info.changedPaths,
-          omissions: [...info.omissions, ...working.omissions],
+          // Named to the reviewer, so a change to one is a different review.
+          generatedPaths: info.generatedPaths,
+          generatedIds: info.generatedIds,
+          // The exact bytes of untracked text files, which the decoded diff text may not keep.
+          untrackedIds: info.untrackedIds,
+          workingUntrackedIds: working?.untrackedIds,
+          workingGeneratedIds: working?.generatedIds,
+          omissions: [...info.omissions, ...(working?.omissions ?? [])],
           // Binary contents are not in the diff text; their identities bind the snapshot to them.
           binaryFiles: info.binaryFiles,
-          workingBinaryFiles: working.binaryFiles,
+          workingBinaryFiles: working?.binaryFiles,
         }),
       )
       .digest('hex');
     const reviewGateContext: ReviewGateContext = {
       expectedSnapshot: `${identity}#${digest}`,
-      inputComplete: info.inputComplete && working.inputComplete,
+      inputComplete: info.inputComplete && (working?.inputComplete ?? true),
       ...(info.binaryFiles.length ? { unreviewedBinaryFiles: info.binaryFiles.length } : {}),
+      ...(info.changedPathsCut ? { binaryListCut: true } : {}),
       requiredChecks: proseOnly(info) ? [] : ['typecheck', 'tests'],
-      requiredFiles: info.changedPaths,
+      // Generated files are part of the change too: a denied read of one blocks like any other.
+      requiredFiles: [...info.changedPaths, ...info.generatedPaths],
       workspaceRoot: cwd,
     };
     return { info, context: reviewGateContext };
@@ -92,5 +109,6 @@ export async function collectReviewInput(
 }
 
 export function proseOnly(info: GitScopeInfo): boolean {
-  return info.changedPaths.every(file => /\.md$/i.test(file));
+  // Generated files are part of the change too: a lockfile alone is no prose.
+  return [...info.changedPaths, ...info.generatedPaths].every(file => /\.md$/i.test(file));
 }

@@ -48,12 +48,15 @@ Text the user typed with this command names the scope or the review focus.
    returns the earlier verdict (an incomplete or failed review can be retried).
    After two further rounds without progress, stop and ask the user.
 
-A large change is reviewed in parts by the server, then in one synthesis turn; the
-result lists each part with its session. A change too large even in parts fails
-with `INPUT_LIMIT` before any turn. Then narrow the scope: put a mechanical commit
-first and review the range after it, which still ends at the checked-out state,
-and verify the mechanical part by rerunning its command. Say which part no
-reviewer saw. A range ending elsewhere is refused.
+The reviewer reads the whole change itself in one turn, however large, and always
+reviews all of it: `instructions` add a focus (the issue's acceptance criteria, a
+finding to recheck) and never narrow the review. Only when
+the user set `review.maxDiffLines` does a larger change fail with `INPUT_LIMIT`
+before any turn; then narrow the scope, for example put a mechanical commit first,
+review the range after it and verify the mechanical part by rerunning its command,
+and say which part no reviewer saw. A reviewer that answers COVERAGE: PARTIAL is asked by
+the server to finish in the same session; if the result is still PARTIAL, it stays BLOCKED,
+and you may continue it with its `session_handle`.
 
 Report the server verdict, each finding with its location and your disposition
 (fixed, rejected with the reason, or deferred), and the checks you ran.

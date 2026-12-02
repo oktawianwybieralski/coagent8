@@ -41,7 +41,7 @@ export interface RootTask {
   taskHandle: string;
   /** The worker's session; present once the turn is about to start. */
   sessionHandle?: string;
-  /** Additional worker sessions opened by this task (e.g. multi-part review parts and synthesis). */
+  /** Additional worker sessions opened by this task (e.g. a review turn of its loop). */
   sessionHandles?: string[];
   /** The task's writer record, where a worker that outlives the server shows. */
   writer?: { file: string; token: string };
@@ -366,7 +366,7 @@ function charge(record: RootRecord): void {
  * is reserved, `INPUT_LIMIT` for a parent outside the root or another than a continued session has,
  * `SESSION_INVALID` without such a root.
  */
-/** Whether a root task already owns a worker session (initial, later review part, or synthesis). */
+/** Whether a root task already owns a worker session (initial, or a later turn such as a review). */
 function taskHasSession(task: RootTask, sessionHandle: string): boolean {
   return task.sessionHandle === sessionHandle || Boolean(task.sessionHandles?.includes(sessionHandle));
 }
@@ -468,7 +468,7 @@ export function bindRootTask(
 }
 
 /**
- * Charges one more backend turn of a running task, such as a fix round, review part, or synthesis;
+ * Charges one more backend turn of a running task, such as a fix round or a review;
  * records any extra session handles opened by the task so continuations keep the root, and lets
  * a continued session's turn use the grace minutes.
  * @throws `ROOT_LIMIT` at a limit, `ABORTED` for a cancelled root.

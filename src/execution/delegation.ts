@@ -1018,7 +1018,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
 
   const onTurnStart: NonNullable<TaskOptions['onTurnStart']> = async turn => {
     if (task) {
-      // A multi-part review or synthesis turn charges its call in the root and tracks its session.
+      // A later backend turn, such as a fix round or a loop review, charges its call in the root and tracks its session.
       await reserveRootCall(rootHandle, taskHandle, turn.sessionHandle);
       if (!registeredSessions.has(turn.sessionHandle)) {
         registeredSessions.add(turn.sessionHandle);

@@ -566,3 +566,21 @@ test('delegate.resultSection is unset by default, accepts booleans, rejects inva
   const onId = loadConfigSnapshot().changeIdentity;
   assert.notEqual(onId, offId);
 });
+
+test('review.maxDiffLines is optional, unset by default, and a whole number from 1 (#282)', () => {
+  const { validateConfig } = require('../src/config.ts');
+  assert.equal(validateConfig({}).review, undefined, 'no review limit unless the user sets one');
+  assert.deepEqual(validateConfig({ review: { maxDiffLines: 5000 } }).review, { maxDiffLines: 5000 });
+  assert.deepEqual(validateConfig({ review: { maxContinuations: 0 } }).review, { maxContinuations: 0 });
+  for (const review of [
+    { maxDiffLines: 0 },
+    { maxDiffLines: 1.5 },
+    { maxDiffLines: '100' },
+    { maxParts: 3 },
+    { maxContinuations: -1 },
+    [],
+    null,
+  ]) {
+    assert.throws(() => validateConfig({ review }), /Invalid review/, JSON.stringify(review));
+  }
+});

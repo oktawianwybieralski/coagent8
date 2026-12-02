@@ -112,7 +112,7 @@ The retired src/constants.ts forwarding module has no compatibility exemption.
 | Tool | Contract |
 | --- | --- |
 | consult | Plain second opinion; proposal required, optional architecture/debug/implementation analysis |
-| review | Bounded Git review, State Envelope and server-derived READY/BLOCKED; large diffs in parts (REVIEW-002); approved `checks` run by the server first (REVIEW-003) |
+| review | Git review the reviewer reads itself in one turn (REVIEW-002, #282), State Envelope and server-derived READY/BLOCKED; approved `checks` run by the server first (REVIEW-003) |
 | delegate | Host turn (after consent) that edits the work tree, with task, scope and checks; disjoint writers per work tree under a root budget; observed Git changes reported apart from the answer ([DELEGATE-001w](#write-delegation-delegate-001w)); returns a task handle at once, `wait` and caller wake-up, optional server-owned `loop` ([DELEGATE-001c](#asynchronous-delegation-and-caller-wake-up-delegate-001c)) |
 | doctor | Default model view (cached): per backend its models, efforts, output prices, default and approval need; scope health: installation/auth/profile evidence, server version, runtime path, defaults, quotas |
 | session | Workspace-scoped list (`mine`), history or messages only (`from: start|end`), a delegation's task record with a progress view (elapsed time against the budget; from a backward history scan of at most 4 pages of 50 events, redacted like diagnostics: the running tool matched by tool id, the latest 10 events and the last assistant text, redacted whole before its end is taken and omitted when only a fragment was read; for a running delegate the files changed so far, by Git status entries compared both ways with the status at its start plus committed paths, no file content read, every Git read lock-free under one 5 s deadline; a part that cannot be read or established is `unavailable`), a root's limits and tasks, close; continuation uses session_handle |
@@ -379,8 +379,9 @@ is sign-in evidence for the model it ran; doctor reports it as the last turn.
 
 ## Review contract
 
-Review collects bounded Git input and supplies a snapshot identifier incorporating
-SHA-256 of diff/workspace input/omissions. The requested envelope ends with `CHECKS`;
+Review resolves the scope and supplies a snapshot identifier incorporating SHA-256 of the
+resolved commit ids (commit, branch and range scopes) or of the collected diff and workspace
+input (uncommitted and staged), with the omissions. The requested envelope ends with `CHECKS`;
 the server owns the terminator (owner decision 2026-10-18, `ENVELOPE-001`).
 
 **Snapshot work tree (#213).** A reviewer runs in a separate work tree of exactly the reviewed
@@ -400,24 +401,50 @@ because the workspace may not hold the reviewed state and comparing it could run
 includes a second concurrent review of such a scope in the same workspace. Line endings follow the
 repository's attributes, as in any checkout. The snapshot is removed after the turn, also after a
 cancellation; server checks still run in the workspace. It is a working directory, not a boundary:
-the reviewer is told to leave the workspace alone, and nothing enforces that until #215.
+the reviewer is told to leave the workspace alone, and nothing stops a change until #215, but after
+every turn the server checks that the snapshot still shows the reviewed commit with no tracked or
+untracked file changed (ignored files apart), and a turn that changed it cannot end READY.
 
-**Diff delivery and large changes (`REVIEW-002`, 2026-11-03; updated #247).** Every review diff
-(and every part of a split review) is read by the reviewer from a file rather than pasted into
-the prompt (#214, #247), whether or not a snapshot work tree (#213) was created: the server
-writes exactly the collected diff (or each part's text) as a new file in a fresh directory of its
-own under `c8wt`, outside the reviewed tree, removed after the review, and ends it with a random
-mark the prompt does not show. The prompt names the file and the changed files; the gate keeps
-the review from READY, and unjudged so an unchanged repeat may run, unless the answer quotes the
-mark (`readToken`), which shows that the reviewer reached the file. A diff above
-`REVIEW_PART_CHARS` (200,000 characters) is split into parts at file, hunk and line boundaries,
-each piece under its file header, every line in exactly one part. Each part is reviewed in a
-session of its own, bound to `<snapshot>/part-<n>-of-<total>`; then one synthesis turn, which
-the caller may continue, gets the list of parts, each part's server-evaluated verdict and coverage, and their findings, no diff, and gives the
-verdict bound to the whole snapshot. The verdict stays BLOCKED unless every part ended READY with COMPLETE coverage;
-the server knows each part was delivered, not that it was read. Synthesis checks findings and cross-part concerns using the server-established part coverage rather than re-reading every changed file (#242). Above `MAX_REVIEW_PARTS` (15)
-the review is refused before any turn. This was chosen over letting the reviewer fetch the diff
-itself after consulting Codex and agy and comparing published review tools.
+**The change as in a chat (`REVIEW-002`, owner decision 2026-12-01, #282).** The reviewer is asked
+for the change the way a person would ask an agent in a chat. The prompt holds no diff text and
+no diff file: it names the scope, the Git command that shows the change where the reviewer runs
+(`reviewCommands`), the changed files (all of them up to 300, otherwise the command that lists
+them) and the focus, the server checks and the envelope. In a snapshot, HEAD is the reviewed
+state, so every scope is `git diff <base> HEAD`, where the base is the first parent of a reviewed
+commit, the start or merge base of a range or branch, or HEAD of the workspace for uncommitted and
+staged changes; a root commit is `git show --format= HEAD`. Without a snapshot, which only
+working changes allow, the prompt names the workspace's commands (`git diff HEAD` and the
+untracked files, or `git diff --cached`). The commands show every changed file;
+generated ones (lockfiles, source maps, `dist/`) are named as generated, for the reviewer to check
+that they agree with the rest of the change, and their contents bind working changes. The prompt always asks for a full, neutral review of every changed file; the caller's
+`instructions` add a focus to it and never narrow it, so a coordinator asking whether a fix closes a
+finding still gets the whole change reviewed. The reviewer
+reads the change and any other file with its own tools, in one turn and one session however large
+the change is; nothing splits it, and COVERAGE: PARTIAL still blocks. A reviewer may still stop
+before it has read everything (Codex did after 146 s on 83 files, 2026-12-02), so a turn that ends
+with the reviewer's own PARTIAL coverage, completed and without denied access, is continued in the
+same session, as a person would ask it to finish: the next turn asks it to read the files it has not
+read and answer for the whole change. It stops at COMPLETE, when the call's budget ends, or after
+`review.maxContinuations` turns (any whole number, default 3, 0 turns it off); each turn is charged like any other. A
+continuation that fails keeps the earlier turn's findings, and one cancelled or out of time ends the
+call that way with them as its partial answer. For uncommitted changes with staged parts the prompt also
+names `git diff --cached` to run in the workspace, whose path it gives as a JSON string, since the snapshot holds each file's final state and a
+commit records the staged one. The only bound on the
+size of a change is `review.maxDiffLines` in the configuration, unset by default: when the user
+sets it, a change with more added and removed lines (Git numstat of what the commands show, every
+line of each untracked file) is refused before any turn (`INPUT_LIMIT`).
+A commit, branch or range scope resolves its commits once, at collection, and binds by their ids,
+so no byte budget makes its input incomplete, a branch name that moves during the call does not
+change what is reviewed, and the work tree beside it is no part of its identity: without `checks`
+its review reads only the snapshot and does not require the work tree to hold the reviewed commit
+(#281); with `checks`, which run in the work tree, it still does. A merge commit is compared with
+its first parent, not Git's combined diff. Binary files of a commit, branch or range are named by the reviewed commit's
+attributes (`--attr-source`); Git before 2.40 has no such option and uses the work tree's. Uncommitted and staged changes are still collected as
+text to bind them (4 MiB per Git command, 3 MiB in all), and above that their input is incomplete.
+This replaces the diff file and its end mark (#214, #247) and the review in parts with a synthesis
+turn (2026-11-03): a part of up to 200,000 characters was more than Codex shows a model of one
+command's output (about 10,000 tokens), so reviewers saw only some of each part and answered
+PARTIAL, and the end mark proved only that the last line was read.
 
 **Checks in review (`REVIEW-003`, owner decision 2026-11-03).** A reviewer's own CHECKS line is not
 evidence (since #211 it may run commands, but the server does not observe them). `review` takes `checks`, approved like those of the
@@ -1509,7 +1536,7 @@ exclusive file while its task has no record, so two identical starts run one wor
 approved, consent obtained, the root checked and bound to the session once more, and the task record
 written, in that order, just before the turn. The time of a form counts against the task's budget, and the
 task's cancellation or deadline closes it. A start that this process knows reached no turn is refunded; a later turn is
-charged just before it starts, each part and synthesis of a loop's review included. A deadline that passes
+charged just before it starts, a loop's review included. A deadline that passes
 during that charge leaves it spent, which costs nothing: the task's time is over. After a crash
 the charge stays; an entry without a session started no turn, and one with a session reads as possibly
 interrupted, as its record says. A task of a dead server stops counting as running only when its writer
@@ -1829,6 +1856,7 @@ only with a new owner decision; details and evidence remain in Git history.
 | 2026-11-03 | The reviewer stays read-only; `review.checks` are run by the server before the turn under the same approval as the loop's checks, a check that does not pass blocks, and a check that changed the reviewed state refuses the review (REVIEW-003). |
 | 2026-11-21 | Owner decision (#208, #211): one runner for every role, and every turn runs on the host without a sandbox after a one-time user consent (`hostExecution`). Codex runs danger-full-access, Claude Code gets Bash, edits and web tools, agy skips permission prompts; tool features and inherited MCP servers stay off where the backend allows. On Windows every role needs the job helper. Containers or microVMs come later (#215). |
 | 2026-11-24 | Owner decision (#212): the delegated coordinator (`delegate` with `coordinate: true`, #164) is removed; the calling agent coordinates its workers, and `coordinate` is refused with that replacement. |
+| 2026-12-01 | Owner decision (#282, #281): a review runs the way a person asks an agent in a chat. The prompt names the scope, the Git command that shows it and the changed files; the reviewer reads the change itself in one turn; no parts, synthesis, diff file or end mark. The only size bound is the user's optional `review.maxDiffLines`. Commit, branch and range scopes bind by their resolved commit ids and, without `checks`, no longer require the work tree to hold the reviewed commit. Replaces the 2026-11-03 review in parts (REVIEW-002) and #214/#247's diff file. |
 | 2026-11-27 | Owner decision (#224): every agy turn on Windows, with its recovery, resume and the check before it, runs with a CoAgent8-owned profile that only the turn path creates (setup's checks, `--version`, `agy models` and `/usage` keep the user's own; doctor never creates it) (`USERPROFILE`), verified to configure no MCP server or plugin before every turn; commands in agy turns see that profile as their user profile, sessions of the user's own profile are not resumed, and macOS and Linux keep the inherited tools for now. |
 | 2026-12-01 | Owner decision (#288): `delegate` supports an opt-in fixed trailing `RESULT` section (`Changed`, `Check`, `Undone`), off by default, configured via `delegate.resultSection` in `config.json` to preserve the 7,700 B model-visible tool-definition budget; when enabled, the prompt asks for it, the formatted result places it last before the footer (after observed changes and any loop report), and a missing or incomplete section adds a warning. |
 

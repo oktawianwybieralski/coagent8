@@ -42,7 +42,7 @@ test('F21: isolated Git fixture covers staged/uncommitted/SHA/branch/range, untr
     );
     assert.equal(
       work.binaryFiles[0].id,
-      `worktree:${git('hash-object', '--no-filters', '--', 'nested/binary.bin').trim()}`,
+      `worktree:-:${git('hash-object', '--no-filters', '--', 'nested/binary.bin').trim()}`,
       'Git hashes the working file',
     );
     assert.ok(work.omissions.some(reason => reason.includes('oversized')));
@@ -67,8 +67,12 @@ test('F21: isolated Git fixture covers staged/uncommitted/SHA/branch/range, untr
     ]) {
       const result = await collectGitScope(scope, sub);
       assert.equal(result.type, type);
-      assert.ok(result.diff.includes('committed change'));
-      assert.ok(!result.diff.includes('OUTSIDE_'));
+      // Committed scopes bind by commit ids and collect no diff text; the reviewer runs the command (#282).
+      assert.equal(result.diff, '', scope);
+      assert.equal(result.head, sha, scope);
+      assert.equal(result.base, git('rev-parse', 'fixture-base').trim(), scope);
+      assert.deepEqual(result.changedPaths, ['nested/tracked.txt'], `${scope}: nothing outside the workspace`);
+      assert.equal(result.inputComplete, true, scope);
     }
     await assert.rejects(collectGitScope('--output=bad', sub), /Validation/);
     for (let i = 0; i < 18; i++) fs.writeFileSync(path.join(sub, `budget-${i}.txt`), '\u{1f600}'.repeat(60000));
@@ -83,17 +87,12 @@ test('F21: isolated Git fixture covers staged/uncommitted/SHA/branch/range, untr
     assert.ok(Buffer.byteLength(largeStaged.diff) <= 3 * 1024 * 1024);
     assert.match(largeStaged.diff, /Incomplete snapshot/);
     git('commit', '-qm', 'large diff');
+    // The same change committed has complete input: no byte budget bounds a committed scope (#282).
     for (const scope of ['HEAD', 'fixture-base..HEAD', 'fixture-base']) {
       const large = await collectGitScope(scope, sub);
-      assert.equal(large.inputComplete, false, scope);
-      assert.ok(Buffer.byteLength(large.diff) <= 3 * 1024 * 1024, scope);
-      assert.match(large.diff, /Incomplete snapshot/);
-      assert.ok(
-        Buffer.byteLength(
-          '[TASK: CODE REVIEW & AUDIT]\nScope: ' + large.label + '\nGuidelines: Review correctness.\nDIFF:\n' + large.diff,
-        ) <
-          4 * 1024 * 1024,
-      );
+      assert.equal(large.inputComplete, true, scope);
+      assert.deepEqual(large.omissions, [], scope);
+      assert.ok(large.changedPaths.includes('nested/large.txt'), scope);
     }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -199,7 +198,7 @@ test('FEEDBACK-070d: binaries come from Git metadata, also for quoted names, sub
     assert.equal(work.inputComplete, true);
     assert.equal(
       work.binaryFiles.find(file => file.path === 'logo.png').id,
-      `worktree:${git('hash-object', '--no-filters', '--', 'app/logo.png')}`,
+      `worktree:-:${git('hash-object', '--no-filters', '--', 'app/logo.png')}`,
     );
     git('add', '-A');
     git('commit', '-qm', 'changed');
@@ -233,7 +232,7 @@ test('FEEDBACK-070d: uncommitted binaries bind index and working content, unfilt
     let info = await collectGitScope('uncommitted', root);
     const staged = info.binaryFiles.find(file => file.path === 'staged.png');
     assert.ok(staged, 'an index-only binary change is named');
-    assert.equal(staged.id, `${git('rev-parse', ':staged.png')}+worktree:${git('hash-object', '--no-filters', '--', 'staged.png')}`);
+    assert.equal(staged.id, `${git('rev-parse', ':staged.png')}+worktree:-:${git('hash-object', '--no-filters', '--', 'staged.png')}`);
     assert.equal(info.inputComplete, true);
     // A clean conversion must not make different bytes look alike: with `text`, CRLF and LF
     // payloads clean to one blob, and the working identity must still tell them apart.

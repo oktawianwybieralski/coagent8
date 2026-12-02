@@ -45,6 +45,25 @@ export interface ReviewSnapshot {
   commit: string;
 }
 
+/**
+ * Why a snapshot no longer shows the reviewed state after a turn, if it does not: its HEAD moved
+ * off the reviewed commit, or a tracked or untracked file in it changed. Ignored files, such as
+ * installed dependencies or build output, do not count.
+ * @param snapshot - The snapshot the reviewer ran in.
+ * @param context - The call's read context.
+ * @returns The reason, or undefined when the snapshot is as it was made.
+ */
+export async function snapshotChanged(snapshot: ReviewSnapshot, context?: BackendReadContext): Promise<string | undefined> {
+  const git = (args: string[]) => runGit(args, snapshot.path, context, 15000);
+  const head = (await git(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
+  if (head !== snapshot.commit) return 'The reviewer moved the snapshot off the reviewed commit';
+  // Index flags would hide an edit from status: a snapshot is made without any, so one is a change.
+  const flags = await git(['ls-files', '-v', '-z']);
+  if (flags.split('\0').some(entry => /^[a-zS] /.test(entry))) return 'The reviewer set index flags in the snapshot of the reviewed state';
+  const status = await git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none']);
+  return status.trim() ? 'The reviewer changed files in the snapshot of the reviewed state' : undefined;
+}
+
 /** A fixed identity for the snapshot commit, which no one but the review sees. */
 const COMMIT_ENV = {
   GIT_AUTHOR_NAME: 'CoAgent8',
@@ -58,6 +77,18 @@ const COMMIT_ENV = {
 /** The short root of every snapshot work tree; short, because Windows paths have a limit. */
 export function snapshotRoot(): string {
   return path.join(os.tmpdir(), 'c8wt');
+}
+
+/** Whether a directory is the workspace or inside it, by their real paths; a missing one is outside. */
+function insideWorkspace(dir: string, workspace: string): boolean {
+  const realWorkspace = canonicalPath(workspace);
+  // The directory may not exist yet: its nearest existing parent decides.
+  let probe = path.resolve(dir);
+  while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
+  const realDir = canonicalPath(probe);
+  if (!realDir || !realWorkspace) return false;
+  const relative = path.relative(realWorkspace, realDir);
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
 /** The workspace's key: one snapshot directory, lock and ref per workspace. */
@@ -74,7 +105,10 @@ export function snapshotPath(workspace: string): string {
  * The revision a committed scope reviews.
  * @returns The target revision, or null for the uncommitted and staged scopes.
  */
-export function targetRevision(info: Pick<GitScopeInfo, 'type' | 'revision'>): string | null {
+export function targetRevision(info: Pick<GitScopeInfo, 'type' | 'revision' | 'head'>): string | null {
+  if (info.type === 'uncommitted' || info.type === 'staged') return null;
+  // The commit resolved at collection: a branch name that moved since must not change the snapshot.
+  if (info.head) return info.head;
   if (info.type === 'commit') return info.revision ?? null;
   if (info.type === 'branch') return 'HEAD';
   if (info.type === 'range') {
@@ -108,6 +142,14 @@ export async function withReviewSnapshot<T>(
   context: BackendReadContext | undefined,
   fn: (snapshot: ReviewSnapshot | undefined, skipped?: string) => Promise<T>,
 ): Promise<T> {
+  // A snapshot, or its lock, inside the reviewed work tree would add itself to the change it copies.
+  if (insideWorkspace(snapshotRoot(), workspace)) {
+    const reason = 'the temporary directory for snapshots lies inside the workspace';
+    if (!canFallbackToWorkspace(info)) {
+      throw new ToolError('POLICY_DENIED', `Cannot review ${info.label} without a snapshot work tree: ${reason}. No model turn started.`);
+    }
+    return fn(undefined, reason);
+  }
   const lock = path.join(snapshotRoot(), `${workspaceKey(workspace)}.lock`);
   let ran = false;
   try {

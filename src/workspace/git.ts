@@ -10,21 +10,53 @@ import fs from 'node:fs/promises';
 import { readBoundedFile } from '../storage/read.js';
 import { truncateToByteLength } from '../execution/runtime/stream.js';
 import { ToolError } from '../contracts/error.js';
+import { createHash } from 'node:crypto';
 import type { BackendReadContext } from '../contracts/execution.js';
 
 export interface GitScopeInfo {
   type: 'uncommitted' | 'staged' | 'range' | 'commit' | 'branch';
   label: string;
+  /**
+   * The collected diff text of an uncommitted or staged scope, which binds its identity; it is
+   * never sent to a reviewer. Empty for commit, range and branch scopes: their commit ids bind them.
+   */
   diff: string;
   nativeArgs: string[] | null;
   /** The reviewed revision or range for commit, range and branch scopes. */
   revision?: string;
+  /**
+   * Full id of the commit the change is compared with: the first parent of a reviewed commit, the
+   * start (or merge base) of a range or branch, HEAD for uncommitted and staged changes. Absent
+   * when there is none: a root commit, or a repository without commits.
+   */
+  base?: string;
+  /** Full id of the reviewed commit for commit, range and branch scopes. */
+  head?: string;
   /** Whether every requested input byte was collected within the bounds. */
   inputComplete: boolean;
   /** Concrete omissions, separate from model-written coverage claims. */
   omissions: string[];
   /** NUL-delimited Git inventory, decoded independently of human-readable diff headers. */
   changedPaths: string[];
+  /** Changed generated files (lockfiles, source maps, `dist/`) that the review command leaves out; named to the reviewer. */
+  generatedPaths: string[];
+  /**
+   * The index and working-file identities of the changed generated files of working changes, which
+   * the collected diff leaves out, so that editing one changes the review's identity.
+   */
+  generatedIds?: string[];
+  /** Git blob ids of the unfiltered bytes of the untracked text files collected in `diff`. */
+  untrackedIds?: string[];
+  /** SHA-256 of the collected diff text before it was trimmed, so whitespace at its ends binds too. */
+  diffDigest?: string;
+  /** Whether working changes include staged ones, which `git commit` would record as staged. */
+  hasStaged?: boolean;
+  /**
+   * A committed scope's file listing passed Git's output bound, so `changedPaths` is not every
+   * changed file. The commits still bind the review and the reviewer runs the full command; the
+   * prompt then gives the command that lists the files.
+   */
+  changedPathsCut?: boolean;
   /**
    * Binary files the scope changes: named, with an identity of their content, but not
    * collected, since a model cannot review them as text (`FEEDBACK-070d`).
@@ -69,6 +101,8 @@ function isExcludedPath(relPath: string): boolean {
 }
 
 const SNAPSHOT_BYTES = 3 * 1024 * 1024;
+/** The bytes Git looks at to call a file binary: a NUL among the first 8,000. */
+const GIT_BINARY_PROBE_BYTES = 8000;
 function boundedSnapshot(text: string, omissions: string[]): string {
   if (Buffer.byteLength(text.trim()) > SNAPSHOT_BYTES) omissions.push('Total snapshot byte budget reached.');
   return truncateToByteLength(text.trim(), SNAPSHOT_BYTES, '\n[Incomplete snapshot: total prompt budget reached.]');
@@ -223,6 +257,15 @@ export function sanitizeGitRef(ref: unknown): string {
   return clean;
 }
 
+/**
+ * The Git arguments that compare a committed scope's base with its head: `diff <base> <head>`,
+ * or `show --format= <head>` for a root commit. A merge commit compares with its first parent.
+ */
+export function committedComparison(info: Pick<GitScopeInfo, 'base' | 'head'>): string[] {
+  if (!info.head) throw new Error('A committed review scope has no resolved head commit.');
+  return info.base ? ['diff', info.base, info.head] : ['show', '--format=', info.head];
+}
+
 export async function collectGitScope(
   rawScope?: string | null,
   workspaceCwd = process.cwd(),
@@ -243,27 +286,88 @@ export async function collectGitScope(
       },
       context,
     );
+  // Listings of a committed scope: commits bind it, so a listing cut at the bound only shortens
+  // the orientation the prompt gives; it does not make the reviewed input incomplete.
+  let listingCut = false;
+  const listGit = (args: string[]) =>
+    runGit(
+      args,
+      workspaceCwd,
+      abortSignal,
+      15000,
+      () => {
+        listingCut = true;
+      },
+      context,
+    );
   const describe = async (
-    info: Omit<GitScopeInfo, 'inputComplete' | 'omissions' | 'changedPaths' | 'binaryFiles'>,
+    info: Omit<
+      GitScopeInfo,
+      'inputComplete' | 'omissions' | 'changedPaths' | 'generatedPaths' | 'generatedIds' | 'binaryFiles' | 'changedPathsCut'
+    >,
   ): Promise<GitScopeInfo> => {
     if (/^GIT binary patch$|^Submodule |^[+-]Subproject commit |^(?:new|deleted) file mode 160000$/m.test(info.diff))
       omissions.push('Submodule contents were omitted.');
-    const index = await git(['ls-files', '--stage', '-z', '--', '.']);
-    if (/\b160000 [0-9a-f]+ [0-3]\t/.test(index)) omissions.push('Workspace contains submodules whose contents are not collected.');
-    if (/(?:^|\0)\d{6} [0-9a-f]+ [123]\t/.test(index)) omissions.push('Unmerged index entries prevent a complete snapshot.');
-    const flags = await git(['ls-files', '-v', '-z', '--', '.']);
-    if (flags.split('\0').some(entry => /^[a-zS] /.test(entry)))
-      omissions.push('Index flags hide working-file changes (assume-unchanged or skip-worktree).');
+    // The work tree and its index matter only to working changes; a committed scope is its commits
+    // (#281), and a snapshot of them refuses submodules itself.
+    if (info.type === 'uncommitted' || info.type === 'staged') {
+      const index = await git(['ls-files', '--stage', '-z', '--', '.']);
+      if (/\b160000 [0-9a-f]+ [0-3]\t/.test(index)) omissions.push('Workspace contains submodules whose contents are not collected.');
+      if (/(?:^|\0)\d{6} [0-9a-f]+ [123]\t/.test(index)) omissions.push('Unmerged index entries prevent a complete snapshot.');
+      const flags = await git(['ls-files', '-v', '-z', '--', '.']);
+      if (flags.split('\0').some(entry => /^[a-zS] /.test(entry)))
+        omissions.push('Index flags hide working-file changes (assume-unchanged or skip-worktree).');
+    }
     const names = ['--name-only', '-z', '--no-renames', '--no-ext-diff', '--no-textconv'];
     let inventory: string;
     if (info.type === 'uncommitted') {
       inventory = await git(['diff', ...names, '--', '.']);
       inventory += await git(['diff', '--cached', ...names, '--', '.']);
-      inventory += await git(['ls-files', '-z', '--others', '--exclude-standard', '--', '.']);
+      // Relative to the repository root, as `git diff --name-only` gives the other paths.
+      inventory += await git(['ls-files', '-z', '--full-name', '--others', '--exclude-standard', '--', '.']);
     } else if (info.type === 'staged') inventory = await git(['diff', '--cached', ...names, '--', '.']);
-    else if (info.type === 'commit') inventory = await git(['show', '--format=', ...names, info.revision!, '--', '.']);
-    else inventory = await git(['diff', ...names, info.type === 'branch' ? `${info.revision}...HEAD` : info.revision!, '--', '.']);
-    const changedPaths = [...new Set(inventory.split('\0').filter(Boolean))].filter(file => !isExcludedPath(file));
+    else {
+      inventory = await listGit([...committedComparison(info), ...names, '--', '.']);
+      // A gitlink added, changed or removed by the commits: its contents are no part of them.
+      const raw = await listGit([...committedComparison(info), '--raw', '-z', '--no-renames', '--no-ext-diff', '--', '.']);
+      if (raw.split('\0').some(entry => /^\n?:(?:160000 \d{6}|\d{6} 160000) /.test(entry)))
+        omissions.push('Submodule contents were omitted.');
+      // A listing cut at the bound may have missed a gitlink: one in either tree then counts.
+      else if (listingCut) {
+        for (const tree of [info.base, info.head].filter((rev): rev is string => Boolean(rev))) {
+          // A tree too large to list whole may hide a gitlink: then the input cannot be called complete.
+          let treeCut = false;
+          const modes = await runGit(
+            ['ls-tree', '-r', '-z', '--format=%(objectmode)', tree, '--', '.'],
+            workspaceCwd,
+            abortSignal,
+            15000,
+            () => {
+              treeCut = true;
+            },
+            context,
+          );
+          if (treeCut || /(?:^|\0)160000(?:\0|$)/.test(modes)) {
+            omissions.push('Submodule contents were omitted.');
+            break;
+          }
+        }
+      }
+    }
+    const inventoried = [...new Set(inventory.split('\0').filter(Boolean))];
+    const changedPaths = inventoried.filter(file => !isExcludedPath(file));
+    const generatedPaths = inventoried.filter(file => isExcludedPath(file));
+    // Commits bind their generated files by their ids; working changes need their contents named.
+    const generatedIds = info.type === 'uncommitted' || info.type === 'staged' ? await identifyGenerated(generatedPaths) : undefined;
+    // The collected text, and any digest of Git's untrimmed output the caller gave, bind the change.
+    const diffDigest =
+      info.diff || info.diffDigest
+        ? createHash('sha256')
+            .update(info.diff)
+            .update('\0')
+            .update(info.diffDigest ?? '')
+            .digest('hex')
+        : undefined;
     const diff = boundedSnapshot(info.diff, omissions);
     const binaryFiles = await identifyBinaries(info);
     // The snapshot is trimmed and may be cut: its offsets move with the trim and end at the cut.
@@ -276,6 +380,10 @@ export async function collectGitScope(
       ...info,
       diff,
       changedPaths,
+      generatedPaths,
+      ...(generatedIds ? { generatedIds } : {}),
+      ...(diffDigest ? { diffDigest } : {}),
+      ...(listingCut ? { changedPathsCut: true } : {}),
       binaryFiles,
       inputComplete: omissions.length === 0,
       omissions,
@@ -289,24 +397,35 @@ export async function collectGitScope(
    * hashed by `git hash-object`, bounded like every Git call. Paths are relative to the
    * workspace. A binary whose identity cannot be found makes the input incomplete.
    */
-  const identifyBinaries = async (info: Pick<GitScopeInfo, 'type' | 'revision'>): Promise<BinaryChange[]> => {
+  const identifyBinaries = async (info: Pick<GitScopeInfo, 'type' | 'base' | 'head'>): Promise<BinaryChange[]> => {
     let comparisons: string[][];
     // Uncommitted content may differ in the index and the working tree; both are reviewed.
     if (info.type === 'uncommitted') comparisons = [['diff', '--cached'], ['diff']];
     else if (info.type === 'staged') comparisons = [['diff', '--cached']];
-    else if (info.type === 'commit') comparisons = [['show', '--format=', info.revision!]];
-    else comparisons = [['diff', info.type === 'branch' ? `${info.revision}...HEAD` : info.revision!]];
+    else comparisons = [committedComparison(info)];
     const options = ['-z', '--no-renames', '--relative', '--no-ext-diff', '--no-textconv'];
     // Per file: its status and the identities of each reviewed state; `worktree` is hashed below.
     const found = new Map<string, { status: BinaryChange['status']; ids: string[]; worktree: boolean; regular: boolean }>();
+    // A committed scope is binary or text by the reviewed commit's attributes, as in its snapshot,
+    // not by the work tree beside it; Git before 2.40 has no --attr-source and uses the work tree's.
+    const numstatOf = async (comparison: string[]) => {
+      const args = [...comparison, '--numstat', ...options, '--', '.'];
+      if (!info.head) return git(args);
+      // Git before 2.40 has no --attr-source: the work tree's attributes decide there, which may
+      // differ from the commit's (a documented limitation of those Git versions).
+      return listGit([`--attr-source=${info.head}`, ...args]).catch((err: unknown) => {
+        if (err instanceof ToolError || !/attr-source/i.test((err as Error).message)) throw err;
+        return listGit(args);
+      });
+    };
     for (const comparison of comparisons) {
-      const numstat = (await git([...comparison, '--numstat', ...options, '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS])).split('\0');
+      const numstat = (await numstatOf(comparison)).split('\0');
       const binary = new Set(
         numstat.map(entry => /^-\t-\t([\s\S]+)$/.exec(entry.replace(/^\n/, ''))?.[1]).filter((file): file is string => Boolean(file)),
       );
       if (!binary.size) continue;
       // `--raw -z`: a `:<modes> <old> <new> <status>` field, then the path.
-      const raw = (await git([...comparison, '--raw', '--no-abbrev', ...options, '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS])).split('\0');
+      const raw = (await (info.head ? listGit : git)([...comparison, '--raw', '--no-abbrev', ...options, '--', '.'])).split('\0');
       for (let i = 0; i + 1 < raw.length; i += 2) {
         const match = /^:\d{6} (\d{6}) [0-9a-f]+ ([0-9a-f]+) ([A-Z])/.exec(raw[i].replace(/^\n/, ''));
         const file = raw[i + 1];
@@ -340,8 +459,12 @@ export async function collectGitScope(
     for (let start = 0; start < unhashed.length; start += 100) {
       const batch = unhashed.slice(start, start + 100);
       const ids = (await git(['hash-object', '--no-filters', '--', ...batch])).split(/\r?\n/).filter(Boolean);
+      const modes = await Promise.all(
+        batch.map(async file => (((await fs.stat(path.resolve(root, file)).catch(() => undefined))?.mode ?? 0) & 0o111 ? 'x' : '-')),
+      );
       batch.forEach((file, index) => {
-        if (/^[0-9a-f]{40,64}$/.test(ids[index] ?? '')) found.get(file)!.ids.push(`worktree:${ids[index]}`);
+        // The executable bit is part of what the diff shows, so a working file binds it too.
+        if (/^[0-9a-f]{40,64}$/.test(ids[index] ?? '')) found.get(file)!.ids.push(`worktree:${modes[index]}:${ids[index]}`);
         else found.get(file)!.regular = false;
       });
     }
@@ -351,6 +474,48 @@ export async function collectGitScope(
       }
       return { path: file, status: change.status, id: change.ids.join('+') || 'unknown' };
     });
+  };
+  /**
+   * The index entry and, unfiltered, the working bytes of each generated file, by Git itself;
+   * paths are relative to the repository root, as the inventory gives them.
+   */
+  const identifyGenerated = async (files: readonly string[]): Promise<string[]> => {
+    if (!files.length) return [];
+    const top = (await git(['rev-parse', '--show-toplevel'])).trim();
+    const ids: string[] = [];
+    for (let start = 0; start < files.length; start += 100) {
+      const batch = files.slice(start, start + 100);
+      ids.push(await git(['ls-files', '-s', '-z', '--', ...batch.map(file => `:(top,literal)${file}`)]));
+      const present: string[] = [];
+      for (const file of batch) {
+        const stat = await fs.lstat(path.join(top, file)).catch(() => undefined);
+        // An ignored file at a generated path is no part of the change: its bytes do not bind it.
+        if (
+          stat &&
+          (await git(['check-ignore', '-q', '--', path.join(top, file)]).then(
+            () => true,
+            (err: unknown) => {
+              if (err instanceof ToolError) throw err;
+              return false;
+            },
+          ))
+        )
+          ids.push(`${file}:ignored`);
+        else if (stat?.isFile()) present.push(file);
+        // A link is its target, as Git stores it.
+        else if (stat?.isSymbolicLink()) ids.push(`${file}:link:${await fs.readlink(path.join(top, file)).catch(() => 'unreadable')}`);
+        else ids.push(`${file}:absent`);
+      }
+      if (present.length) {
+        const hashes = (await git(['hash-object', '--no-filters', '--', ...present.map(file => path.join(top, file))])).split(/\r?\n/);
+        for (const [index, file] of present.entries()) {
+          // The executable bit is part of what the diff shows, so it binds too.
+          const executable = ((await fs.stat(path.join(top, file)).catch(() => undefined))?.mode ?? 0) & 0o111 ? 'x' : '-';
+          ids.push(`${file}:${executable}:${hashes[index] ?? 'unknown'}`);
+        }
+      }
+    }
+    return ids;
   };
   const scope = typeof rawScope === 'string' && rawScope.trim() ? rawScope.trim() : 'uncommitted';
 
@@ -372,6 +537,25 @@ export async function collectGitScope(
     throw new ToolError('INPUT_LIMIT', `Review needs a Git repository that Git accepts in this workspace. Git: ${reason}`);
   }
 
+  /** The full id of a commit; Git's own message when there is none. */
+  const resolveCommit = async (ref: string) => (await git(['rev-parse', '--verify', `${sanitizeGitRef(ref)}^{commit}`])).trim();
+  /** The full id of a commit, or undefined when it does not exist (a root commit's parent, HEAD without commits). */
+  const optionalCommit = (ref: string) =>
+    git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).then(
+      out => out.trim() || undefined,
+      (err: unknown) => {
+        if (err instanceof ToolError) throw err;
+        return undefined;
+      },
+    );
+  const mergeBase = async (one: string, two: string) => {
+    const found = await git(['merge-base', one, two]).catch((err: unknown) => {
+      if (err instanceof ToolError) throw err;
+      throw new Error(`Validation Error: ${one.slice(0, 12)} and ${two.slice(0, 12)} have no common commit to compare against.`);
+    });
+    return found.trim();
+  };
+
   // 1. Uncommitted working changes (Default: staged + unstaged + untracked)
   if (scope === 'uncommitted' || scope === 'working' || scope === 'all') {
     let hasHead = true;
@@ -389,6 +573,8 @@ export async function collectGitScope(
       ? await git(['diff', '--unified=1', '--no-ext-diff', '--no-textconv', '--cached', 'HEAD', '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS])
       : await git(['diff', '--unified=1', '--no-ext-diff', '--no-textconv', '--cached', '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS]);
 
+    // The parts are trimmed to join them; whitespace at their ends still binds through this digest.
+    const untrimmed = createHash('sha256').update(staged).update('\0').update(unstaged).digest('hex');
     let diff = [staged.trim(), unstaged.trim()].filter(Boolean).join('\n\n');
     if (!diff && hasHead) {
       diff = (
@@ -409,6 +595,7 @@ export async function collectGitScope(
           ? (context.abortSignal ?? context.budget?.teardownSignal)
           : (context?.budget?.executionSignal ?? context?.abortSignal);
       const effectiveSignal = combineSignals(abortSignal, contextSignal);
+      const untrackedModes = await attributeTextModes(git, untracked);
       for (const filename of untracked) {
         assertNotExpired(effectiveSignal, context, 'Untracked file collection');
         if (isExcludedPath(filename)) continue;
@@ -432,9 +619,12 @@ export async function collectGitScope(
             continue;
           }
           const text = await readBoundedFile(file, 256 * 1024);
-          if (text.includes('\0')) untrackedBinaries.push(filename);
-          if (!text.includes('\0')) untrackedLayout!.files.push({ path: filename, offset: diff.length + 1 });
-          diff += text.includes('\0') ? `\n[Binary file not collected: ${filename}]` : `\n--- ${filename} ---\n${text}\n`;
+          // Binary as Git calls it: by its attributes, else by a NUL among the first bytes it probes.
+          const mode = untrackedModes.get(filename);
+          const binary = mode === 'binary' || (mode !== 'text' && (await startsBinary(file)));
+          if (binary) untrackedBinaries.push(filename);
+          else untrackedLayout!.files.push({ path: filename, offset: diff.length + 1 });
+          diff += binary ? `\n[Binary file not collected: ${filename}]` : `\n--- ${filename} ---\n${text}\n`;
         } catch {
           omissions.push(`Unreadable or oversized file: ${filename}`);
           diff += `\n[Omitted unreadable or oversized file: ${filename}]`;
@@ -442,12 +632,43 @@ export async function collectGitScope(
       }
     }
 
+    const base = hasHead ? await optionalCommit('HEAD') : undefined;
+    // The text of an untracked file is decoded for the diff, which may lose bytes; its Git blob id,
+    // of the unfiltered bytes, binds it exactly.
+    // Untracked generated files are left out of the collected text but are part of the change:
+    // a binary one is named like any other.
+    const generatedUntracked = (await git(['ls-files', '-z', '--others', '--exclude-standard', '--', '.']))
+      .split('\0')
+      .filter(file => file && isExcludedPath(file));
+    const generatedModes = await attributeTextModes(git, generatedUntracked);
+    for (const file of generatedUntracked) {
+      const full = path.resolve(workspaceCwd, file);
+      if (!(await fs.lstat(full).catch(() => undefined))?.isFile()) continue;
+      const mode = generatedModes.get(file);
+      if (mode === 'binary' || (mode !== 'text' && (await startsBinary(full)))) untrackedBinaries.push(file);
+    }
+    const untrackedText = untrackedLayout?.files.map(file => file.path) ?? [];
+    const untrackedIds: string[] = [];
+    for (let start = 0; start < untrackedText.length; start += 100) {
+      const batch = untrackedText.slice(start, start + 100);
+      const hashes = (await git(['hash-object', '--no-filters', '--', ...batch])).split(/\r?\n/);
+      for (const [index, file] of batch.entries()) {
+        // The executable bit is part of what the diff shows, so it binds too.
+        const executable = ((await fs.stat(path.resolve(workspaceCwd, file)).catch(() => undefined))?.mode ?? 0) & 0o111 ? 'x' : '-';
+        untrackedIds.push(`${file}:${executable}:${hashes[index] ?? 'unknown'}`);
+      }
+    }
     return describe({
       type: 'uncommitted',
       label: 'Uncommitted working changes (staged, unstaged, untracked)',
       diff,
+      diffDigest: untrimmed,
+      ...(base ? { base } : {}),
       nativeArgs: ['--uncommitted'],
+      // Generated files are left out of the collected text, but a staged one is still staged.
+      ...((await git(['diff', '--cached', '--name-only', '-z', '--', '.'])).trim() ? { hasStaged: true } : {}),
       ...(untrackedLayout ? { untracked: untrackedLayout } : {}),
+      ...(untrackedIds.length ? { untrackedIds } : {}),
     });
   }
 
@@ -463,10 +684,12 @@ export async function collectGitScope(
       '.',
       ...GIT_DIFF_PATHSPEC_EXCLUSIONS,
     ]);
+    const base = await optionalCommit('HEAD');
     return describe({
       type: 'staged',
       label: 'Staged index changes',
       diff,
+      ...(base ? { base } : {}),
       nativeArgs: null,
     });
   }
@@ -484,22 +707,18 @@ export async function collectGitScope(
     for (const p of parts) {
       sanitizeGitRef(p);
     }
-    const diff = await git([
-      'diff',
-      '--unified=1',
-      '--no-ext-diff',
-      '--no-textconv',
-      cleanRange,
-      '--',
-      '.',
-      ...GIT_DIFF_PATHSPEC_EXCLUSIONS,
-    ]);
+    // Resolved once: the call reviews these commits even if a branch name moves meanwhile.
+    const [, from = '', dots, to = ''] = /^(.*?)(\.{2,3})(.*)$/.exec(cleanRange) ?? [];
+    const head = await resolveCommit(to || 'HEAD');
+    const start = await resolveCommit(from || 'HEAD');
     return describe({
       type: 'range',
       label: `Revision range (${cleanRange})`,
-      diff,
+      diff: '',
       nativeArgs: null,
       revision: cleanRange,
+      base: dots === '...' ? await mergeBase(start, head) : start,
+      head,
     });
   }
 
@@ -507,48 +726,47 @@ export async function collectGitScope(
   const commitMatch = scope.match(/^commit:([0-9a-f]{7,40})$/i) || scope.match(/^([0-9a-f]{7,40})$/i);
   if (commitMatch) {
     const sha = commitMatch[1];
-    const diff = await git(['show', '--unified=1', '--no-ext-diff', '--no-textconv', sha, '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS]);
+    const head = await resolveCommit(sha);
+    const base = await optionalCommit(`${head}^1`);
     return describe({
       type: 'commit',
       label: `Commit ${sha}`,
-      diff,
+      diff: '',
       nativeArgs: ['--commit', sha],
       revision: sha,
+      ...(base ? { base } : {}),
+      head,
     });
   }
 
   if (scope.startsWith('commit:') || /^HEAD([~^]\d*)*$/i.test(scope)) {
     const rawRev = scope.replace(/^commit:/i, '');
     const rev = sanitizeGitRef(rawRev);
-    const diff = await git(['show', '--unified=1', '--no-ext-diff', '--no-textconv', rev, '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS]);
+    const head = await resolveCommit(rev);
+    const base = await optionalCommit(`${head}^1`);
     return describe({
       type: 'commit',
       label: `Revision ${rev}`,
-      diff,
+      diff: '',
       nativeArgs: null,
       revision: rev,
+      ...(base ? { base } : {}),
+      head,
     });
   }
 
   // 5. Branch comparison / PR diff against base (e.g. main, origin/main, feature/auth, base:main)
   const rawBranch = scope.replace(/^(base|branch):/i, '');
   const branchName = sanitizeGitRef(rawBranch);
-  const diff = await git([
-    'diff',
-    '--unified=1',
-    '--no-ext-diff',
-    '--no-textconv',
-    `${branchName}...HEAD`,
-    '--',
-    '.',
-    ...GIT_DIFF_PATHSPEC_EXCLUSIONS,
-  ]);
+  const head = await resolveCommit('HEAD');
   return describe({
     type: 'branch',
     label: `Branch comparison against ${branchName} (${branchName}...HEAD)`,
-    diff,
+    diff: '',
     nativeArgs: null,
     revision: branchName,
+    base: await mergeBase(await resolveCommit(branchName), head),
+    head,
   });
 }
 
@@ -567,7 +785,10 @@ export async function snapshotId(
   if (scope.type === 'range') return scope.revision as string;
   const short = async (rev: string) =>
     (await runGit(['rev-parse', '--short', rev], workspaceCwd, abortSignal, 15000, undefined, context)).trim();
-  if (scope.type === 'commit') return short(scope.revision as string);
+  // The commits resolved at collection name it, so a ref that moves since cannot change the name.
+  if (scope.type === 'commit') return short(scope.head ?? (scope.revision as string));
+  if (scope.type === 'branch' && scope.head) return `${scope.revision}...${await short(scope.head)}`;
+  if (scope.base) return `${await short(scope.base)}+${scope.type}`;
   let head: string;
   try {
     head = await short('HEAD');
@@ -587,6 +808,237 @@ export async function snapshotId(
   return scope.type === 'branch' ? `${scope.revision}...${head}` : `${head}+${scope.type}`;
 }
 
+/**
+ * Added plus removed lines of a scope, binary and generated files not counted, for the user's
+ * `review.maxDiffLines` (#282): Git's numstat of the scope's comparison, and for uncommitted
+ * changes every line of each untracked text file.
+ */
+export async function countChangedLines(
+  scope: GitScopeInfo,
+  cwd: string,
+  signalOrContext?: AbortSignal | null | BackendReadContext,
+  explicitContext?: BackendReadContext,
+): Promise<number> {
+  const { abortSignal, context } = normalizeSignalAndContext(signalOrContext, explicitContext);
+  // Reading untracked files stops at the call's cancellation and at its execution deadline.
+  const stopSignal = combineSignals(combineSignals(abortSignal, context?.abortSignal), context?.budget?.executionSignal);
+  // A count cut at the output bound would let a larger change through the user's limit.
+  const git = (args: string[]) =>
+    runGit(
+      args,
+      cwd,
+      abortSignal,
+      15000,
+      () => {
+        throw new ToolError('INPUT_LIMIT', 'The change is too large to count against review.maxDiffLines. No model turn started.');
+      },
+      context,
+    );
+  const comparison =
+    scope.type === 'uncommitted'
+      ? scope.base
+        ? ['diff', 'HEAD']
+        : ['diff', '--cached']
+      : scope.type === 'staged'
+        ? ['diff', '--cached']
+        : committedComparison(scope);
+  // The comparison the reviewer's command shows: renames detected, generated files included.
+  const options = ['--numstat', '-z', '--no-ext-diff', '--no-textconv', '--', '.'];
+  const numstats = [await git([...comparison, ...options])];
+  // Without a HEAD, unstaged edits of staged files are a second comparison.
+  if (scope.type === 'uncommitted' && !scope.base) numstats.push(await git(['diff', ...options]));
+  let total = 0;
+  for (const entry of numstats.join('\0').split('\0')) {
+    const match = /^(\d+)\t(\d+)\t/.exec(entry.replace(/^\n/, ''));
+    if (match) total += Number(match[1]) + Number(match[2]);
+  }
+  if (scope.type !== 'uncommitted') return total;
+  const root = await fs.realpath(cwd);
+  const untracked = (await git(['ls-files', '-z', '--others', '--exclude-standard', '--', '.'])).split('\0').filter(Boolean);
+  const textMode = await attributeTextModes(git, untracked);
+  for (const file of untracked) {
+    assertNotExpired(stopSignal, context, 'Counting changed lines');
+    const full = path.resolve(root, file);
+    const stat = await fs.lstat(full).catch(() => undefined);
+    if (stat?.isFile() && textMode.get(file) !== 'binary')
+      total += await countTextLines(
+        full,
+        () => assertNotExpired(stopSignal, context, 'Counting changed lines'),
+        textMode.get(file) === 'text',
+      );
+    // Git shows a link as one line, its target.
+    else if (stat?.isSymbolicLink()) total += 1;
+  }
+  return total;
+}
+
+/** Git's binary probe on a file's own bytes: a NUL among the first {@link GIT_BINARY_PROBE_BYTES}. */
+async function startsBinary(file: string): Promise<boolean> {
+  const handle = await fs.open(file, 'r');
+  try {
+    const probe = Buffer.alloc(GIT_BINARY_PROBE_BYTES);
+    const { bytesRead } = await handle.read(probe, 0, probe.length, 0);
+    return probe.subarray(0, bytesRead).includes(0);
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Text or binary as Git's attributes decide it, for files relative to the directory `git` runs in:
+ * \`diff\` makes a file text and \`-diff\` (or \`binary\`) binary; a named diff driver decides by its
+ * \`diff.<name>.binary\` setting. A file missing from the map is decided by its content (Git's NUL probe).
+ */
+async function attributeTextModes(
+  git: (args: string[]) => Promise<string>,
+  files: readonly string[],
+): Promise<Map<string, 'text' | 'binary'>> {
+  const modes = new Map<string, 'text' | 'binary'>();
+  const drivers = new Map<string, 'text' | 'binary' | undefined>();
+  const driverMode = async (name: string) => {
+    // Git allows any name but a control character; it is one argument, never a shell word.
+    if (/[\0-\x1f\x7f]/.test(name)) return undefined;
+    if (!drivers.has(name)) {
+      const value = await git(['config', '--type=bool', '--get', `diff.${name}.binary`]).catch((err: unknown) => {
+        if (err instanceof ToolError) throw err;
+        return '';
+      });
+      drivers.set(name, value.trim() === 'true' ? 'binary' : value.trim() === 'false' ? 'text' : undefined);
+    }
+    return drivers.get(name);
+  };
+  for (let start = 0; start < files.length; start += 100) {
+    const fields = (await git(['check-attr', '-z', 'diff', '--', ...files.slice(start, start + 100)])).split('\0');
+    for (let i = 0; i + 2 < fields.length; i += 3) {
+      const [file, , value] = [fields[i]!, fields[i + 1], fields[i + 2]!];
+      const mode = value === 'set' ? 'text' : value === 'unset' ? 'binary' : value === 'unspecified' ? undefined : await driverMode(value);
+      if (mode) modes.set(file, mode);
+    }
+  }
+  return modes;
+}
+
+/** Lines of a text file, read in chunks; a file Git calls binary counts none, unless its attributes make it text. */
+async function countTextLines(file: string, assertLive: () => void, forcedText = false): Promise<number> {
+  const handle = await fs.open(file, 'r');
+  try {
+    const chunk = Buffer.alloc(64 * 1024);
+    let lines = 0;
+    let last = -1;
+    let first = true;
+    for (;;) {
+      assertLive();
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      const view = chunk.subarray(0, bytesRead);
+      if (first && !forcedText && view.subarray(0, GIT_BINARY_PROBE_BYTES).includes(0)) return 0;
+      first = false;
+      for (const byte of view) if (byte === 0x0a) lines++;
+      last = view[bytesRead - 1]!;
+    }
+    // A last line without its newline is a line too.
+    return last !== -1 && last !== 0x0a ? lines + 1 : lines;
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Added plus removed lines of the change in a review snapshot, where HEAD is the reviewed state:
+ * Git's numstat of exactly the comparison the reviewer's command shows, with the snapshot's own
+ * attributes, renames detected and binary files as Git calls them (#282).
+ */
+export async function countSnapshotLines(
+  base: string | undefined,
+  snapshotCwd: string,
+  signalOrContext?: AbortSignal | null | BackendReadContext,
+  explicitContext?: BackendReadContext,
+): Promise<number> {
+  const { abortSignal, context } = normalizeSignalAndContext(signalOrContext, explicitContext);
+  const comparison = base ? ['diff', base, 'HEAD'] : ['show', '--format=', 'HEAD'];
+  const numstat = await runGit(
+    [...comparison, '--numstat', '-z', '--no-ext-diff', '--no-textconv', '--', '.'],
+    snapshotCwd,
+    abortSignal,
+    15000,
+    () => {
+      throw new ToolError('INPUT_LIMIT', 'The change is too large to count against review.maxDiffLines. No model turn started.');
+    },
+    context,
+  );
+  let total = 0;
+  for (const entry of numstat.split('\0')) {
+    const match = /^(\d+)\t(\d+)\t/.exec(entry.replace(/^\n/, ''));
+    if (match) total += Number(match[1]) + Number(match[2]);
+  }
+  return total;
+}
+
+/**
+ * Added plus removed lines between the index and the work tree in the files that have staged
+ * changes: the staged content a commit would record that the final state does not show, which an
+ * uncommitted review also asks the reviewer to read (#282).
+ */
+export async function countStagedDrift(
+  cwd: string,
+  signalOrContext?: AbortSignal | null | BackendReadContext,
+  explicitContext?: BackendReadContext,
+): Promise<number> {
+  const { abortSignal, context } = normalizeSignalAndContext(signalOrContext, explicitContext);
+  const git = (args: string[]) =>
+    runGit(
+      args,
+      cwd,
+      abortSignal,
+      15000,
+      () => {
+        throw new ToolError('INPUT_LIMIT', 'The change is too large to count against review.maxDiffLines. No model turn started.');
+      },
+      context,
+    );
+  // The staged files whose final state differs from what is staged: the staged command shows a
+  // change the final one does not, and its lines count. A staged deletion whose path is back as an
+  // untracked file is one of them, though `git diff` does not compare the two.
+  const staged = new Set((await git(['diff', '--cached', '--name-only', '-z', '--', '.'])).split('\0').filter(Boolean));
+  const drifted = new Set((await git(['diff', '--name-only', '-z', '--', '.'])).split('\0').filter(file => staged.has(file)));
+  const deleted = (await git(['diff', '--cached', '--name-only', '-z', '--diff-filter=D', '--', '.'])).split('\0').filter(Boolean);
+  let top = deleted.length ? (await git(['rev-parse', '--show-toplevel'])).trim() : '';
+  // Back as a file or a link: either differs from the staged deletion.
+  const present = async (file: string) => {
+    if (!top) top = (await git(['rev-parse', '--show-toplevel'])).trim();
+    const stat = await fs.lstat(path.join(top, file)).catch(() => undefined);
+    if (!stat?.isFile() && !stat?.isSymbolicLink()) return false;
+    // An ignored file is no part of the reviewed final state, which then shows the deletion itself.
+    const ignored = await git(['check-ignore', '-q', '--no-index', '--', path.join(top, file)]).then(
+      () => true,
+      (err: unknown) => {
+        if (err instanceof ToolError) throw err;
+        return false;
+      },
+    );
+    return !ignored;
+  };
+  for (const file of deleted) if (await present(file)) drifted.add(file);
+  // The whole staged comparison, as the staged command shows it (renames detected), then only its
+  // drifted entries: with `-z`, an entry is `added\tdeleted\tpath`, or `added\tdeleted\t` then the
+  // source and destination of a rename.
+  const fields = (await git(['diff', '--cached', '--numstat', '-z', '--no-ext-diff', '--no-textconv', '--', '.'])).split('\0');
+  let total = 0;
+  for (let i = 0; i < fields.length; i++) {
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(fields[i]!.replace(/^\n/, ''));
+    if (!match) continue;
+    let paths = [match[3]!];
+    if (!match[3]) {
+      paths = [fields[i + 1] ?? '', fields[i + 2] ?? ''];
+      i += 2;
+    }
+    // A rename whose source is back as an untracked file also differs from the final state.
+    const recreatedSource = paths.length === 2 && (await present(paths[0]!));
+    if ((recreatedSource || paths.some(file => drifted.has(file))) && match[1] !== '-') total += Number(match[1]) + Number(match[2]);
+  }
+  return total;
+}
+
 /** Refuses a revision review when direct file reads would see another tree. */
 export async function assertReviewWorkspace(
   scope: GitScopeInfo,
@@ -602,8 +1054,10 @@ export async function assertReviewWorkspace(
       'Index flags hide working-file changes (assume-unchanged or skip-worktree). Review cannot verify these files. No model turn started.',
     );
   if (scope.type === 'uncommitted') return;
+  // The commit resolved when the scope was collected, so a moved branch name cannot change it.
   const target =
-    scope.type === 'commit' ? scope.revision! : scope.type === 'range' ? scope.revision!.split(/\.\.\.?/)[1] || 'HEAD' : 'HEAD';
+    scope.head ??
+    (scope.type === 'commit' ? scope.revision! : scope.type === 'range' ? scope.revision!.split(/\.\.\.?/)[1] || 'HEAD' : 'HEAD');
   const args = scope.type === 'staged' ? [] : [sanitizeGitRef(target)];
   const changed = await runGit(
     ['diff', '--name-only', '--no-ext-diff', '--no-textconv', ...args, '--', '.'],

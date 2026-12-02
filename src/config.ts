@@ -68,12 +68,28 @@ export interface CoAgent8Config {
     /** Ask workers for a trailing `RESULT` section, place it last in the answer, and warn when missing. */
     resultSection?: boolean;
   };
+  /** Review settings the user chose; unset means the reviewer gets the whole change (#282). */
+  review?: ReviewSettings;
   routing: RoutingConfig;
   /** Per-backend settings; doctor records a default model here when it finds none. */
   backends: Partial<Record<ProviderId, BackendSettings>>;
   /** Which models run, run after the user's approval, or never run; an approval with "remember" adds to `models.allow`. */
   governance: GovernanceSettings;
 }
+
+/** Review settings; every one is optional and unset means no limit. */
+export interface ReviewSettings {
+  /** Added plus removed lines above which a review is refused before any turn; unset: none. */
+  maxDiffLines?: number;
+  /**
+   * Turns that continue a review in its session after it answered COVERAGE: PARTIAL, so the
+   * reviewer finishes the files it did not read; 0 turns it off. Unset: {@link DEFAULT_REVIEW_CONTINUATIONS}.
+   */
+  maxContinuations?: number;
+}
+
+/** Continuations of a review that ended with partial coverage, unless the configuration says otherwise. */
+export const DEFAULT_REVIEW_CONTINUATIONS = 3;
 
 /** Longest `governance.models` list. */
 const MAX_GOVERNED_MODELS = 256;
@@ -227,6 +243,26 @@ export function validateConfig(value: unknown): CoAgent8Config {
       if (most === undefined || !Number.isSafeInteger(value) || (value as number) < least || (value as number) > most) {
         throw new Error(
           `Configuration Error: Invalid rootLimits.${key.slice(0, 40)}: expected a whole number from ${least}${most ? ` to ${most}` : ''}.`,
+        );
+      }
+    }
+  }
+
+  const review = config.review;
+  if (review !== undefined) {
+    if (!review || typeof review !== 'object' || Array.isArray(review)) {
+      throw new Error('Configuration Error: Invalid review: expected an object.');
+    }
+    for (const [key, value] of Object.entries(review)) {
+      const valid =
+        key === 'maxDiffLines'
+          ? Number.isSafeInteger(value) && (value as number) >= 1
+          : key === 'maxContinuations'
+            ? Number.isSafeInteger(value) && (value as number) >= 0
+            : false;
+      if (!valid) {
+        throw new Error(
+          `Configuration Error: Invalid review.${key.slice(0, 40)}: expected maxDiffLines (a whole number from 1) or maxContinuations (a whole number from 0).`,
         );
       }
     }
@@ -409,6 +445,7 @@ export function validateConfig(value: unknown): CoAgent8Config {
     ...(rootLimits === undefined ? {} : { rootLimits: rootLimits as Partial<RootLimits> }),
     ...(validatedLimits === undefined ? {} : { limits: validatedLimits }),
     ...(validatedDelegate === undefined ? {} : { delegate: validatedDelegate }),
+    ...(review === undefined ? {} : { review: review as ReviewSettings }),
     routing: {
       strategy,
       allowedBackends,
@@ -529,6 +566,7 @@ function computeChangeIdentity(config: CoAgent8Config, provenance: ConfigProvena
     rootLimits: config.rootLimits,
     limits: config.limits,
     delegate: config.delegate,
+    review: config.review,
     routing: config.routing,
     backends: config.backends,
     governance: config.governance,
