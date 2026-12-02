@@ -2554,6 +2554,70 @@ test('Manage Model Approvals offers a default effort for Codex models that take 
   reset.backends.codex.defaultEffort = 'medium';
   fs.writeFileSync(configFile, JSON.stringify(reset));
 
+  // 3e. On the VS Code setting path, deciding whether the effort changed happens under the config
+  // lease: an unchanged effort skips writing config.json, while another writer changing the effort
+  // between the picker and taking the lease is noticed under the lease and overwritten.
+  const fsp = require('node:fs/promises');
+  const originalWriteFile = fsp.writeFile;
+  const nonLeaseWrites = [];
+  let unchangedEditor;
+  try {
+    fsp.writeFile = (file, ...rest) => {
+      if (!String(file).includes('.lease')) nonLeaseWrites.push(String(file));
+      return originalWriteFile.call(fsp, file, ...rest);
+    };
+    unchangedEditor = await runExtension({
+      home,
+      command,
+      codexEfforts,
+      editorSettings: { 'codex.defaultModel': 'gpt-6-luna' },
+      steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: 'medium' }],
+    });
+  } finally {
+    fsp.writeFile = originalWriteFile;
+  }
+  assert.deepEqual(unchangedEditor.errors, []);
+  assert.deepEqual(unchangedEditor.settingUpdates, [{ key: 'codex.defaultModel', value: 'gpt-6-astra', target: 1 }]);
+  assert.deepEqual(nonLeaseWrites, [], 'unchanged effort skips writing config.json');
+
+  const { withFileLock } = require('../../src/storage/lock.ts');
+  let enteredLease;
+  let releaseLease;
+  const leaseHeld = new Promise(resolve => (enteredLease = resolve));
+  const otherWriter = withFileLock(configFile, async () => {
+    enteredLease();
+    await new Promise(resolve => (releaseLease = resolve));
+    const current = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    current.backends.codex.defaultEffort = 'high';
+    fs.writeFileSync(configFile, JSON.stringify(current));
+  });
+  await leaseHeld;
+  const racedEditor = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    editorSettings: { 'codex.defaultModel': 'gpt-6-luna' },
+    steps: [
+      { label: /Codex CLI$/ },
+      { label: /gpt-6-astra$/ },
+      { label: '$(star) Set as Default' },
+      {
+        label: 'medium',
+        before: () => {
+          setTimeout(() => releaseLease(), 150);
+        },
+      },
+    ],
+  });
+  await otherWriter;
+  assert.deepEqual(racedEditor.errors, []);
+  assert.deepEqual(racedEditor.settingUpdates, [{ key: 'codex.defaultModel', value: 'gpt-6-astra', target: 1 }]);
+  assert.equal(
+    JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort,
+    'medium',
+    'the effort chosen in this window is written even when another writer changed it before the lease',
+  );
+
   // 4. A model without efforts sets the default with no effort step.
   const noEfforts = await runExtension({
     home,

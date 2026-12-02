@@ -700,7 +700,81 @@ test('a default model-effort pair the user denies is refused by both writers (#2
   await setDefaultModel('codex', 'gpt-6-astra', isolated, { effort: 'xhigh' });
   assert.deepEqual(read(), { defaultModel: 'gpt-6-astra', defaultEffort: 'xhigh' });
 
-  assert.deepEqual(await setDefaultEffort('codex', 'medium', isolated), { previous: 'xhigh' }, 'the previous value is returned');
+  assert.deepEqual(
+    await setDefaultEffort('codex', 'medium', isolated),
+    { previous: 'xhigh', wrote: true },
+    'the previous value and write flag are returned',
+  );
+
+  // skipIfUnchanged evaluates under the lease: unchanged skips the file write while still running
+  // deny checks and afterWrite under the lease; a concurrent change under the lease still writes.
+  const fsp = require('node:fs/promises');
+  const writeFile = fsp.writeFile;
+  const configWrites = [];
+  const seenAfterWrite = [];
+  try {
+    fsp.writeFile = (file, ...rest) => {
+      if (!String(file).includes('.lease')) configWrites.push(String(file));
+      return writeFile.call(fsp, file, ...rest);
+    };
+    const skipped = await setDefaultEffort('codex', 'medium', isolated, {
+      model: 'gpt-6-astra',
+      skipIfUnchanged: true,
+      afterWrite: async ({ wrote }) => {
+        seenAfterWrite.push(wrote);
+        assert.equal(fs.existsSync(`${isolated}.lease`), true, 'afterWrite runs while the lease is held');
+      },
+    });
+    assert.deepEqual(skipped, { previous: 'medium', wrote: false });
+    assert.deepEqual(configWrites, [], 'unchanged effort does not write config.json');
+    assert.deepEqual(seenAfterWrite, [false]);
+  } finally {
+    fsp.writeFile = writeFile;
+  }
+
+  // Even with skipIfUnchanged and an unchanged effort, a denied model-effort pair is refused.
+  await setDefaultEffort('codex', 'high', isolated);
+  let afterWriteCalled = false;
+  await assert.rejects(
+    () =>
+      setDefaultEffort('codex', 'high', isolated, {
+        model: 'gpt-6-astra',
+        skipIfUnchanged: true,
+        afterWrite: async () => {
+          afterWriteCalled = true;
+        },
+      }),
+    { code: 'POLICY_DENIED' },
+  );
+  assert.equal(afterWriteCalled, false);
+  await setDefaultEffort('codex', 'medium', isolated);
+
+  // Another writer holding the lease changes the effort to 'low' before this call enters the lease.
+  const { withFileLock } = require('../src/storage/lock.ts');
+  let enteredLock;
+  let releaseLock;
+  const locked = new Promise(resolve => (enteredLock = resolve));
+  const held = withFileLock(isolated, async () => {
+    enteredLock();
+    await new Promise(resolve => (releaseLock = resolve));
+    const current = JSON.parse(fs.readFileSync(isolated, 'utf8'));
+    current.backends.codex.defaultEffort = 'low';
+    fs.writeFileSync(isolated, JSON.stringify(current));
+  });
+  await locked;
+  const racing = setDefaultEffort('codex', 'medium', isolated, {
+    model: 'gpt-6-astra',
+    skipIfUnchanged: true,
+    afterWrite: async ({ wrote }) => {
+      seenAfterWrite.push(wrote);
+    },
+  });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  releaseLock();
+  await held;
+  assert.deepEqual(await racing, { previous: 'low', wrote: true });
+  assert.deepEqual(seenAfterWrite, [false, true]);
+  assert.equal(read().defaultEffort, 'medium');
 });
 
 test('Set as Default rechecks the model deny rule under the lease, also for CLI default (#294)', async () => {

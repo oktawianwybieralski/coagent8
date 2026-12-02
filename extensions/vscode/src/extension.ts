@@ -1746,31 +1746,33 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       // goes to config.json (deny checks for the model and the pair under its lease). The setting
       // is written while that lease is held (also without an effort choice, after the deny recheck),
       // so Set as Default in another window waits for both writes. A failed setting write is
-      // reported; the effort stays as written. An effort equal to the stored one (CLI default
-      // with none stored, too) is no config.json write.
+      // reported; any written effort stays. Whether the effort changes is decided under the lease
+      // so a concurrent writer cannot cause a stale skip; an unchanged effort is no config.json write.
       const chosen = effort as ReasoningEffort | null | undefined;
-      const effortChanges = chosen !== undefined && chosen !== (configuredEffort(id) ?? null);
       const updateSetting = async () => {
         await configuration.update(settingKey, model, vscode.ConfigurationTarget.Global);
       };
       let effortWritten = false;
+      let settingStarted = false;
       let effortNotSaved: unknown;
       try {
         await startTracked(async () => {
-          if (!effortChanges) return withDefaultModelLease(model, file, updateSetting);
+          if (chosen === undefined) return withDefaultModelLease(model, file, updateSetting);
           try {
-            await setDefaultEffort(id, chosen ?? null, file, {
+            await setDefaultEffort(id, chosen, file, {
               model,
-              afterWrite: () => {
-                effortWritten = true;
+              skipIfUnchanged: true,
+              afterWrite: ({ wrote }) => {
+                effortWritten = wrote;
+                settingStarted = true;
                 return updateSetting();
               },
             });
           } catch (error) {
             // A read-only config directory: the setting is written as before #294, after the deny
-            // check above, and the user is told the effort was not saved.
-            if (effortWritten || !isUnwritableConfigError(error)) throw error;
-            effortNotSaved = error;
+            // check above; only a changed effort warns that it was not saved.
+            if (settingStarted || !isUnwritableConfigError(error)) throw error;
+            if (chosen !== (configuredEffort(id) ?? null)) effortNotSaved = error;
             await updateSetting();
           }
         });
