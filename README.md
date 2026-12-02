@@ -553,6 +553,11 @@ configured CLI that is missing fails instead of falling back. Without it, the
 CLI is found on PATH, then in the vendor's VS Code extension. The workspace comes from
 `workspace_path`, the client's roots, or the server's working directory.
 
+Set `"delegate": { "resultSection": true }` to ask `delegate` workers to end
+their answer with a fixed `RESULT` section (`Changed`, `Check`, `Undone`),
+place it at the end of the result after observed changes and loop reports,
+and warn when it is missing or incomplete (off by default).
+
 | Variable | Effect |
 | --- | --- |
 | `coagent8_CONFIG` | Configuration file path |
