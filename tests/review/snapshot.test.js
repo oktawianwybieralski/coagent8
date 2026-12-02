@@ -239,11 +239,14 @@ test('a skipped snapshot still removes what a crashed review left', async () => 
   const { dir, git } = repo();
   const target = snapshotPath(dir);
   const key = path.basename(target);
+  const wsKey = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+  fs.writeFileSync(`${target}.owner`, JSON.stringify({ pid: 999999, token: 'dead0000', workspaceKey: wsKey }));
   git('update-ref', `refs/coagent8/review/${key}`, 'HEAD');
   git('worktree', 'add', '--detach', target, 'HEAD');
   git('worktree', 'lock', '--reason', 'CoAgent8 review snapshot, pid 999999', target);
   fs.writeFileSync(path.join(dir, 'big.bin'), Buffer.alloc(SNAPSHOT_MAX_UNTRACKED_FILE_BYTES + 1));
   await inSnapshot(dir, 'uncommitted', async snapshot => assert.equal(snapshot, undefined));
+  assert.equal(fs.existsSync(`${target}.owner`), false, 'leftover ownership marker removed');
 });
 
 test('a nested repository added without .gitmodules keeps the review in the workspace', async () => {
@@ -435,21 +438,24 @@ test('crashed server leftover with dead pid or inactive own-pid token is cleaned
   const liveRef = `refs/coagent8/review/${key}-live0003`;
   const foreignRef = `refs/coagent8/review/${key}-user0004`;
 
+  fs.writeFileSync(`${deadTarget}.owner`, JSON.stringify({ pid: deadPid, token: 'dead1111', workspaceKey: key }));
   git('update-ref', deadRef, 'HEAD');
   git('worktree', 'add', '--detach', deadTarget, 'HEAD');
   git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${deadPid}, token dead1111`, deadTarget);
 
+  fs.writeFileSync(`${staleOwnTarget}.owner`, JSON.stringify({ pid: process.pid, token: 'stale2222', workspaceKey: key }));
   git('update-ref', staleOwnRef, 'HEAD');
   git('worktree', 'add', '--detach', staleOwnTarget, 'HEAD');
   git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${process.pid}, token stale2222`, staleOwnTarget);
 
+  fs.writeFileSync(`${liveTarget}.owner`, JSON.stringify({ pid: sibling.pid, token: 'other3333', workspaceKey: key }));
   git('update-ref', liveRef, 'HEAD');
   git('worktree', 'add', '--detach', liveTarget, 'HEAD');
   git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${sibling.pid}, token other3333`, liveTarget);
 
   git('update-ref', foreignRef, 'HEAD');
   git('worktree', 'add', '--detach', foreignTarget, 'HEAD');
-  git('worktree', 'lock', '--reason', 'manual user lock', foreignTarget);
+  git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${deadPid}, token unmarked`, foreignTarget);
 
   const removeTempWorktree = (target, ref) => {
     try {
@@ -475,16 +481,20 @@ test('crashed server leftover with dead pid or inactive own-pid token is cleaned
     await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshot => {
       assert.ok(snapshot);
       assert.equal(fs.existsSync(deadTarget), false, 'dead-pid leftover worktree removed');
+      assert.equal(fs.existsSync(`${deadTarget}.owner`), false, 'dead-pid leftover marker removed');
       assert.equal(git('for-each-ref', deadRef), '', 'dead-pid leftover ref removed');
       assert.equal(fs.existsSync(staleOwnTarget), false, 'inactive same-pid token leftover worktree removed');
+      assert.equal(fs.existsSync(`${staleOwnTarget}.owner`), false, 'inactive same-pid token leftover marker removed');
       assert.equal(git('for-each-ref', staleOwnRef), '', 'inactive same-pid token leftover ref removed');
       assert.equal(fs.existsSync(liveTarget), true, 'another live process snapshot untouched');
+      assert.equal(fs.existsSync(`${liveTarget}.owner`), true, 'another live process marker untouched');
       assert.ok(git('for-each-ref', liveRef).includes(liveRef), 'another live process ref untouched');
-      assert.equal(fs.existsSync(foreignTarget), true, 'unrecognized lock reason snapshot untouched');
-      assert.ok(git('for-each-ref', foreignRef).includes(foreignRef), 'unrecognized lock reason ref untouched');
+      assert.equal(fs.existsSync(foreignTarget), true, 'unmarked registry entry untouched regardless of lock reason');
+      assert.ok(git('for-each-ref', foreignRef).includes(foreignRef), 'unmarked registry ref untouched');
     });
   } finally {
     sibling.stop();
+    fs.rmSync(`${liveTarget}.owner`, { force: true });
     removeTempWorktree(liveTarget, liveRef);
     removeTempWorktree(foreignTarget, foreignRef);
   }
@@ -748,6 +758,7 @@ test('inspects git worktree registry directly when git worktree list is truncate
   const deadName = `${key}-dead0001`;
   const deadDir = path.join(snapshotRoot(), deadName);
   const deadRef = `refs/coagent8/review/${deadName}`;
+  fs.writeFileSync(`${deadDir}.owner`, JSON.stringify({ pid: deadPid, token: 'dead0001', workspaceKey: key }));
   git('update-ref', deadRef, 'HEAD');
   git('worktree', 'add', '--detach', deadDir, 'HEAD');
   git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${deadPid}, token dead0001`, deadDir);
@@ -1020,7 +1031,7 @@ test('cleanup lock wait is bounded by teardown allowance and leaves contested sn
   const repoKey = crypto.createHash('sha256').update(canonicalPath(gitCommonDir)).digest('hex').slice(0, 12);
   const lockPath = path.join(snapshotRoot(), `${repoKey}.lock`);
 
-  const budget = createExecutionBudget({ totalBudgetMs: 5_000, teardownAllowanceMs: 300 });
+  const budget = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 300 });
   const scope = await collectGitScope('uncommitted', dir);
   let releaseHolder;
   let cleanupDoneAt;
@@ -1266,12 +1277,10 @@ test('leftover removal propagates cancellation before deleting unregistered dire
   const deadName = `${key}-deadcanc`;
   const deadDir = path.join(snapshotRoot(), deadName);
   const deadRef = `refs/coagent8/review/${deadName}`;
-  const unregDir = path.join(snapshotRoot(), `${key}-unreg01`);
+  fs.writeFileSync(`${deadDir}.owner`, JSON.stringify({ pid: deadPid, token: 'deadcanc', workspaceKey: key }));
   git('update-ref', deadRef, 'HEAD');
   git('worktree', 'add', '--detach', deadDir, 'HEAD');
   git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${deadPid}, token deadcanc`, deadDir);
-  fs.mkdirSync(unregDir, { recursive: true });
-  fs.writeFileSync(path.join(unregDir, 'marker.txt'), 'keep');
 
   const binDir = path.join(tempDir, 'cancel-leftover-bin');
   fs.mkdirSync(binDir, { recursive: true });
@@ -1325,10 +1334,11 @@ test('leftover removal propagates cancellation before deleting unregistered dire
     assert.equal(fs.existsSync(unlockStarted), true, 'leftover unlock started before abort');
     controller.abort();
     await assert.rejects(call, err => err instanceof ToolError && err.code === 'ABORTED');
-    assert.equal(fs.existsSync(unregDir), true, 'unregistered directory was not deleted after cancellation');
+    assert.equal(fs.existsSync(deadDir), true, 'snapshot directory was not deleted after cancellation');
+    assert.equal(fs.existsSync(`${deadDir}.owner`), true, 'ownership marker kept when leftover removal cancelled');
   } finally {
     process.env[pathKey] = savedPath;
-    fs.rmSync(unregDir, { recursive: true, force: true });
+    fs.rmSync(`${deadDir}.owner`, { force: true });
     try {
       git('worktree', 'unlock', deadDir);
     } catch {
@@ -1348,40 +1358,166 @@ test('leftover removal propagates cancellation before deleting unregistered dire
   }
 });
 
-test('leftover cleanup fails closed and deletes nothing when a worktree registry entry is incomplete', async () => {
+test('incomplete foreign registry entry does not block marked leftover cleanup including interrupted registrations', async () => {
   const { dir, git } = repo();
+  const dead = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { windowsHide: true });
+  const deadPid = dead.pid;
+  assert.ok(Number.isSafeInteger(deadPid) && deadPid > 0);
+
   const gitCommonDir = path.resolve(dir, git('rev-parse', '--git-common-dir'));
   const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
-  const siblingName = `${key}-keep0001`;
-  const siblingDir = path.join(snapshotRoot(), siblingName);
-  const siblingRef = `refs/coagent8/review/${siblingName}`;
-  const brokenAdminDir = path.join(gitCommonDir, 'worktrees', 'broken-admin');
-  fs.mkdirSync(siblingDir, { recursive: true });
-  fs.writeFileSync(path.join(siblingDir, 'marker.txt'), 'live');
-  git('update-ref', siblingRef, 'HEAD');
-  // Make <gitCommonDir>/worktrees/broken-admin/gitdir an empty file so readWorktreeRegistry marks the scan incomplete.
-  fs.mkdirSync(brokenAdminDir, { recursive: true });
-  fs.writeFileSync(path.join(brokenAdminDir, 'gitdir'), '');
+  const unmarkedName = `${key}-keep0001`;
+  const unmarkedDir = path.join(snapshotRoot(), unmarkedName);
+  const unmarkedRef = `refs/coagent8/review/${unmarkedName}`;
+  const brokenForeignAdmin = path.join(gitCommonDir, 'worktrees', 'broken-foreign');
+  fs.mkdirSync(unmarkedDir, { recursive: true });
+  fs.writeFileSync(path.join(unmarkedDir, 'marker.txt'), 'live');
+  git('update-ref', unmarkedRef, 'HEAD');
+  fs.mkdirSync(brokenForeignAdmin, { recursive: true });
+  fs.writeFileSync(path.join(brokenForeignAdmin, 'gitdir'), '');
+
+  // Marked interrupted registration: admin dir has `initializing` lock and no `gitdir` file.
+  const initName = `${key}-init0001`;
+  const initDir = path.join(snapshotRoot(), initName);
+  const initRef = `refs/coagent8/review/${initName}`;
+  const initAdmin = path.join(gitCommonDir, 'worktrees', initName);
+  fs.writeFileSync(`${initDir}.owner`, JSON.stringify({ pid: deadPid, token: 'init0001', workspaceKey: key }));
+  fs.mkdirSync(initDir, { recursive: true });
+  fs.writeFileSync(path.join(initDir, 'partial.txt'), 'partial');
+  fs.mkdirSync(initAdmin, { recursive: true });
+  fs.writeFileSync(path.join(initAdmin, 'locked'), 'initializing\n');
+  git('update-ref', initRef, 'HEAD');
 
   try {
-    fs.writeFileSync(path.join(dir, 'a.txt'), 'fail-closed check\n');
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'marker cleanup check\n');
     const scope = await collectGitScope('uncommitted', dir);
     const ownPath = await withReviewSnapshot(scope, dir, undefined, async snapshot => {
       assert.ok(snapshot);
-      assert.equal(fs.existsSync(siblingDir), true, 'sibling directory preserved when registry scan is incomplete');
-      assert.ok(git('for-each-ref', siblingRef).includes(siblingRef), 'sibling ref preserved when registry scan is incomplete');
+      assert.equal(fs.existsSync(brokenForeignAdmin), true, 'incomplete foreign registry entry untouched');
+      assert.equal(fs.existsSync(unmarkedDir), true, 'unmarked directory untouched');
+      assert.ok(git('for-each-ref', unmarkedRef).includes(unmarkedRef), 'unmarked ref untouched');
+      assert.equal(fs.existsSync(initAdmin), false, 'marked interrupted admin directory removed');
+      assert.equal(fs.existsSync(initDir), false, 'marked interrupted snapshot directory removed');
+      assert.equal(fs.existsSync(`${initDir}.owner`), false, 'marked interrupted ownership marker removed last');
+      assert.equal(git('for-each-ref', initRef), '', 'marked interrupted ref removed');
       return snapshot.path;
     });
-    assert.equal(fs.existsSync(ownPath), false, 'own snapshot removed cleanly while incomplete registry skipped leftover deletion');
+    assert.equal(fs.existsSync(ownPath), false);
+    assert.equal(fs.existsSync(`${ownPath}.owner`), false);
   } finally {
-    fs.rmSync(brokenAdminDir, { recursive: true, force: true });
-    fs.rmSync(siblingDir, { recursive: true, force: true });
+    fs.rmSync(brokenForeignAdmin, { recursive: true, force: true });
+    fs.rmSync(initAdmin, { recursive: true, force: true });
+    fs.rmSync(initDir, { recursive: true, force: true });
+    fs.rmSync(`${initDir}.owner`, { force: true });
+    fs.rmSync(unmarkedDir, { recursive: true, force: true });
     try {
-      git('update-ref', '-d', siblingRef);
+      git('update-ref', '-d', initRef);
+    } catch {
+      /* ignore */
+    }
+    try {
+      git('update-ref', '-d', unmarkedRef);
     } catch {
       /* ignore */
     }
   }
+});
+
+test('cancelled fallback checkout leaving initializing lock is reclaimed by the next review via ownership marker', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'fallback cancel\n');
+  const gitCommonDir = path.resolve(dir, git('rev-parse', '--git-common-dir'));
+
+  const binDir = path.join(tempDir, 'fallback-cancel-bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const initWrittenFlag = path.join(binDir, 'init-written.txt');
+  const findRealGit = () => {
+    const extensions = process.platform === 'win32' ? ['.exe'] : [''];
+    for (const d of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      for (const ext of extensions) {
+        const candidate = path.join(d, `git${ext}`);
+        if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      }
+    }
+    throw new Error('git executable not found on PATH');
+  };
+  const realGit = findRealGit();
+  const wrapperJs = path.join(binDir, 'git-wrapper.cjs');
+  fs.writeFileSync(
+    wrapperJs,
+    [
+      "const { spawn } = require('node:child_process');",
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      `const realGit = ${JSON.stringify(realGit)};`,
+      `const gitCommonDir = ${JSON.stringify(gitCommonDir)};`,
+      `const initWrittenFlag = ${JSON.stringify(initWrittenFlag)};`,
+      'const args = process.argv.slice(2);',
+      "if (args.includes('worktree') && args.includes('add') && args.includes('--reason')) {",
+      '  process.stderr.write("error: unknown option `reason\'\\nusage: git worktree add [-f] [--detach] [--lock] <path> [<commit-ish>]\\n");',
+      '  process.exit(129);',
+      '}',
+      "if (args.includes('worktree') && args.includes('add') && !args.includes('--reason')) {",
+      '  const target = args[args.length - 2];',
+      '  const admin = path.join(gitCommonDir, "worktrees", path.basename(target));',
+      '  fs.mkdirSync(admin, { recursive: true });',
+      '  fs.writeFileSync(path.join(admin, "locked"), "initializing\\n");',
+      '  fs.mkdirSync(target, { recursive: true });',
+      '  fs.writeFileSync(initWrittenFlag, target);',
+      '  setTimeout(() => process.exit(1), 5000);',
+      '} else {',
+      "  const child = spawn(realGit, args, { stdio: 'inherit', windowsHide: true });",
+      "  child.on('exit', (code, signal) => { if (signal) process.kill(process.pid, signal); else process.exit(code ?? 1); });",
+      '}',
+    ].join('\n'),
+  );
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, 'git.cmd'), '@echo off\r\nnode "%~dp0git-wrapper.cjs" %*\r\n');
+  } else {
+    const sh = path.join(binDir, 'git');
+    fs.writeFileSync(sh, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(wrapperJs)} "$@"\n`);
+    fs.chmodSync(sh, 0o755);
+  }
+
+  const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
+  const scope = await collectGitScope('uncommitted', dir);
+  const controller = new AbortController();
+  const budget = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 0, parentSignal: controller.signal });
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const savedPath = process.env[pathKey];
+  let abortedTarget;
+  try {
+    process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
+    const call = withReviewSnapshot(scope, dir, { abortSignal: controller.signal, budget }, async () => {});
+    const deadline = Date.now() + 10_000;
+    while (!fs.existsSync(initWrittenFlag) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(fs.existsSync(initWrittenFlag), true);
+    abortedTarget = fs.readFileSync(initWrittenFlag, 'utf8');
+    controller.abort();
+    await assert.rejects(call, err => err instanceof ToolError && err.code === 'ABORTED');
+    assert.equal(fs.existsSync(`${abortedTarget}.owner`), true, 'ownership marker kept for next review');
+    assert.equal(
+      fs.existsSync(path.join(gitCommonDir, 'worktrees', path.basename(abortedTarget), 'locked')),
+      true,
+      'Git initializing lock left behind on immediate abort',
+    );
+  } finally {
+    process.env[pathKey] = savedPath;
+    budget.dispose();
+  }
+
+  await inSnapshot(dir, 'uncommitted', async snapshot => {
+    assert.ok(snapshot);
+    assert.equal(fs.existsSync(abortedTarget), false, 'next review reclaimed aborted directory');
+    assert.equal(fs.existsSync(`${abortedTarget}.owner`), false, 'next review removed ownership marker');
+    assert.equal(
+      fs.existsSync(path.join(gitCommonDir, 'worktrees', path.basename(abortedTarget))),
+      false,
+      'next review removed initializing admin directory',
+    );
+  });
 });
 
 test('creates snapshot already locked with reason and falls back only when --reason is unsupported', async () => {
@@ -1650,4 +1786,111 @@ test('cleanup deadline uses monotonic time even when Date.now rolls back or call
     assert.ok(snapshot);
     assert.equal(fs.existsSync(cancelLeftPath), false, 'later review reclaimed post-cancel snapshot');
   });
+});
+
+test('slow fallback directory removal runs off the repository lock and does not block cleanup deadline', async () => {
+  const { dir, git } = repo();
+  const { withFileLock } = require('../../src/storage/lock.ts');
+  const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
+  const gitCommonDir = path.resolve(dir, git('rev-parse', '--git-common-dir'));
+  const repoKey = crypto.createHash('sha256').update(canonicalPath(gitCommonDir)).digest('hex').slice(0, 12);
+  const repoLockPath = path.join(snapshotRoot(), `${repoKey}.lock`);
+
+  const binDir = path.join(tempDir, 'offlock-rm-bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const findRealGit = () => {
+    const extensions = process.platform === 'win32' ? ['.exe'] : [''];
+    for (const d of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      for (const ext of extensions) {
+        const candidate = path.join(d, `git${ext}`);
+        if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      }
+    }
+    throw new Error('git executable not found on PATH');
+  };
+  const realGit = findRealGit();
+  const wrapperJs = path.join(binDir, 'git-wrapper.cjs');
+  fs.writeFileSync(
+    wrapperJs,
+    [
+      "const { spawn } = require('node:child_process');",
+      `const realGit = ${JSON.stringify(realGit)};`,
+      'const args = process.argv.slice(2);',
+      "if (args[0] === 'worktree' && args[1] === 'remove') {",
+      "  process.stderr.write('fatal: simulated removal failure\\n');",
+      '  process.exit(1);',
+      '} else {',
+      "  const child = spawn(realGit, args, { stdio: 'inherit', windowsHide: true });",
+      "  child.on('exit', (code, signal) => { if (signal) process.kill(process.pid, signal); else process.exit(code ?? 1); });",
+      '}',
+    ].join('\n'),
+  );
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, 'git.cmd'), '@echo off\r\nnode "%~dp0git-wrapper.cjs" %*\r\n');
+  } else {
+    const sh = path.join(binDir, 'git');
+    fs.writeFileSync(sh, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(wrapperJs)} "$@"\n`);
+    fs.chmodSync(sh, 0o755);
+  }
+
+  let slowTarget;
+  let releaseSlowRm;
+  const slowRmGate = new Promise(resolve => {
+    releaseSlowRm = resolve;
+  });
+  let slowRmStarted = false;
+  const originalPromisesRm = fs.promises.rm.bind(fs.promises);
+  fs.promises.rm = async (targetPath, options) => {
+    if (slowTarget && path.resolve(String(targetPath)) === path.resolve(slowTarget)) {
+      slowRmStarted = true;
+      await slowRmGate;
+    }
+    return originalPromisesRm(targetPath, options);
+  };
+
+  const controller = new AbortController();
+  const budget = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 1_500, parentSignal: controller.signal });
+  const scope = await collectGitScope('uncommitted', dir);
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const savedPath = process.env[pathKey];
+  try {
+    process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
+    let cleanupStart;
+    await withReviewSnapshot(scope, dir, { abortSignal: controller.signal, budget }, async snapshot => {
+      assert.ok(snapshot);
+      slowTarget = snapshot.path;
+      controller.abort();
+      cleanupStart = performance.now();
+    });
+    const cleanupElapsed = performance.now() - cleanupStart;
+    assert.ok(
+      cleanupElapsed < 4_000,
+      `cancelled cleanup returned at deadline without awaiting slow rm (took ${Math.round(cleanupElapsed)}ms)`,
+    );
+    assert.equal(slowRmStarted, true, 'fallback directory removal started in the background');
+    assert.equal(fs.existsSync(`${slowTarget}.owner`), true, 'ownership marker kept while background rm is pending');
+
+    let repoLockFree = false;
+    await withFileLock(
+      repoLockPath,
+      async () => {
+        repoLockFree = true;
+      },
+      { timeoutMs: 500 },
+    );
+    assert.equal(repoLockFree, true, 'repository lock released before waiting on slow directory deletion');
+
+    releaseSlowRm();
+    const waitDeadline = Date.now() + 5_000;
+    while (fs.existsSync(`${slowTarget}.owner`) && Date.now() < waitDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(fs.existsSync(slowTarget), false, 'background rm finished deleting the directory');
+    assert.equal(fs.existsSync(`${slowTarget}.owner`), false, 'ownership marker removed after background directory deletion completed');
+  } finally {
+    releaseSlowRm?.();
+    fs.promises.rm = originalPromisesRm;
+    process.env[pathKey] = savedPath;
+    budget.dispose();
+  }
 });

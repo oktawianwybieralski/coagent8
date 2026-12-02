@@ -7,18 +7,21 @@
  * plus every untracked, non-ignored file within the review bounds); staged changes become a
  * commit of the index alone; committed scopes use their target revision. Each review gets its
  * own ref (`refs/coagent8/review/<key>-<id>`) and its own directory under the temporary snapshot
- * root (`c8wt`), checked out detached without hooks and created locked with
- * `CoAgent8 review snapshot, pid <pid>, token <token>` (falling back to add-then-lock only when
- * Git rejects `--reason` on `worktree add`) so repository cleanup hooks and `git worktree prune` do
- * not treat an active snapshot as abandoned (#287, #290). An in-memory set tracks active tokens of
- * this process, and both leftover cleanup and per-snapshot checks inspect `<gitCommonDir>/worktrees/`
- * directly without relying on `git worktree list` (skipping leftover cleanup when any registry read
- * fails), running under one monotonic teardown deadline bounded by the call's remaining teardown
- * allowance. A short file lock per Git repository serializes only worktree registration, leftover
- * cleanup and removal so concurrent reviews of the same workspace run independently. At the start
- * of a review, snapshots of this workspace whose lock names a process that is no longer running,
- * whose PID is this process with an inactive token, or that are unlocked are removed with their
- * refs (stopping before deleting directories on cancellation or timeout). A
+ * root (`c8wt`), checked out detached without hooks, preceded by an ownership marker
+ * (`<snapshot root>/<name>.owner` JSON with `pid`, `token`, and workspace key, written first and
+ * removed last), and created locked with `CoAgent8 review snapshot, pid <pid>, token <token>`
+ * (falling back to add-then-lock only when Git rejects `--reason` on `worktree add`) so
+ * repository cleanup hooks and `git worktree prune` skip active snapshots (#287, #290). An in-memory
+ * set tracks active tokens of this process; ownership is decided by `.owner` markers rather than
+ * Git lock reasons or registry state, and leftover cleanup walks this workspace's `.owner` markers
+ * (skipping cleanup only if `<gitCommonDir>/worktrees/` itself is unreadable as a whole). A short
+ * file lock per Git repository serializes only worktree registration, leftover cleanup and Git
+ * unregistration so concurrent reviews of the same workspace run independently; fallback directory
+ * removal runs off the repository lock and races against the remaining monotonic teardown allowance,
+ * letting slow removals finish in the background while keeping `.owner` until the directory is gone.
+ * At the start of a review, allocations of this workspace whose `.owner` marker names a dead PID
+ * or an inactive token of this process are reclaimed regardless of Git state (stopping before disk
+ * deletion on cancellation or timeout). Unmarked entries are never touched. A
  * repository whose attributes name any filter (such as Git LFS) is not materialized: neither its
  * clean nor its smudge filter runs; nor is one with submodules. Uncommitted and staged reviews
  * fall back to running in the workspace when a snapshot cannot be materialized; commit, branch
@@ -147,18 +150,40 @@ function snapshotLockReason(pid = process.pid, token?: string): string {
   return token ? `${SNAPSHOT_LOCK_REASON_PREFIX}${pid}, token ${token}` : `${SNAPSHOT_LOCK_REASON_PREFIX}${pid}`;
 }
 
-function parseSnapshotLockPid(reason: string | undefined): number | null {
-  if (!reason || !reason.startsWith(SNAPSHOT_LOCK_REASON_PREFIX)) return null;
-  const match = /^(\d+)\b/.exec(reason.slice(SNAPSHOT_LOCK_REASON_PREFIX.length));
-  if (!match) return null;
-  const pid = Number(match[1]);
-  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+interface OwnerMarker {
+  pid: number;
+  token: string;
+  workspaceKey: string;
 }
 
-function parseSnapshotLockToken(reason: string | undefined): string | null {
-  if (!reason || !reason.startsWith(SNAPSHOT_LOCK_REASON_PREFIX)) return null;
-  const match = /,\s*token\s+([a-f0-9]+)\b/.exec(reason);
-  return match ? match[1]! : null;
+function ownerMarkerPath(target: string): string {
+  return `${target}.owner`;
+}
+
+function readOwnerMarker(markerPath: string): OwnerMarker | null {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(markerPath, 'utf8');
+  } catch {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<OwnerMarker>;
+    if (
+      typeof parsed.pid === 'number' &&
+      Number.isSafeInteger(parsed.pid) &&
+      parsed.pid > 0 &&
+      typeof parsed.token === 'string' &&
+      parsed.token.length > 0 &&
+      typeof parsed.workspaceKey === 'string' &&
+      parsed.workspaceKey.length > 0
+    ) {
+      return { pid: parsed.pid, token: parsed.token, workspaceKey: parsed.workspaceKey };
+    }
+  } catch {
+    /* Corrupt or half-written marker: do not claim ownership. */
+  }
+  return null;
 }
 
 function isProcessAlive(pid: number): boolean {
@@ -382,44 +407,59 @@ async function materialize(
   const hooks = path.join(snapshotRoot(), 'no-hooks');
   fs.mkdirSync(hooks, { recursive: true });
   let fallbackWarning: string | undefined;
-  await withWorktreeLock(state.lockPath, context, async () => {
-    if (preferredTarget && (fs.existsSync(preferredTarget) || isRegisteredWorktree(gitCommonDir, preferredTarget))) {
-      state.target = snapshotPath(workspace);
-      state.ref = snapshotRef(path.basename(state.target));
-      fallbackWarning =
-        'The previous session snapshot directory is in use by another review; ran in a fresh snapshot directory, so native session resume may start fresh.';
-    }
-    activeSnapshotTokens.add(state.token);
-    state.created = true;
-    try {
-      await git(['update-ref', state.ref, commit]);
-      const reason = snapshotLockReason(process.pid, state.token);
-      const addBase = ['-c', `core.hooksPath=${hooks}`, '-c', 'core.longpaths=true', 'worktree', 'add', '--detach', '--force'];
+  let cleanupAfterLock: (() => Promise<void>) | undefined;
+  try {
+    await withWorktreeLock(state.lockPath, context, async () => {
+      if (
+        preferredTarget &&
+        (fs.existsSync(preferredTarget) ||
+          fs.existsSync(ownerMarkerPath(preferredTarget)) ||
+          isRegisteredWorktree(gitCommonDir, preferredTarget))
+      ) {
+        state.target = snapshotPath(workspace);
+        state.ref = snapshotRef(path.basename(state.target));
+        fallbackWarning =
+          'The previous session snapshot directory is in use by another review; ran in a fresh snapshot directory, so native session resume may start fresh.';
+      }
+      activeSnapshotTokens.add(state.token);
+      fs.writeFileSync(ownerMarkerPath(state.target), JSON.stringify({ pid: process.pid, token: state.token, workspaceKey: key }));
+      state.created = true;
       try {
-        await git([...addBase, '--lock', '--reason', reason, state.target, commit]);
+        await git(['update-ref', state.ref, commit]);
+        const reason = snapshotLockReason(process.pid, state.token);
+        const addBase = ['-c', `core.hooksPath=${hooks}`, '-c', 'core.longpaths=true', 'worktree', 'add', '--detach', '--force'];
+        try {
+          await git([...addBase, '--lock', '--reason', reason, state.target, commit]);
+        } catch (err) {
+          if (err instanceof ToolError || !isWorktreeAddReasonUnsupported(err)) throw err;
+          await git([...addBase, state.target, commit]);
+          await git(['worktree', 'lock', '--reason', reason, state.target]);
+        }
+        // A revision without the workspace's subdirectory has no place to run in.
+        if (prefix && !fs.statSync(path.join(state.target, prefix), { throwIfNoEntry: false })?.isDirectory()) {
+          throw new Error('the reviewed revision has no such subdirectory');
+        }
       } catch (err) {
-        if (err instanceof ToolError || !isWorktreeAddReasonUnsupported(err)) throw err;
-        await git([...addBase, state.target, commit]);
-        await git(['worktree', 'lock', '--reason', reason, state.target]);
+        // Unregister the failed allocation while still holding the creation lock; delete any
+        // leftover directory after the lock is released, leaving the marker until it is gone.
+        const cleanup = createCleanupContext(workspace, context);
+        if (cleanup.remainingMs() > 0) {
+          const unregistered = await unregisterWorktree(cleanup.git, state.target, state.ref, state.token, state.gitCommonDir, () =>
+            cleanup.assertTimeLeft('snapshot cleanup'),
+          ).catch(() => false);
+          if (unregistered) {
+            cleanupAfterLock = () => finishDirectoryRemoval(state.target, cleanup);
+          }
+        }
+        activeSnapshotTokens.delete(state.token);
+        state.created = false;
+        throw err;
       }
-      // A revision without the workspace's subdirectory has no place to run in.
-      if (prefix && !fs.statSync(path.join(state.target, prefix), { throwIfNoEntry: false })?.isDirectory()) {
-        throw new Error('the reviewed revision has no such subdirectory');
-      }
-    } catch (err) {
-      // Clean up the failed allocation while still holding the creation lock so another review
-      // cannot allocate the same path in the gap.
-      const cleanup = createCleanupContext(workspace, context);
-      if (cleanup.remainingMs() > 0) {
-        await performCleanUp(cleanup.git, state.target, state.ref, state.token, state.gitCommonDir, () =>
-          cleanup.assertTimeLeft('snapshot cleanup'),
-        ).catch(() => undefined);
-      }
-      activeSnapshotTokens.delete(state.token);
-      state.created = false;
-      throw err;
-    }
-  });
+    });
+  } catch (err) {
+    if (cleanupAfterLock) await cleanupAfterLock();
+    throw err;
+  }
   return {
     path: state.target,
     cwd: prefix ? path.join(state.target, prefix) : state.target,
@@ -488,21 +528,21 @@ function isWorktreeAddReasonUnsupported(err: unknown): boolean {
   return /\bgit worktree add\b/i.test(msg) && !/--reason\b/i.test(msg);
 }
 
-interface WorktreeEntry {
-  path: string;
-  locked: boolean;
-  reason?: string;
+interface WorktreeRegistryEntry {
+  adminDir: string;
+  adminName: string;
+  wtPath?: string;
 }
 
 interface WorktreeRegistry {
-  complete: boolean;
-  entries: WorktreeEntry[];
+  readable: boolean;
+  entries: WorktreeRegistryEntry[];
 }
 
 /**
- * Reads registered linked worktrees directly from `<gitCommonDir>/worktrees/<name>/` (`gitdir`
- * and optional `locked` files), avoiding `git worktree list` output bounds. Marks `complete`
- * false if the directory or any entry's `gitdir` cannot be read so cleanup fails closed.
+ * Reads `<gitCommonDir>/worktrees/` entries (`gitdir` when present), avoiding `git worktree list`
+ * output bounds. Marks `readable` false only when `<gitCommonDir>/worktrees/` itself cannot be
+ * read for a reason other than `ENOENT`.
  */
 function readWorktreeRegistry(gitCommonDir: string): WorktreeRegistry {
   const worktreesDir = path.join(gitCommonDir, 'worktrees');
@@ -511,12 +551,11 @@ function readWorktreeRegistry(gitCommonDir: string): WorktreeRegistry {
     items = fs.readdirSync(worktreesDir, { withFileTypes: true });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { complete: true, entries: [] };
+      return { readable: true, entries: [] };
     }
-    return { complete: false, entries: [] };
+    return { readable: false, entries: [] };
   }
-  let complete = true;
-  const entries: WorktreeEntry[] = [];
+  const entries: WorktreeRegistryEntry[] = [];
   for (const item of items) {
     const adminDir = path.join(worktreesDir, item.name);
     let isDir = item.isDirectory();
@@ -524,38 +563,20 @@ function readWorktreeRegistry(gitCommonDir: string): WorktreeRegistry {
       try {
         isDir = fs.statSync(adminDir).isDirectory();
       } catch {
-        complete = false;
-        continue;
+        isDir = false;
       }
     }
     if (!isDir) continue;
-    let rawGitdir: string;
+    let wtPath: string | undefined;
     try {
-      rawGitdir = fs.readFileSync(path.join(adminDir, 'gitdir'), 'utf8').trim();
+      const rawGitdir = fs.readFileSync(path.join(adminDir, 'gitdir'), 'utf8').trim();
+      if (rawGitdir) wtPath = path.dirname(path.resolve(adminDir, rawGitdir));
     } catch {
-      complete = false;
-      continue;
+      /* Missing or unreadable gitdir (e.g. interrupted registration): matched by adminDir name when reclaimed. */
     }
-    if (!rawGitdir) {
-      complete = false;
-      continue;
-    }
-    const dotGit = path.resolve(adminDir, rawGitdir);
-    const wtPath = path.dirname(dotGit);
-    const lockedFile = path.join(adminDir, 'locked');
-    try {
-      const reason = fs.readFileSync(lockedFile, 'utf8').trim();
-      entries.push({ path: wtPath, locked: true, reason });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        entries.push({ path: wtPath, locked: false });
-      } else {
-        // Unreadable lock file: treat as locked with unknown reason so cleanup never touches it.
-        entries.push({ path: wtPath, locked: true });
-      }
-    }
+    entries.push({ adminDir, adminName: item.name, wtPath });
   }
-  return { complete, entries };
+  return { readable: true, entries };
 }
 
 /** Serializes shared repository worktree/ref mutations briefly without blocking concurrent reviews. */
@@ -568,19 +589,19 @@ async function withWorktreeLock<T>(lockPath: string, context: BackendReadContext
   );
 }
 
-/** Whether `target` appears in `<gitCommonDir>/worktrees/` (fails closed when unreadable). */
+/** Whether `target` appears in `<gitCommonDir>/worktrees/` (fails closed if the directory is unreadable). */
 function isRegisteredWorktree(gitCommonDir: string, target: string): boolean {
   const registry = readWorktreeRegistry(gitCommonDir);
-  if (!registry.complete) return true;
+  if (!registry.readable) return true;
   const targetCanonical = canonicalPath(target);
-  return registry.entries.some(entry => canonicalPath(entry.path) === targetCanonical);
+  const name = path.basename(target);
+  return registry.entries.some(entry => (entry.wtPath ? canonicalPath(entry.wtPath) === targetCanonical : entry.adminName === name));
 }
 
 /**
- * Removes snapshots and refs left behind for this workspace by crashed servers (dead PID in lock
- * reason, inactive own-PID token, unlocked worktrees, or orphaned directories/refs), keeping live
- * reviews and unrecognized locks untouched. Fails closed (deletes nothing) when the worktree
- * registry cannot be read completely, and propagates cancellation/timeout before any deletion.
+ * Reclaims allocations of this workspace whose `.owner` marker names a dead PID or an inactive
+ * token of this process, regardless of what state Git left the worktree in. Skips cleanup only if
+ * `<gitCommonDir>/worktrees/` is unreadable as a whole; unmarked entries are never touched.
  */
 async function cleanLeftovers(
   git: (args: string[]) => Promise<string>,
@@ -594,65 +615,73 @@ async function cleanLeftovers(
   const assertBeforeDelete = () => assertNotExpired(effectiveSignal, context, 'Snapshot leftover cleanup');
   await withWorktreeLock(lockPath, context, async () => {
     const registry = readWorktreeRegistry(gitCommonDir);
-    if (!registry.complete) return;
+    if (!registry.readable) return;
     const root = snapshotRoot();
-    const rootCanonical = canonicalPath(root);
-    const liveBases = new Set<string>();
-    for (const entry of registry.entries) {
-      const rel = path.relative(rootCanonical, canonicalPath(entry.path));
-      if (!rel || rel === '.' || rel === '..' || rel.includes(path.sep) || rel.includes('/') || path.isAbsolute(rel)) continue;
-      if (!isWorkspaceSnapshotName(rel, key)) continue;
-      const base = path.basename(entry.path);
-      if (entry.locked) {
-        const pid = parseSnapshotLockPid(entry.reason);
-        if (pid === null) {
-          // Unrecognized lock reason: never touch.
-          liveBases.add(base);
-          continue;
-        }
-        if (pid === process.pid) {
-          const token = parseSnapshotLockToken(entry.reason);
-          if (token !== null && activeSnapshotTokens.has(token)) {
-            liveBases.add(base);
-            continue;
-          }
-        } else if (isProcessAlive(pid)) {
-          liveBases.add(base);
-          continue;
-        }
+    if (!fs.existsSync(root)) return;
+    let items: fs.Dirent[];
+    try {
+      items = fs.readdirSync(root, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const item of items) {
+      if (!item.isFile() || !item.name.endsWith('.owner')) continue;
+      const name = item.name.slice(0, -'.owner'.length);
+      if (!isWorkspaceSnapshotName(name, key)) continue;
+      const markerPath = path.join(root, item.name);
+      const owner = readOwnerMarker(markerPath);
+      if (!owner || owner.workspaceKey !== key) continue;
+      if (owner.pid === process.pid) {
+        if (activeSnapshotTokens.has(owner.token)) continue;
+      } else if (isProcessAlive(owner.pid)) {
+        continue;
       }
-      await removeWorkTree(git, entry.path, assertBeforeDelete);
-      await git(['update-ref', '-d', snapshotRef(base)]).catch((err: unknown) => {
-        if (err instanceof ToolError) throw err;
-      });
-    }
-    assertBeforeDelete();
-    let removedUnregistered = false;
-    if (fs.existsSync(root)) {
-      for (const item of fs.readdirSync(root, { withFileTypes: true })) {
-        if (!item.isDirectory() || !isWorkspaceSnapshotName(item.name, key) || liveBases.has(item.name)) continue;
-        assertBeforeDelete();
-        await fs.promises.rm(path.join(root, item.name), { recursive: true, force: true, maxRetries: 3 });
-        removedUnregistered = true;
-      }
-    }
-    if (removedUnregistered) {
-      await git(['worktree', 'prune']).catch((err: unknown) => {
-        if (err instanceof ToolError) throw err;
-      });
-    }
-    const refsOut = await git(['for-each-ref', '--format=%(refname)', SNAPSHOT_REF_PREFIX]).catch((err: unknown) => {
-      if (err instanceof ToolError) throw err;
-      return '';
-    });
-    for (const refName of refsOut.split(/\r?\n/).filter(Boolean)) {
-      const base = refName.slice(SNAPSHOT_REF_PREFIX.length);
-      if (!isWorkspaceSnapshotName(base, key) || liveBases.has(base)) continue;
-      await git(['update-ref', '-d', refName]).catch((err: unknown) => {
-        if (err instanceof ToolError) throw err;
-      });
+      await reclaimMarkerAllocation(git, registry.entries, path.join(root, name), markerPath, snapshotRef(name), assertBeforeDelete);
     }
   });
+}
+
+async function reclaimMarkerAllocation(
+  git: (args: string[]) => Promise<string>,
+  registryEntries: readonly WorktreeRegistryEntry[],
+  target: string,
+  markerPath: string,
+  ref: string,
+  beforeDelete: () => void,
+): Promise<void> {
+  const rethrowIfBudget = (err: unknown) => {
+    if (err instanceof ToolError) throw err;
+  };
+  const targetCanonical = canonicalPath(target);
+  const name = path.basename(target);
+  const knownByGit = registryEntries.filter(entry => entry.wtPath && canonicalPath(entry.wtPath) === targetCanonical);
+  const interruptedAdmins = registryEntries.filter(entry => !entry.wtPath && entry.adminName === name);
+
+  if (knownByGit.length > 0) {
+    await git(['worktree', 'unlock', target]).catch(rethrowIfBudget);
+    if (fs.existsSync(target)) {
+      await git(['worktree', 'remove', '--force', '--force', target]).catch(rethrowIfBudget);
+    }
+    for (const entry of knownByGit) {
+      if (fs.existsSync(entry.adminDir)) {
+        beforeDelete();
+        await fs.promises.rm(entry.adminDir, { recursive: true, force: true, maxRetries: 3 });
+      }
+    }
+  }
+  for (const entry of interruptedAdmins) {
+    beforeDelete();
+    await fs.promises.rm(entry.adminDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+  await git(['update-ref', '-d', ref]).catch(rethrowIfBudget);
+  if (fs.existsSync(target)) {
+    beforeDelete();
+    await fs.promises.rm(target, { recursive: true, force: true, maxRetries: 3 });
+  }
+  if (!fs.existsSync(target)) {
+    beforeDelete();
+    await fs.promises.rm(markerPath, { force: true });
+  }
 }
 
 function cleanupAllowanceMs(context: BackendReadContext | undefined): number {
@@ -705,71 +734,88 @@ function createCleanupContext(workspace: string, context: BackendReadContext | u
   return { remainingMs, git, assertTimeLeft };
 }
 
-type WorktreeLockState = { status: 'locked'; reason: string } | { status: 'unlocked' } | { status: 'unreadable' };
-
 /**
- * Inspects a snapshot worktree's own `<gitdir>/locked` file directly (from `<target>/.git` or
- * `<gitCommonDir>/worktrees/<name>`), without needing `git worktree list`.
+ * Unregisters `target` and deletes `ref` while holding the repository worktree lock. Directory
+ * removal runs afterward outside the lock.
  */
-function readWorktreeLockReason(target: string, gitCommonDir: string | undefined): WorktreeLockState {
-  let wtGitDir: string | undefined;
-  const dotGit = path.join(target, '.git');
-  try {
-    if (fs.statSync(dotGit, { throwIfNoEntry: false })?.isFile()) {
-      const match = /^gitdir:\s*(.+)$/im.exec(fs.readFileSync(dotGit, 'utf8'));
-      if (match?.[1]) wtGitDir = path.resolve(target, match[1].trim());
-    }
-  } catch {
-    return { status: 'unreadable' };
-  }
-  if (!wtGitDir && gitCommonDir) {
-    const candidate = path.join(gitCommonDir, 'worktrees', path.basename(target));
-    if (fs.existsSync(candidate)) {
-      const gitdirFile = path.join(candidate, 'gitdir');
-      try {
-        if (!fs.existsSync(gitdirFile) || canonicalPath(fs.readFileSync(gitdirFile, 'utf8').trim()) === canonicalPath(dotGit)) {
-          wtGitDir = candidate;
-        }
-      } catch {
-        return { status: 'unreadable' };
-      }
-    }
-  }
-  if (!wtGitDir) return { status: 'unlocked' };
-  const lockedFile = path.join(wtGitDir, 'locked');
-  try {
-    return { status: 'locked', reason: fs.readFileSync(lockedFile, 'utf8').trim() };
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { status: 'unlocked' };
-    return { status: 'unreadable' };
-  }
-}
-
-/**
- * Removes `target` and `ref` only if `target` is either unregistered, unlocked, or locked with
- * this allocation's `token`. Caller must hold the repository worktree lock.
- */
-async function performCleanUp(
+async function unregisterWorktree(
   git: (args: string[]) => Promise<string>,
   target: string,
   ref: string,
   token: string,
   gitCommonDir: string | undefined,
-  beforeDeleteDir: () => void,
-): Promise<void> {
-  const lockState = readWorktreeLockReason(target, gitCommonDir);
-  if (lockState.status === 'unreadable') return;
-  if (lockState.status === 'locked' && parseSnapshotLockToken(lockState.reason) !== token) return;
-  await removeWorkTree(git, target, beforeDeleteDir);
-  await git(['update-ref', '-d', ref]).catch((err: unknown) => {
+  beforeDelete: () => void,
+): Promise<boolean> {
+  const marker = readOwnerMarker(ownerMarkerPath(target));
+  if (marker && marker.token !== token) return false;
+  const rethrowIfBudget = (err: unknown) => {
     if (err instanceof ToolError) throw err;
+  };
+  await git(['worktree', 'unlock', target]).catch(rethrowIfBudget);
+  if (fs.existsSync(target)) {
+    const removed = await git(['worktree', 'remove', '--force', '--force', target]).then(
+      () => true,
+      err => {
+        rethrowIfBudget(err);
+        return false;
+      },
+    );
+    if (!removed) {
+      await git(['worktree', 'prune']).catch(rethrowIfBudget);
+    }
+  }
+  if (gitCommonDir) {
+    const registry = readWorktreeRegistry(gitCommonDir);
+    if (registry.readable) {
+      const targetCanonical = canonicalPath(target);
+      const name = path.basename(target);
+      for (const entry of registry.entries) {
+        const matches = entry.wtPath ? canonicalPath(entry.wtPath) === targetCanonical : entry.adminName === name;
+        if (!matches) continue;
+        beforeDelete();
+        await fs.promises.rm(entry.adminDir, { recursive: true, force: true, maxRetries: 3 });
+      }
+    }
+  }
+  await git(['update-ref', '-d', ref]).catch(rethrowIfBudget);
+  return true;
+}
+
+/**
+ * Deletes any remaining directory off the repository lock, racing against remaining teardown time;
+ * when time expires, lets it finish in the background and keeps `.owner` until it is gone.
+ */
+async function finishDirectoryRemoval(target: string, cleanup: CleanupContext): Promise<void> {
+  if (cleanup.remainingMs() <= 0) return;
+  const markerPath = ownerMarkerPath(target);
+  const rmWork = (async () => {
+    if (fs.existsSync(target)) {
+      await fs.promises.rm(target, { recursive: true, force: true, maxRetries: 3 });
+    }
+    if (!fs.existsSync(target)) {
+      await fs.promises.rm(markerPath, { force: true });
+    }
+  })().catch(() => {
+    /* Marker remains until the directory is gone so a later review reclaims what is left. */
+  });
+  const left = cleanup.remainingMs();
+  if (left <= 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    rmWork,
+    new Promise<void>(resolve => {
+      timer = setTimeout(resolve, left);
+      timer.unref?.();
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
   });
 }
 
 /**
- * Removes the snapshot's ref and work tree under one monotonic cleanup deadline bounded by the
- * call's remaining teardown allowance; leaves the snapshot for later leftover cleanup if busy or
- * out of time.
+ * Removes the snapshot's ref, registration and work tree under one monotonic cleanup deadline
+ * bounded by the call's remaining teardown allowance; deletes any leftover directory after
+ * releasing the repository lock and leaves `.owner` until it is gone.
  */
 async function cleanUp(
   workspace: string,
@@ -793,47 +839,21 @@ async function cleanUp(
     context?.budget && !context.budget.isCallerAborted()
       ? (combineSignals(lockController.signal, context.budget.teardownSignal) ?? lockController.signal)
       : lockController.signal;
+  let unregistered = false;
   try {
     fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-    await withFileLock(
+    unregistered = await withFileLock(
       lockPath,
-      () => performCleanUp(cleanup.git, target, ref, token, gitCommonDir, () => cleanup.assertTimeLeft('snapshot cleanup')),
+      () => unregisterWorktree(cleanup.git, target, ref, token, gitCommonDir, () => cleanup.assertTimeLeft('snapshot cleanup')),
       { timeoutMs: allowanceMs, abortSignal: lockSignal },
     );
   } catch {
-    // Lock could not be taken in time, teardown expired, or directory inaccessible; leave the locked
-    // snapshot for a later review's leftover cleanup instead of blocking past teardown.
+    // Lock could not be taken in time, teardown expired, or unregistration failed; leave the
+    // marker and snapshot for a later review's leftover cleanup instead of blocking past teardown.
   } finally {
     clearTimeout(lockTimer);
   }
-}
-
-/**
- * Removes a snapshot work tree and its registration; propagates `ToolError` (`ABORTED`/`TIMEOUT`)
- * before touching the directory on disk.
- */
-async function removeWorkTree(git: (args: string[]) => Promise<string>, target: string, beforeDeleteDir: () => void): Promise<void> {
-  const rethrowIfBudget = (err: unknown) => {
-    if (err instanceof ToolError) throw err;
-  };
-  await git(['worktree', 'unlock', target]).catch(rethrowIfBudget);
-  let removed = false;
-  if (fs.existsSync(target)) {
-    removed = await git(['worktree', 'remove', '--force', target]).then(
-      () => true,
-      err => {
-        rethrowIfBudget(err);
-        return false;
-      },
-    );
-  }
-  // A directory Git no longer knows, or one already removed from disk: clean it and prune its registration.
-  if (fs.existsSync(target)) {
-    beforeDeleteDir();
-    await fs.promises.rm(target, { recursive: true, force: true, maxRetries: 3 });
-    removed = false;
-  }
-  if (!removed) {
-    await git(['worktree', 'prune']).catch(rethrowIfBudget);
+  if (unregistered) {
+    await finishDirectoryRemoval(target, cleanup);
   }
 }

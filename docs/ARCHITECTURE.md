@@ -395,35 +395,38 @@ and reuses that session's snapshot directory name (or the legacy `<key>` directo
 earlier record has none) after a successful non-error turn so per-directory native sessions (such
 as Claude) resume in the same path, falling back to a fresh directory with a warning if another
 live review is using it. A short file lock per Git repository serializes only worktree/ref
-creation, leftover cleanup and removal, never the review turn itself, bounded by
+creation, leftover cleanup and Git unregistration, never the review turn itself, bounded by
 `reviewGitTimeout` during creation and by remaining teardown allowance during cleanup (leaving a
-contested snapshot locked for later leftover cleanup instead of blocking). Each snapshot work tree is
-created already locked via `git worktree add --lock --reason "CoAgent8 review snapshot, pid <pid>, token <token>"`
-(#287), falling back to `git worktree add` followed by `git worktree lock --reason` only when an older
-Git rejects `--reason` on `add`, so even interrupted creation leaves an identifiable lock and repository
-cleanup hooks and `git worktree prune` skip active snapshots; an
-in-memory set tracks active tokens of this server process, and per-snapshot cleanup verifies
-ownership directly from that worktree's `locked` file (`<gitdir>/locked`) without needing
-`git worktree list`. At the start of a review, snapshots of that workspace registered in the
-common Git directory's `worktrees/` registry whose lock names a process that is no longer
-running (checked with `process.kill(pid, 0)`), whose PID is this server with an inactive token
-(such as one left after cleanup lock contention or teardown expiry), or that are unlocked are
-removed along with their refs, stopping before any directory deletion if cancelled or out of time;
-if the `worktrees/` registry directory or any entry's `gitdir` cannot be read completely, leftover
-cleanup fails closed and deletes nothing for that review so unreadable live snapshots are never treated
-as unregistered. Snapshots of other live processes or with an unrecognized lock reason are untouched.
-The checkout is detached and runs no hooks; a
-workspace in a subdirectory runs in the same subdirectory of the snapshot. A repository whose
+contested snapshot marked for later leftover cleanup instead of blocking). Before `git worktree add`,
+an ownership marker (`<snapshot root>/<name>.owner` JSON containing `pid`, `token` and workspace key)
+is written outside the worktree directory first and removed last; ownership is decided by this
+marker rather than Git's lock reason or registry state, and the worktree is also locked with
+`git worktree lock --reason "CoAgent8 review snapshot, pid <pid>, token <token>"` via
+`git worktree add --lock --reason ...` (falling back to add-then-lock only when an older Git rejects
+`--reason`) (#287) so repository cleanup hooks and `git worktree prune` skip active snapshots. An
+in-memory set tracks active tokens of this server process. At the start of a review, leftover cleanup
+inspects `<gitCommonDir>/worktrees/` directly without relying on `git worktree list` (skipping cleanup
+only when `<gitCommonDir>/worktrees/` itself is unreadable as a whole) and walks `<name>.owner` markers
+for that workspace: an allocation whose marker's PID is no longer running (checked with `process.kill(pid, 0)`)
+or whose PID is this server with an inactive token is reclaimed regardless of Git state (unlocking and
+`worktree remove --force --force` if Git knows it, otherwise removing any matching admin directory under
+`<gitCommonDir>/worktrees/` including interrupted registrations without `gitdir`, then deleting its ref,
+directory, and finally the `.owner` marker), stopping before disk deletion on cancellation or timeout.
+Unmarked registry entries and snapshots of other live processes are never touched, and an incomplete
+entry that is not ours never stops cleanup of marked allocations. The checkout is detached and runs no
+hooks; a workspace in a subdirectory runs in the same subdirectory of the snapshot. A repository whose
 attributes name any filter (Git LFS and the like, in any attribute file the snapshot has,
 `info/attributes`, or the system or global file Git reports), submodules, untracked files over
 the bounds, a revision without the workspace's subdirectory or a failed step keep an uncommitted
 or staged review in the workspace with a warning; no filter runs. A commit, branch or range
 review is refused in those cases (`POLICY_DENIED`, no model turn), because the workspace may not
 hold the reviewed state and comparing it could run a filter. Line endings follow the
-repository's attributes, as in any checkout. The snapshot is unlocked and removed after the
-turn, also after a cancellation, under a single monotonic cleanup deadline (`performance.now()` bounded
-by the call budget's remaining teardown allowance, checking that time remains before asynchronous
-`fs.promises.rm` and leaving the snapshot for later leftover cleanup if time runs out); server checks
+repository's attributes, as in any checkout. After the turn (also after a cancellation), Git
+unregistration and ref deletion run under the repository lock within a single monotonic cleanup
+deadline (`performance.now()` bounded by the call budget's remaining teardown allowance), and any
+remaining directory removal runs after releasing the repository lock, racing `fs.promises.rm` against
+the remaining teardown time (letting slow removals finish in the background with errors ignored and
+keeping `.owner` until the directory is gone so a later review reclaims what is left); server checks
 still run in the workspace. Review Git commands
 (collection, snapshot materialization, line counting and post-turn verification) are bounded by
 the call's execution budget or teardown budget during teardown (`reviewGitTimeout`), keeping
