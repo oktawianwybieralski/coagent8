@@ -2099,7 +2099,7 @@ test('a model-only default for the VS Code setting is still written when the con
         governance: { models: { allow: [], ask: [], deny: codex?.deny ?? [] } },
       }),
     );
-    const before = fs.readFileSync(configFile, 'utf8');
+    let before = fs.readFileSync(configFile, 'utf8');
     fsp.writeFile = (file, ...rest) =>
       String(file).includes('config.json.lease.tmp.')
         ? Promise.reject(Object.assign(new Error(`${code}: lock file not writable`), { code }))
@@ -2112,7 +2112,22 @@ test('a model-only default for the VS Code setting is still written when the con
           ? {
               codexEfforts: ['low', 'medium', 'high', 'xhigh'],
               editorSettings: { 'codex.defaultModel': 'gpt-6-luna' },
-              steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: codex.pick }],
+              steps: [
+                { label: /Codex CLI$/ },
+                { label: /gpt-6-astra$/ },
+                { label: '$(star) Set as Default' },
+                {
+                  label: codex.pick,
+                  ...(codex.before
+                    ? {
+                        before: () => {
+                          codex.before(configFile);
+                          before = fs.readFileSync(configFile, 'utf8');
+                        },
+                      }
+                    : {}),
+                },
+              ],
             }
           : {
               extraAgyModels,
@@ -2166,10 +2181,32 @@ test('a model-only default for the VS Code setting is still written when the con
   assert.equal(deniedRetained.errors.length, 1);
   assert.match(
     deniedRetained.errors[0],
-    /Model 'gpt-6-astra' with the configured reasoning effort 'high' is denied by the user, and the chosen effort low could not be saved because .*config\.json cannot be written, so the default model stays as it was/,
+    /Model 'gpt-6-astra' with the configured reasoning effort 'high' is denied by the user, and .*config\.json cannot be written to save the chosen effort low, so the default model stays as it was/,
   );
   assert.deepEqual(deniedRetained.settingUpdates, []);
   assert.deepEqual(deniedRetained.warnings, []);
+  // The same check when the chosen effort is the retained one: a pair denied after the picker
+  // opened is refused, not written.
+  const denyHigh = configFile => {
+    const current = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    current.governance.models.deny = ['gpt-6-astra-high'];
+    fs.writeFileSync(configFile, JSON.stringify(current));
+  };
+  const deniedMeanwhile = await runWithLockDenied('EACCES', { pick: 'high', stored: 'high', before: denyHigh });
+  assert.equal(deniedMeanwhile.errors.length, 1);
+  assert.match(
+    deniedMeanwhile.errors[0],
+    /Model 'gpt-6-astra' with the configured reasoning effort 'high' is denied by the user, and .*config\.json cannot be written, so the default model stays as it was/,
+  );
+  assert.deepEqual(deniedMeanwhile.settingUpdates, []);
+  // A retained effort the model does not accept does not apply at execution (resolveConfiguredEffort),
+  // so its denied variant does not block the model: the setting is written, with a warning that
+  // CLI default was not saved.
+  const notAccepted = await runWithLockDenied('EACCES', { pick: 'CLI default', stored: 'max', deny: ['gpt-6-astra-max'] });
+  assert.deepEqual(notAccepted.errors, []);
+  assert.deepEqual(notAccepted.settingUpdates, astra);
+  assert.equal(notAccepted.warnings.length, 1);
+  assert.match(notAccepted.warnings[0], /but the default effort CLI default was not saved/);
   // Another lock failure on an effort change still fails, and the setting is not written.
   const effortFailed = await runWithLockDenied('EIO', { pick: 'high' });
   assert.equal(effortFailed.errors.length, 1);

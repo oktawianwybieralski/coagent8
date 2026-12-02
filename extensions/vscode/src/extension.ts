@@ -57,6 +57,7 @@ import {
 import { clearCliResolverCache } from '../../../src/execution/cli-resolver.js';
 import { EDITOR_SETTINGS, EDITOR_SETTINGS_ENV } from '../../../src/config-overrides.js';
 import { VSCODE_EXTENSION_EXECUTABLE } from '../../../src/backends/executable.js';
+import { resolveConfiguredEffort } from '../../../src/backends/effort.js';
 import { GITHUB_BUG_REPORT_TEMPLATE_URL } from '../../../src/diagnostics/issue.js';
 import {
   readInstallRecord,
@@ -1724,7 +1725,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
    * file, else before the setting under the same config lease; if the setting then fails, the effort
    * stays and the error says so.
    */
-  async function writeDefaultModel(id: ProviderId, model: string, effort?: string | null): Promise<void> {
+  async function writeDefaultModel(id: ProviderId, model: string, effort?: string | null, efforts: string[] = []): Promise<void> {
     if (!isValidModelIdentifier(model)) {
       throw new Error(`Invalid model identifier: '${redactDiagnostic(model, 64)}'`);
     }
@@ -1755,9 +1756,31 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       let effortWritten = false;
       let settingStarted = false;
       let effortNotSaved: unknown;
+      // Without the lease (read-only config directory) config.json keeps its effort, so the new
+      // default runs with the effort execution would apply to it: the configured one when the
+      // model accepts it (as resolveConfiguredEffort decides for a turn), else none. A denied
+      // (model, effort) pair is refused; otherwise the setting is written, with a warning only
+      // when the chosen effort was not saved.
+      const writeUnlocked = async (cause: unknown) => {
+        const retained = configuredEffort(id);
+        const catalog = { source: 'model report', models: [{ id: model, efforts }] };
+        const applied = resolveConfiguredEffort(id, retained, undefined, model, catalog, id === 'agy').effort;
+        const run = applied ? { effort: applied } : {};
+        if (readGovernance(file).models.deny.some(listed => namesModelRun(listed, model, run))) {
+          const what = applied
+            ? `Model '${redactDiagnostic(model, 64)}' with the configured reasoning effort '${applied}'`
+            : `Model '${redactDiagnostic(model, 64)}'`;
+          throw new Error(
+            `${what} is denied by the user, and ${where} cannot be written${chosen !== undefined && chosen !== (retained ?? null) ? ` to save the chosen effort ${chosen ?? 'CLI default'}` : ''}, so the default model stays as it was.`,
+            { cause },
+          );
+        }
+        if (chosen !== undefined && chosen !== (retained ?? null)) effortNotSaved = cause;
+        await updateSetting();
+      };
       try {
         await startTracked(async () => {
-          if (chosen === undefined) return withDefaultModelLease(model, file, updateSetting);
+          if (chosen === undefined) return withDefaultModelLease(model, file, updateSetting, writeUnlocked);
           try {
             await setDefaultEffort(id, chosen, file, {
               model,
@@ -1772,18 +1795,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
             // A read-only config directory: the setting is written as before #294, after the deny
             // check above; only a changed effort warns that it was not saved.
             if (settingStarted || !isUnwritableConfigError(error)) throw error;
-            const retained = configuredEffort(id);
-            if (chosen !== (retained ?? null)) {
-              // The stored effort stays configured, so the new default runs with it: refuse a denied pair.
-              if (retained && readGovernance(file).models.deny.some(listed => namesModelRun(listed, model, { effort: retained }))) {
-                throw new Error(
-                  `Model '${redactDiagnostic(model, 64)}' with the configured reasoning effort '${retained}' is denied by the user, and the chosen effort ${chosen ?? 'CLI default'} could not be saved because ${where} cannot be written, so the default model stays as it was.`,
-                  { cause: error },
-                );
-              }
-              effortNotSaved = error;
-            }
-            await updateSetting();
+            await writeUnlocked(error);
           }
         });
       } catch (error) {
@@ -1983,7 +1995,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
         }
         try {
           // The chosen effort, or its removal, is applied to the file as it is under the lease.
-          await writeDefaultModel(id, targetModel, targetEffort);
+          await writeDefaultModel(id, targetModel, targetEffort, row.efforts);
         } catch (error) {
           if (isDeactivating) return;
           void vscode.window.showErrorMessage(

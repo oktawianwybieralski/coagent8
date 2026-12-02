@@ -1000,13 +1000,19 @@ export async function setDefaultEffort(
  * @param model - The model about to be set as a default.
  * @param file - The configuration file whose lease and deny list apply.
  * @param write - The write to run while the lease is held.
+ * @param unlocked - Runs instead of `write` when the lock file cannot be created, with that
+ * error; it does its own deny check. Without it, `write` runs.
  * @remarks When the lock file cannot be created (`EACCES`, `EPERM`, `EROFS`: a read-only
- * configuration directory), `write` runs without the lease, as before it, relying on the
- * caller's deny check.
+ * configuration directory), the write runs without the lease, as before it.
  * @throws `ToolError` (`POLICY_DENIED`) for a denied model; otherwise what `write` throws, or
  * when the configuration cannot be locked (other than an uncreatable lock file) or read.
  */
-export async function withDefaultModelLease(model: string, file: string, write: () => Promise<void>): Promise<void> {
+export async function withDefaultModelLease(
+  model: string,
+  file: string,
+  write: () => Promise<void>,
+  unlocked?: (cause: unknown) => Promise<void>,
+): Promise<void> {
   let entered = false;
   try {
     ensureConfigDir(file);
@@ -1020,7 +1026,7 @@ export async function withDefaultModelLease(model: string, file: string, write: 
     // that lives in VS Code: write it as before the lease, after the caller's deny check.
     // Other failures, such as another window holding the lease past the timeout, still fail.
     if (entered || !isUnwritableConfigError(error)) throw error;
-    await write();
+    await (unlocked ? unlocked(error) : write());
   }
 }
 
