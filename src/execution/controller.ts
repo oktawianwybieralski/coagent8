@@ -73,6 +73,7 @@ import type {
   BackendReadContext,
 } from '../contracts/execution.js';
 import { createPhaseTracker } from './runtime/timing.js';
+import { withTurnEnvironmentOptions } from './nested-turn.js';
 import {
   prepareTask,
   type ExecutionRequest,
@@ -162,10 +163,21 @@ export interface TaskOptions {
    */
   treeUnconfirmed?: () => boolean;
   /**
-   * Keeps the session's earlier native thread id when this turn fails (used when a review fell
-   * back to a fresh snapshot directory so a failed turn cannot pair a new native id with the old path).
+   * Strips repository-routing Git variables (`GIT_DIR`, `GIT_INDEX_FILE`, etc.) and sets
+   * `GIT_NO_REPLACE_OBJECTS=1` in the backend turn's environment when running inside a snapshot copy.
    */
-  preserveThreadOnFailure?: boolean;
+  isolateGitCopy?: boolean;
+  /**
+   * Starts a fresh native backend thread instead of resuming `session.threadId` (used when a
+   * review continuation runs in a new snapshot directory whose path differs from the earlier turn's).
+   * On a failed fresh turn, nothing changes in the session record.
+   */
+  freshNativeSession?: boolean;
+  /**
+   * Snapshot allocation directory name (`<key>-<id>`) for this turn, persisted alongside `threadId`
+   * in the controller's post-turn session update under its turn lease.
+   */
+  snapshotName?: string;
 }
 
 const activeExecutionTasks = new Set<Promise<unknown>>();
@@ -613,12 +625,13 @@ async function executeTaskInternal(
           budgetAbortListenerAdded = true;
         }
 
+        const effectiveThreadId = options.freshNativeSession ? null : session.threadId;
         const executionOptions: ExecutionOptions = {
           cwd: options.executionCwd ?? cwd,
           model,
           reasoningEffort,
-          nativeSessionId: session.threadId,
-          threadId: session.threadId,
+          nativeSessionId: effectiveThreadId,
+          threadId: effectiveThreadId,
           timeoutMs: remainingExecutionMs,
           abortSignal: cancelController.signal,
           onEvent: receive,
@@ -627,10 +640,11 @@ async function executeTaskInternal(
           ...(options.requireEnvelope ? { requireCompleteTurn: true } : {}),
         };
         await options.onTurnStart?.({ sessionHandle: session.sessionHandle, backend: backend.id, model: model ?? null });
-        const raw: ExecutionResult = await backend.adapter.execute(
-          withAnswerLanguage(prompt, configSnapshot.config.answerLanguage),
-          executionOptions,
-        );
+        const runAdapter = () =>
+          backend.adapter.execute(withAnswerLanguage(prompt, configSnapshot.config.answerLanguage), executionOptions);
+        const raw: ExecutionResult = options.isolateGitCopy
+          ? await withTurnEnvironmentOptions({ isolateGitCopy: true }, runAdapter)
+          : await runAdapter();
         // Validate terminal results defensively, including adapters supplied at runtime.
         const validStatus = ['completed', 'failed', 'cancelled', 'timed_out'].includes(raw.status || '');
         const contradictory = raw.status === 'completed' && (raw.isError || !!raw.error);
@@ -652,7 +666,7 @@ async function executeTaskInternal(
           continuationAvailable:
             protocolTrusted &&
             !!raw.continuationAvailable &&
-            !!(raw.nativeSessionId || raw.threadId || session.threadId) &&
+            !!(raw.nativeSessionId || raw.threadId || effectiveThreadId) &&
             error?.code !== 'SESSION_INVALID' &&
             error?.code !== 'SANDBOX_UNAVAILABLE',
           output: protocolTrusted ? redactCredentialFormats(raw.output || '') : '',
@@ -703,11 +717,12 @@ async function executeTaskInternal(
         const raw = result as ExecutionResult;
         const protocolTrusted = !result.error || result.error.code !== 'PROTOCOL_ERROR';
         const turnSucceeded = !result.isError && result.status === 'completed';
-        if (protocolTrusted && (raw.nativeSessionId || raw.threadId) && (!options.preserveThreadOnFailure || turnSucceeded)) {
+        if (protocolTrusted && (raw.nativeSessionId || raw.threadId) && (!options.freshNativeSession || turnSucceeded)) {
           await doUpdateSession(
             handle,
             {
               threadId: raw.nativeSessionId || raw.threadId || null,
+              ...(options.snapshotName && turnSucceeded ? { snapshotName: options.snapshotName } : {}),
               model: raw.model || model,
               reasoningEffort,
               cliVersion: backend.probe.version,
@@ -716,7 +731,7 @@ async function executeTaskInternal(
             token,
           );
         }
-        if (result.error?.code === 'SESSION_INVALID') {
+        if (result.error?.code === 'SESSION_INVALID' && !options.freshNativeSession) {
           await doUpdateSession(handle, { state: 'invalidated', threadId: null, lastErrorCode: result.error.code }, token);
         }
       } catch (sessionErr) {

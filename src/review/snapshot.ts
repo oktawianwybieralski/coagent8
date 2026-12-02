@@ -5,30 +5,28 @@
  * @remarks
  * Uncommitted changes become a commit built from a temporary index (a copy of the user's index
  * plus every untracked, non-ignored file within the review bounds); staged changes become a
- * commit of the index alone; committed scopes use their target revision. Each review allocates its
- * own directory (`<key>-<id>`) under the short temporary snapshot root (`c8wt`), preceded by an
- * exclusive ownership marker (`<snapshot root>/<name>.owner` JSON with `pid`, `token`,
- * `workspaceKey`, `createdAt`, `headSha`, and optional `baseSha`) and an exclusive directory
- * creation (`fs.mkdirSync` without `recursive`), keeping active tokens of this process in memory
- * until cleanup finishes (#287, #290). Materialization clones the user's repository with
- * `git clone --shared --no-checkout --template=<empty>` (stripping repository-local Git routing
- * environment variables such as `GIT_DIR` and `GIT_INDEX_FILE` and verifying the copy's own git
- * directory), copies `info/attributes` and effective checkout/attribute settings (`core.autocrlf`,
- * `core.eol`, `core.symlinks`, `core.ignorecase`, `core.attributesFile`, and
- * `core.longpaths=true`), checks attributes in the clone before checkout so no checkout filter
- * (such as Git LFS) can run, and runs `git -c core.hooksPath=<empty> checkout --detach <commit>`.
+ * commit of the index alone; committed scopes use their target revision. Each review allocates a
+ * brand-new unique directory (`<key>-<id>`) under the short temporary snapshot root (`c8wt`) via
+ * exclusive non-recursive `fs.mkdirSync` (never reused), and writes an owner record
+ * (`.coagent8-owner.json` with `pid`, `serverId`, `startedAt`, `workspaceKey`, and pin ref names
+ * and expected SHAs) inside that freshly created directory (#287, #290). Empty Git template,
+ * hooks, and `core.attributesFile` paths are created inside the allocation directory, and the
+ * copy is cloned into `<allocation>/repo` with `git clone --shared --no-checkout --template=<tpl>`
+ * (stripping repository-local Git routing environment variables such as `GIT_DIR` and
+ * `GIT_INDEX_FILE`), verified with `git rev-parse --absolute-git-dir --show-toplevel` to resolve
+ * inside the allocation before copying the source's `info/attributes`, checking attributes in the
+ * clone for checkout filters, and running `git -c core.hooksPath=<hooks> checkout --detach <commit>`.
  * Replace objects (`GIT_NO_REPLACE_OBJECTS=1` / `--no-replace-objects`) are disabled across
  * collection, materialization, verification, and reviewer commands so source and copy always see
  * identical commits and patches. Short-lived pin refs in the user's repository
  * (`refs/coagent8/review/<name>/head` and, when a base exists, `refs/coagent8/review/<name>/base`)
  * are created create-only (`update-ref --no-deref <ref> <sha> ""`) and deleted with their expected
- * SHA (`update-ref --no-deref -d <ref> <sha>`). Cleanup deletes pin refs, then the created
- * directory, then the marker within one monotonic teardown deadline, continuing slow directory
- * removals in the background while keeping the active token and marker until done. Leftover
- * cleanup atomically claims stale `.owner` / `.reclaim-*` files by rename before revalidating and
- * removing them, and removes a legacy registered worktree at `<root>/<key>` only when verified
- * clean, detached, and matching `refs/coagent8/review/<key>` (removing a lone unreferenced legacy
- * ref idempotently).
+ * SHA (`update-ref --no-deref -d <ref> <sha>`). Cleanup deletes pin refs then the allocation
+ * directory within one monotonic teardown deadline (continuing slow removals in the background);
+ * failures are logged, not thrown. Best-effort stale cleanup at the start of a review removes
+ * allocations of dead owners (or unowned directories older than 24 h that look like ours) and
+ * sweeps orphaned `refs/coagent8/review/` pin refs. Registered worktrees from older versions are
+ * never touched.
  *
  * @packageDocumentation
  */
@@ -37,56 +35,69 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {
-  assertNotExpired,
-  combineSignals,
-  isolatedCopyGitEnv,
-  reviewGitEnv,
-  reviewGitTimeout,
-  runGit,
-  type GitScopeInfo,
-} from '../workspace/git.js';
+import { combineSignals, isolatedCopyGitEnv, reviewGitEnv, reviewGitTimeout, runGit, type GitScopeInfo } from '../workspace/git.js';
 import { canonicalPath } from '../workspace/identity.js';
 import type { BackendReadContext } from '../contracts/execution.js';
 import { ToolError } from '../contracts/error.js';
+import { redactDiagnostic } from '../security/redaction.js';
 
 /** Untracked bytes a snapshot hashes at most, per file and in total, as the review input does. */
 export const SNAPSHOT_MAX_UNTRACKED_FILE_BYTES = 256 * 1024;
 export const SNAPSHOT_MAX_UNTRACKED_TOTAL_BYTES = 3 * 1024 * 1024;
 
+/** Name of the owner record JSON file written inside each snapshot allocation directory. */
+export const SNAPSHOT_OWNER_FILE = '.coagent8-owner.json';
+
 const SNAPSHOT_REF_PREFIX = 'refs/coagent8/review/';
 const CHECKOUT_CONFIG_PATTERN = '^core\\.(autocrlf|eol|symlinks|ignorecase)$';
+const MAX_ATTRIBUTE_FILE_BYTES = 1024 * 1024;
+const STALE_UNOWNED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const EMPTY_SHA256 = crypto.createHash('sha256').update('').digest('hex');
 
-/** Tokens of snapshot allocations currently active in this server process. */
-const activeSnapshotTokens = new Set<string>();
+/** Unique identity of this server process instance, recorded in each owner record. */
+const SERVER_ID = crypto.randomUUID();
+
+/** Allocation directory names currently active (or being removed in background) in this process. */
+const liveAllocations = new Set<string>();
 
 /** A materialized review state. */
 export interface ReviewSnapshot {
-  /** The separate repository copy root. */
+  /** Unique allocation directory name (`<key>-<id>`) under {@link snapshotRoot}. */
+  name: string;
+  /** The separate repository copy root (`<allocation>/repo`). */
   path: string;
   /** Where the reviewer runs: the workspace's place inside the snapshot copy. */
   cwd: string;
   /** The commit it shows. */
   commit: string;
-  /** Warning when a preferred session snapshot directory was busy and a fresh one was used instead. */
-  fallbackWarning?: string;
   /** SHA-256 of `<copy>/.git/info/attributes` at materialization, or `null` when absent. */
   infoAttributesDigest?: string | null;
+  /** Empty `core.attributesFile` inside the allocation directory. */
+  emptyAttributesPath?: string;
 }
 
-/** Options controlling snapshot allocation for a review call. */
-export interface ReviewSnapshotOptions {
-  /** Preferred snapshot directory name (`<key>-<id>` or legacy `<key>`) from an earlier turn of the same session. */
-  preferredName?: string;
-  /** Whether this review continues an existing session; without `preferredName`, reuses the legacy `<key>` directory. */
-  followUp?: boolean;
-}
+type AttributeDigestResult = { ok: true; digest: string | null } | { ok: false };
 
-function fileSha256(file: string): string | null {
+/**
+ * Hashes an attribute file with a 1 MiB cap, failing closed on symlinks, directories, oversized
+ * files, or any error other than `ENOENT`.
+ */
+function readAttributeDigest(file: string): AttributeDigestResult {
+  let stat: fs.Stats;
   try {
-    return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-  } catch {
-    return null;
+    stat = fs.lstatSync(file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, digest: null };
+    return { ok: false };
+  }
+  if (!stat.isFile() || stat.size > MAX_ATTRIBUTE_FILE_BYTES) return { ok: false };
+  try {
+    const content = fs.readFileSync(file);
+    if (content.byteLength > MAX_ATTRIBUTE_FILE_BYTES) return { ok: false };
+    return { ok: true, digest: crypto.createHash('sha256').update(content).digest('hex') };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, digest: null };
+    return { ok: false };
   }
 }
 
@@ -110,12 +121,22 @@ export async function snapshotChanged(snapshot: ReviewSnapshot, context?: Backen
   const status = await git(['status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=none']);
   if (status.length > 0) return 'The reviewer changed files in the snapshot of the reviewed state';
   // An untracked or ignored `.gitattributes`, or a modified `info/attributes`, alters how Git reads the patch.
-  const untrackedAttrs = await git(['ls-files', '--others', '-z', '--', ':(top,glob)**/.gitattributes']);
+  const attrPathspec =
+    process.platform === 'win32' || process.platform === 'darwin' ? ':(top,glob,icase)**/.gitattributes' : ':(top,glob)**/.gitattributes';
+  const untrackedAttrs = await git(['ls-files', '--others', '-z', '--', attrPathspec]);
   if (untrackedAttrs.length > 0) return 'The reviewer changed attributes in the snapshot of the reviewed state';
   const gitDir = (await git(['rev-parse', '--git-dir'])).trim();
-  const currentInfoDigest = fileSha256(path.resolve(snapshot.path, gitDir, 'info', 'attributes'));
+  const currentInfo = readAttributeDigest(path.resolve(snapshot.path, gitDir, 'info', 'attributes'));
   const expectedInfoDigest = snapshot.infoAttributesDigest === undefined ? null : snapshot.infoAttributesDigest;
-  if (currentInfoDigest !== expectedInfoDigest) return 'The reviewer changed attributes in the snapshot of the reviewed state';
+  if (!currentInfo.ok || currentInfo.digest !== expectedInfoDigest) {
+    return 'The reviewer changed attributes in the snapshot of the reviewed state';
+  }
+  if (snapshot.emptyAttributesPath) {
+    const currentEmpty = readAttributeDigest(snapshot.emptyAttributesPath);
+    if (!currentEmpty.ok || currentEmpty.digest !== EMPTY_SHA256) {
+      return 'The reviewer changed attributes in the snapshot of the reviewed state';
+    }
+  }
   return undefined;
 }
 
@@ -134,15 +155,15 @@ export function snapshotRoot(): string {
   return path.join(os.tmpdir(), 'c8wt');
 }
 
-/** Whether a directory is the workspace or inside it, by their real paths; a missing one is outside. */
-function insideWorkspace(dir: string, workspace: string): boolean {
-  const realWorkspace = canonicalPath(workspace);
+/** Whether `dir` is `parent` or strictly inside it, by their real paths; a missing one is outside. */
+function insideDirectory(dir: string, parent: string): boolean {
+  const realParent = canonicalPath(parent);
   // The directory may not exist yet: its nearest existing parent decides.
   let probe = path.resolve(dir);
   while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
   const realDir = canonicalPath(probe);
-  if (!realDir || !realWorkspace) return false;
-  const relative = path.relative(realWorkspace, realDir);
+  if (!realDir || !realParent) return false;
+  const relative = path.relative(realParent, realDir);
   return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
@@ -151,18 +172,13 @@ function workspaceKey(workspace: string): string {
   return crypto.createHash('sha256').update(canonicalPath(workspace)).digest('hex').slice(0, 12);
 }
 
-/** Whether a directory or ref suffix belongs to `key` (per-review `<key>-<id>` or legacy `<key>`). */
-function isWorkspaceSnapshotName(name: string, key: string): boolean {
-  return name === key || name.startsWith(`${key}-`);
-}
-
 /**
- * Allocates a unique directory path under {@link snapshotRoot} for one review's snapshot copy.
+ * Allocates a unique allocation directory path under {@link snapshotRoot} for one review's snapshot.
  * @param workspace - The reviewed workspace path.
  * @param id - Optional suffix distinguishing concurrent reviews of the same workspace.
- * @returns The snapshot directory path.
+ * @returns The snapshot allocation directory path.
  */
-export function snapshotPath(workspace: string, id = crypto.randomBytes(4).toString('hex')): string {
+export function snapshotPath(workspace: string, id = crypto.randomBytes(6).toString('hex')): string {
   return path.join(snapshotRoot(), `${workspaceKey(workspace)}-${id}`);
 }
 
@@ -174,48 +190,54 @@ function snapshotBaseRef(name: string): string {
   return `${SNAPSHOT_REF_PREFIX}${name}/base`;
 }
 
-interface OwnerMarker {
+interface OwnerRecord {
   pid: number;
-  token: string;
+  serverId: string;
+  startedAt: string;
   workspaceKey: string;
-  createdAt?: string;
+  headRef?: string;
+  baseRef?: string;
   headSha?: string;
   baseSha?: string;
 }
 
-function ownerMarkerPath(target: string): string {
-  return `${target}.owner`;
+function ownerRecordPath(allocDir: string): string {
+  return path.join(allocDir, SNAPSHOT_OWNER_FILE);
 }
 
-function readOwnerMarker(markerPath: string): OwnerMarker | null {
+function readOwnerRecord(allocDir: string): OwnerRecord | null {
   let raw: string;
   try {
-    raw = fs.readFileSync(markerPath, 'utf8');
+    raw = fs.readFileSync(ownerRecordPath(allocDir), 'utf8');
   } catch {
     return null;
   }
   try {
-    const parsed = JSON.parse(raw) as Partial<OwnerMarker>;
+    const parsed = JSON.parse(raw) as Partial<OwnerRecord>;
     if (
       typeof parsed.pid === 'number' &&
       Number.isSafeInteger(parsed.pid) &&
       parsed.pid > 0 &&
-      typeof parsed.token === 'string' &&
-      parsed.token.length > 0 &&
+      typeof parsed.serverId === 'string' &&
+      parsed.serverId.length > 0 &&
+      typeof parsed.startedAt === 'string' &&
+      parsed.startedAt.length > 0 &&
       typeof parsed.workspaceKey === 'string' &&
       parsed.workspaceKey.length > 0
     ) {
       return {
         pid: parsed.pid,
-        token: parsed.token,
+        serverId: parsed.serverId,
+        startedAt: parsed.startedAt,
         workspaceKey: parsed.workspaceKey,
-        ...(typeof parsed.createdAt === 'string' ? { createdAt: parsed.createdAt } : {}),
+        ...(typeof parsed.headRef === 'string' && parsed.headRef.startsWith(SNAPSHOT_REF_PREFIX) ? { headRef: parsed.headRef } : {}),
+        ...(typeof parsed.baseRef === 'string' && parsed.baseRef.startsWith(SNAPSHOT_REF_PREFIX) ? { baseRef: parsed.baseRef } : {}),
         ...(typeof parsed.headSha === 'string' && /^[0-9a-f]{40,64}$/i.test(parsed.headSha) ? { headSha: parsed.headSha } : {}),
         ...(typeof parsed.baseSha === 'string' && /^[0-9a-f]{40,64}$/i.test(parsed.baseSha) ? { baseSha: parsed.baseSha } : {}),
       };
     }
   } catch {
-    /* Corrupt or half-written marker: do not claim ownership. */
+    /* Corrupt or half-written owner record: do not claim ownership. */
   }
   return null;
 }
@@ -228,6 +250,18 @@ function isProcessAlive(pid: number): boolean {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'EPERM';
   }
+}
+
+function isOwnerDead(name: string, owner: OwnerRecord): boolean {
+  if (owner.pid === process.pid && owner.serverId === SERVER_ID) {
+    return !liveAllocations.has(name);
+  }
+  return !isProcessAlive(owner.pid);
+}
+
+function logCleanupFailure(detail: string, err?: unknown): void {
+  const suffix = err ? `: ${redactDiagnostic(err instanceof Error ? err.message : String(err), 256)}` : '';
+  process.stderr.write(`Warning: snapshot cleanup ${detail}${suffix}\n`);
 }
 
 /**
@@ -263,7 +297,6 @@ function canFallbackToWorkspace(info: Pick<GitScopeInfo, 'type'>): boolean {
  * @param workspace - The user's work tree.
  * @param context - The call's read context; its budget bounds the Git commands that build the snapshot.
  * @param fn - Gets the snapshot, or undefined and why there is none.
- * @param options - Optional snapshot allocation options (such as reusing a session's snapshot directory).
  * @returns What `fn` returns.
  */
 export async function withReviewSnapshot<T>(
@@ -271,10 +304,9 @@ export async function withReviewSnapshot<T>(
   workspace: string,
   context: BackendReadContext | undefined,
   fn: (snapshot: ReviewSnapshot | undefined, skipped?: string) => Promise<T>,
-  options?: ReviewSnapshotOptions,
 ): Promise<T> {
-  // A snapshot or marker inside the reviewed work tree would add itself to the change it copies.
-  if (insideWorkspace(snapshotRoot(), workspace)) {
+  // A snapshot inside the reviewed work tree would add itself to the change it copies.
+  if (insideDirectory(snapshotRoot(), workspace)) {
     const reason = 'the temporary directory for snapshots lies inside the workspace';
     if (!canFallbackToWorkspace(info)) {
       throw new ToolError('POLICY_DENIED', `Cannot review ${info.label} without a snapshot work tree: ${reason}. No model turn started.`);
@@ -290,36 +322,30 @@ export async function withReviewSnapshot<T>(
     }
     return fn(undefined, reason);
   }
-  return runInSnapshot(info, workspace, context, fn, options);
+  return runInSnapshot(info, workspace, context, fn);
 }
 
 interface SnapshotState {
   name: string;
-  target: string;
-  markerPath: string;
+  allocDir: string;
   headRef: string;
   baseRef?: string;
   headSha?: string;
   baseSha?: string;
-  token: string;
   allocated: boolean;
-  dirCreated: boolean;
 }
 
 async function releaseAllocated(workspace: string, state: SnapshotState, context: BackendReadContext | undefined): Promise<void> {
   let handedOffToBackground = false;
-  const allocatedToken = state.token;
+  const allocatedName = state.name;
   try {
     if (state.allocated) {
       handedOffToBackground = await cleanUp(workspace, state, context);
     }
   } finally {
     state.allocated = false;
-    if (handedOffToBackground) {
-      state.token = '';
-    } else if (allocatedToken) {
-      activeSnapshotTokens.delete(allocatedToken);
-      state.token = '';
+    if (!handedOffToBackground && allocatedName) {
+      liveAllocations.delete(allocatedName);
     }
   }
 }
@@ -329,7 +355,6 @@ async function runInSnapshot<T>(
   workspace: string,
   context: BackendReadContext | undefined,
   fn: (snapshot: ReviewSnapshot | undefined, skipped?: string) => Promise<T>,
-  options?: ReviewSnapshotOptions,
 ): Promise<T> {
   const git = (args: string[], env?: NodeJS.ProcessEnv, cwd = workspace) =>
     runGit(args, cwd, context, reviewGitTimeout(context), undefined, undefined, reviewGitEnv(env));
@@ -352,26 +377,16 @@ async function runInSnapshot<T>(
       ).then(out => (cut ? reject(new Error('a Git listing exceeded its output bound')) : resolve(out)), reject);
     });
   const key = workspaceKey(workspace);
-  const requestedName = options?.preferredName ?? (options?.followUp ? key : undefined);
-  const preferredName =
-    requestedName &&
-    isWorkspaceSnapshotName(requestedName, key) &&
-    (requestedName === key || /^[a-f0-9]{12}-[a-zA-Z0-9_-]{1,32}$/.test(requestedName))
-      ? requestedName
-      : undefined;
   const state: SnapshotState = {
     name: '',
-    target: '',
-    markerPath: '',
+    allocDir: '',
     headRef: '',
-    token: '',
     allocated: false,
-    dirCreated: false,
   };
   let snapshot: ReviewSnapshot | undefined;
   let skipped: string | undefined;
   try {
-    const made = await materialize(info, workspace, git, copyGit, list, key, context, state, preferredName);
+    const made = await materialize(info, workspace, git, copyGit, list, key, context, state);
     if (typeof made === 'string') {
       skipped = made;
       if (state.allocated) await releaseAllocated(workspace, state, context);
@@ -423,7 +438,6 @@ async function materialize(
   key: string,
   context: BackendReadContext | undefined,
   state: SnapshotState,
-  preferredName: string | undefined,
 ): Promise<ReviewSnapshot | string> {
   const revision = targetRevision(info);
   const none = Promise.resolve('');
@@ -432,24 +446,21 @@ async function materialize(
     return '';
   };
   // Independent reads at once: each Git start costs time, on Windows most of all.
-  const [where, untracked, head, targetCommit, systemAttributes, globalAttributes, checkoutConfigRaw, attributesFileRaw] =
-    await Promise.all([
-      git(['rev-parse', '--show-toplevel', '--git-dir', '--git-common-dir', '--show-prefix', '--git-path', 'info/attributes']),
-      info.type === 'uncommitted' ? list(['ls-files', '--others', '--exclude-standard', '-z', '--', ':(top)']) : none,
-      revision ? none : git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).catch(ignoreMissing),
-      revision ? git(['rev-parse', '--verify', `${revision}^{commit}`]) : none,
-      // Where Git itself reads system and global attributes, whatever this installation configured.
-      git(['var', 'GIT_ATTR_SYSTEM']),
-      git(['var', 'GIT_ATTR_GLOBAL']),
-      git(['config', '--get-regexp', '-z', CHECKOUT_CONFIG_PATTERN]).catch(ignoreMissing),
-      git(['config', '--path', '--get', 'core.attributesFile']).catch(ignoreMissing),
-    ]);
-  const [topLevelLine = '', gitDirLine = '', gitCommonDirLine = '', prefixLine = '', infoAttributesLine = ''] = where.split(/\r?\n/);
+  const [where, untracked, head, targetCommit, systemAttributes, globalAttributes, checkoutConfigRaw] = await Promise.all([
+    git(['rev-parse', '--show-toplevel', '--git-dir', '--show-prefix', '--git-path', 'info/attributes']),
+    info.type === 'uncommitted' ? list(['ls-files', '--others', '--exclude-standard', '-z', '--', ':(top)']) : none,
+    revision ? none : git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).catch(ignoreMissing),
+    revision ? git(['rev-parse', '--verify', `${revision}^{commit}`]) : none,
+    // Where Git itself reads system and global attributes, whatever this installation configured.
+    git(['var', 'GIT_ATTR_SYSTEM']),
+    git(['var', 'GIT_ATTR_GLOBAL']),
+    git(['config', '--get-regexp', '-z', CHECKOUT_CONFIG_PATTERN]).catch(ignoreMissing),
+  ]);
+  const [topLevelLine = '', gitDirLine = '', prefixLine = '', infoAttributesLine = ''] = where.split(/\r?\n/);
   const topLevel = path.resolve(workspace, topLevelLine.trim());
   const gitDir = path.resolve(workspace, gitDirLine.trim());
-  const gitCommonDir = path.resolve(workspace, gitCommonDirLine.trim() || gitDirLine.trim());
-  // Remove crashed-server leftovers and any legacy registered worktree before checking filters or allocating.
-  await cleanLeftovers(workspace, git, copyGit, gitCommonDir, key, context);
+  // Best-effort stale cleanup before checking filters or allocating; never fails the review.
+  await cleanStaleSnapshots(git, key, context);
   // Exactly as Git prints it, without its trailing slash: a directory name may start with a space.
   const prefix = prefixLine.replace(/\/+$/, '');
   // Any filter in any attribute source keeps the review in the workspace, before a filter could run.
@@ -485,64 +496,35 @@ async function materialize(
   const types = await list(['ls-tree', '-r', '--full-tree', '--format=%(objecttype)', commit]);
   if (/^commit$/m.test(types)) return 'the repository has submodules or nested repositories, which a snapshot would leave empty';
 
-  let legacyRefBlocksKey = false;
-  if (preferredName === key) {
-    const existingLegacyRef = (
-      await git(['rev-parse', '--verify', '--quiet', `${SNAPSHOT_REF_PREFIX}${key}^{commit}`]).catch(ignoreMissing)
-    ).trim();
-    legacyRefBlocksKey = existingLegacyRef.length > 0;
-  }
-
-  let fallbackWarning: string | undefined;
-  const tryAllocate = (candidateName: string): boolean => {
-    const target = path.join(snapshotRoot(), candidateName);
-    const markerPath = ownerMarkerPath(target);
-    const token = crypto.randomBytes(6).toString('hex');
-    activeSnapshotTokens.add(token);
-    try {
-      fs.writeFileSync(
-        markerPath,
-        JSON.stringify({
-          pid: process.pid,
-          token,
-          workspaceKey: key,
-          createdAt: new Date().toISOString(),
-          headSha: commit,
-          ...(info.base ? { baseSha: info.base } : {}),
-        }),
-        { flag: 'wx' },
-      );
-    } catch (err) {
-      activeSnapshotTokens.delete(token);
-      if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
-      throw err;
-    }
-    try {
-      // Exclusive directory creation: never adopt or later delete a directory created outside CoAgent8.
-      fs.mkdirSync(target);
-    } catch (err) {
-      fs.rmSync(markerPath, { force: true });
-      activeSnapshotTokens.delete(token);
-      if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
-      throw err;
-    }
-    state.name = candidateName;
-    state.target = target;
-    state.markerPath = markerPath;
-    state.headRef = snapshotHeadRef(candidateName);
-    state.baseRef = info.base ? snapshotBaseRef(candidateName) : undefined;
-    state.token = token;
-    state.allocated = true;
-    state.dirCreated = true;
-    return true;
-  };
-
-  if (preferredName && (legacyRefBlocksKey || !tryAllocate(preferredName))) {
-    fallbackWarning =
-      'The previous session snapshot directory is in use by another review; ran in a fresh snapshot directory, so native session resume may start fresh.';
-  }
+  // Exclusive allocation: every review gets a new unique name, never reused.
   for (let attempt = 0; !state.allocated && attempt < 8; attempt++) {
-    tryAllocate(`${key}-${crypto.randomBytes(4).toString('hex')}`);
+    const candidateName = `${key}-${crypto.randomBytes(6).toString('hex')}`;
+    const allocDir = path.join(snapshotRoot(), candidateName);
+    liveAllocations.add(candidateName);
+    try {
+      fs.mkdirSync(allocDir);
+    } catch (err) {
+      liveAllocations.delete(candidateName);
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw err;
+    }
+    const headRef = snapshotHeadRef(candidateName);
+    const baseRef = info.base ? snapshotBaseRef(candidateName) : undefined;
+    state.name = candidateName;
+    state.allocDir = allocDir;
+    state.headRef = headRef;
+    state.baseRef = baseRef;
+    state.allocated = true;
+    const ownerRecord: OwnerRecord = {
+      pid: process.pid,
+      serverId: SERVER_ID,
+      startedAt: new Date().toISOString(),
+      workspaceKey: key,
+      headRef,
+      headSha: commit,
+      ...(baseRef && info.base ? { baseRef, baseSha: info.base } : {}),
+    };
+    fs.writeFileSync(ownerRecordPath(allocDir), JSON.stringify(ownerRecord), { flag: 'wx' });
   }
   if (!state.allocated) {
     throw new Error('could not allocate a fresh snapshot directory');
@@ -556,28 +538,36 @@ async function materialize(
     state.baseSha = info.base;
   }
 
-  const emptyDir = path.join(snapshotRoot(), 'no-hooks');
-  fs.mkdirSync(emptyDir, { recursive: true });
+  // Empty template, hooks, and attributes file created exclusively inside the allocation directory.
+  const templateDir = path.join(state.allocDir, 'tpl');
+  const hooksDir = path.join(state.allocDir, 'hooks');
+  const emptyAttrsFile = path.join(state.allocDir, 'empty-attrs');
+  const repoDir = path.join(state.allocDir, 'repo');
+  fs.mkdirSync(templateDir);
+  fs.mkdirSync(hooksDir);
+  fs.writeFileSync(emptyAttrsFile, '', { flag: 'wx' });
+
   const checkoutSettings = parseCheckoutConfig(checkoutConfigRaw);
-  const resolvedAttrFile = attributesFileRaw.trim();
-  if (resolvedAttrFile) {
-    checkoutSettings.set(
-      'core.attributesfile',
-      path.isAbsolute(resolvedAttrFile) ? resolvedAttrFile : path.resolve(topLevel, resolvedAttrFile),
-    );
-  }
+  checkoutSettings.set('core.attributesfile', emptyAttrsFile);
   checkoutSettings.set('core.longpaths', 'true');
   const configArgs = [...checkoutSettings.entries()].flatMap(([setting, value]) => ['-c', `${setting}=${value}`]);
   await copyGit(
-    ['clone', '--shared', '--no-checkout', `--template=${emptyDir}`, ...configArgs, '--', topLevel, state.target],
-    snapshotRoot(),
+    ['clone', '--shared', '--no-checkout', `--template=${templateDir}`, ...configArgs, '--', topLevel, repoDir],
+    state.allocDir,
   );
 
-  // Verify the copy uses its own `.git` directory before modifying config, attributes, or checking out.
-  const cloneGitDirRaw = (await copyGit(['rev-parse', '--git-dir'], state.target)).trim();
-  const cloneGitDir = path.resolve(state.target, cloneGitDirRaw);
-  if (canonicalPath(cloneGitDir) !== canonicalPath(path.join(state.target, '.git'))) {
-    throw new Error('snapshot clone did not resolve its own git directory');
+  // Verify the copy's git-dir and top-level both resolve inside this allocation before modifying or checking out.
+  const clonePathsRaw = await copyGit(['rev-parse', '--absolute-git-dir', '--show-toplevel'], repoDir);
+  const [cloneGitDirLine = '', cloneTopLevelLine = ''] = clonePathsRaw.split(/\r?\n/);
+  const cloneGitDir = path.resolve(repoDir, cloneGitDirLine.trim());
+  const cloneTopLevel = path.resolve(repoDir, cloneTopLevelLine.trim());
+  if (
+    !insideDirectory(cloneGitDir, state.allocDir) ||
+    !insideDirectory(cloneTopLevel, state.allocDir) ||
+    canonicalPath(cloneTopLevel) !== canonicalPath(repoDir) ||
+    canonicalPath(cloneGitDir) !== canonicalPath(path.join(repoDir, '.git'))
+  ) {
+    throw new Error('snapshot clone did not resolve inside its allocation directory');
   }
 
   const sourceInfoAttributes = infoAttributesLine.trim() ? path.resolve(workspace, infoAttributesLine.trim()) : '';
@@ -586,36 +576,40 @@ async function materialize(
     fs.mkdirSync(path.dirname(cloneInfoAttributes), { recursive: true });
     fs.copyFileSync(sourceInfoAttributes, cloneInfoAttributes);
   }
-  const infoAttributesDigest = fileSha256(cloneInfoAttributes);
+  const infoDigestResult = readAttributeDigest(cloneInfoAttributes);
+  if (!infoDigestResult.ok) {
+    throw new Error('snapshot info/attributes could not be verified');
+  }
 
   // Check filters against the exact attribute sources the clone will use before checkout runs.
   const [cloneSystemAttributes, cloneGlobalAttributes, cloneCommittedFilter] = await Promise.all([
-    copyGit(['var', 'GIT_ATTR_SYSTEM'], state.target),
-    copyGit(['var', 'GIT_ATTR_GLOBAL'], state.target),
-    copyGit(['grep', '-l', '-I', '-e', 'filter=', commit, '--', ':(top,glob)**/.gitattributes'], state.target).catch((err: unknown) => {
+    copyGit(['var', 'GIT_ATTR_SYSTEM'], repoDir),
+    copyGit(['var', 'GIT_ATTR_GLOBAL'], repoDir),
+    copyGit(['grep', '-l', '-I', '-e', 'filter=', commit, '--', ':(top,glob)**/.gitattributes'], repoDir).catch((err: unknown) => {
       if ((err as Error).message === 'Git exited with code 1') return '';
       throw err;
     }),
   ]);
   if (
     Boolean(cloneCommittedFilter.trim()) ||
-    hasFilterAttribute([cloneInfoAttributes, cloneSystemAttributes, cloneGlobalAttributes], state.target)
+    hasFilterAttribute([cloneInfoAttributes, cloneSystemAttributes, cloneGlobalAttributes], repoDir)
   ) {
     return 'the repository names a checkout filter (such as Git LFS) in its attributes';
   }
 
-  await copyGit(['-c', `core.hooksPath=${emptyDir}`, 'checkout', '--detach', commit], state.target);
+  await copyGit(['-c', `core.hooksPath=${hooksDir}`, 'checkout', '--detach', commit], repoDir);
 
   // A revision without the workspace's subdirectory has no place to run in.
-  if (prefix && !fs.statSync(path.join(state.target, prefix), { throwIfNoEntry: false })?.isDirectory()) {
+  if (prefix && !fs.statSync(path.join(repoDir, prefix), { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error('the reviewed revision has no such subdirectory');
   }
   return {
-    path: state.target,
-    cwd: prefix ? path.join(state.target, prefix) : state.target,
+    name: state.name,
+    path: repoDir,
+    cwd: prefix ? path.join(repoDir, prefix) : repoDir,
     commit,
-    infoAttributesDigest,
-    ...(fallbackWarning ? { fallbackWarning } : {}),
+    infoAttributesDigest: infoDigestResult.digest,
+    emptyAttributesPath: emptyAttrsFile,
   };
 }
 
@@ -675,247 +669,107 @@ function untrackedOverBounds(listing: string, workspace: string): string | null 
   return null;
 }
 
-interface WorktreeEntry {
-  path: string;
-  head?: string;
-  detached: boolean;
-}
-
-function parseWorktreeList(raw: string): WorktreeEntry[] {
-  const entries: WorktreeEntry[] = [];
-  for (const stanza of raw.split('\0\0')) {
-    const fields = stanza.split('\0').filter(Boolean);
-    const wtField = fields.find(f => f.startsWith('worktree '));
-    if (!wtField) continue;
-    const headField = fields.find(f => f.startsWith('HEAD '));
-    entries.push({
-      path: wtField.slice('worktree '.length),
-      head: headField?.slice('HEAD '.length),
-      detached: fields.includes('detached'),
-    });
-  }
-  return entries;
-}
-
-/**
- * Removes the legacy registered worktree (`<root>/<key>`) once only when ownership is verified
- * (`refs/coagent8/review/<key>` exists and matches its detached, clean HEAD), and removes a lone
- * unreferenced legacy ref idempotently so `<key>/head` is not blocked by a ref D/F conflict.
- */
-async function removeLegacyRegisteredWorktree(
-  git: (args: string[]) => Promise<string>,
-  copyGit: (args: string[], cwd: string) => Promise<string>,
-  gitCommonDir: string,
-  key: string,
-  beforeDelete: () => void,
-): Promise<void> {
-  const legacyRef = `${SNAPSHOT_REF_PREFIX}${key}`;
-  const legacyRefSha = (
-    await git(['rev-parse', '--verify', '--quiet', `${legacyRef}^{commit}`]).catch((err: unknown) => {
-      if (err instanceof ToolError) throw err;
-      return '';
-    })
-  ).trim();
-  const worktreesDir = path.join(gitCommonDir, 'worktrees');
-  let hasWorktrees = false;
-  try {
-    hasWorktrees = fs.readdirSync(worktreesDir).length > 0;
-  } catch {
-    hasWorktrees = false;
-  }
-  if (!hasWorktrees && !legacyRefSha) return;
-
-  const legacyTarget = path.join(snapshotRoot(), key);
-  const legacyCanonical = canonicalPath(legacyTarget);
-  const worktrees = parseWorktreeList(await git(['worktree', 'list', '--porcelain', '-z']));
-  const legacyEntry = worktrees.find(entry => canonicalPath(entry.path) === legacyCanonical);
-  const rethrowIfToolError = (err: unknown) => {
-    if (err instanceof ToolError) throw err;
-  };
-
-  if (legacyEntry) {
-    if (!legacyRefSha || !legacyEntry.detached || legacyEntry.head !== legacyRefSha || fs.existsSync(ownerMarkerPath(legacyTarget))) {
-      return;
-    }
-    if (fs.existsSync(legacyTarget)) {
-      let ownGitDir = '';
-      let ownHead = '';
-      let status = 'dirty';
-      try {
-        ownGitDir = (await copyGit(['rev-parse', '--git-dir'], legacyTarget)).trim();
-        ownHead = (await copyGit(['rev-parse', '--verify', 'HEAD^{commit}'], legacyTarget)).trim();
-        status = await copyGit(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'], legacyTarget);
-      } catch (err) {
-        if (err instanceof ToolError) throw err;
-        return;
-      }
-      const resolvedGitDir = canonicalPath(path.resolve(legacyTarget, ownGitDir));
-      const worktreesCanonical = canonicalPath(worktreesDir);
-      if (!resolvedGitDir.startsWith(worktreesCanonical + path.sep) || ownHead !== legacyRefSha || status.length > 0) {
-        return;
-      }
-    }
-    beforeDelete();
-    await git(['worktree', 'remove', '--force', '--force', legacyTarget]).catch(rethrowIfToolError);
-    beforeDelete();
-    await git(['update-ref', '--no-deref', '-d', legacyRef, legacyRefSha]).catch(rethrowIfToolError);
-    return;
-  }
-
-  // Interrupted legacy cleanup can leave the old ref after the worktree is gone; remove it if unreferenced.
-  if (legacyRefSha && !worktrees.some(entry => entry.head === legacyRefSha)) {
-    beforeDelete();
-    await git(['update-ref', '--no-deref', '-d', legacyRef, legacyRefSha]).catch(rethrowIfToolError);
-  }
-}
-
-/** Deletes a pin ref only if its current commit matches `expectedSha` (or resolves cleanly when `expectedSha` is absent). */
+/** Deletes a pin ref only if its current commit matches `expectedSha`. */
 async function deletePinnedRef(git: (args: string[]) => Promise<string>, ref: string, expectedSha?: string): Promise<void> {
-  if (expectedSha) {
-    try {
-      await git(['update-ref', '--no-deref', '-d', ref, expectedSha]);
-    } catch (err) {
-      if (err instanceof ToolError) throw err;
-      // Missing ref or a ref moved by another actor is left alone rather than forcing deletion.
-    }
-    return;
-  }
-  const current = (
-    await git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).catch((err: unknown) => {
-      if (err instanceof ToolError) throw err;
-      return '';
-    })
-  ).trim();
-  if (!current) return;
-  await git(['update-ref', '--no-deref', '-d', ref, current]);
-}
-
-function parseLeftoverEntryName(fileName: string): { name: string; reclaimerPid?: number; reclaimerToken?: string } | null {
-  if (fileName.endsWith('.owner')) {
-    return { name: fileName.slice(0, -'.owner'.length) };
-  }
-  const reclaimMatch = /^(.+)\.reclaim-(\d+)-([a-zA-Z0-9_-]+)$/.exec(fileName);
-  if (!reclaimMatch) return null;
-  return { name: reclaimMatch[1]!, reclaimerPid: Number(reclaimMatch[2]), reclaimerToken: reclaimMatch[3] };
+  if (!expectedSha) return;
+  await git(['update-ref', '--no-deref', '-d', ref, expectedSha]);
 }
 
 /**
- * Reclaims allocations of this workspace whose `.owner` (or abandoned `.reclaim-*`) marker names a
- * dead PID or an inactive token of this process by atomically renaming the marker to an exclusive
- * claim file and revalidating before deleting pin refs, directory, and claim file.
+ * Best-effort stale cleanup at the start of a review; never fails the review.
+ * Removes stale snapshot directories of dead owners (or unowned snapshot-like directories older
+ * than 24 h) after deleting their pin refs with expected SHAs, and sweeps orphaned
+ * `refs/coagent8/review/<name>/head|base` pins in the source repository.
  */
-async function cleanLeftovers(
-  workspace: string,
+async function cleanStaleSnapshots(
   git: (args: string[]) => Promise<string>,
-  copyGit: (args: string[], cwd: string) => Promise<string>,
-  gitCommonDir: string,
   key: string,
   context: BackendReadContext | undefined,
 ): Promise<void> {
   const budgetSignal = context?.phase === 'teardown' ? context.budget?.teardownSignal : context?.budget?.executionSignal;
   const effectiveSignal = combineSignals(context?.abortSignal, budgetSignal);
-  const assertBeforeDelete = () => assertNotExpired(effectiveSignal, context, 'Snapshot leftover cleanup');
-  await removeLegacyRegisteredWorktree(git, copyGit, gitCommonDir, key, assertBeforeDelete);
-
+  const stopped = () => Boolean(effectiveSignal?.aborted || (context?.budget && reviewGitTimeout(context) <= 0));
   const root = snapshotRoot();
-  let items: fs.Dirent[];
-  try {
-    items = fs.readdirSync(root, { withFileTypes: true });
-  } catch {
-    return;
-  }
+  const handledNames = new Set<string>();
 
-  const unhandedTokens = new Set<string>();
-  const claimed: Array<{ name: string; target: string; claimPath: string; token: string; owner: OwnerMarker }> = [];
   try {
+    let items: fs.Dirent[] = [];
+    try {
+      items = fs.readdirSync(root, { withFileTypes: true });
+    } catch {
+      items = [];
+    }
+
+    const now = Date.now();
     for (const item of items) {
-      if (!item.isFile()) continue;
-      const parsedEntry = parseLeftoverEntryName(item.name);
-      if (!parsedEntry || !isWorkspaceSnapshotName(parsedEntry.name, key)) continue;
-      const entryPath = path.join(root, item.name);
-      const owner = readOwnerMarker(entryPath);
-      if (!owner || owner.workspaceKey !== key) continue;
-      const holderPid = parsedEntry.reclaimerPid ?? owner.pid;
-      const holderToken = parsedEntry.reclaimerToken ?? owner.token;
-      if (holderPid === process.pid) {
-        if (activeSnapshotTokens.has(holderToken)) continue;
-      } else if (isProcessAlive(holderPid)) {
+      if (stopped()) return;
+      if (!item.isDirectory() || !item.name.startsWith(`${key}-`)) continue;
+      if (liveAllocations.has(item.name)) continue;
+      const allocDir = path.join(root, item.name);
+      const owner = readOwnerRecord(allocDir);
+      if (owner) {
+        if (owner.workspaceKey !== key) continue;
+        if (!isOwnerDead(item.name, owner)) continue;
+        handledNames.add(item.name);
+        if (owner.headSha) {
+          await deletePinnedRef(git, owner.headRef ?? snapshotHeadRef(item.name), owner.headSha).catch(() => undefined);
+        }
+        if (stopped()) return;
+        if (owner.baseSha) {
+          await deletePinnedRef(git, owner.baseRef ?? snapshotBaseRef(item.name), owner.baseSha).catch(() => undefined);
+        }
+        if (stopped()) return;
+        await fs.promises.rm(allocDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
         continue;
       }
-      assertBeforeDelete();
-      const reclaimToken = crypto.randomBytes(6).toString('hex');
-      const claimPath = path.join(root, `${parsedEntry.name}.reclaim-${process.pid}-${reclaimToken}`);
-      activeSnapshotTokens.add(reclaimToken);
-      unhandedTokens.add(reclaimToken);
-      try {
-        fs.renameSync(entryPath, claimPath);
-      } catch (err) {
-        activeSnapshotTokens.delete(reclaimToken);
-        unhandedTokens.delete(reclaimToken);
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT' || code === 'EPERM' || code === 'EACCES') continue;
-        throw err;
-      }
-      const revalidated = readOwnerMarker(claimPath);
-      if (
-        !revalidated ||
-        revalidated.workspaceKey !== key ||
-        (revalidated.pid === process.pid ? activeSnapshotTokens.has(revalidated.token) : isProcessAlive(revalidated.pid))
-      ) {
-        activeSnapshotTokens.delete(reclaimToken);
-        unhandedTokens.delete(reclaimToken);
-        continue;
-      }
-      claimed.push({
-        name: parsedEntry.name,
-        target: path.join(root, parsedEntry.name),
-        claimPath,
-        token: reclaimToken,
-        owner: revalidated,
-      });
-    }
-    if (claimed.length === 0) return;
 
-    const leftoverCleanup = createCleanupContext(workspace, context, 'execution');
-    const pendingRemovals: Array<{ target: string; claimPath: string; token: string }> = [];
-    for (const item of claimed) {
-      let refsDeleted = false;
+      // No valid owner record: only clean if older than 24 h AND looks like our snapshot (empty or has our owner file name).
+      let stat: fs.Stats;
       try {
-        assertBeforeDelete();
-        let expectedHeadSha = item.owner.headSha;
-        if (!expectedHeadSha && fs.existsSync(path.join(item.target, '.git'))) {
-          expectedHeadSha = (await copyGit(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], item.target).catch(() => '')).trim();
-        }
-        await deletePinnedRef(git, snapshotHeadRef(item.name), expectedHeadSha);
-        assertBeforeDelete();
-        if (item.owner.baseSha || !item.owner.headSha) {
-          await deletePinnedRef(git, snapshotBaseRef(item.name), item.owner.baseSha);
-        }
-        refsDeleted = true;
-      } catch (err) {
-        if (err instanceof ToolError) throw err;
+        stat = fs.lstatSync(allocDir);
+      } catch {
+        continue;
       }
-      if (!refsDeleted) continue;
-      assertBeforeDelete();
-      if (fs.existsSync(item.target)) {
-        pendingRemovals.push({ target: item.target, claimPath: item.claimPath, token: item.token });
-      } else {
-        await fs.promises.rm(item.claimPath, { force: true });
-        activeSnapshotTokens.delete(item.token);
-        unhandedTokens.delete(item.token);
+      if (!stat.isDirectory() || now - stat.mtimeMs < STALE_UNOWNED_MAX_AGE_MS) continue;
+      let entries: string[];
+      try {
+        entries = fs.readdirSync(allocDir);
+      } catch {
+        continue;
+      }
+      const looksLikeOurs = entries.length === 0 || entries.includes(SNAPSHOT_OWNER_FILE);
+      if (!looksLikeOurs) continue;
+      await fs.promises.rm(allocDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+    }
+
+    if (stopped()) return;
+    // Sweep orphaned pin refs whose directory is missing or whose owner process is dead.
+    const refListing = await git(['for-each-ref', '--format=%(refname) %(objectname)', SNAPSHOT_REF_PREFIX]).catch(() => '');
+    for (const line of refListing.split(/\r?\n/)) {
+      if (stopped()) return;
+      if (!line) continue;
+      const space = line.indexOf(' ');
+      if (space === -1) continue;
+      const refName = line.slice(0, space);
+      const sha = line.slice(space + 1).trim();
+      const match = /^refs\/coagent8\/review\/([^/]+)\/(head|base)$/.exec(refName);
+      if (!match || !sha) continue;
+      const name = match[1]!;
+      const kind = match[2] as 'head' | 'base';
+      if (handledNames.has(name) || liveAllocations.has(name)) continue;
+      const allocDir = path.join(root, name);
+      if (!fs.existsSync(allocDir)) {
+        await deletePinnedRef(git, refName, sha).catch(() => undefined);
+        continue;
+      }
+      const owner = readOwnerRecord(allocDir);
+      if (owner && isOwnerDead(name, owner)) {
+        const expected = kind === 'head' ? (owner.headSha ?? sha) : (owner.baseSha ?? sha);
+        await deletePinnedRef(git, refName, expected).catch(() => undefined);
       }
     }
-    if (pendingRemovals.length > 0) {
-      await Promise.all(
-        pendingRemovals.map(item => {
-          unhandedTokens.delete(item.token);
-          return finishDirectoryRemoval(item.target, leftoverCleanup, item.token, effectiveSignal, item.claimPath);
-        }),
-      );
-      assertBeforeDelete();
-    }
-  } finally {
-    for (const token of unhandedTokens) activeSnapshotTokens.delete(token);
+  } catch {
+    /* Best-effort stale cleanup never fails the review. */
   }
 }
 
@@ -967,62 +821,43 @@ function createCleanupContext(
 }
 
 /**
- * Deletes `target` and then `markerPath`, racing against remaining time; keeps `markerPath`
- * and `activeToken` until background removal finishes (success or failure). Returns true when
- * ownership of `activeToken` was handled or handed off to the background task.
+ * Removes `allocDir`, racing against remaining teardown time; continues slow directory removals
+ * in the background while keeping `name` in `liveAllocations` until done. Logs failures, never throws.
  */
-async function finishDirectoryRemoval(
-  target: string,
-  cleanup: CleanupContext,
-  activeToken?: string,
-  abortSignal?: AbortSignal | null,
-  markerPath = ownerMarkerPath(target),
-): Promise<boolean> {
-  if (abortSignal?.aborted || cleanup.remainingMs() <= 0) {
-    if (activeToken) activeSnapshotTokens.delete(activeToken);
+async function finishDirectoryRemoval(allocDir: string, name: string, cleanup: CleanupContext): Promise<boolean> {
+  if (cleanup.remainingMs() <= 0) {
     return false;
   }
-  const rmWork = (async () => {
-    if (fs.existsSync(target)) {
-      await fs.promises.rm(target, { recursive: true, force: true, maxRetries: 3 });
-    }
-    if (!fs.existsSync(target)) {
-      await fs.promises.rm(markerPath, { force: true });
-    }
-  })()
-    .catch(() => {
-      /* Marker remains until the directory is gone so a later review reclaims what is left. */
+  const rmWork = fs.promises
+    .rm(allocDir, { recursive: true, force: true, maxRetries: 3 })
+    .catch(err => {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        logCleanupFailure(`could not remove directory ${name}`, err);
+      }
     })
     .finally(() => {
-      if (activeToken) activeSnapshotTokens.delete(activeToken);
+      liveAllocations.delete(name);
     });
   const left = cleanup.remainingMs();
-  if (left <= 0 || abortSignal?.aborted) {
+  if (left <= 0) {
     return true;
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
   await Promise.race([
     rmWork,
     new Promise<void>(resolve => {
       timer = setTimeout(resolve, left);
       timer.unref?.();
-      if (abortSignal) {
-        onAbort = resolve;
-        abortSignal.addEventListener('abort', onAbort, { once: true });
-      }
     }),
   ]).finally(() => {
     if (timer) clearTimeout(timer);
-    if (abortSignal && onAbort) abortSignal.removeEventListener('abort', onAbort);
   });
   return true;
 }
 
 /**
- * Removes the snapshot's pin refs, created directory, and `.owner` marker under one monotonic
- * cleanup deadline bounded by the call's remaining teardown allowance; keeps `token` and `.owner`
- * until background removal completes. Returns true when `token` removal was handled or handed off.
+ * Removes the snapshot's pin refs then its allocation directory under one monotonic cleanup
+ * deadline bounded by the call's remaining teardown allowance; failures are logged, not thrown.
  */
 async function cleanUp(workspace: string, state: SnapshotState, context: BackendReadContext | undefined): Promise<boolean> {
   const cleanup = createCleanupContext(workspace, context, 'teardown');
@@ -1034,13 +869,10 @@ async function cleanUp(workspace: string, state: SnapshotState, context: Backend
     if (state.baseRef && state.baseSha) {
       await deletePinnedRef(cleanup.git, state.baseRef, state.baseSha);
     }
-  } catch {
-    // Teardown expired or ref deletion failed; leave marker and snapshot for a later review's leftover cleanup.
+  } catch (err) {
+    // Teardown expired or ref deletion failed; log and leave for a later review's stale cleanup.
+    logCleanupFailure(`could not delete pin refs for ${state.name}`, err);
     return false;
   }
-  if (!state.dirCreated) {
-    await fs.promises.rm(state.markerPath, { force: true }).catch(() => undefined);
-    return false;
-  }
-  return finishDirectoryRemoval(state.target, cleanup, state.token, undefined, state.markerPath);
+  return finishDirectoryRemoval(state.allocDir, state.name, cleanup);
 }

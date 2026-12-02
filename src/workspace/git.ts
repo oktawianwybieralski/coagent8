@@ -196,7 +196,7 @@ export function assertNotExpired(
 }
 
 /** Repository-routing Git environment variables (`git rev-parse --local-env-vars` plus namespace/ceiling) stripped when targeting a snapshot copy. */
-const REPOSITORY_LOCAL_GIT_ENV_VARS = new Set([
+export const REPOSITORY_LOCAL_GIT_ENV_VARS: ReadonlySet<string> = new Set([
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
   'GIT_CEILING_DIRECTORIES',
   'GIT_COMMON_DIR',
