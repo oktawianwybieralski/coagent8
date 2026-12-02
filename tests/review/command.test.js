@@ -485,3 +485,67 @@ test('an uncommitted review with staged changes tells the reviewer how to see wh
   assert.ok(prompt.includes('Some changes are staged.'), prompt.slice(0, 800));
   assert.ok(prompt.includes(`git -C "${dir}" diff --no-ext-diff --no-textconv --cached -- .`));
 });
+
+test('a continuation that fails keeps the earlier turn findings, and a staged generated file counts as staged', async () => {
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'changed\n');
+  git('commit', '-qam', 'change');
+  const original = adapterRegistry.agy;
+  let calls = 0;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async (prompt, options) => {
+      calls++;
+      if (calls > 1) {
+        return {
+          status: 'failed',
+          isError: true,
+          output: '',
+          model: 'fixture-model',
+          truncated: false,
+          continuationAvailable: true,
+          error: { code: 'RATE_LIMITED', message: 'usage limit', retryable: true },
+        };
+      }
+      const text = [
+        'REVIEW: 1',
+        `SNAPSHOT: ${/SNAPSHOT: (\S+)/.exec(prompt)[1]}`,
+        'COVERAGE: PARTIAL',
+        'VERDICT: BLOCKED',
+        'Reviewed: part of a.txt',
+        '[P2] a.txt:1',
+        'Problem: The early finding.',
+        'Evidence: a.txt:1 says so.',
+        'Fix: Change it.',
+        'CHECKS: typecheck=NOT_RUN; tests=NOT_RUN',
+      ].join('\n');
+      options.onEvent({ type: 'assistant_message', messageId: 'm1', text });
+      return {
+        status: 'completed',
+        isError: false,
+        output: text,
+        nativeSessionId: '11111111-2222-3333-4444-555555555555',
+        model: 'fixture-model',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  try {
+    const outcome = await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
+    assert.equal(calls, 2);
+    assert.match(outcome.result.output, /The early finding/);
+    assert.ok(outcome.warnings.some(w => /A continuation of the review failed \(RATE_LIMITED/.test(w)));
+  } finally {
+    adapterRegistry.agy = original;
+  }
+
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), '{"staged": true}\n');
+  git('add', 'package-lock.json');
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), '{"staged": false}\n');
+  const { prompt } = await reviewOnce(dir);
+  assert.ok(prompt.includes('Some changes are staged.'), 'a staged generated file is named as staged');
+});

@@ -351,7 +351,9 @@ export async function executeReview(
     // would ask it to; it stops at COMPLETE, when a round makes no progress, or when the call ends (#282).
     const maxContinuations = config.review?.maxContinuations ?? DEFAULT_REVIEW_CONTINUATIONS;
     let continued = 0;
+    let continuationFailure: string | undefined;
     while (
+      !continuationFailure &&
       continued < maxContinuations &&
       unfinished(outcome) &&
       !budget.isTimedOut() &&
@@ -360,12 +362,18 @@ export async function executeReview(
     ) {
       const next = await turn(outcome);
       continued++;
+      // A continuation that failed (a deadline, a limit) keeps the earlier turn's findings.
+      if (next.isError) {
+        continuationFailure = `A continuation of the review failed (${next.result.error?.code ?? 'error'}: ${redactDiagnostic(next.result.error?.message ?? 'no answer', 200)}); the result is the earlier turn's.`;
+        break;
+      }
       const progressed = reviewedLine(next) !== reviewedLine(outcome);
       outcome = next;
       if (!progressed) break;
     }
     const notes = [
       ...(workTreeNote ? [workTreeNote] : []),
+      ...(continuationFailure ? [continuationFailure] : []),
       ...(continued
         ? [`The review continued ${continued} ${continued === 1 ? 'time' : 'times'} in its session after COVERAGE: PARTIAL.`]
         : []),

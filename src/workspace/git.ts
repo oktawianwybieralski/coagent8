@@ -566,7 +566,8 @@ export async function collectGitScope(
       diff,
       ...(base ? { base } : {}),
       nativeArgs: ['--uncommitted'],
-      ...(staged.trim() ? { hasStaged: true } : {}),
+      // Generated files are left out of the collected text, but a staged one is still staged.
+      ...((await git(['diff', '--cached', '--name-only', '-z', '--', '.'])).trim() ? { hasStaged: true } : {}),
       ...(untrackedLayout ? { untracked: untrackedLayout } : {}),
       ...(untrackedIds.length ? { untrackedIds } : {}),
     });
