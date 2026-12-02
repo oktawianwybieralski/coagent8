@@ -690,8 +690,15 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     vscode.workspace.onDidChangeConfiguration(event => {
       if (!event.affectsConfiguration('coagent8')) return undefined;
       clearCliResolverCache();
-      const synced = syncProfile();
-      changed.fire();
+      const synced = syncProfile(false, false, () => !isDeactivating && !hasActiveCoagentTasks()).then(reg => {
+        if (reg === 'deferred' && !isDeactivating) {
+          void scheduleClientExtensionRefresh();
+          return reg;
+        }
+        if (!isDeactivating && reg !== 'error') changed.fire();
+        return reg;
+      });
+      trackTask(synced);
       return synced;
     }),
   );
@@ -717,6 +724,14 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     trackTask(runtimeSwitch);
     return runtimeSwitch;
   }
+  function syncProfileGated(): Promise<void> {
+    return syncProfile(false, false, () => !isDeactivating && !hasActiveCoagentTasks()).then(reg => {
+      if (reg === 'deferred' && !isDeactivating) {
+        return scheduleClientExtensionRefresh();
+      }
+      return undefined;
+    });
+  }
   function handleExtensionsChanged(): Promise<void> {
     if (isDeactivating) return Promise.resolve();
     clearCliResolverCache();
@@ -729,7 +744,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       const bundleChanged = Boolean(diskDigest && diskDigest !== servingBundle.digest);
       if (!bundleChanged) {
         if (extensionPathsChanged) return scheduleClientExtensionRefresh();
-        return syncProfile().then(() => undefined);
+        return syncProfileGated();
       }
       runtimeSwitch = runtimeSwitch.then(async () => {
         if (isDeactivating) return;
@@ -760,7 +775,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     const diskDigest = readBundleDigest(bundlePath);
     if (!diskDigest || diskDigest === servingBundle.digest || isRefusedDigest(diskDigest, bundleVersion)) {
       if (extensionPathsChanged) return scheduleClientExtensionRefresh();
-      return syncProfile().then(() => undefined);
+      return syncProfileGated();
     }
     runtimeSwitch = runtimeSwitch.then(async () => {
       if (isDeactivating) return;

@@ -4873,3 +4873,49 @@ test('client extension path change during a running task defers syncProfile and 
     ),
   );
 });
+
+test('two extensions-change events in a row during a running task write nothing until the task ends (#295)', async () => {
+  let defChangesWhileRunning;
+  let mcpPathsWhileRunning;
+  let mcpPathsAfterFinish;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, getDefinitionChanges, setVendorExtensions }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_99999999999999999999999999999999.json');
+      const taskRecord = {
+        schemaVersion: 1,
+        taskHandle: 'task_99999999999999999999999999999999',
+        state: 'running',
+        workspace: homeDir,
+        sessionHandle: 'syn_sess_client_path_2',
+        backend: 'agy',
+        model: null,
+        serverPid: process.pid,
+        startedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+
+      setVendorExtensions(['openai.chatgpt']);
+      const pending1 = fireExtensionsChange();
+      // Second event with unchanged paths must still be gated and write nothing while task runs.
+      const pending2 = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 90));
+
+      defChangesWhileRunning = getDefinitionChanges();
+      mcpPathsWhileRunning = JSON.parse(JSON.parse(fs.readFileSync(mcpFile, 'utf8')).servers.CoAgent8.env.coagent8_EXTENSION_PATHS);
+
+      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      await Promise.all([pending1, pending2]);
+      mcpPathsAfterFinish = JSON.parse(JSON.parse(fs.readFileSync(mcpFile, 'utf8')).servers.CoAgent8.env.coagent8_EXTENSION_PATHS);
+    },
+  });
+
+  assert.equal(defChangesWhileRunning, 0, 'no definition change while task runs');
+  assert.equal(mcpPathsWhileRunning.codex, undefined, 'second event did not write new client path to mcp.json while task ran');
+  assert.ok(result.definitionChanges >= 1, 'definition change fired after task finished');
+  assert.ok(mcpPathsAfterFinish.codex, 'mcp.json updated with new client path after task finished');
+});
