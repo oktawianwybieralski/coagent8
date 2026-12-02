@@ -136,6 +136,18 @@
         }
       }
     },
+    "delegate": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Settings for delegated changes (delegate).",
+      "properties": {
+        "resultSection": {
+          "type": "boolean",
+          "default": false,
+          "description": "Ask workers to end their answer with a fixed RESULT section (changed files, checks and undone items), place it last, and warn when missing."
+        }
+      }
+    },
     "routing": {
       "type": "object",
       "additionalProperties": false,

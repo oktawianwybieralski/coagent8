@@ -1421,6 +1421,7 @@ and deleted paths with a diff stat; paths outside `scope`; files that were dirty
 before and changed (the user's uncommitted work); a moved HEAD, a new commit or
 a changed branch. The worker is told not to commit, push, reset, stash or
 switch branches; the server never does any of them and never cleans up.
+When `delegate.resultSection` is `true` (off by default, #288), `delegate` asks the worker to end with a fixed `RESULT` section (`Changed`, `Check`, `Undone`), places it last before the footer (after observed changes and any loop report), and warns when it is missing or incomplete.
 
 **Checks.** The worker runs `checks` where it can and reports each as PASS, FAIL
 or NOT_RUN; a denied command is reported, not worked around.
@@ -1856,6 +1857,7 @@ only with a new owner decision; details and evidence remain in Git history.
 | 2026-11-24 | Owner decision (#212): the delegated coordinator (`delegate` with `coordinate: true`, #164) is removed; the calling agent coordinates its workers, and `coordinate` is refused with that replacement. |
 | 2026-12-01 | Owner decision (#282, #281): a review runs the way a person asks an agent in a chat. The prompt names the scope, the Git command that shows it and the changed files; the reviewer reads the change itself in one turn; no parts, synthesis, diff file or end mark. The only size bound is the user's optional `review.maxDiffLines`. Commit, branch and range scopes bind by their resolved commit ids and, without `checks`, no longer require the work tree to hold the reviewed commit. Replaces the 2026-11-03 review in parts (REVIEW-002) and #214/#247's diff file. |
 | 2026-11-27 | Owner decision (#224): every agy turn on Windows, with its recovery, resume and the check before it, runs with a CoAgent8-owned profile that only the turn path creates (setup's checks, `--version`, `agy models` and `/usage` keep the user's own; doctor never creates it) (`USERPROFILE`), verified to configure no MCP server or plugin before every turn; commands in agy turns see that profile as their user profile, sessions of the user's own profile are not resumed, and macOS and Linux keep the inherited tools for now. |
+| 2026-12-01 | Owner decision (#288): `delegate` supports an opt-in fixed trailing `RESULT` section (`Changed`, `Check`, `Undone`), off by default, configured via `delegate.resultSection` in `config.json` to preserve the 7,700 B model-visible tool-definition budget; when enabled, the prompt asks for it, the formatted result places it last before the footer (after observed changes and any loop report), and a missing or incomplete section adds a warning. |
 
 ## Known limitations
 

@@ -110,6 +110,8 @@ export interface TaskExecutionResult {
   changes?: WorkspaceChanges;
   /** What the server-owned loop observed (`DELEGATE-001f2`). */
   loop?: LoopReport;
+  /** Fixed trailing `RESULT` section extracted from a delegated worker's answer (`#288`). */
+  resultSection?: string;
   /** Effective turn budget and which bound selected it for an asynchronous task. */
   budgetBound?: TaskBudgetBound;
 }

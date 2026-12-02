@@ -17,6 +17,8 @@ import { executeReview } from './review.tool.js';
 import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode, waitCommand } from './async-task.js';
 import { findRootOfSession } from '../../sessions/roots.js';
 import type { ExecutionRequest, TaskOptions } from '../../execution/controller.js';
+import { stripAnsi } from '../../execution/cli-output.js';
+import type { TaskExecutionResult } from '../../contracts/execution.js';
 import { normalizeScopeEntry } from '../../workspace/changes.js';
 import { ToolError } from '../../contracts/error.js';
 
@@ -72,8 +74,21 @@ function list(values: unknown, name: string): string[] {
   return entries.map(v => v.trim());
 }
 
-/** Builds the worker's prompt: the task, its scope and checks, and the rules of a delegated change. */
-export function delegatePrompt(task: string, scope: readonly string[], checks: readonly string[], loop = false): string {
+/**
+ * Builds the worker's prompt: the task, its scope and checks, and the rules of a delegated change.
+ * @param task - Task description and acceptance criteria.
+ * @param scope - Workspace-relative paths the worker may edit; empty allows the whole workspace.
+ * @param checks - Commands the worker should run before reporting.
+ * @param loop - Whether the server runs checks and an independent review after the worker finishes.
+ * @param resultSection - When true, requests a trailing fixed `RESULT` section (#288).
+ */
+export function delegatePrompt(
+  task: string,
+  scope: readonly string[],
+  checks: readonly string[],
+  loop = false,
+  resultSection = false,
+): string {
   return [
     '[TASK: DELEGATED CODE CHANGE]',
     'Another agent delegates this change to you. Make it by editing files in this workspace, then report.',
@@ -91,7 +106,15 @@ export function delegatePrompt(task: string, scope: readonly string[], checks: r
     // Turns run without a sandbox (#211), but a backend or the system can still refuse an action.
     'A command that fails for another reason is no denial: try another way to make the change.',
     'If a command is denied or cannot start, do not work around the restriction: report that check as NOT_RUN; the calling agent runs it.',
-    'End with a short report: the files you changed and why, each check with PASS, FAIL or NOT_RUN, and anything left undone.',
+    ...(resultSection
+      ? [
+          'End your answer with this exact section after any other text:',
+          'RESULT',
+          'Changed: <path> - <why>   (one line per file, or "Changed: none")',
+          'Check: <command>: PASS | FAIL | NOT_RUN   (one line per check, or "Check: none")',
+          'Undone: <what is left undone, or none>',
+        ]
+      : ['End with a short report: the files you changed and why, each check with PASS, FAIL or NOT_RUN, and anything left undone.']),
     'TASK:',
     task,
     checks.length ? 'CHECKS:' : '',
@@ -99,6 +122,119 @@ export function delegatePrompt(task: string, scope: readonly string[], checks: r
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+const RESULT_SECTION_LINE = /^(?:Changed|Check|Undone):/;
+const REQUIRED_RESULT_FIELDS = ['Changed', 'Check', 'Undone'] as const;
+const MISSING_RESULT_SECTION_WARNING = "The worker's answer has no RESULT section.";
+
+function trimBlankEdgeRange(cleanLines: readonly string[], start: number, end: number): [number, number] {
+  let lo = start;
+  while (lo < end && cleanLines[lo].trim() === '') lo++;
+  let hi = end;
+  while (hi > lo && cleanLines[hi - 1].trim() === '') hi--;
+  return [lo, hi];
+}
+
+function joinOr(items: readonly string[]): string {
+  if (items.length <= 1) return items[0] ?? '';
+  return `${items.slice(0, -1).join(', ')} or ${items[items.length - 1]}`;
+}
+
+/** Finds the last exact `RESULT` line outside CommonMark fenced code blocks (backtick or tilde fences). */
+function findLastUnfencedResultIndex(cleanLines: readonly string[]): number {
+  let resultIndex = -1;
+  let fenceChar = '';
+  let fenceLen = 0;
+
+  for (let i = 0; i < cleanLines.length; i++) {
+    const line = cleanLines[i];
+    if (!fenceChar) {
+      const open = line.match(/^[ ]{0,3}(`{3,}|~{3,})(.*)$/);
+      if (open && (open[1][0] === '~' || !open[2].includes('`'))) {
+        fenceChar = open[1][0];
+        fenceLen = open[1].length;
+        continue;
+      }
+      if (line === 'RESULT') resultIndex = i;
+    } else {
+      const close = line.match(/^[ ]{0,3}(`{3,}|~{3,})[ ]*$/);
+      if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+    }
+  }
+  return resultIndex;
+}
+
+function hasFieldValue(line: string, field: (typeof REQUIRED_RESULT_FIELDS)[number]): boolean {
+  return line.startsWith(`${field}:`) && line.slice(field.length + 1).trim().length > 0;
+}
+
+/**
+ * Extracts a complete trailing `RESULT` section (containing non-empty `Changed:`, `Check:`, and
+ * `Undone:` lines after the last unfenced `RESULT` header line) from worker output so it can be
+ * presented as the final block before the footer (#288). Detection strips ANSI sequences while
+ * keeping the remaining `output` text as it was. Missing or incomplete sections leave `output`
+ * unchanged and return a warning describing what is missing.
+ * @param output - Raw worker answer text.
+ * @returns Remaining worker prose, extracted `resultSection` when complete, and any `warning`.
+ */
+export function extractResultSection(output: string): { output: string; resultSection?: string; warning?: string } {
+  const rawLines = output.split(/\r?\n/);
+  const cleanLines = rawLines.map(stripAnsi);
+  const resultIndex = findLastUnfencedResultIndex(cleanLines);
+  if (resultIndex < 0) return { output, warning: MISSING_RESULT_SECTION_WARNING };
+
+  // Collect contiguous section lines (`Changed:`, `Check:`, `Undone:`, allowing blank lines between them).
+  let sectionEnd = resultIndex + 1;
+  for (let i = resultIndex + 1; i < cleanLines.length; i++) {
+    const line = cleanLines[i];
+    if (RESULT_SECTION_LINE.test(line)) {
+      sectionEnd = i + 1;
+    } else if (line.trim() !== '') {
+      break;
+    }
+  }
+
+  const [secLo, secHi] = trimBlankEdgeRange(cleanLines, resultIndex + 1, sectionEnd);
+  const sectionBody = cleanLines.slice(secLo, secHi);
+  const missingFields = REQUIRED_RESULT_FIELDS.filter(field => !sectionBody.some(line => hasFieldValue(line, field)));
+  if (missingFields.length > 0) {
+    return {
+      output,
+      warning: `The worker's RESULT section is incomplete: missing ${joinOr(missingFields)}.`,
+    };
+  }
+
+  const [beforeLo, beforeHi] = trimBlankEdgeRange(cleanLines, 0, resultIndex);
+  const [afterLo, afterHi] = trimBlankEdgeRange(cleanLines, sectionEnd, rawLines.length);
+  const before = rawLines.slice(beforeLo, beforeHi);
+  const after = rawLines.slice(afterLo, afterHi);
+  const prose = before.length && after.length ? [...before, '', ...after] : before.length ? before : after;
+  return {
+    output: prose.join('\n'),
+    resultSection: ['RESULT', ...sectionBody].join('\n'),
+  };
+}
+
+function withResultSection(outcome: TaskExecutionResult, enabled: boolean): TaskExecutionResult {
+  if (!enabled) return outcome;
+  const hasOutput = stripAnsi(outcome.result.output).trim().length > 0;
+  if (!hasOutput && (outcome.result.error || outcome.isError)) return outcome;
+
+  const { output, resultSection, warning } = extractResultSection(outcome.result.output);
+  const warnings = warning ? [...outcome.warnings, warning] : outcome.warnings;
+  if (output === outcome.result.output && resultSection === outcome.resultSection && warnings === outcome.warnings) {
+    return outcome;
+  }
+  return {
+    ...outcome,
+    ...(output === outcome.result.output ? {} : { result: { ...outcome.result, output } }),
+    ...(resultSection !== undefined ? { resultSection } : {}),
+    ...(warnings === outcome.warnings ? {} : { warnings }),
+  };
 }
 
 /** The loop of one delegation: the review runs on another backend, in one session across rounds. */
@@ -212,7 +348,8 @@ export async function handleDelegate(
     if (loop) await approveChecks(checks, config.allowedChecks ?? [], options.askChecks, signal);
   };
   const supervise = loop ? loopSupervisor(task, checks, workspaceCwd, options.clock) : undefined;
-  const prompt = delegatePrompt(task, effectiveScope, checks, loop);
+  const resultSection = config.delegate?.resultSection === true;
+  const prompt = delegatePrompt(task, effectiveScope, checks, loop, resultSection);
   if (effectiveMode === 'async') {
     const started = await startDelegation({
       prompt,
@@ -233,10 +370,10 @@ export async function handleDelegate(
       requestId: typeof requestId === 'string' && requestId ? requestId : undefined,
       requestSignal: abortSignal,
       callerBudget: options.budget,
-      format: formatTaskOutcome,
+      format: outcome => formatTaskOutcome(withResultSection(outcome, resultSection)),
       options: { requireEnvelope: false, askConsent: options.askConsent, warnings: options.warnings, clock: options.clock },
     });
-    if ('outcome' in started) return formatExecutionResult(started.outcome);
+    if ('outcome' in started) return formatExecutionResult(withResultSection(started.outcome, resultSection));
     return formatTaskStarted(started.task, { role: 'delegate', clientName: options.clientName });
   }
   // A synchronous call has no task, so nothing could stop or count it under a root.
@@ -253,5 +390,5 @@ export async function handleDelegate(
     exclusive: loop,
     approveStart: approve,
   });
-  return formatExecutionResult(outcome);
+  return formatExecutionResult(withResultSection(outcome, resultSection));
 }
