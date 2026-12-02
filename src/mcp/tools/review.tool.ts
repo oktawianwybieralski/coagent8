@@ -386,7 +386,9 @@ export async function executeReview(
       ...(workTree ? { executionCwd: workTree.cwd } : {}),
     };
     let outcome = await turn(null);
-    if (outcome.meta.turn > 0) await recordSnapshotName(outcome.sessionHandle);
+    const establishedSession = (res: TaskExecutionResult) =>
+      res.meta.turn > 0 && !res.isError && !res.result.isError && res.result.status === 'completed';
+    if (establishedSession(outcome)) await recordSnapshotName(outcome.sessionHandle);
     // A reviewer that stopped before reading every file finishes in the same session, as a person
     // would ask it to; it stops at COMPLETE, after review.maxContinuations turns, or when the call ends (#282).
     const maxContinuations = config.review?.maxContinuations ?? DEFAULT_REVIEW_CONTINUATIONS;
@@ -417,7 +419,7 @@ export async function executeReview(
           };
         } else {
           outcome = next;
-          if (outcome.meta.turn > 0) await recordSnapshotName(outcome.sessionHandle);
+          if (establishedSession(outcome)) await recordSnapshotName(outcome.sessionHandle);
         }
       } catch (err) {
         const code = err instanceof ToolError ? err.code : 'PROCESS_ERROR';
@@ -458,6 +460,7 @@ export async function executeReview(
   try {
     return await withReviewSnapshot(scopeInfo, workspaceCwd, reviewReadContext, reviewIn, {
       preferredName: requestedSession?.snapshotName,
+      followUp: Boolean(requestedSession),
     });
   } catch (err) {
     // A snapshot cancelled, out of time, or refused before the turn reports the trace, as an early end does.

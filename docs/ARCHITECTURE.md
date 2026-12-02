@@ -390,14 +390,18 @@ index plus untracked files within the review bounds, staged changes a commit of 
 commit, branch or range scope its target revision. Each review gets its own ref
 (`refs/coagent8/review/<key>-<id>`) and its own directory (`<key>-<id>`) under the temporary
 snapshot root (`c8wt`), so concurrent reviews of the same workspace run independently in their
-own snapshots (#290). A follow-up review continuing a session (`session_handle`) records and
-reuses that session's snapshot directory name so per-directory native sessions (such as Claude)
-resume in the same path, falling back to a fresh directory with a warning if another live review
-is using it. A short file lock per Git repository serializes only worktree/ref creation,
-leftover cleanup and removal, never the review turn itself, bounded by `reviewGitTimeout`. After
+own snapshots (#290). A follow-up review continuing a session (`session_handle`) records
+and reuses that session's snapshot directory name (or the legacy `<key>` directory when an
+earlier record has none) after a successful non-error turn so per-directory native sessions (such
+as Claude) resume in the same path, falling back to a fresh directory with a warning if another
+live review is using it. A short file lock per Git repository serializes only worktree/ref
+creation, leftover cleanup and removal, never the review turn itself, bounded by
+`reviewGitTimeout` during creation and by remaining teardown allowance during cleanup (leaving a
+contested snapshot locked for later leftover cleanup instead of blocking). After
 `git worktree add`, the
-snapshot is locked with `git worktree lock --reason "CoAgent8 review snapshot, pid <pid>"`
-(#287), so repository cleanup hooks and `git worktree prune` skip active snapshots. At the
+snapshot is locked with `git worktree lock --reason "CoAgent8 review snapshot, pid <pid>, token <token>"`
+(#287), so repository cleanup hooks and `git worktree prune` skip active snapshots and cleanup
+removes only the allocation it owns. At the
 start of a review, snapshots of that workspace whose lock names a process that is no longer
 running (checked with `process.kill(pid, 0)`) or that are unlocked are removed along with their
 refs (skipping cleanup if the worktree listing exceeds Git's output bound); live reviews'

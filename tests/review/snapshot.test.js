@@ -738,3 +738,269 @@ test('truncated git worktree list skips leftover cleanup instead of deleting uns
     }
   }
 });
+
+test('legacy review session without snapshotName reuses bare workspace key and falls back with warning if busy', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'legacy\n');
+  const { adapterRegistry } = require('../../src/backends/registry.ts');
+  const { saveConfig } = require('../../src/config.ts');
+  const { executeReview } = require('../../src/mcp/tools/review.tool.ts');
+  const { createSession, getSession } = require('../../src/sessions/session.ts');
+  const original = adapterRegistry.agy;
+  const seenCwds = [];
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async (prompt, options) => {
+      seenCwds.push(options.cwd);
+      const snapshot = prompt.match(/^SNAPSHOT: (.+)$/m)[1];
+      return {
+        status: 'completed',
+        isError: false,
+        output: [
+          'REVIEW: 1',
+          `SNAPSHOT: ${snapshot}`,
+          'COVERAGE: COMPLETE',
+          'VERDICT: READY',
+          'Reviewed: a.txt',
+          'CHECKS: typecheck=PASS; tests=PASS',
+        ].join('\n'),
+        nativeSessionId: '11111111-2222-3333-4444-555555555599',
+        model: 'fixture-model',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+  const legacyDir = path.join(snapshotRoot(), key);
+  const legacyRef = `refs/coagent8/review/${key}`;
+  try {
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+    const legacySess = createSession('agy', dir, '11111111-2222-3333-4444-555555555599');
+    assert.equal(legacySess.snapshotName, undefined);
+
+    await executeReview({ backend: 'agy', session_handle: legacySess.sessionHandle, instructions: 'legacy follow-up' }, dir);
+    assert.equal(seenCwds[0], legacyDir, 'legacy session without snapshotName reuses bare workspace key');
+    assert.equal(getSession(legacySess.sessionHandle).snapshotName, key);
+
+    // If a legacy session without snapshotName finds the bare workspace key directory busy, it falls back with warning.
+    const busyLegacy = createSession('agy', dir, '11111111-2222-3333-4444-555555555599');
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'legacy-busy\n');
+    git('update-ref', legacyRef, 'HEAD');
+    git('worktree', 'add', '--detach', legacyDir, 'HEAD');
+    git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${process.pid}`, legacyDir);
+    try {
+      const busy = await executeReview({ backend: 'agy', session_handle: busyLegacy.sessionHandle, instructions: 'busy legacy' }, dir);
+      assert.notEqual(seenCwds[1], legacyDir);
+      assert.ok((busy.warnings ?? []).some(w => /native session resume may start fresh/i.test(w)));
+    } finally {
+      try {
+        git('worktree', 'unlock', legacyDir);
+      } catch {
+        /* ignore */
+      }
+      try {
+        git('worktree', 'remove', '--force', legacyDir);
+      } catch {
+        fs.rmSync(legacyDir, { recursive: true, force: true });
+        git('worktree', 'prune');
+      }
+      try {
+        git('update-ref', '-d', legacyRef);
+      } catch {
+        /* ignore */
+      }
+    }
+  } finally {
+    adapterRegistry.agy = original;
+  }
+});
+
+test('failed follow-up review does not overwrite recorded snapshotName with fallback directory', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'initial\n');
+  const { adapterRegistry } = require('../../src/backends/registry.ts');
+  const { saveConfig } = require('../../src/config.ts');
+  const { executeReview } = require('../../src/mcp/tools/review.tool.ts');
+  const { getSession } = require('../../src/sessions/session.ts');
+  const original = adapterRegistry.agy;
+  let failTurn = false;
+  const seenCwds = [];
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async (prompt, options) => {
+      seenCwds.push(options.cwd);
+      if (failTurn) {
+        return {
+          status: 'failed',
+          isError: true,
+          error: { code: 'PROCESS_ERROR', message: 'simulated failure', retryable: false },
+          output: '',
+          nativeSessionId: '11111111-2222-3333-4444-5555555555aa',
+          model: 'fixture-model',
+          truncated: false,
+          continuationAvailable: false,
+        };
+      }
+      const snapshot = prompt.match(/^SNAPSHOT: (.+)$/m)[1];
+      return {
+        status: 'completed',
+        isError: false,
+        output: [
+          'REVIEW: 1',
+          `SNAPSHOT: ${snapshot}`,
+          'COVERAGE: COMPLETE',
+          'VERDICT: READY',
+          'Reviewed: a.txt',
+          'CHECKS: typecheck=PASS; tests=PASS',
+        ].join('\n'),
+        nativeSessionId: '11111111-2222-3333-4444-5555555555aa',
+        model: 'fixture-model',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  try {
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+    const first = await executeReview({ backend: 'agy' }, dir);
+    const originalName = path.basename(seenCwds[0]);
+    assert.equal(getSession(first.sessionHandle).snapshotName, originalName);
+
+    // Hold original snapshot path busy and fail the follow-up turn.
+    const liveRef = `refs/coagent8/review/${originalName}`;
+    git('update-ref', liveRef, 'HEAD');
+    git('worktree', 'add', '--detach', seenCwds[0], 'HEAD');
+    git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${process.pid}`, seenCwds[0]);
+    failTurn = true;
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'changed-before-fail\n');
+    try {
+      const failed = await executeReview({ backend: 'agy', session_handle: first.sessionHandle, instructions: 'failed follow-up' }, dir);
+      assert.notEqual(seenCwds[1], seenCwds[0], 'ran in a fallback directory');
+      assert.equal(failed.isError, true);
+      assert.equal(getSession(first.sessionHandle).snapshotName, originalName, 'failed follow-up kept original snapshotName');
+    } finally {
+      try {
+        git('worktree', 'unlock', seenCwds[0]);
+      } catch {
+        /* ignore */
+      }
+      try {
+        git('worktree', 'remove', '--force', seenCwds[0]);
+      } catch {
+        fs.rmSync(seenCwds[0], { recursive: true, force: true });
+        git('worktree', 'prune');
+      }
+      try {
+        git('update-ref', '-d', liveRef);
+      } catch {
+        /* ignore */
+      }
+    }
+  } finally {
+    adapterRegistry.agy = original;
+  }
+});
+
+test('failed snapshot allocation cleans up under creation lock without deleting a concurrent review at preferredName', async () => {
+  const { dir, git } = repo();
+  const base = git('rev-parse', 'HEAD');
+  fs.mkdirSync(path.join(dir, 'pkg'));
+  fs.writeFileSync(path.join(dir, 'pkg', 'b.txt'), 'sub\n');
+  git('add', '.');
+  git('commit', '-qm', 'sub');
+  const workspace = path.join(dir, 'pkg');
+  const key = crypto.createHash('sha256').update(canonicalPath(workspace)).digest('hex').slice(0, 12);
+  const preferredName = `${key}-shared01`;
+
+  const [badScope, goodScope] = await Promise.all([collectGitScope(base, workspace), collectGitScope('HEAD', workspace)]);
+  const failRun = withReviewSnapshot(badScope, workspace, undefined, async () => {}, { preferredName });
+  const goodRun = withReviewSnapshot(
+    goodScope,
+    workspace,
+    undefined,
+    async snapshot => {
+      assert.ok(snapshot);
+      // Give any competing error handler a moment to run if it were unguarded.
+      await new Promise(resolve => setTimeout(resolve, 50));
+      assert.equal(fs.existsSync(snapshot.path), true, 'good snapshot stays intact while active');
+      assert.equal(fs.existsSync(path.join(snapshot.cwd, 'b.txt')), true);
+      return snapshot.path;
+    },
+    { preferredName },
+  );
+
+  await assert.rejects(
+    failRun,
+    err => err instanceof ToolError && err.code === 'POLICY_DENIED' && /no such subdirectory/.test(err.message),
+  );
+  const goodPath = await goodRun;
+  assert.equal(fs.existsSync(goodPath), false, 'good snapshot removed after its own turn');
+});
+
+test('cleanup lock wait is bounded by teardown allowance and leaves contested snapshot locked instead of blocking 15 s', async () => {
+  const { dir, git } = repo();
+  const { withFileLock } = require('../../src/storage/lock.ts');
+  const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
+  const gitCommonDir = path.resolve(dir, git('rev-parse', '--git-common-dir'));
+  const repoKey = crypto.createHash('sha256').update(canonicalPath(gitCommonDir)).digest('hex').slice(0, 12);
+  const lockPath = path.join(snapshotRoot(), `${repoKey}.lock`);
+
+  const budget = createExecutionBudget({ totalBudgetMs: 5_000, teardownAllowanceMs: 300 });
+  const scope = await collectGitScope('uncommitted', dir);
+  let releaseHolder;
+  let cleanupDoneAt;
+  let snapshotPathCreated;
+  let holderPromise;
+  try {
+    const startCleanupTimer = await withReviewSnapshot(scope, dir, { budget }, async snapshot => {
+      assert.ok(snapshot);
+      snapshotPathCreated = snapshot.path;
+      let lockedReady;
+      const ready = new Promise(resolve => {
+        lockedReady = resolve;
+      });
+      holderPromise = withFileLock(
+        lockPath,
+        async () => {
+          lockedReady();
+          await new Promise(resolve => {
+            releaseHolder = resolve;
+          });
+        },
+        { timeoutMs: 5_000 },
+      );
+      await ready;
+      return Date.now();
+    });
+    cleanupDoneAt = Date.now();
+    const cleanupElapsed = cleanupDoneAt - startCleanupTimer;
+    assert.ok(cleanupElapsed < 2_500, `expected teardown-bounded cleanup wait < 2500ms, got ${cleanupElapsed}ms`);
+    assert.equal(fs.existsSync(snapshotPathCreated), true, 'contested snapshot left locked for later leftover cleanup');
+  } finally {
+    budget.dispose();
+    releaseHolder?.();
+    await holderPromise;
+    // Later review leftover cleanup removes the locked snapshot if its owner PID were dead, or we clean up our own test snapshot.
+    try {
+      git('worktree', 'unlock', snapshotPathCreated);
+    } catch {
+      /* ignore */
+    }
+    try {
+      git('worktree', 'remove', '--force', snapshotPathCreated);
+    } catch {
+      fs.rmSync(snapshotPathCreated, { recursive: true, force: true });
+      git('worktree', 'prune');
+    }
+    try {
+      git('update-ref', '-d', `refs/coagent8/review/${path.basename(snapshotPathCreated)}`);
+    } catch {
+      /* ignore */
+    }
+  }
+});

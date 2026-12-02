@@ -54,8 +54,10 @@ export interface ReviewSnapshot {
 
 /** Options controlling snapshot allocation for a review call. */
 export interface ReviewSnapshotOptions {
-  /** Preferred snapshot directory name (`<key>-<id>`) from an earlier turn of the same session. */
+  /** Preferred snapshot directory name (`<key>-<id>` or legacy `<key>`) from an earlier turn of the same session. */
   preferredName?: string;
+  /** Whether this review continues an existing session; without `preferredName`, reuses the legacy `<key>` directory. */
+  followUp?: boolean;
 }
 
 /**
@@ -133,8 +135,11 @@ function snapshotRef(name: string): string {
   return `${SNAPSHOT_REF_PREFIX}${name}`;
 }
 
-function snapshotLockReason(pid = process.pid): string {
-  return `${SNAPSHOT_LOCK_REASON_PREFIX}${pid}`;
+/** Minimum lock wait during cleanup so an already-expired call still tries briefly without blocking. */
+const MIN_CLEANUP_LOCK_WAIT_MS = 250;
+
+function snapshotLockReason(pid = process.pid, token?: string): string {
+  return token ? `${SNAPSHOT_LOCK_REASON_PREFIX}${pid}, token ${token}` : `${SNAPSHOT_LOCK_REASON_PREFIX}${pid}`;
 }
 
 function parseSnapshotLockPid(reason: string | undefined): number | null {
@@ -143,6 +148,12 @@ function parseSnapshotLockPid(reason: string | undefined): number | null {
   if (!match) return null;
   const pid = Number(match[1]);
   return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+}
+
+function parseSnapshotLockToken(reason: string | undefined): string | null {
+  if (!reason || !reason.startsWith(SNAPSHOT_LOCK_REASON_PREFIX)) return null;
+  const match = /,\s*token\s+([a-f0-9]+)\b/.exec(reason);
+  return match ? match[1]! : null;
 }
 
 function isProcessAlive(pid: number): boolean {
@@ -222,6 +233,7 @@ interface WorktreeState {
   lockPath: string;
   target: string;
   ref: string;
+  token: string;
   created: boolean;
 }
 
@@ -251,30 +263,37 @@ async function runInSnapshot<T>(
     });
   // Cleanup runs without the call's signal: a cancelled or expired call still removes what it made.
   const cleanupGit = (args: string[]) => runGit(args, workspace, null);
+  const cleanupTryList = (args: string[]) =>
+    new Promise<string | null>((resolve, reject) => {
+      let cut = false;
+      runGit(args, workspace, null, undefined, () => {
+        cut = true;
+      }).then(out => resolve(cut ? null : out), reject);
+    });
   const key = workspaceKey(workspace);
-  const preferredName = options?.preferredName;
+  const requestedName = options?.preferredName ?? (options?.followUp ? key : undefined);
   const preferredTarget =
-    preferredName &&
-    preferredName !== key &&
-    isWorkspaceSnapshotName(preferredName, key) &&
-    /^[a-f0-9]{12}-[a-zA-Z0-9_-]{1,32}$/.test(preferredName)
-      ? path.join(snapshotRoot(), preferredName)
+    requestedName &&
+    isWorkspaceSnapshotName(requestedName, key) &&
+    (requestedName === key || /^[a-f0-9]{12}-[a-zA-Z0-9_-]{1,32}$/.test(requestedName))
+      ? path.join(snapshotRoot(), requestedName)
       : undefined;
   const initialTarget = preferredTarget ?? snapshotPath(workspace);
   const state: WorktreeState = {
     lockPath: path.join(snapshotRoot(), `${key}.lock`),
     target: initialTarget,
     ref: snapshotRef(path.basename(initialTarget)),
+    token: crypto.randomBytes(6).toString('hex'),
     created: false,
   };
   let snapshot: ReviewSnapshot | undefined;
   let skipped: string | undefined;
   try {
-    const made = await materialize(info, workspace, git, list, tryList, key, context, state, preferredTarget);
+    const made = await materialize(info, workspace, git, list, tryList, cleanupGit, cleanupTryList, key, context, state, preferredTarget);
     if (typeof made === 'string') skipped = made;
     else snapshot = made;
   } catch (err) {
-    if (state.created) await cleanUp(cleanupGit, state.lockPath, state.target, state.ref);
+    if (state.created) await cleanUp(cleanupGit, cleanupTryList, state.lockPath, state.target, state.ref, state.token, context);
     if (err instanceof ToolError && (err.code === 'TIMEOUT' || err.code === 'ABORTED')) throw err;
     skipped = `the snapshot could not be prepared: ${(err as Error).message.slice(0, 200)}`;
   }
@@ -287,7 +306,7 @@ async function runInSnapshot<T>(
   try {
     return await fn(snapshot, skipped);
   } finally {
-    if (snapshot) await cleanUp(cleanupGit, state.lockPath, state.target, state.ref);
+    if (snapshot) await cleanUp(cleanupGit, cleanupTryList, state.lockPath, state.target, state.ref, state.token, context);
   }
 }
 
@@ -298,6 +317,8 @@ async function materialize(
   git: (args: string[], env?: NodeJS.ProcessEnv) => Promise<string>,
   list: (args: string[]) => Promise<string>,
   tryList: (args: string[]) => Promise<string | null>,
+  cleanupGit: (args: string[]) => Promise<string>,
+  cleanupTryList: (args: string[]) => Promise<string | null>,
   key: string,
   context: BackendReadContext | undefined,
   state: WorktreeState,
@@ -371,25 +392,33 @@ async function materialize(
         'The previous session snapshot directory is in use by another review; ran in a fresh snapshot directory, so native session resume may start fresh.';
     }
     state.created = true;
-    await git(['update-ref', state.ref, commit]);
-    await git([
-      '-c',
-      `core.hooksPath=${hooks}`,
-      '-c',
-      'core.longpaths=true',
-      'worktree',
-      'add',
-      '--detach',
-      '--force',
-      state.target,
-      commit,
-    ]);
-    await git(['worktree', 'lock', '--reason', snapshotLockReason(), state.target]);
+    try {
+      await git(['update-ref', state.ref, commit]);
+      await git([
+        '-c',
+        `core.hooksPath=${hooks}`,
+        '-c',
+        'core.longpaths=true',
+        'worktree',
+        'add',
+        '--detach',
+        '--force',
+        state.target,
+        commit,
+      ]);
+      await git(['worktree', 'lock', '--reason', snapshotLockReason(process.pid, state.token), state.target]);
+      // A revision without the workspace's subdirectory has no place to run in.
+      if (prefix && !fs.statSync(path.join(state.target, prefix), { throwIfNoEntry: false })?.isDirectory()) {
+        throw new Error('the reviewed revision has no such subdirectory');
+      }
+    } catch (err) {
+      // Clean up the failed allocation while still holding the creation lock so another review
+      // cannot allocate the same path in the gap.
+      await performCleanUp(cleanupGit, cleanupTryList, state.target, state.ref, state.token);
+      state.created = false;
+      throw err;
+    }
   });
-  // A revision without the workspace's subdirectory has no place to run in.
-  if (prefix && !fs.statSync(path.join(state.target, prefix), { throwIfNoEntry: false })?.isDirectory()) {
-    throw new Error('the reviewed revision has no such subdirectory');
-  }
   return {
     path: state.target,
     cwd: prefix ? path.join(state.target, prefix) : state.target,
@@ -556,12 +585,52 @@ async function cleanLeftovers(
   });
 }
 
-/** Removes the snapshot's ref and work tree; nothing there is fine, and nothing here throws. */
-async function cleanUp(git: (args: string[]) => Promise<string>, lockPath: string, target: string, ref: string): Promise<void> {
-  const perform = async () => {
-    await Promise.all([git(['update-ref', '-d', ref]).catch(() => undefined), removeWorkTree(git, target).catch(() => undefined)]);
-  };
-  await withWorktreeLock(lockPath, undefined, perform).catch(() => perform());
+function cleanupLockTimeoutMs(context: BackendReadContext | undefined): number {
+  if (context?.budget) {
+    return Math.max(MIN_CLEANUP_LOCK_WAIT_MS, context.budget.remainingTeardownMs());
+  }
+  if (context?.timeoutMs !== undefined && Number.isFinite(context.timeoutMs)) {
+    return Math.max(MIN_CLEANUP_LOCK_WAIT_MS, Math.min(15000, context.timeoutMs));
+  }
+  return 15000;
+}
+
+/**
+ * Removes `target` and `ref` only if `target` is either unregistered, unlocked, or locked with
+ * this allocation's `token`. Caller must hold the repository worktree lock.
+ */
+async function performCleanUp(
+  git: (args: string[]) => Promise<string>,
+  tryList: (args: string[]) => Promise<string | null>,
+  target: string,
+  ref: string,
+  token: string,
+): Promise<void> {
+  const listOut = await tryList(['worktree', 'list', '--porcelain', '-z']).catch(() => null);
+  if (listOut === null) return;
+  const targetCanonical = canonicalPath(target);
+  const entry = parseWorktreeList(listOut).find(item => canonicalPath(item.path) === targetCanonical);
+  if (entry?.locked && parseSnapshotLockToken(entry.reason) !== token) return;
+  await Promise.all([git(['update-ref', '-d', ref]).catch(() => undefined), removeWorkTree(git, target).catch(() => undefined)]);
+}
+
+/** Removes the snapshot's ref and work tree under the teardown-bounded lock; leaves it for later leftover cleanup if busy. */
+async function cleanUp(
+  git: (args: string[]) => Promise<string>,
+  tryList: (args: string[]) => Promise<string | null>,
+  lockPath: string,
+  target: string,
+  ref: string,
+  token: string,
+  context: BackendReadContext | undefined,
+): Promise<void> {
+  try {
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+    await withFileLock(lockPath, () => performCleanUp(git, tryList, target, ref, token), cleanupLockTimeoutMs(context));
+  } catch {
+    // Lock could not be taken in time (or directory inaccessible); leave the locked snapshot for a
+    // later review's leftover cleanup instead of blocking past teardown or racing without the lock.
+  }
 }
 
 /** Removes a snapshot work tree and its registration; a missing one is fine. */
