@@ -282,7 +282,9 @@ test('doctor rows and the default are approved for the configured default effort
   const [withLow, plain] = listModelCandidates('codex', catalog, sol, prices, settings, 'low');
   assert.equal(withLow.approval.denied, true, 'allowed as a model, denied at the configured low');
   assert.equal(withLow.approval.effort, 'low');
-  assert.equal(withLow.approval.ruleEntry, 'gpt-6.1-sol-low');
+  assert.equal(withLow.approval.ruleEntry, 'gpt-6.1-sol', "the model's own entry, which the approval actions change");
+  assert.equal(withLow.approval.modelRule, 'allow');
+  assert.deepEqual(withLow.approval.effortRule, { rule: 'deny', entry: 'gpt-6.1-sol-low' }, 'the variant rule that decides');
   assert.deepEqual(withLow.efforts, ['low', 'high'], 'the other efforts stay listed');
   assert.equal(plain.approval.effort, undefined, 'a model without that effort is evaluated at the CLI default');
   const [atHigh] = listModelCandidates('codex', catalog, sol, prices, settings, 'high');

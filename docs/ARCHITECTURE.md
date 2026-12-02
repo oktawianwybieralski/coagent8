@@ -186,8 +186,13 @@ also offers that model's efforts plus "CLI default" and writes or removes
 applied to the file as it is then and refused when `governance.models.deny` names the
 model (also for CLI default) or the pair; the picker does not offer denied pairs. On
 the VS Code setting path `setDefaultEffort` writes only the effort, with the same deny
-checks under the lease, and the extension then writes the setting; if that fails, the
-error says so and the effort stays as written (no rollback). Preparation (`prepareTask`)
+checks under the lease, and the extension writes the setting in its `afterWrite`
+callback before the lease is released, so another window's Set as Default waits for
+both writes; if the setting fails, the error says so and the effort stays as written
+(no rollback). The approval actions change the model's own entry (`approval.ruleEntry`
+and `modelRule`, as before #294); a rule naming only the configured effort's variant
+(`approval.effortRule`) is shown beside each action whose outcome it would override,
+and the list shows the decision execution makes (`approval.effort`). Preparation (`prepareTask`)
 resolves the configured effort before the deny rule, consent and its revalidation,
 so the user's rules govern it like an explicit effort: it applies only when the
 turn has no explicit or session `reasoning_effort` (a session's effort is kept when

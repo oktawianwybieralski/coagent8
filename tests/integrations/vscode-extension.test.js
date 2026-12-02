@@ -121,6 +121,7 @@ async function runExtension({
   extraAgyModels = [],
   codexEfforts = [],
   failSettingUpdate = false,
+  onSettingUpdate,
   runtimeBundle,
   extensionVersion,
   useRealSetup = false,
@@ -251,6 +252,7 @@ async function runExtension({
           },
           async update(key, value, target) {
             if (failSettingUpdate) throw new Error('fixture: settings are read-only');
+            if (onSettingUpdate) await onSettingUpdate(key, value);
             settingUpdates.push({ key, value, target });
             if (value === undefined) delete editorValues[key];
             else editorValues[key] = value;
@@ -831,9 +833,13 @@ function fixtureModelReport(configFile, editorSettingsRaw, extraAgyModels = [], 
   const codexConfiguredEffort = parsed.backends?.codex?.defaultEffort;
   const row = (backend, model, output, { runs, efforts = [], effortRequired = false, ...extra } = {}) => {
     const effort = backend === 'codex' && efforts.includes(codexConfiguredEffort) ? codexConfiguredEffort : undefined;
-    const names = [...(effort ? [`${model}-${effort}`] : []), runs ?? model, model];
+    const ownNames = [runs ?? model, model];
+    const names = [...(effort ? [`${model}-${effort}`] : []), ...ownNames];
     const rule = ['deny', 'ask', 'allow'].find(name => models[name].some(listed => names.includes(listed)));
-    const ruleEntry = rule && models[rule].find(listed => names.includes(listed));
+    // The model's own rule (the entry the actions change) and a rule naming only the effort variant.
+    const modelRule = ['deny', 'ask', 'allow'].find(name => models[name].some(listed => ownNames.includes(listed)));
+    const ruleEntry = modelRule && models[modelRule].find(listed => ownNames.includes(listed));
+    const variantRule = effort && ['deny', 'ask', 'allow'].find(name => models[name].includes(`${model}-${effort}`));
     const required = rule
       ? rule === 'ask'
       : output === null || output >= (governance.askAbovePrice === undefined ? 20 : (governance.askAbovePrice ?? Infinity));
@@ -850,7 +856,8 @@ function fixtureModelReport(configFile, editorSettingsRaw, extraAgyModels = [], 
         basis,
         reason: 'fixture',
         rememberable: false,
-        ...(ruleEntry ? { ruleEntry } : {}),
+        ...(ruleEntry ? { ruleEntry, modelRule } : {}),
+        ...(variantRule ? { effortRule: { rule: variantRule, entry: `${model}-${effort}` } } : {}),
         ...(effort ? { effort } : {}),
       },
       ...extra,
@@ -2394,6 +2401,30 @@ test('Manage Model Approvals offers a default effort for Codex models that take 
   );
   assert.equal(defaultNotices(failed).length, 0);
   assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'low', 'no rollback');
+
+  // 3c. Set as Default in another window waits until this one has written both config.json and the
+  // VS Code setting: the config lease is held across both writes.
+  const { setDefaultEffort } = require('../../src/config.ts');
+  const order = [];
+  let second;
+  const serialized = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    editorSettings: { 'codex.defaultModel': 'gpt-6-luna' },
+    onSettingUpdate: async () => {
+      assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'high', 'the effort is written first');
+      second = setDefaultEffort('codex', 'xhigh', configFile, { model: 'gpt-6-luna' }).then(() => order.push('second window'));
+      await new Promise(resolve => setTimeout(resolve, 300));
+      order.push('first window setting');
+    },
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: 'high' }],
+  });
+  assert.deepEqual(serialized.errors, []);
+  await second;
+  assert.deepEqual(order, ['first window setting', 'second window'], 'the second write waits for both writes of the first');
+  assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'xhigh');
+
   const reset = JSON.parse(fs.readFileSync(configFile, 'utf8'));
   reset.backends.codex.defaultEffort = 'medium';
   fs.writeFileSync(configFile, JSON.stringify(reset));
@@ -2535,6 +2566,50 @@ test('Manage Model Approvals does not offer or save a denied model-effort pair, 
     ['CLI default', 'medium', 'high', 'xhigh'],
   );
   assert.deepEqual(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex, { defaultModel: 'gpt-6-astra', defaultEffort: 'high' });
+
+  // 4. Allow/Ask/Deny change the model's own rule, as before #294, and say when the configured
+  // effort's variant rule still decides: the list afterwards shows what execution decides.
+  write({
+    backends: { codex: { defaultModel: 'gpt-6-luna', defaultEffort: 'high' } },
+    governance: { models: { allow: [], ask: ['gpt-6-astra'], deny: ['gpt-6-astra-high'] } },
+  });
+  const allowed = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(pass-filled) Allow' }],
+  });
+  assert.deepEqual(allowed.errors, []);
+  const actions = allowed.menus[2].items;
+  assert.equal(actions.find(item => item.label === '$(question) Ask Every Time').description.startsWith('current - '), true);
+  assert.equal(
+    actions.find(item => item.label === '$(pass-filled) Allow').description,
+    'Runs without asking; at effort high: deny (gpt-6-astra-high)',
+  );
+  assert.equal(actions.find(item => item.label === '$(circle-slash) Deny').description, 'Never runs');
+  const rules = JSON.parse(fs.readFileSync(configFile, 'utf8')).governance.models;
+  assert.deepEqual(rules, { allow: ['gpt-6-astra'], ask: [], deny: ['gpt-6-astra-high'] }, "the model's own rule moved");
+  const { decideConsent } = require('../../src/models/governance.ts');
+  const settings = { priceMultiplier: 2, askAbovePrice: 20, models: rules };
+  assert.equal(decideConsent('gpt-6-astra', 'gpt-6-luna', undefined, settings, { effort: 'high' }).deny, true, 'execution denies at high');
+  const after = allowed.menus[3].items.find(item => item.label.endsWith('gpt-6-astra'));
+  assert.ok(after.label.startsWith('$(circle-slash)'), 'the list shows it denied');
+  assert.match(after.description, /deny at effort high$/);
+  // Without the variant rule, Allow does what it says.
+  write({
+    backends: { codex: { defaultModel: 'gpt-6-luna', defaultEffort: 'high' } },
+    governance: { models: { allow: [], ask: ['gpt-6-astra'], deny: [] } },
+  });
+  const plainAllow = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(pass-filled) Allow' }],
+  });
+  assert.equal(plainAllow.menus[2].items.find(item => item.label === '$(pass-filled) Allow').description, 'Runs without asking');
+  const plainRules = JSON.parse(fs.readFileSync(configFile, 'utf8')).governance.models;
+  assert.equal(decideConsent('gpt-6-astra', 'gpt-6-luna', undefined, { ...settings, models: plainRules }, { effort: 'high' }).ask, false);
+  assert.match(plainAllow.menus[3].items.find(item => item.label.endsWith('gpt-6-astra')).description, /allow at effort high$/);
 });
 test('Manage Model Approvals opens in a multi-root window, where setup asks for one workspace', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-approvals-roots-'));

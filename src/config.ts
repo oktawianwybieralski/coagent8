@@ -958,7 +958,10 @@ function withDefaultEffort(settings: BackendSettings, effort: ReasoningEffort | 
  * so that the CLI's own default applies again.
  * @param file - The configuration file; the VS Code extension passes the one it gives the runtime.
  * @param options - `model`: refuse the write when `governance.models.deny` names that model, or
- * that model with `effort`, checked under the lease.
+ * that model with `effort`, checked under the lease. `afterWrite`: run after the write while the
+ * lease is still held (the VS Code extension writes its default model setting there, so another
+ * window's Set as Default waits for both writes); when it fails, the effort stays as written and
+ * its error is thrown.
  * @returns The effort stored before (null for none).
  * @throws `ToolError` (`INPUT_LIMIT`) on an unknown backend or effort; `POLICY_DENIED` for a denied model or pair.
  * @throws When the configuration cannot be locked, read, validated or written.
@@ -967,7 +970,7 @@ export async function setDefaultEffort(
   id: ProviderId,
   effort: ReasoningEffort | null,
   file = getConfigFile(),
-  options: { model?: string } = {},
+  options: { model?: string; afterWrite?: () => Promise<void> } = {},
 ): Promise<{ previous: ReasoningEffort | null }> {
   if (!(PROVIDERS as readonly string[]).includes(id)) {
     throw new ToolError('INPUT_LIMIT', `Invalid backend '${redactDiagnostic(String(id), 32)}'. Supported: ${PROVIDERS.join(', ')}.`);
@@ -981,6 +984,7 @@ export async function setDefaultEffort(
     if (options.model && effort) assertPairAllowed(current, options.model, effort);
     const settings = withDefaultEffort(current.backends[id] ?? {}, effort);
     await writeConfig(validateConfig({ ...current, backends: { ...current.backends, [id]: settings } }), file);
+    await options.afterWrite?.();
     return { previous };
   });
 }

@@ -12,7 +12,7 @@ import type { ProviderId } from '../contracts/provider.js';
 import { namesModelRun, type CatalogModel, type ModelCatalog } from '../contracts/models.js';
 import { findCatalogEntry } from './catalog.js';
 import { checkPriceLimit, priceEvidence, type PriceEvidence, type PriceList } from './prices.js';
-import { decideConsent, findModelRuleEntry, type ConsentBasis, type GovernanceSettings } from './governance.js';
+import { decideConsent, findModelRuleEntry, type ConsentBasis, type GovernanceSettings, type ModelRules } from './governance.js';
 
 /**
  * Where a selected model came from: the call, its session, `config.json`, a VS Code editor
@@ -182,9 +182,12 @@ export interface ModelCandidate {
   defaultSource?: ModelSource;
   price: PriceEvidence;
   /**
-   * Whether governance asks the user before a turn of this model or never runs it, and why;
-   * `ruleEntry` is the user's `governance.models` entry that decides it, which may name the
-   * effort variant a default model runs as rather than `model`.
+   * Whether governance asks the user before a turn of this model or never runs it, and why.
+   * `ruleEntry` and `modelRule` are the user's `governance.models` entry for the model itself
+   * and its list, as before #294: the entry Manage Model Approvals changes, which may name the
+   * effort variant a default model runs as rather than `model`. `effortRule` is a rule that names
+   * only the variant of the configured effort (`<model>-<effort>`): it still decides a turn
+   * when it comes before the model's own rule in deny, ask, allow order.
    */
   approval: {
     required: boolean;
@@ -193,6 +196,8 @@ export interface ModelCandidate {
     reason: string;
     rememberable: boolean;
     ruleEntry?: string;
+    modelRule?: keyof ModelRules;
+    effortRule?: { rule: keyof ModelRules; entry: string };
     /** The configured default effort the approval was evaluated with (#294); absent without one. */
     effort?: string;
   };
@@ -232,7 +237,14 @@ export function listModelCandidates(
     const effort = effectiveEffort(entry, undefined, configuredEffort, replacesSuffix);
     const run = effort ? { effort, replacesSuffix } : undefined;
     const consent = decideConsent(governed, fallback?.model, prices, settings, run);
-    const ruleEntry = findModelRuleEntry(governed, settings.models, run)?.entry;
+    const own = findModelRuleEntry(governed, settings.models);
+    const variantOnly = Object.fromEntries(
+      Object.entries(settings.models).map(([rule, listed]) => [
+        rule,
+        (listed as string[]).filter(entry => !namesModelRun(entry, governed)),
+      ]),
+    ) as unknown as ModelRules;
+    const effortRule = run ? findModelRuleEntry(governed, variantOnly, run) : undefined;
     return {
       backend: id,
       model,
@@ -246,7 +258,8 @@ export function listModelCandidates(
         basis: consent.basis,
         reason: consent.reason,
         rememberable: consent.offerRemember,
-        ...(ruleEntry ? { ruleEntry } : {}),
+        ...(own ? { ruleEntry: own.entry, modelRule: own.rule } : {}),
+        ...(effortRule ? { effortRule } : {}),
         ...(effort ? { effort } : {}),
       },
     };

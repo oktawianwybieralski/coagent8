@@ -550,8 +550,12 @@ Efforts whose variant you deny (`<model>-<effort>` in `governance.models.deny`)
 are not offered, and a model or pair denied meanwhile is refused before anything
 is written. The default effort has no VS Code setting: when the model goes to
 the VS Code setting, the effort is written to `config.json` and then the model
-to the setting; if the setting cannot be written, the error says so and the
-effort stays as written.
+to the setting, both while the `config.json` lock is held, so Set as Default in
+another window waits; if the setting cannot be written, the error says so and
+the effort stays as written. Allow, Ask Every Time, Deny and Price Rules change
+the model's own rule. When a rule for the variant of the configured effort
+(such as `<model>-high` on the deny list) would still decide its turns, the
+action says so, and the list shows the model as turns run it.
 
 Uninstalling the extension removes what it added: its chat entries, skills,
 runtime copies and storage, including its sessions and history. Your shared
