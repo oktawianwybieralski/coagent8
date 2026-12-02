@@ -881,3 +881,41 @@ test('hasActiveServerCalls and hasRunningTasks track nested beginServerActivity 
   assert.equal(hasActiveServerCalls(dataDir), false);
   assert.equal(hasRunningTasks(dataDir), false);
 });
+
+test('beginServerActivity retries renameSync on EPERM and EBUSY', t => {
+  const { beginServerActivity, hasActiveServerCalls } = require('../../src/sessions/activity.ts');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-activity-retry-'));
+  const prevDir = process.env.coagent8_DIR;
+  const prevSessions = process.env.coagent8_SESSIONS;
+  const prevSessionsDir = process.env.coagent8_SESSIONS_DIR;
+  process.env.coagent8_DIR = dataDir;
+  delete process.env.coagent8_SESSIONS;
+  delete process.env.coagent8_SESSIONS_DIR;
+  t.after(() => {
+    t.mock.restoreAll();
+    if (prevDir === undefined) delete process.env.coagent8_DIR;
+    else process.env.coagent8_DIR = prevDir;
+    if (prevSessions === undefined) delete process.env.coagent8_SESSIONS;
+    else process.env.coagent8_SESSIONS = prevSessions;
+    if (prevSessionsDir === undefined) delete process.env.coagent8_SESSIONS_DIR;
+    else process.env.coagent8_SESSIONS_DIR = prevSessionsDir;
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const origRenameSync = fs.renameSync;
+  let attempts = 0;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    attempts += 1;
+    if (attempts === 1) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    if (attempts === 2) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+    return origRenameSync(from, to);
+  });
+
+  const done = beginServerActivity();
+  try {
+    assert.equal(attempts, 3);
+    assert.equal(hasActiveServerCalls(dataDir), true);
+  } finally {
+    done();
+  }
+});

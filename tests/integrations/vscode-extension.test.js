@@ -2816,7 +2816,10 @@ test('the profile mcp.json entry starts the bundled server, follows configuratio
   assert.ok(fallback.version.startsWith(require('../../package.json').version + '#'));
   fs.writeFileSync(path.join(root, 'dist/index.cjs'), 'another bundle');
   await extensionListener();
-  assert.notEqual(provider.provideMcpServerDefinitions()[0].version, fallback.version, 'tool metadata follows the build identity');
+  assert.equal(provider.provideMcpServerDefinitions()[0].version, fallback.version, 'failed sync keeps previous serving build');
+  fs.rmSync(path.join(root, 'home/.coagent8/vscode-mcp.json'));
+  await extensionListener();
+  assert.notEqual(entry().args[0], firstCopy, 'retry after fixing vscode-mcp.json switches to new build');
   context.subscriptions.forEach(subscription => subscription.dispose());
   assert.equal(disposed, 19);
 });
@@ -4692,4 +4695,129 @@ test('remote window provider starts from immutable storage copy, not mutable dis
       assert.equal(fs.readFileSync(defWhileV1[0].args[0], 'utf8'), bundleV1);
     },
   });
+});
+
+test('remote window copies and verifies job helper beside immutable storage runtime copy (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const bundleV1 = '// remote-helper-1\n';
+  const bundleV2 = '// remote-helper-2\n';
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+  const helperBytes = Buffer.from('fixture-job-helper-binary');
+
+  let copiedHelperBytes;
+  await runExtension({
+    activationOnly: true,
+    remoteName: 'ssh-remote',
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ extensionRoot, storage, fireExtensionsChange, provideMcpServerDefinitions }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const helperDir = path.join(extensionRoot, 'dist', `win32-${process.arch}`);
+      fs.mkdirSync(helperDir, { recursive: true });
+      fs.writeFileSync(path.join(helperDir, 'coagent8-job.exe'), helperBytes);
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+      await fireExtensionsChange();
+      fs.rmSync(mcpFile, { force: true });
+      const [def] = provideMcpServerDefinitions();
+      assert.ok(def.args[0].startsWith(path.join(storage, 'runtime', digestV2)));
+      const copiedHelper = path.join(path.dirname(def.args[0]), `win32-${process.arch}`, 'coagent8-job.exe');
+      copiedHelperBytes = fs.readFileSync(copiedHelper);
+    },
+  });
+
+  assert.deepEqual(copiedHelperBytes, helperBytes);
+});
+
+test('activation initial syncProfile defers writing mcp.json while a task runs and retries after it finishes (#295)', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-act-defer-'));
+  const tasksDir = path.join(home, '.coagent8', 'delegations');
+  fs.mkdirSync(tasksDir, { recursive: true });
+  const taskFile = path.join(tasksDir, 'task_77777777777777777777777777777777.json');
+  const taskRecord = {
+    schemaVersion: 1,
+    taskHandle: 'task_77777777777777777777777777777777',
+    state: 'running',
+    workspace: home,
+    sessionHandle: 'syn_sess_act_defer',
+    backend: 'agy',
+    model: null,
+    serverPid: process.pid,
+    startedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+
+  let mcpExistedWhileRunning;
+  let mcpExistsAfterFinish = false;
+  try {
+    await runExtension({
+      home,
+      activationOnly: true,
+      runtimeSwitchTimings: { pollMs: 25 },
+      onAfterActivate: async ({ extensionRoot }) => {
+        const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+        mcpExistedWhileRunning = fs.existsSync(mcpFile);
+        fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+        for (let i = 0; i < 40 && !fs.existsSync(mcpFile); i++) {
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        mcpExistsAfterFinish = fs.existsSync(mcpFile);
+      },
+    });
+    assert.equal(mcpExistedWhileRunning, false, 'mcp.json was not written while task ran at activation');
+    assert.equal(mcpExistsAfterFinish, true, 'mcp.json was written once running task finished');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('failed syncProfile during runtime switch keeps previous bundle, fires no change, and retries (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('sync-err-1');
+  const bundleV2 = makeFixtureBundle('sync-err-2');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let defsAfterFail = 0;
+  let switchedNoticesAfterFail = 0;
+  let mcpAfterRetry;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ extensionRoot, fireExtensionsChange, getDefinitionChanges, notifications }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const savedMcp = fs.readFileSync(mcpFile, 'utf8');
+      // Corrupt mcp.json so syncProfile fails during switch.
+      fs.writeFileSync(mcpFile, '{');
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+      await fireExtensionsChange();
+      defsAfterFail = getDefinitionChanges();
+      switchedNoticesAfterFail = notifications.filter(item => item.message.includes('switched to the newly installed build')).length;
+
+      // Repair mcp.json and fire onDidChange again: must retry and succeed.
+      fs.writeFileSync(mcpFile, savedMcp);
+      await fireExtensionsChange();
+      mcpAfterRetry = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
+    },
+  });
+
+  assert.equal(defsAfterFail, 0, 'failed syncProfile must not fire definition change');
+  assert.equal(switchedNoticesAfterFail, 0, 'failed syncProfile must not announce switch');
+  assert.ok(result.errors.length >= 1, 'syncProfile failure reported once');
+  assert.equal(result.definitionChanges, 1, 'retry after fixing mcp.json fires definition change');
+  assert.ok(mcpAfterRetry.servers.CoAgent8.args[0].includes(digestV2), 'retry updates mcp.json to V2');
+  assert.ok(
+    result.notifications.some(
+      item => item.message === `CoAgent8 switched to the newly installed build ${pkgVersion} (${digestV2.slice(0, 8)}).`,
+    ),
+  );
 });

@@ -248,6 +248,25 @@ function removeActivityFileSync(): void {
   }
 }
 
+const RETRYABLE_RENAME_ERRORS = new Set(['EPERM', 'EBUSY']);
+const RENAME_BACKOFF_MS = [5, 10, 20, 40];
+const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function renameWithRetrySync(temp: string, target: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(temp, target);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? '';
+      if (!RETRYABLE_RENAME_ERRORS.has(code) || attempt >= RENAME_BACKOFF_MS.length) {
+        throw err;
+      }
+      Atomics.wait(SLEEP_BUFFER, 0, 0, RENAME_BACKOFF_MS[attempt]);
+    }
+  }
+}
+
 function syncServerActivityFile(): void {
   if (activeServerCalls <= 0) {
     removeActivityFileSync();
@@ -267,7 +286,7 @@ function syncServerActivityFile(): void {
   const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 10)}.tmp`;
   try {
     fs.writeFileSync(temp, JSON.stringify(payload) + '\n', { mode: 0o600 });
-    fs.renameSync(temp, file);
+    renameWithRetrySync(temp, file);
     activeActivityFile = file;
   } finally {
     try {

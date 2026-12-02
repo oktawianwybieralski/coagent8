@@ -29,6 +29,7 @@ import { runCommand } from '../../../src/execution/process.js';
 import type { ModelReport } from '../../../src/diagnostics/doctor.js';
 import type { ModelCandidate } from '../../../src/models/selection.js';
 import type { ConsentBasis, ProviderId } from '../../../src/contracts/index.js';
+import { copyJobHelperBeside } from '../../../src/integrations/runtime-files.js';
 import {
   hasManualVscodeRegistration,
   hasWorkspaceVscodeRegistration,
@@ -381,6 +382,7 @@ const DUPLICATE_NOTED = 'coagent8.workspaceDuplicateNoted';
 
 /** Set of in-flight asynchronous lifecycle tasks. */
 const inFlightTasks = new Set<Promise<unknown>>();
+const deferredActivationTasks = new Set<Promise<unknown>>();
 const runtimeSwitchCancellers = new Set<() => void>();
 let isDeactivating = false;
 
@@ -418,6 +420,15 @@ function startTracked<T>(work: () => Promise<T>): Promise<T> {
   return trackTask(work());
 }
 
+function trackDeferredActivation<T>(promise: Promise<T>): Promise<T> {
+  deferredActivationTasks.add(promise);
+  const cleanup = () => {
+    deferredActivationTasks.delete(promise);
+  };
+  promise.then(cleanup, cleanup);
+  return promise;
+}
+
 /**
  * Awaits all in-flight asynchronous tasks until none remain.
  */
@@ -435,6 +446,9 @@ export async function deactivate(): Promise<void> {
   for (const cancel of runtimeSwitchCancellers) cancel();
   runtimeSwitchCancellers.clear();
   await whenIdle();
+  while (deferredActivationTasks.size > 0) {
+    await Promise.allSettled(Array.from(deferredActivationTasks));
+  }
 }
 
 /**
@@ -497,12 +511,25 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
   };
   function ensureStorageRuntimeCopy(bundlePath: string, digest: string | null): string | undefined {
     if (!digest) return undefined;
-    const target = path.join(storage, 'runtime', digest, 'index.cjs');
-    if (fs.existsSync(target)) return target;
+    const dir = path.join(storage, 'runtime', digest);
+    const target = path.join(dir, 'index.cjs');
+    const arch = process.arch;
+    const sourceHelper = path.join(path.dirname(bundlePath), `win32-${arch}`, 'coagent8-job.exe');
+    const targetHelper = path.join(dir, `win32-${arch}`, 'coagent8-job.exe');
+    const verifyHelper = (): boolean => {
+      if (!fs.existsSync(sourceHelper)) return true;
+      const expectedHelperDigest = createHash('sha256').update(fs.readFileSync(sourceHelper)).digest('hex');
+      copyJobHelperBeside(bundlePath, dir, arch);
+      return (
+        fs.existsSync(targetHelper) && createHash('sha256').update(fs.readFileSync(targetHelper)).digest('hex') === expectedHelperDigest
+      );
+    };
     try {
+      if (fs.existsSync(target) && readBundleDigest(target) === digest) {
+        return verifyHelper() ? target : undefined;
+      }
       const content = fs.readFileSync(bundlePath);
       if (createHash('sha256').update(content).digest('hex') !== digest) return undefined;
-      const dir = path.dirname(target);
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       const temp = `${target}.${randomUUID()}.tmp`;
       try {
@@ -515,10 +542,16 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           // Ignore temp cleanup failure.
         }
       }
+      if (!verifyHelper()) return undefined;
       markRuntimeLeaseCapable(dir);
       return target;
     } catch {
-      return fs.existsSync(target) ? target : undefined;
+      if (!fs.existsSync(target) || readBundleDigest(target) !== digest) return undefined;
+      try {
+        return verifyHelper() ? target : undefined;
+      } catch {
+        return undefined;
+      }
     }
   }
   function immutableRuntimePath(digest: string | null, fallback: string): string {
@@ -562,14 +595,15 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
    * that fails, the definition provider below still offers the server.
    */
   // Synchronizations run in order, each under the lease every window shares.
-  let profileSync: Promise<VscodeRegistration | undefined> = Promise.resolve(undefined);
+  type ProfileSyncOutcome = VscodeRegistration | 'error';
+  let profileSync: Promise<ProfileSyncOutcome | undefined> = Promise.resolve(undefined);
   function syncProfile(
     restore = false,
     adopt = false,
     beforeWrite?: () => boolean | Promise<boolean>,
-  ): Promise<VscodeRegistration | undefined> {
+  ): Promise<ProfileSyncOutcome | undefined> {
     if (isDeactivating) return Promise.resolve(undefined);
-    profileSync = profileSync.then(async () => {
+    profileSync = profileSync.then(async (): Promise<ProfileSyncOutcome | undefined> => {
       if (isDeactivating) return undefined;
       try {
         const reg = await syncVscodeRegistration({
@@ -593,7 +627,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       } catch (error) {
         profileRegistration = undefined;
         showLifecycleError(error);
-        return undefined;
+        return 'error';
       }
     });
     trackTask(profileSync);
@@ -618,6 +652,10 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
         return true;
       });
       if (isDeactivating) return { switched: false, wrote: false };
+      if (reg === undefined || reg === 'error') {
+        servingBundle = prevBundle;
+        return { switched: false, wrote: false };
+      }
       if (reg !== 'deferred') return { switched: true, wrote: reg === 'registered' };
       servingBundle = prevBundle;
       if (!(await waitForRunningTasksToFinish(notifyWait))) return { switched: false, wrote: false };
@@ -635,7 +673,18 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       "CoAgent8 is registered in this workspace's .vscode/mcp.json and in your user MCP servers, so VS Code lists it twice. Remove one of them.",
     );
   }
-  const activated = syncProfile();
+  const activated = syncProfile(false, false, () => !isDeactivating && !hasActiveCoagentTasks()).then(reg => {
+    if (reg === 'deferred' && !isDeactivating) {
+      const noWaitNotice = () => {};
+      trackDeferredActivation(
+        syncProfileForSwitch(servingBundle, noWaitNotice, true).then(async ({ switched, wrote }) => {
+          if (!switched || !wrote || isDeactivating) return;
+          if (!(await waitForRunningTasksToFinish(noWaitNotice)) || isDeactivating) return;
+          changed.fire();
+        }),
+      );
+    }
+  });
   // Each listener returns its synchronization, so a caller can await the entry it writes.
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(event => {
@@ -2715,18 +2764,13 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
         }),
       );
   if (!vscode.env.remoteName) {
-    trackTask(
+    trackDeferredActivation(
       runtimeInstall.then(async runtimeReady => {
         if (!runtimeReady || isDeactivating || !activationSelectedPointer) return;
-        let waitNotified = false;
-        const notifyWait = () => {
-          if (waitNotified || isDeactivating) return;
-          waitNotified = true;
-          void vscode.window.showInformationMessage('A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.');
-        };
-        const { switched, wrote } = await syncProfileForSwitch(activationSelectedPointer, notifyWait);
+        const noWaitNotice = () => {};
+        const { switched, wrote } = await syncProfileForSwitch(activationSelectedPointer, noWaitNotice);
         if (!switched || !wrote || isDeactivating) return;
-        if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+        if (!(await waitForRunningTasksToFinish(noWaitNotice)) || isDeactivating) return;
         changed.fire();
       }),
     );

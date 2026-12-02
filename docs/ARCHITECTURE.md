@@ -1087,8 +1087,9 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
      the shared pointer if another window already switched or otherwise verifies and selects
      the new runtime, re-checks for tasks right before firing the MCP definition change, and
      notifies the user with the build version and 8-hex digest (`#295`). Unchanged bundles
-     fire no runtime definition change. `doctor` (`scope: "health"`) reports the startup-cached
-     running build as `<version> (<8-hex>)`.
+     fire no runtime definition change. Extension hosts and servers from older builds cannot
+     run the new switch handler, so the first upgrade to this build still needs one reload.
+     `doctor` (`scope: "health"`) reports the startup-cached running build as `<version> (<8-hex>)`.
 3. **One-time migration and update behavior**:
    - Owned legacy `<sha256>` CLI registrations and shims migrate once to the stable launcher
      after installation and verification, preserving manual/edited entries. The migration of
