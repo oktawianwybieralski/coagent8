@@ -4137,6 +4137,7 @@ test('config refresh during deferred runtime switch keeps serving old bundle unt
 
   assert.ok(mcpDuringWait.servers.CoAgent8.args[0].includes(digestV1), 'mcp.json keeps old runtime during wait');
   assert.equal(defDuringWait.length, 1);
+  assert.ok(defDuringWait[0].args[0].includes(digestV1), 'provider definition args[0] points to immutable old runtime copy during wait');
   assert.ok(defDuringWait[0].version.endsWith(`#${digestV1}`), 'provider definition keeps old digest during wait');
   assert.ok(mcpAfterSwitch.servers.CoAgent8.args[0].includes(digestV2), 'mcp.json switches to new runtime after task finishes');
 });

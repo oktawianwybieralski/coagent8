@@ -494,14 +494,17 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     bundleVersion: initialBundle.bundleVersion,
     digest: readBundleDigest(initialBundle.bundlePath),
   };
-  function servingBundlePath(): string {
-    if (servingBundle.digest) {
-      const storageCopy = path.join(storage, 'runtime', servingBundle.digest, 'index.cjs');
+  function immutableRuntimePath(digest: string | null, fallback: string): string {
+    if (digest) {
+      const storageCopy = path.join(storage, 'runtime', digest, 'index.cjs');
       if (fs.existsSync(storageCopy)) return storageCopy;
-      const sharedCopy = path.join(coagentRootForHome(os.homedir()), 'runtime', servingBundle.digest, 'index.cjs');
+      const sharedCopy = path.join(coagentRootForHome(os.homedir()), 'runtime', digest, 'index.cjs');
       if (fs.existsSync(sharedCopy)) return sharedCopy;
     }
-    return servingBundle.bundlePath;
+    return fallback;
+  }
+  function servingBundlePath(): string {
+    return immutableRuntimePath(servingBundle.digest, servingBundle.bundlePath);
   }
   let refusedSwitch: { digest: string; pinKey: string; outcome: 'pinned-blocked' | 'downgrade-blocked' } | undefined;
   function isRefusedDigest(digest: string, bundleVersion: string): boolean {
@@ -636,8 +639,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
         // Another window already installed and selected this digest; switch this window without reinstalling.
         switchedVersion = sharedPointer.version;
         switchedDigest = sharedPointer.digest;
-        const sharedRuntime = path.join(coagentRootForHome(os.homedir()), 'runtime', sharedPointer.digest, 'index.cjs');
-        switchedPath = fs.existsSync(sharedRuntime) ? sharedRuntime : latest.bundlePath;
+        switchedPath = immutableRuntimePath(sharedPointer.digest, latest.bundlePath);
         report({ runtimeSwitch: { version: switchedVersion, digest: switchedDigest, action: 'adopted' } });
       } else {
         const nodePath = vscode.workspace.getConfiguration('coagent8').get<string>('nodePath', 'node').trim();
@@ -675,13 +677,12 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
         }
       }
 
-      // Re-check for tasks that may have started during verification before committing the switch.
+      // Final task re-check before committing servingBundle, syncing profile, and firing definition change.
       if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
       refusedSwitch = undefined;
       servingBundle = { bundlePath: switchedPath, bundleVersion: switchedVersion, digest: switchedDigest };
       await syncProfile();
-      // Re-check right before firing the MCP definition change so a task started during syncProfile is not interrupted.
-      if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+      if (isDeactivating) return;
       changed.fire();
       void vscode.window.showInformationMessage(
         `CoAgent8 switched to the newly installed build ${switchedVersion} (${switchedDigest.slice(0, 8)}).`,
@@ -709,13 +710,14 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
             ),
           ];
         }
+        const bundlePath = servingBundlePath();
         return [
           new vscode.McpStdioServerDefinition(
             'CoAgent8',
             command,
-            [servingBundle.bundlePath, 'mcp'],
+            [bundlePath, 'mcp'],
             env,
-            `${servingBundle.bundleVersion}#${servingBundle.digest ?? readBundleDigest(servingBundle.bundlePath) ?? ''}`,
+            `${servingBundle.bundleVersion}#${servingBundle.digest ?? readBundleDigest(bundlePath) ?? ''}`,
           ),
         ];
       },
