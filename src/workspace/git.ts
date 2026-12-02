@@ -126,6 +126,10 @@ export function combineSignals(signal1?: AbortSignal | null, signal2?: AbortSign
   return controller.signal;
 }
 
+/**
+ * Bounds a Git command timeout by the call's execution or teardown budget when present, falling
+ * back to `defaultMs` when no budget exists.
+ */
 export function boundGitTimeout(context: BackendReadContext | undefined, defaultMs = 15000): number {
   let bounded = defaultMs;
   if (context?.timeoutMs !== undefined && Number.isFinite(context.timeoutMs)) {
@@ -136,6 +140,16 @@ export function boundGitTimeout(context: BackendReadContext | undefined, default
     bounded = Math.min(bounded, remaining);
   }
   return Math.max(0, bounded);
+}
+
+/**
+ * The timeout of one Git command of a review (#286): the call's remaining budget (teardown time in
+ * the teardown phase), not a fixed per-command limit; 15 s only when the call has no budget. Other
+ * callers keep their own bounds, such as the short deadline of a progress view.
+ */
+export function reviewGitTimeout(context: BackendReadContext | undefined): number {
+  if (!context?.budget) return 15000;
+  return Math.max(0, context.phase === 'teardown' ? context.budget.remainingTeardownMs() : context.budget.remainingExecutionMs());
 }
 
 export function normalizeSignalAndContext(
@@ -192,11 +206,8 @@ export async function runGit(
   env?: NodeJS.ProcessEnv,
 ): Promise<string> {
   const { abortSignal, context } = normalizeSignalAndContext(abortSignalOrContext, explicitContext);
-  const contextSignal =
-    context?.phase === 'teardown'
-      ? (context.abortSignal ?? context.budget?.teardownSignal)
-      : (context?.budget?.executionSignal ?? context?.abortSignal);
-  const effectiveSignal = combineSignals(abortSignal, contextSignal);
+  const budgetSignal = context?.phase === 'teardown' ? context.budget?.teardownSignal : context?.budget?.executionSignal;
+  const effectiveSignal = combineSignals(abortSignal, combineSignals(context?.abortSignal, budgetSignal));
   const effectiveTimeout = boundGitTimeout(context, timeoutMs);
 
   // Pre-flight validation
@@ -280,7 +291,7 @@ export async function collectGitScope(
       args,
       workspaceCwd,
       abortSignal,
-      15000,
+      reviewGitTimeout(context),
       () => {
         omissions.push('Git command output exceeded its byte budget.');
       },
@@ -294,7 +305,7 @@ export async function collectGitScope(
       args,
       workspaceCwd,
       abortSignal,
-      15000,
+      reviewGitTimeout(context),
       () => {
         listingCut = true;
       },
@@ -341,7 +352,7 @@ export async function collectGitScope(
             ['ls-tree', '-r', '-z', '--format=%(objectmode)', tree, '--', '.'],
             workspaceCwd,
             abortSignal,
-            15000,
+            reviewGitTimeout(context),
             () => {
               treeCut = true;
             },
@@ -590,11 +601,8 @@ export async function collectGitScope(
       untrackedLayout = { section: diff.length + 2, files: [] };
       diff += '\n\n--- UNTRACKED FILE SNAPSHOT (workspace scope) ---\n';
       const root = await fs.realpath(workspaceCwd);
-      const contextSignal =
-        context?.phase === 'teardown'
-          ? (context.abortSignal ?? context.budget?.teardownSignal)
-          : (context?.budget?.executionSignal ?? context?.abortSignal);
-      const effectiveSignal = combineSignals(abortSignal, contextSignal);
+      const budgetSignal = context?.phase === 'teardown' ? context.budget?.teardownSignal : context?.budget?.executionSignal;
+      const effectiveSignal = combineSignals(abortSignal, combineSignals(context?.abortSignal, budgetSignal));
       const untrackedModes = await attributeTextModes(git, untracked);
       for (const filename of untracked) {
         assertNotExpired(effectiveSignal, context, 'Untracked file collection');
@@ -784,7 +792,7 @@ export async function snapshotId(
   const { abortSignal, context } = normalizeSignalAndContext(abortSignalOrContext, explicitContext);
   if (scope.type === 'range') return scope.revision as string;
   const short = async (rev: string) =>
-    (await runGit(['rev-parse', '--short', rev], workspaceCwd, abortSignal, 15000, undefined, context)).trim();
+    (await runGit(['rev-parse', '--short', rev], workspaceCwd, abortSignal, reviewGitTimeout(context), undefined, context)).trim();
   // The commits resolved at collection name it, so a ref that moves since cannot change the name.
   if (scope.type === 'commit') return short(scope.head ?? (scope.revision as string));
   if (scope.type === 'branch' && scope.head) return `${scope.revision}...${await short(scope.head)}`;
@@ -798,7 +806,7 @@ export async function snapshotId(
     }
     // A repository without commits has no HEAD; any other failure is real.
     try {
-      await runGit(['rev-parse', '--git-dir'], workspaceCwd, abortSignal, 15000, undefined, context);
+      await runGit(['rev-parse', '--git-dir'], workspaceCwd, abortSignal, reviewGitTimeout(context), undefined, context);
       return 'no-commit';
     } catch (gitDirErr) {
       if (gitDirErr instanceof ToolError) throw gitDirErr;
@@ -828,7 +836,7 @@ export async function countChangedLines(
       args,
       cwd,
       abortSignal,
-      15000,
+      reviewGitTimeout(context),
       () => {
         throw new ToolError('INPUT_LIMIT', 'The change is too large to count against review.maxDiffLines. No model turn started.');
       },
@@ -960,7 +968,7 @@ export async function countSnapshotLines(
     [...comparison, '--numstat', '-z', '--no-ext-diff', '--no-textconv', '--', '.'],
     snapshotCwd,
     abortSignal,
-    15000,
+    reviewGitTimeout(context),
     () => {
       throw new ToolError('INPUT_LIMIT', 'The change is too large to count against review.maxDiffLines. No model turn started.');
     },
@@ -990,7 +998,7 @@ export async function countStagedDrift(
       args,
       cwd,
       abortSignal,
-      15000,
+      reviewGitTimeout(context),
       () => {
         throw new ToolError('INPUT_LIMIT', 'The change is too large to count against review.maxDiffLines. No model turn started.');
       },
@@ -1047,7 +1055,7 @@ export async function assertReviewWorkspace(
   explicitContext?: BackendReadContext,
 ): Promise<void> {
   const { abortSignal, context } = normalizeSignalAndContext(signalOrContext, explicitContext);
-  const flags = await runGit(['ls-files', '-v', '-z', '--', '.'], cwd, abortSignal, 15000, undefined, context);
+  const flags = await runGit(['ls-files', '-v', '-z', '--', '.'], cwd, abortSignal, reviewGitTimeout(context), undefined, context);
   if (flags.split('\0').some(entry => /^[a-zS] /.test(entry)))
     throw new ToolError(
       'POLICY_DENIED',
@@ -1063,7 +1071,7 @@ export async function assertReviewWorkspace(
     ['diff', '--name-only', '--no-ext-diff', '--no-textconv', ...args, '--', '.'],
     cwd,
     abortSignal,
-    15000,
+    reviewGitTimeout(context),
     undefined,
     context,
   );
@@ -1071,7 +1079,7 @@ export async function assertReviewWorkspace(
     ['ls-files', '-z', '--others', '--exclude-standard', '--', '.'],
     cwd,
     abortSignal,
-    15000,
+    reviewGitTimeout(context),
     undefined,
     context,
   );

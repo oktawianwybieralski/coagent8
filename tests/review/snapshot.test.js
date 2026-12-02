@@ -18,17 +18,20 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-snapshot-'));
 process.env.coagent8_DIR = path.join(tempDir, 'data');
 
 const { collectGitScope } = require('../../src/workspace/git.ts');
+const { canonicalPath } = require('../../src/workspace/identity.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
-const { withReviewSnapshot, snapshotPath, SNAPSHOT_MAX_UNTRACKED_FILE_BYTES } = require('../../src/review/snapshot.ts');
+const { withReviewSnapshot, snapshotPath, snapshotRoot, SNAPSHOT_MAX_UNTRACKED_FILE_BYTES } = require('../../src/review/snapshot.ts');
+const { readResult } = require('../helpers/result.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
@@ -49,10 +52,14 @@ function repo() {
 
 /** Runs `fn` in the snapshot of a scope and returns what it saw, then checks that nothing stayed behind. */
 async function inSnapshot(dir, scope, fn, workspace = dir, context) {
-  const seen = await withReviewSnapshot(await collectGitScope(scope, workspace), workspace, context, async (snapshot, skipped) =>
-    fn(snapshot, skipped),
-  );
-  assert.equal(fs.existsSync(snapshotPath(workspace)), false, 'the work tree is removed');
+  let createdPath;
+  const seen = await withReviewSnapshot(await collectGitScope(scope, workspace), workspace, context, async (snapshot, skipped) => {
+    createdPath = snapshot?.path;
+    return fn(snapshot, skipped);
+  });
+  if (createdPath) assert.equal(fs.existsSync(createdPath), false, 'the work tree is removed');
+  const worktrees = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: dir, encoding: 'utf8' });
+  assert.equal((worktrees.match(/^worktree /gm) ?? []).length, 1, 'only the main work tree remains');
   assert.equal(execFileSync('git', ['for-each-ref', 'refs/coagent8'], { cwd: dir, encoding: 'utf8' }).trim(), '', 'the ref is removed');
   return seen;
 }
@@ -70,13 +77,13 @@ test('uncommitted: staged, unstaged and untracked content, and the user index st
     assert.ok(snapshot, skipped);
     assert.equal(read(snapshot, 'a.txt'), 'worked\n');
     assert.equal(read(snapshot, 'new.txt'), 'untracked\n');
-    // A second review of the workspace meanwhile runs in the workspace.
+    // A second review of the same workspace gets its own snapshot and runs concurrently (#290).
     const nested = await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async (inner, why) => ({
       inner,
       why,
     }));
-    assert.equal(nested.inner, undefined);
-    assert.match(nested.why, /another review/);
+    assert.ok(nested.inner, nested.why);
+    assert.notEqual(nested.inner.path, snapshot.path);
   });
   assert.equal(git('ls-files', '-s'), indexBefore, 'the user index is unchanged');
   const again = await inSnapshot(dir, 'uncommitted', async snapshot => [read(snapshot, 'a.txt'), read(snapshot, 'new.txt')]);
@@ -159,7 +166,7 @@ test('a workspace in a subdirectory runs in the same subdirectory; a historical 
     err => err instanceof ToolError && err.code === 'POLICY_DENIED' && /no such subdirectory/.test(err.message),
   );
   assert.equal(called, false, 'historical target must not fall back to workspace');
-  assert.equal(fs.existsSync(snapshotPath(workspace)), false, 'no snapshot work tree remains');
+  assert.equal((git('worktree', 'list', '--porcelain').match(/^worktree /gm) ?? []).length, 1, 'no snapshot work tree remains');
   assert.equal(git('for-each-ref', 'refs/coagent8'), '', 'no snapshot ref remains');
 });
 
@@ -210,9 +217,9 @@ test('a review turn runs in the snapshot', async () => {
   try {
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
     await executeReview({ backend: 'agy' }, dir);
-    assert.equal(seenCwd, snapshotPath(dir));
+    assert.equal(path.dirname(seenCwd), snapshotRoot());
     assert.equal(seenContent, 'changed\n');
-    assert.equal(fs.existsSync(snapshotPath(dir)), false);
+    assert.equal(fs.existsSync(seenCwd), false);
   } finally {
     adapterRegistry.agy = original;
   }
@@ -234,6 +241,7 @@ test('a skipped snapshot still removes what a crashed review left', async () => 
   const key = path.basename(target);
   git('update-ref', `refs/coagent8/review/${key}`, 'HEAD');
   git('worktree', 'add', '--detach', target, 'HEAD');
+  git('worktree', 'lock', '--reason', 'CoAgent8 review snapshot, pid 999999', target);
   fs.writeFileSync(path.join(dir, 'big.bin'), Buffer.alloc(SNAPSHOT_MAX_UNTRACKED_FILE_BYTES + 1));
   await inSnapshot(dir, 'uncommitted', async snapshot => assert.equal(snapshot, undefined));
 });
@@ -323,24 +331,173 @@ test('a historical range in a repo with a checkout filter or lock contention is 
     return skipped;
   });
   assert.match(stagedWhy, /checkout filter/, 'staged still falls back without running clean filter');
+});
 
-  // A historical range also refuses when another review holds the snapshot lock (cannot materialize).
-  const { dir: lockDir, git: lockGit } = repo();
-  const lockBase = lockGit('rev-parse', 'HEAD');
-  fs.writeFileSync(path.join(lockDir, 'a.txt'), 'two\n');
-  lockGit('commit', '-qam', 'two');
-  const lockTwo = lockGit('rev-parse', 'HEAD');
-  fs.writeFileSync(path.join(lockDir, 'a.txt'), 'three\n');
-  lockGit('commit', '-qam', 'three');
-  await withReviewSnapshot(await collectGitScope('uncommitted', lockDir), lockDir, undefined, async outer => {
-    assert.ok(outer);
-    let innerEntered = false;
-    await assert.rejects(
-      withReviewSnapshot(await collectGitScope(`${lockBase}..${lockTwo}`, lockDir), lockDir, undefined, async () => {
-        innerEntered = true;
-      }),
-      err => err instanceof ToolError && err.code === 'POLICY_DENIED' && /another review/.test(err.message),
+test('active snapshot worktree is locked with CoAgent8 pid reason, skipped by prune, and removed on completion or cancellation (#287)', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'locked\n');
+  await inSnapshot(dir, 'uncommitted', async snapshot => {
+    assert.ok(snapshot);
+    const list = git('worktree', 'list', '--porcelain');
+    const escapedTarget = canonicalPath(snapshot.path).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(
+      list,
+      new RegExp(`worktree ${escapedTarget.replace(/\\\\/g, '[\\\\/]')}[\\s\\S]*?locked CoAgent8 review snapshot, pid ${process.pid}`, 'i'),
     );
-    assert.equal(innerEntered, false);
+    // Locked worktrees are skipped by git worktree prune even if directory were missing.
+    git('worktree', 'prune');
+    assert.ok(fs.existsSync(snapshot.path), 'locked snapshot remains after prune');
   });
+
+  // Also removed cleanly when cancelled while active.
+  const controller = new AbortController();
+  await inSnapshot(
+    dir,
+    'uncommitted',
+    async snapshot => {
+      assert.ok(snapshot);
+      controller.abort();
+    },
+    dir,
+    { abortSignal: controller.signal },
+  );
+});
+
+test('two concurrent reviews of one workspace with committed scopes run in their own snapshots (#290)', async () => {
+  const { dir, git } = repo();
+  const base = git('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
+  git('commit', '-qam', 'two');
+  const two = git('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'three\n');
+  git('commit', '-qam', 'three');
+  const three = git('rev-parse', 'HEAD');
+
+  let insideBoth = 0;
+  let notifyBoth;
+  const bothReady = new Promise(resolve => {
+    notifyBoth = resolve;
+  });
+  const [scopeA, scopeB] = await Promise.all([collectGitScope(`${base}..${two}`, dir), collectGitScope(`${two}..${three}`, dir)]);
+  const [resA, resB] = await Promise.all([
+    withReviewSnapshot(scopeA, dir, undefined, async snapshot => {
+      assert.ok(snapshot);
+      insideBoth++;
+      if (insideBoth === 2) notifyBoth();
+      await bothReady;
+      return { path: snapshot.path, text: read(snapshot, 'a.txt') };
+    }),
+    withReviewSnapshot(scopeB, dir, undefined, async snapshot => {
+      assert.ok(snapshot);
+      insideBoth++;
+      if (insideBoth === 2) notifyBoth();
+      await bothReady;
+      return { path: snapshot.path, text: read(snapshot, 'a.txt') };
+    }),
+  ]);
+  assert.notEqual(resA.path, resB.path);
+  assert.equal(resA.text, 'two\n');
+  assert.equal(resB.text, 'three\n');
+  assert.equal(fs.existsSync(resA.path), false);
+  assert.equal(fs.existsSync(resB.path), false);
+  assert.equal((git('worktree', 'list', '--porcelain').match(/^worktree /gm) ?? []).length, 1);
+  assert.equal(git('for-each-ref', 'refs/coagent8'), '');
+});
+
+test('crashed server leftover with dead pid is cleaned while a live pid snapshot is untouched (#290)', async () => {
+  const { dir, git } = repo();
+  // Obtain a guaranteed dead PID by spawning a short-lived child process that has exited.
+  const dead = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { windowsHide: true });
+  const deadPid = dead.pid;
+  assert.ok(Number.isSafeInteger(deadPid) && deadPid > 0);
+
+  const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+  const deadTarget = path.join(snapshotRoot(), `${key}-dead0001`);
+  const liveTarget = path.join(snapshotRoot(), `${key}-live0002`);
+  const deadRef = `refs/coagent8/review/${key}-dead0001`;
+  const liveRef = `refs/coagent8/review/${key}-live0002`;
+
+  git('update-ref', deadRef, 'HEAD');
+  git('worktree', 'add', '--detach', deadTarget, 'HEAD');
+  git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${deadPid}`, deadTarget);
+
+  git('update-ref', liveRef, 'HEAD');
+  git('worktree', 'add', '--detach', liveTarget, 'HEAD');
+  git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${process.pid}`, liveTarget);
+
+  try {
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'current\n');
+    await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshot => {
+      assert.ok(snapshot);
+      assert.equal(fs.existsSync(deadTarget), false, 'dead-pid leftover worktree removed');
+      assert.equal(git('for-each-ref', deadRef), '', 'dead-pid leftover ref removed');
+      assert.equal(fs.existsSync(liveTarget), true, 'live-pid snapshot untouched');
+      assert.ok(git('for-each-ref', liveRef).includes(liveRef), 'live-pid ref untouched');
+    });
+  } finally {
+    try {
+      git('worktree', 'unlock', liveTarget);
+    } catch {
+      /* already unlocked */
+    }
+    try {
+      git('worktree', 'remove', '--force', liveTarget);
+    } catch {
+      fs.rmSync(liveTarget, { recursive: true, force: true });
+      git('worktree', 'prune');
+    }
+    try {
+      git('update-ref', '-d', liveRef);
+    } catch {
+      /* already deleted */
+    }
+  }
+});
+
+test('a review turn that leaves an untracked file in the snapshot stays READY, while a tracked change blocks (#292)', async () => {
+  const { dir } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'changed\n');
+  const { adapterRegistry } = require('../../src/backends/registry.ts');
+  const { saveConfig } = require('../../src/config.ts');
+  const { executeReview } = require('../../src/mcp/tools/review.tool.ts');
+  const original = adapterRegistry.agy;
+  let mutateTracked = false;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async (prompt, options) => {
+      fs.writeFileSync(path.join(options.cwd, 'build-output.log'), 'tests passed\n');
+      if (mutateTracked) fs.writeFileSync(path.join(options.cwd, 'a.txt'), 'tampered\n');
+      const snapshot = prompt.match(/^SNAPSHOT: (.+)$/m)[1];
+      return {
+        status: 'completed',
+        isError: false,
+        output: [
+          'REVIEW: 1',
+          `SNAPSHOT: ${snapshot}`,
+          'COVERAGE: COMPLETE',
+          'VERDICT: READY',
+          'Reviewed: a.txt',
+          'CHECKS: typecheck=PASS; tests=PASS',
+        ].join('\n'),
+        nativeSessionId: '11111111-2222-3333-4444-555555555577',
+        model: 'fixture-model',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  try {
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+    const readyOutcome = await executeReview({ backend: 'agy' }, dir);
+    assert.equal(readyOutcome.review.verdict, 'READY');
+
+    mutateTracked = true;
+    const blockedOutcome = await executeReview({ backend: 'agy', instructions: 'recheck' }, dir);
+    assert.equal(blockedOutcome.review.verdict, 'BLOCKED');
+    assert.match(blockedOutcome.review.reason, /changed files in the snapshot/i);
+  } finally {
+    adapterRegistry.agy = original;
+  }
 });

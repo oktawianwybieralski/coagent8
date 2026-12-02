@@ -12,6 +12,7 @@ const {
   GIT_DIFF_PATHSPEC_EXCLUSIONS,
   runGit,
   boundGitTimeout,
+  reviewGitTimeout,
   snapshotId,
   assertReviewWorkspace,
 } = require('../../src/workspace/git.ts');
@@ -162,6 +163,19 @@ test('boundGitTimeout clamps timeout correctly across context, budget, and defau
     assert.ok(bounded > 0 && bounded <= 2000, `bounded timeout should be <= 2000, got ${bounded}`);
   } finally {
     budget.dispose();
+  }
+
+  const largeBudget = createExecutionBudget({ totalBudgetMs: 60000, teardownAllowanceMs: 20000 });
+  try {
+    // Other callers keep their own bound; only review commands use the whole budget (#286).
+    assert.equal(boundGitTimeout({ budget: largeBudget }, 15000), 15000);
+    const execBounded = reviewGitTimeout({ budget: largeBudget });
+    assert.ok(execBounded > 15000 && execBounded <= 40000, `a review command gets the execution budget, got ${execBounded}`);
+    const teardownBounded = reviewGitTimeout({ budget: largeBudget, phase: 'teardown' });
+    assert.ok(teardownBounded > 15000 && teardownBounded <= 20000, `a review command gets the teardown budget, got ${teardownBounded}`);
+    assert.equal(reviewGitTimeout(undefined), 15000, 'without a budget a review command keeps 15 s');
+  } finally {
+    largeBudget.dispose();
   }
 
   const expiredBudget = createExecutionBudget({ totalBudgetMs: 10, teardownAllowanceMs: 10 });
@@ -362,6 +376,78 @@ test('assertReviewWorkspace propagates cancellation and preserves foreign-tree r
       return true;
     });
   } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('collectGitScope with a larger budget completes a Git command slower than 15 s (#286)', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-slow-git-'));
+  const binDir = path.join(root, 'bin');
+  const repoDir = path.join(root, 'repo');
+  fs.mkdirSync(binDir);
+  fs.mkdirSync(repoDir);
+
+  const findRealGit = () => {
+    const extensions = process.platform === 'win32' ? ['.exe'] : [''];
+    for (const dir of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      for (const ext of extensions) {
+        const candidate = path.join(dir, `git${ext}`);
+        if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      }
+    }
+    throw new Error('git executable not found on PATH');
+  };
+
+  const realGit = findRealGit();
+  const marker = path.join(root, 'slow.done');
+  const wrapperJs = path.join(binDir, 'git-wrapper.cjs');
+  fs.writeFileSync(
+    wrapperJs,
+    [
+      "const fs = require('node:fs');",
+      "const { spawn } = require('node:child_process');",
+      `const realGit = ${JSON.stringify(realGit)};`,
+      `const marker = ${JSON.stringify(marker)};`,
+      'const run = () => {',
+      "  const child = spawn(realGit, process.argv.slice(2), { stdio: 'inherit', windowsHide: true });",
+      "  child.on('exit', (code, signal) => { if (signal) process.kill(process.pid, signal); else process.exit(code ?? 1); });",
+      '};',
+      'let first = false;',
+      'try { fs.writeFileSync(marker, "1", { flag: "wx" }); first = true; } catch {}',
+      'if (first) setTimeout(run, 15200); else run();',
+    ].join('\n'),
+  );
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, 'git.cmd'), '@echo off\r\nnode "%~dp0git-wrapper.cjs" %*\r\n');
+  } else {
+    const sh = path.join(binDir, 'git');
+    fs.writeFileSync(sh, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(wrapperJs)} "$@"\n`);
+    fs.chmodSync(sh, 0o755);
+  }
+
+  const git = (...args) => execFileSync(realGit, args, { cwd: repoDir, encoding: 'utf8', windowsHide: true });
+  git('init', '-q');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  fs.writeFileSync(path.join(repoDir, 'a.txt'), 'one\n');
+  git('add', '.');
+  git('commit', '-qm', 'init');
+  fs.writeFileSync(path.join(repoDir, 'a.txt'), 'two\n');
+
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const savedPath = process.env[pathKey];
+  const budget = createExecutionBudget({ totalBudgetMs: 45_000, teardownAllowanceMs: 5_000 });
+  const started = Date.now();
+  try {
+    process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
+    const scope = await collectGitScope('uncommitted', repoDir, null, { budget });
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed >= 15_000, `expected slow git to exceed 15s, took ${elapsed}ms`);
+    assert.equal(scope.type, 'uncommitted');
+    assert.ok(scope.diff.includes('+two'));
+  } finally {
+    process.env[pathKey] = savedPath;
+    budget.dispose();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

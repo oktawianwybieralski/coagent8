@@ -936,3 +936,36 @@ test('whitespace at the end of a staged part binds the identity too', async () =
   git('add', 'a.txt');
   assert.notEqual(await identity(), one);
 });
+
+test('snapshotChanged allows new untracked files and blocks tracked changes or moved HEAD (#292)', async () => {
+  const { snapshotChanged } = require('../../src/review/snapshot.ts');
+  const { dir, git } = repo();
+  const commit = git('rev-parse', 'HEAD');
+  const snapshot = { path: dir, cwd: dir, commit };
+
+  // Untracked output left by a test or build command does not block.
+  fs.writeFileSync(path.join(dir, 'test-output.log'), 'passed\n');
+  assert.equal(await snapshotChanged(snapshot), undefined);
+
+  // Staged new file blocks.
+  git('add', 'test-output.log');
+  assert.match(await snapshotChanged(snapshot), /changed files in the snapshot/);
+  git('reset', '-q', 'HEAD', '--', 'test-output.log');
+  fs.rmSync(path.join(dir, 'test-output.log'));
+  assert.equal(await snapshotChanged(snapshot), undefined);
+
+  // Modified tracked file blocks.
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'edited\n');
+  assert.match(await snapshotChanged(snapshot), /changed files in the snapshot/);
+  git('checkout', '--', 'a.txt');
+
+  // Deleted tracked file blocks.
+  fs.rmSync(path.join(dir, 'a.txt'));
+  assert.match(await snapshotChanged(snapshot), /changed files in the snapshot/);
+  git('checkout', '--', 'a.txt');
+
+  // Moved HEAD blocks.
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'committed\n');
+  git('commit', '-qam', 'moved');
+  assert.match(await snapshotChanged(snapshot), /moved the snapshot/);
+});
