@@ -727,3 +727,45 @@ test('a staged deletion recreated as an untracked file counts its deleted lines'
   git('rm', '-q', '--cached', 'gone.txt');
   assert.equal(await countStagedDrift(dir), 30);
 });
+
+test('a committed review with server checks is invalidated when the checked work tree changes during the turn', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'checked\n');
+  git('commit', '-qam', 'checked');
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, allowedChecks: ['node -e 0'] });
+  const original = adapterRegistry.agy;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async (prompt, options) => {
+      fs.writeFileSync(path.join(dir, 'a.txt'), 'edited in the work tree during the turn\n');
+      const text = [
+        'REVIEW: 1',
+        `SNAPSHOT: ${/SNAPSHOT: (\S+)/.exec(prompt)[1]}`,
+        'COVERAGE: COMPLETE',
+        'VERDICT: READY',
+        'Reviewed: a.txt',
+        'CHECKS: typecheck=NOT_RUN; tests=PASS',
+      ].join('\n');
+      options.onEvent({ type: 'assistant_message', messageId: 'm', text });
+      return {
+        status: 'completed',
+        isError: false,
+        output: text,
+        nativeSessionId: '11111111-2222-3333-4444-555555555555',
+        model: 'fixture-model',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  try {
+    const outcome = await executeReview({ backend: 'agy', scope: 'HEAD', checks: ['node -e 0'] }, dir);
+    assert.equal(outcome.review.verdict, 'BLOCKED');
+    assert.match(outcome.review.reason, /work tree where the server checks ran changed/);
+  } finally {
+    adapterRegistry.agy = original;
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, allowedChecks: undefined });
+  }
+});

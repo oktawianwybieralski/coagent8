@@ -329,6 +329,16 @@ export async function collectGitScope(
       const raw = await listGit([...committedComparison(info), '--raw', '-z', '--no-renames', '--no-ext-diff', '--', '.']);
       if (raw.split('\0').some(entry => /^\n?:(?:160000 \d{6}|\d{6} 160000) /.test(entry)))
         omissions.push('Submodule contents were omitted.');
+      // A listing cut at the bound may have missed a gitlink: one in either tree then counts.
+      else if (listingCut) {
+        for (const tree of [info.base, info.head].filter((rev): rev is string => Boolean(rev))) {
+          const modes = await git(['ls-tree', '-r', '-z', '--format=%(objectmode)', tree, '--', '.']);
+          if (/(?:^|\0)160000(?:\0|$)/.test(modes)) {
+            omissions.push('Submodule contents were omitted.');
+            break;
+          }
+        }
+      }
     }
     const inventoried = [...new Set(inventory.split('\0').filter(Boolean))];
     const changedPaths = inventoried.filter(file => !isExcludedPath(file));
@@ -377,9 +387,11 @@ export async function collectGitScope(
     const numstatOf = async (comparison: string[]) => {
       const args = [...comparison, '--numstat', ...options, '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS];
       if (!info.head) return git(args);
+      // Without --attr-source (Git before 2.40) the work tree's attributes would decide, which may
+      // not be the snapshot's: no file is named binary then; the reviewer sees them in the diff.
       return listGit([`--attr-source=${info.head}`, ...args]).catch((err: unknown) => {
         if (err instanceof ToolError || !/attr-source/i.test((err as Error).message)) throw err;
-        return listGit(args);
+        return '';
       });
     };
     for (const comparison of comparisons) {

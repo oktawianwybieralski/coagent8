@@ -94,7 +94,8 @@ export async function collectReviewInput(
       inputComplete: info.inputComplete && (working?.inputComplete ?? true),
       ...(info.binaryFiles.length ? { unreviewedBinaryFiles: info.binaryFiles.length } : {}),
       requiredChecks: proseOnly(info) ? [] : ['typecheck', 'tests'],
-      requiredFiles: info.changedPaths,
+      // Generated files are part of the change too: a denied read of one blocks like any other.
+      requiredFiles: [...info.changedPaths, ...info.generatedPaths],
       workspaceRoot: cwd,
     };
     return { info, context: reviewGateContext };

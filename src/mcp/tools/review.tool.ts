@@ -291,8 +291,12 @@ export async function executeReview(
       const changed = await snapshotChanged(activeSnapshot, teardownReadContext);
       if (changed) return changed;
     }
-    // Commits do not change, and the reviewer read them in their snapshot: nothing in the work tree can change what it reviewed.
-    if (committed) return undefined;
+    // Commits do not change, and the reviewer read them in their snapshot: nothing in the work tree
+    // can change what it reviewed, unless server checks ran there; then it must still hold the commit.
+    if (committed) {
+      if (!serverChecks?.length) return undefined;
+      return (await unchanged()) ? undefined : 'The work tree where the server checks ran changed during the turn';
+    }
     const verifyHandle = tracker.startPhase('git_collection');
     try {
       const after = await collectReviewInput(effectiveScope, workspaceCwd, abortSignal, tracker, teardownReadContext);
