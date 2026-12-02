@@ -63,8 +63,9 @@ runs your checks and an independent review and returns failures to the worker,
 alongside the `coagent8-coordinate` skill. Every role runs on your computer
 through one runner after a one-time consent (no per-backend sandbox profiles),
 and turns receive disposable CoAgent8 paths so nothing in a turn writes your
-configuration. Reviews inspect large changes in parts, run your checks before
-the turn, and always pass the diff as a file; a stable runtime launcher means
+configuration. Reviews run your checks before the turn, and from 0.8.2 the
+reviewer reads the whole change with its own tools in one turn, as you would ask
+it in a chat; a stable runtime launcher means
 future updates need one restart and no CLI chat configuration update (installing
 `0.8.0` over `0.7.x` migrates registrations once and may still ask
 Restart > Update > Restart one last time). These sit on top of consultations,
@@ -229,19 +230,25 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
 ### Review gate
 
 - Scopes: uncommitted (default), staged, a commit, a branch or a range, with
-  optional review instructions. Git context is bounded (4 MiB per Git command,
-  3 MiB snapshot). From 0.8.0, a diff above 200,000 characters is reviewed in parts, each in
-  its own session, then in one turn over all their findings; above 15 parts the
-  review is refused and you narrow the scope.
+  optional review instructions. From 0.8.2 the reviewer is asked for the change the way you
+  would ask it in a chat: the prompt names the scope, the Git command that shows it (such as
+  `git diff <base> HEAD`) and the changed files, and the reviewer reads the change and any
+  other file with its own tools, in one turn however large the change is. CoAgent8 sets no
+  size limit; set `review.maxDiffLines` in the configuration if you want reviews above a
+  number of added and removed lines refused before any turn. When the reviewer answers that it did
+  not read every file (COVERAGE: PARTIAL), CoAgent8 asks it in the same session to finish, up to
+  `review.maxContinuations` times (default 3, 0 turns it off). A commit, branch or range is
+  bound to its commit ids; uncommitted and staged changes are still collected to bind them
+  (4 MiB per Git command, 3 MiB in all, above which the input counts as incomplete). A merge
+  commit is compared with its first parent. A commit, branch or range review without
+  `checks` reads only its snapshot, so another agent editing the same work tree does not
+  stop it (#281).
 - From 0.8.0 the reviewing agent works in a temporary copy of exactly the reviewed state and
   is told to leave your work tree alone; nothing enforces that until containers come (#215).
   The copy is removed afterwards. When no copy can be made (Git filters such as LFS,
   submodules, or another review of the same work tree running), an uncommitted or staged
   review runs in your work tree with a warning, and a commit, branch or range review is
   refused.
-- From 0.8.0, the diff is not pasted into the reviewer's prompt:
-  it reads the collected diff from a file CoAgent8 writes for it, and its review is READY only if it
-  quotes the random mark at the end of that file.
 - From 0.8.0, `checks`, such as `npm test`, are run by CoAgent8 on the reviewed change
   before the turn, and a check that does not pass blocks the verdict. The
   checks run with your account and execute the code under review. A check runs only with
@@ -298,7 +305,7 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
 | Tool | Purpose |
 | --- | --- |
 | `consult` | A second opinion on a question, design, plan or bug; optional architecture, debugging or implementation analysis; synchronous by default, or `mode: "async"` for a task handle |
-| `review` | An independent review of Git changes with a verdict CoAgent8 derives; large changes in parts, and `checks` CoAgent8 runs first (both 0.8.0); synchronous by default, or `mode: "async"` for a task handle whose result includes the verdict |
+| `review` | An independent review of Git changes with a verdict CoAgent8 derives; the reviewer reads the whole change itself in one turn (0.8.2), and `checks` CoAgent8 runs first (0.8.0); synchronous by default, or `mode: "async"` for a task handle whose result includes the verdict |
 | `delegate` (0.8.0) | Another agent makes a code change in the workspace, asked to keep to the `scope` paths (changes outside them are reported, not prevented) and to run `checks`; with `loop: true` CoAgent8 runs the checks and an independent review and returns failures to the agent. The call returns once the agent runs, with a task handle and a `wait` command; `mode: "sync"` waits instead; the result adds the files CoAgent8 saw change in Git, with warnings for changes outside the scope, to files that already had uncommitted changes, and commits. Agents in a work tree must have disjoint `scope`s: an overlapping start is refused, and no `scope` or `loop: true` takes the whole work tree. `root_handle` puts agents under one budget; it never commits |
 | `doctor` | Models, efforts, output prices, defaults and approval per backend; `scope: "health"` checks installation, versions, sign-in and quota; `detail: "full"` returns data |
 | `session` | List the workspace's sessions (`mine: true` for your own), page a session's history (`cursor` and `limit`, from the start or with `from: "end"` from the latest events) or its messages only, read a task with its progress (latest events, the tool running now, files changed so far; `rate_limited` with the reset time), or close a session |
@@ -552,6 +559,11 @@ path, `~/...`, or `vscode-extension` for the vendor extension's copy); a
 configured CLI that is missing fails instead of falling back. Without it, the
 CLI is found on PATH, then in the vendor's VS Code extension. The workspace comes from
 `workspace_path`, the client's roots, or the server's working directory.
+
+Set `"delegate": { "resultSection": true }` to ask `delegate` workers to end
+their answer with a fixed `RESULT` section (`Changed`, `Check`, `Undone`),
+place it at the end of the result after observed changes and loop reports,
+and warn when it is missing or incomplete (off by default).
 
 | Variable | Effect |
 | --- | --- |

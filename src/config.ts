@@ -63,12 +63,33 @@ export interface CoAgent8Config {
   rootLimits?: Partial<RootLimits>;
   /** Turn timeout defaults and caps in milliseconds for synchronous and asynchronous calls. */
   limits?: Partial<ExecutionLimits>;
+  /** Optional `delegate` behavior settings; `resultSection` is off unless set to `true` (#288). */
+  delegate?: {
+    /** Ask workers for a trailing `RESULT` section, place it last in the answer, and warn when missing. */
+    resultSection?: boolean;
+  };
+  /** Review settings the user chose; unset means the reviewer gets the whole change (#282). */
+  review?: ReviewSettings;
   routing: RoutingConfig;
   /** Per-backend settings; doctor records a default model here when it finds none. */
   backends: Partial<Record<ProviderId, BackendSettings>>;
   /** Which models run, run after the user's approval, or never run; an approval with "remember" adds to `models.allow`. */
   governance: GovernanceSettings;
 }
+
+/** Review settings; every one is optional and unset means no limit. */
+export interface ReviewSettings {
+  /** Added plus removed lines above which a review is refused before any turn; unset: none. */
+  maxDiffLines?: number;
+  /**
+   * Turns that continue a review in its session after it answered COVERAGE: PARTIAL, so the
+   * reviewer finishes the files it did not read; 0 turns it off. Unset: {@link DEFAULT_REVIEW_CONTINUATIONS}.
+   */
+  maxContinuations?: number;
+}
+
+/** Continuations of a review that ended with partial coverage, unless the configuration says otherwise. */
+export const DEFAULT_REVIEW_CONTINUATIONS = 3;
 
 /** Longest `governance.models` list. */
 const MAX_GOVERNED_MODELS = 256;
@@ -227,6 +248,26 @@ export function validateConfig(value: unknown): CoAgent8Config {
     }
   }
 
+  const review = config.review;
+  if (review !== undefined) {
+    if (!review || typeof review !== 'object' || Array.isArray(review)) {
+      throw new Error('Configuration Error: Invalid review: expected an object.');
+    }
+    for (const [key, value] of Object.entries(review)) {
+      const valid =
+        key === 'maxDiffLines'
+          ? Number.isSafeInteger(value) && (value as number) >= 1
+          : key === 'maxContinuations'
+            ? Number.isSafeInteger(value) && (value as number) >= 0
+            : false;
+      if (!valid) {
+        throw new Error(
+          `Configuration Error: Invalid review.${key.slice(0, 40)}: expected maxDiffLines (a whole number from 1) or maxContinuations (a whole number from 0).`,
+        );
+      }
+    }
+  }
+
   const limits = config.limits;
   let validatedLimits: Partial<ExecutionLimits> | undefined;
   if (limits !== undefined) {
@@ -254,6 +295,24 @@ export function validateConfig(value: unknown): CoAgent8Config {
         `Configuration Error: Invalid limits: asyncDefaultMs (${effective.asyncDefaultMs}) cannot exceed asyncMaxMs (${effective.asyncMaxMs}).`,
       );
     }
+  }
+
+  const delegate = config.delegate;
+  let validatedDelegate: CoAgent8Config['delegate'];
+  if (delegate !== undefined) {
+    if (!delegate || typeof delegate !== 'object' || Array.isArray(delegate)) {
+      throw new Error('Configuration Error: Invalid delegate: expected an object.');
+    }
+    const entries = Object.entries(delegate);
+    for (const [key, entry] of entries) {
+      if (key !== 'resultSection') {
+        throw new Error(`Configuration Error: Invalid delegate.${key.slice(0, 40)}: expected only resultSection.`);
+      }
+      if (typeof entry !== 'boolean') {
+        throw new Error('Configuration Error: Invalid delegate.resultSection: expected a boolean.');
+      }
+    }
+    validatedDelegate = entries.length > 0 ? { resultSection: (delegate as { resultSection: boolean }).resultSection } : {};
   }
 
   const routing = config.routing;
@@ -385,6 +444,8 @@ export function validateConfig(value: unknown): CoAgent8Config {
     ...(allowedChecks === undefined ? {} : { allowedChecks: allowedChecks as string[] }),
     ...(rootLimits === undefined ? {} : { rootLimits: rootLimits as Partial<RootLimits> }),
     ...(validatedLimits === undefined ? {} : { limits: validatedLimits }),
+    ...(validatedDelegate === undefined ? {} : { delegate: validatedDelegate }),
+    ...(review === undefined ? {} : { review: review as ReviewSettings }),
     routing: {
       strategy,
       allowedBackends,
@@ -504,6 +565,8 @@ function computeChangeIdentity(config: CoAgent8Config, provenance: ConfigProvena
     allowedChecks: config.allowedChecks,
     rootLimits: config.rootLimits,
     limits: config.limits,
+    delegate: config.delegate,
+    review: config.review,
     routing: config.routing,
     backends: config.backends,
     governance: config.governance,

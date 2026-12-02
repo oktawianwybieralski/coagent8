@@ -1038,7 +1038,7 @@ test('a later turn of a loop is charged just before it starts, and a refusal sta
   assert.equal(outcome.isError, false);
 });
 
-test('a review in parts charges each backend turn', async () => {
+test('a large review is one backend turn, charged once (#282)', async () => {
   const { executeReview } = require('../../../src/mcp/tools/review.tool.ts');
   const repo = fixtureRepo();
   const lines = 'const line = 1;\n'.repeat(9000);
@@ -1051,7 +1051,7 @@ test('a review in parts charges each backend turn', async () => {
       turns++;
     },
   });
-  assert.equal(turns >= 3, true, `two parts and a synthesis, got ${turns}: ${reviewed.result.error?.message ?? ''}`);
+  assert.equal(turns, 1, `one turn, however large the change: ${reviewed.result.error?.message ?? ''}`);
 });
 
 test('a limit met before a later turn ends the loop with the change as it was', async () => {

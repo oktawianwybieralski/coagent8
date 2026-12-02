@@ -85,14 +85,10 @@ export interface ReviewGateContext {
    * as it does for checks that did not run (`FEEDBACK-070d`).
    */
   unreviewedBinaryFiles?: number;
+  /** The change's file listing was cut at Git's output bound, so binary files may not all be counted. */
+  binaryListCut?: boolean;
   invalidatedReason?: string;
   requiredFiles?: readonly string[];
-  /**
-   * The random mark that ends the diff file the reviewer must read (#214, #247): only a reviewer
-   * that read the file can quote it, so without it the review is not READY, and it stays
-   * unjudged so an unchanged repeat may run.
-   */
-  readToken?: string;
   observedDenials?: readonly { path?: string; operation?: string; reason?: string }[];
   workspaceRoot?: string;
 }
@@ -275,13 +271,9 @@ export function evaluateStateEnvelopeGate(
     const notRunChecks = checkValues ? (context?.requiredChecks ?? []).filter(check => checkValues[check] === 'NOT_RUN') : [];
     const wrongSnapshot = Boolean(context?.expectedSnapshot && snapshotVal !== context.expectedSnapshot);
     const incompleteInput = Boolean(context && context.inputComplete === false);
-    const unread = Boolean(context?.readToken !== undefined && (!context.readToken || !output.includes(context.readToken)));
-    const judged = Boolean(
-      isCompleteEnvelope && checks && !truncated && !lengthLimited && !wrongSnapshot && !deniedRequiredScope && !unread,
-    );
+    const judged = Boolean(isCompleteEnvelope && checks && !truncated && !lengthLimited && !wrongSnapshot && !deniedRequiredScope);
     const appendTerminator = Boolean(isCompleteEnvelope && serverTerminated);
     const shouldBlock =
-      unread ||
       !isCompleteEnvelope ||
       !checks ||
       failedChecks ||
@@ -313,7 +305,6 @@ export function evaluateStateEnvelopeGate(
           reasons.push(`Filesystem access to required review scope was denied: ${deniedRequiredFiles.join(', ')}`);
       }
       if (coverageVal === 'PARTIAL') reasons.push('Review coverage is partial');
-      if (isEnveloped && unread) reasons.push('The reviewer did not quote the end mark of the diff file it was to read');
       if (truncated) reasons.push('Output was truncated');
       if (lengthLimited) reasons.push('The model stopped at its output length limit');
       // Without an answer or an envelope, its field checks would only restate that absence.
@@ -352,6 +343,7 @@ export function evaluateStateEnvelopeGate(
       ...(notRunChecks.length ? [`${notRunChecks.join(' and ')} not run`] : []),
       ...(serverChecks?.length ? [`${serverChecks.length} ${serverChecks.length === 1 ? 'check' : 'checks'} passed on the server`] : []),
       ...(binaries ? [`${binaries} binary ${binaries === 1 ? 'file' : 'files'} not reviewed`] : []),
+      ...(context?.binaryListCut ? ['binary files of this change may not all be listed'] : []),
     ];
     return {
       verdict: 'READY',

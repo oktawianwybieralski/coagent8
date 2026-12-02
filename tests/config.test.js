@@ -541,3 +541,46 @@ test('limits configuration validates bounds, sync/async ordering, VS Code schema
     await saveConfig({ defaultBackend: null, routing: { strategy: 'fixed', allowedBackends: ['codex', 'claude', 'agy'] } });
   }
 });
+
+test('delegate.resultSection is unset by default, accepts booleans, rejects invalid values, and updates changeIdentity (#288)', async () => {
+  const { loadConfigSnapshot } = require('../src/config.ts');
+  const schemaDelegate = require('../extensions/vscode/schemas/config.schema.json').properties.delegate;
+
+  assert.equal(validateConfig({}).delegate, undefined);
+  assert.deepEqual(validateConfig({ delegate: { resultSection: true } }).delegate, { resultSection: true });
+  assert.deepEqual(validateConfig({ delegate: { resultSection: false } }).delegate, { resultSection: false });
+  assert.deepEqual(validateConfig({ delegate: {} }).delegate, {});
+
+  assert.equal(schemaDelegate.additionalProperties, false);
+  assert.equal(schemaDelegate.properties.resultSection.type, 'boolean');
+  assert.equal(schemaDelegate.properties.resultSection.default, false);
+
+  for (const invalid of [null, [], 'yes', 1, { extra: true }, { resultSection: 'true' }, { resultSection: 1 }]) {
+    assert.throws(() => validateConfig({ delegate: invalid }), /Configuration Error: Invalid delegate/, JSON.stringify(invalid));
+  }
+
+  await saveConfig({ delegate: { resultSection: false } });
+  const offId = loadConfigSnapshot().changeIdentity;
+  const saved = await saveConfig({ delegate: { resultSection: true } });
+  assert.deepEqual(saved.delegate, { resultSection: true });
+  const onId = loadConfigSnapshot().changeIdentity;
+  assert.notEqual(onId, offId);
+});
+
+test('review.maxDiffLines is optional, unset by default, and a whole number from 1 (#282)', () => {
+  const { validateConfig } = require('../src/config.ts');
+  assert.equal(validateConfig({}).review, undefined, 'no review limit unless the user sets one');
+  assert.deepEqual(validateConfig({ review: { maxDiffLines: 5000 } }).review, { maxDiffLines: 5000 });
+  assert.deepEqual(validateConfig({ review: { maxContinuations: 0 } }).review, { maxContinuations: 0 });
+  for (const review of [
+    { maxDiffLines: 0 },
+    { maxDiffLines: 1.5 },
+    { maxDiffLines: '100' },
+    { maxParts: 3 },
+    { maxContinuations: -1 },
+    [],
+    null,
+  ]) {
+    assert.throws(() => validateConfig({ review }), /Invalid review/, JSON.stringify(review));
+  }
+});

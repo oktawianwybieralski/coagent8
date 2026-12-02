@@ -262,6 +262,7 @@ export function formatExecutionResult(
   let preEvaluatedReview: StateEnvelopeEvaluation | undefined;
   let observedChanges: WorkspaceChanges | undefined;
   let loopReport: LoopReport | undefined;
+  let resultSection: string | undefined;
   let budgetBound: TaskBudgetBound | undefined;
   let fallbackText = '';
   let formatOpts = options;
@@ -278,6 +279,7 @@ export function formatExecutionResult(
     preEvaluatedReview = outcome.review;
     observedChanges = outcome.changes;
     loopReport = outcome.loop;
+    resultSection = outcome.resultSection;
     budgetBound = outcome.budgetBound;
     fallbackText = typeof resOrDefaultText === 'string' ? resOrDefaultText : '';
   } else {
@@ -325,16 +327,18 @@ export function formatExecutionResult(
     output = alignEnvelopeReviewTurn(output, executionMeta.turn);
   }
   if (verdict !== 'NOT_APPLICABLE' && !error) output = appendEnvelopeTerminator(output, evaluation);
+  const cleanedResultSection = resultSection ? redactCredentialFormats(stripAnsi(resultSection).trim()) : '';
   const parts: string[] = [];
   if (error) {
     parts.push(`Error [${error.code}${error.retryable ? ', retryable' : ''}]: ${error.message}`);
     if (output) parts.push('Partial response:', present(output));
-  } else {
+  } else if (output || !cleanedResultSection) {
     parts.push(output ? present(output) : res.status === 'completed' ? 'CLI completed with no public text.' : 'No public response.');
   }
   // A failed or cancelled worker may still have changed files, so the block follows every outcome.
   if (observedChanges) parts.push(present(formatObservedChanges(observedChanges)));
   if (loopReport) parts.push(present(formatLoopReport(loopReport)));
+  if (cleanedResultSection) parts.push(present(cleanedResultSection));
 
   const durationMs = Math.max(
     0,
@@ -370,7 +374,7 @@ export function formatExecutionResult(
       footerLines.push(`Denied (observed from tool events): ${op}${target}${why}`.trim());
     }
   }
-  if (error && output && activeHandle && executionMeta.historyAvailable) {
+  if (error && (output || cleanedResultSection) && activeHandle && executionMeta.historyAvailable) {
     footerLines.push(`The answer as far as it was written: session tool, action messages, session_handle=${activeHandle}.`);
   }
   if (priceNote) footerLines.push(`Price: ${priceNote}`);
