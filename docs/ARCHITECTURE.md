@@ -114,7 +114,7 @@ The retired src/constants.ts forwarding module has no compatibility exemption.
 | consult | Plain second opinion; proposal required, optional architecture/debug/implementation analysis |
 | review | Git review the reviewer reads itself in one turn (REVIEW-002, #282), State Envelope and server-derived READY/BLOCKED/NOT_RUN (#284); approved `checks` run by the server first (REVIEW-003) |
 | delegate | Host turn (after consent) that edits the work tree, with task, scope and checks; disjoint writers per work tree under a root budget; observed Git changes reported apart from the answer ([DELEGATE-001w](#write-delegation-delegate-001w)); returns a task handle at once, `wait` and caller wake-up, optional server-owned `loop` ([DELEGATE-001c](#asynchronous-delegation-and-caller-wake-up-delegate-001c)) |
-| doctor | Default model view (cached): per backend its models, efforts, output prices, default and approval need; scope health: installation/auth/profile evidence, server version, runtime path, defaults, quotas |
+| doctor | Default model view (cached): per backend its models, efforts, output prices, default and approval need; scope health: installation/auth/profile evidence, server version and runtime build (`version (short digest)`), runtime path, defaults, quotas |
 | session | Workspace-scoped list (`mine`), history or messages only (`from: start|end`), a delegation's task record with a progress view (elapsed time against the budget; from a backward history scan of at most 4 pages of 50 events, redacted like diagnostics: the running tool matched by tool id, the latest 10 events and the last assistant text, redacted whole before its end is taken and omitted when only a fragment was read; for a running delegate the files changed so far, by Git status entries compared both ways with the status at its start plus committed paths, no file content read, every Git read lock-free under one 5 s deadline; a part that cannot be read or established is `unavailable`), a root's limits and tasks, close; continuation uses session_handle |
 | cancel | Stops a known active/abandoned session turn, idle returns false; or every task of a root ([parallel workers](#parallel-workers-159-to-162)) |
 | issue | Fills in the GitHub bug report form link with a sanitized report and returns it for review; opens the browser only with `open_browser: true` (the CLI asks first on a terminal, or takes `--open`); does not submit it |
@@ -1074,9 +1074,16 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
      host registration.
    - Full SemVer 2.0.0 precedence including prereleases (`newerVersion`) governs pointer
      updates: higher wins; equal version and digest is a no-op; equal version with another
-     digest keeps the incumbent and reports it; lower versions never overwrite the pointer
-     (downgrade guard) unless an explicit persisted pin (`coagent8 runtime rollback|pin`)
-     overrides it until `coagent8 runtime unpin`.
+     digest keeps the incumbent and reports it (except when the VS Code extension explicitly
+     installs a newly replaced on-disk build via `extensions.onDidChange`, `#295`); lower
+     versions never overwrite the pointer (downgrade guard) unless an explicit persisted pin
+     (`coagent8 runtime rollback|pin`) overrides it until `coagent8 runtime unpin`.
+   - When `vscode.extensions.onDidChange` detects a changed extension bundle digest on disk,
+     the extension defers switching while any live CoAgent8 task record exists under
+     `<dataDir>/delegations/` (bounded poll), then verifies and selects the new runtime,
+     syncs the profile entry, fires the MCP definition change, and notifies the user with
+     the build version and 8-hex digest (`#295`). Unchanged bundles fire no runtime definition
+     change. `doctor` (`scope: "health"`) reports the running build as `<version> (<8-hex>)`.
 3. **One-time migration and update behavior**:
    - Owned legacy `<sha256>` CLI registrations and shims migrate once to the stable launcher
      after installation and verification, preserving manual/edited entries. The migration of

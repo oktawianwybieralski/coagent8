@@ -127,6 +127,8 @@ async function runExtension({
   envOverrides = {},
   nodePath = 'node',
   awaitTimeoutMs,
+  runtimeSwitchTimings,
+  onAfterActivate,
 } = {}) {
   const handlers = {},
     registrationsWritten = [],
@@ -159,6 +161,7 @@ async function runExtension({
     removedVendors = new Set();
   let savedListener, configurationListener;
   let definitionChanges = 0;
+  let selfExtension;
   const dispose = () => {};
   const vscode = {
     RelativePattern: class {
@@ -201,6 +204,7 @@ async function runExtension({
     },
     extensions: {
       getExtension(id) {
+        if (id === 'okidev.coagent8-mcp') return selfExtension;
         return vendorExtensions.includes(id) ? { extensionPath: path.resolve('vendor', id), extensionUri: { scheme: 'file' } } : undefined;
       },
       onDidChange(listener) {
@@ -612,7 +616,15 @@ async function runExtension({
   if (typeof module.exports.setPathAdapterForTest === 'function') {
     module.exports.setPathAdapterForTest(pathAdapter);
   }
+  if (typeof module.exports.setRuntimeSwitchTimingsForTest === 'function') {
+    module.exports.setRuntimeSwitchTimingsForTest(runtimeSwitchTimings);
+  }
   const extensionRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-extension-'));
+  selfExtension = {
+    extensionPath: extensionRoot,
+    extensionUri: { scheme: 'file' },
+    packageJSON: { version: extensionVersion ?? require('../../package.json').version },
+  };
   // os.homedir() follows these; the real profile's ~/.coagent8 must never be touched.
   const homeDir = home ?? path.join(extensionRoot, 'home');
   const savedHome = {
@@ -697,6 +709,20 @@ async function runExtension({
   try {
     // VS Code awaits activation, which includes the first synchronization of the profile entry.
     await module.exports.activate(context);
+    if (onAfterActivate) {
+      await onAfterActivate({
+        extensionRoot,
+        homeDir,
+        storage,
+        fireExtensionsChange: () => Promise.all(extensionListeners.map(listener => listener())),
+        getDefinitionChanges: () => definitionChanges,
+        notifications,
+        reports,
+        setInstalledExtension(next) {
+          selfExtension = next;
+        },
+      });
+    }
     if (!activationOnly) await handlers[command]();
     if (nativeRemoval.length) {
       for (const id of nativeRemoval) removedVendors.add(id);
@@ -780,6 +806,9 @@ async function runExtension({
   } finally {
     if (typeof module.exports.setPathAdapterForTest === 'function') {
       module.exports.setPathAdapterForTest(undefined);
+    }
+    if (typeof module.exports.setRuntimeSwitchTimingsForTest === 'function') {
+      module.exports.setRuntimeSwitchTimingsForTest(undefined);
     }
     for (const [key, value] of Object.entries(savedHome)) {
       if (value === undefined) delete process.env[key];
@@ -3846,4 +3875,135 @@ test('bulk skill Update all and Reinstall all handle concurrent updates between 
     reinstallSecondMismatch.warnings.at(-1),
     /Failed for Codex CLI \(Skill preview changed; inspect a fresh preview before applying\.\)/,
   );
+});
+
+test('extensions.onDidChange installs and selects a changed bundle, fires definition change, and notifies (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('build-1');
+  const bundleV2 = makeFixtureBundle('build-2');
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let pointerBefore;
+  let pointerAfter;
+  let newRuntimeExists = false;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange }) => {
+      const pointerFile = path.join(homeDir, '.coagent8', 'runtime', 'current', 'pointer.json');
+      pointerBefore = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+      await fireExtensionsChange();
+      pointerAfter = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      newRuntimeExists = fs.existsSync(path.join(homeDir, '.coagent8', 'runtime', digestV2, 'index.cjs'));
+    },
+  });
+
+  assert.equal(pointerBefore.digest, digestV1);
+  assert.equal(pointerAfter.digest, digestV2);
+  assert.equal(newRuntimeExists, true);
+  assert.equal(result.definitionChanges, 1);
+  const switchedNotice = result.notifications.find(item => item.message.startsWith('CoAgent8 switched to the newly installed build'));
+  assert.deepEqual(switchedNotice, {
+    message: `CoAgent8 switched to the newly installed build ${pkgVersion} (${digestV2.slice(0, 8)}).`,
+    actions: [],
+  });
+});
+
+test('extensions.onDidChange with an unchanged bundle fires no definition change for the runtime (#295)', async () => {
+  const result = await runExtension({
+    activationOnly: true,
+    onAfterActivate: async ({ fireExtensionsChange }) => {
+      await fireExtensionsChange();
+    },
+  });
+
+  assert.equal(result.definitionChanges, 0);
+  assert.equal(
+    result.notifications.some(item => item.message.includes('switched to the newly installed build')),
+    false,
+  );
+});
+
+test('extensions.onDidChange defers runtime switch while a CoAgent8 task is running and switches once it finishes (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('defer-build-1');
+  const bundleV2 = makeFixtureBundle('defer-build-2');
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let pointerWhileRunning;
+  let definitionChangesWhileRunning;
+  let notificationsWhileRunning;
+  let pointerAfterFinish;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    runtimeSwitchTimings: { pollMs: 25, maxWaitMs: 5_000 },
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, getDefinitionChanges, notifications }) => {
+      const pointerFile = path.join(homeDir, '.coagent8', 'runtime', 'current', 'pointer.json');
+      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_0123456789abcdef0123456789abcdef.json');
+      const taskRecord = {
+        schemaVersion: 1,
+        taskHandle: 'task_0123456789abcdef0123456789abcdef',
+        state: 'running',
+        workspace: homeDir,
+        sessionHandle: 'sess_test',
+        backend: 'agy',
+        model: null,
+        serverPid: process.pid,
+        startedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+
+      const pending = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 90));
+      pointerWhileRunning = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      definitionChangesWhileRunning = getDefinitionChanges();
+      notificationsWhileRunning = notifications.filter(item => item.message.includes('switched to the newly installed build')).length;
+
+      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      await pending;
+      pointerAfterFinish = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+    },
+  });
+
+  assert.equal(pointerWhileRunning.digest, digestV1, 'pointer stays on old runtime while task runs');
+  assert.equal(definitionChangesWhileRunning, 0, 'server restart is deferred while task runs');
+  assert.equal(notificationsWhileRunning, 0, 'no switched notice while task runs');
+  assert.equal(pointerAfterFinish.digest, digestV2, 'pointer switches after running task finishes');
+  assert.equal(result.definitionChanges, 1, 'definition change fires once after task finishes');
+  const switchedNotice = result.notifications.find(item => item.message.startsWith('CoAgent8 switched to the newly installed build'));
+  assert.deepEqual(switchedNotice, {
+    message: `CoAgent8 switched to the newly installed build ${pkgVersion} (${digestV2.slice(0, 8)}).`,
+    actions: [],
+  });
 });

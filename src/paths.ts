@@ -12,6 +12,8 @@
  * @packageDocumentation
  */
 
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -59,6 +61,24 @@ export function getRuntimePath(): string {
     return path.resolve(process.argv[1]);
   }
   return path.resolve(__filename);
+}
+
+const MAX_RUNTIME_HASH_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Returns the short SHA-256 digest (first 8 hex characters) of the running runtime file,
+ * or `undefined` when the file is unavailable or exceeds the read bound.
+ *
+ * @param runtimePath - Path to the runtime entrypoint; defaults to {@link getRuntimePath}.
+ */
+export function getRuntimeBuildDigest(runtimePath = getRuntimePath()): string | undefined {
+  try {
+    const stat = fs.statSync(runtimePath);
+    if (!stat.isFile() || stat.size > MAX_RUNTIME_HASH_BYTES) return undefined;
+    return createHash('sha256').update(fs.readFileSync(runtimePath)).digest('hex').slice(0, 8);
+  } catch {
+    return undefined;
+  }
 }
 
 // Compatibility re-exports for workspace functions and types

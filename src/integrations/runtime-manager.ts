@@ -91,6 +91,8 @@ export interface InstalledRuntimeCopy {
 export interface RuntimeInstallOptions extends RuntimeCopyOptions {
   namespace?: RuntimeNamespace;
   allowDevInCurrent?: boolean;
+  /** Allow replacing an incumbent of equal semver version when a newly installed build has a different digest (#295). */
+  replaceEqualVersion?: boolean;
   pin?: boolean;
   unpin?: boolean;
   reason?: string;
@@ -818,7 +820,14 @@ function ensureLauncherFile(root: string, namespace: RuntimeNamespace): string {
  */
 function planRuntimePointerSelectionLocked(
   copy: InstalledRuntimeCopy,
-  options: { namespace?: RuntimeNamespace; allowDevInCurrent?: boolean; pin?: boolean; unpin?: boolean; reason?: string } = {},
+  options: {
+    namespace?: RuntimeNamespace;
+    allowDevInCurrent?: boolean;
+    replaceEqualVersion?: boolean;
+    pin?: boolean;
+    unpin?: boolean;
+    reason?: string;
+  } = {},
 ): { result: RuntimeInstallResult; nextPointer: RuntimePointer | null } {
   const namespace = resolveRuntimeNamespace(copy.version, options);
   const targetStat = fs.statSync(copy.runtimePath, { throwIfNoEntry: false });
@@ -979,6 +988,27 @@ function planRuntimePointerSelectionLocked(
           action: 'noop',
           incumbent: { digest: existing.digest, version: existing.version },
           message: `Runtime ${namespace} already points to ${copy.version} (${copy.digest.slice(0, 12)}).`,
+        },
+      };
+    }
+    if (options.replaceEqualVersion) {
+      return {
+        nextPointer: {
+          schemaVersion: 1,
+          digest: copy.digest,
+          version: copy.version,
+          updatedAt: nowIso,
+        },
+        result: {
+          namespace,
+          launcherPath,
+          pointerFile,
+          runtimePath: copy.runtimePath,
+          digest: copy.digest,
+          version: copy.version,
+          action: 'updated',
+          incumbent: { digest: existing.digest, version: existing.version, pinned: existing.pinned },
+          message: `Updated ${namespace} runtime ${copy.version} from ${existing.digest.slice(0, 12)} to ${copy.digest.slice(0, 12)}.`,
         },
       };
     }

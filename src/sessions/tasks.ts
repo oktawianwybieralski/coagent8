@@ -197,8 +197,8 @@ export async function writeFinalTask(task: DelegationTask, write: (task: Delegat
 const END_NOTE_FILE = /^task_[a-f0-9]{32}-[a-f0-9]{16}\.json(\.\d+\.tmp)?$/;
 
 /** One data directory's note: another's task can have the same handle. */
-function endNoteName(handle: string): string {
-  const store = crypto.createHash('sha256').update(getDataDir()).digest('hex').slice(0, 16);
+function endNoteName(handle: string, dataDir = getDataDir()): string {
+  const store = crypto.createHash('sha256').update(dataDir).digest('hex').slice(0, 16);
   return `${handle}-${store}.json`;
 }
 
@@ -257,11 +257,11 @@ function writeEndNote(note: DelegationTask): boolean {
  * @param startedAt - The start of the task the reader has a record of: a note of an earlier task
  * with the same handle does not count.
  */
-function readEndNote(handle: string, startedAt?: string): DelegationTask | null {
+function readEndNote(handle: string, startedAt?: string, dataDir = getDataDir()): DelegationTask | null {
   const dir = endNotesDir(false);
   if (!dir || !TASK_HANDLE.test(handle)) return null;
   try {
-    const file = path.join(dir, endNoteName(handle));
+    const file = path.join(dir, endNoteName(handle, dataDir));
     if (Date.now() - fs.statSync(file).mtimeMs >= TASK_RETENTION_MS) return null;
     const note = JSON.parse(readBoundedFileSync(file, MAX_TASK_BYTES)) as DelegationTask;
     return startedAt === undefined || note.startedAt === startedAt ? note : null;
@@ -383,6 +383,50 @@ export function rateLimitedNotice(task: DelegationTask): string {
     );
   }
   return lines.join('\n');
+}
+
+/**
+ * Checks whether any delegation task in `dataDir` is currently running or starting under a live server process.
+ *
+ * @param dataDir - CoAgent8 data directory to inspect; defaults to {@link getDataDir}.
+ * @returns True when at least one live task record or start claim is present.
+ */
+export function hasRunningTasks(dataDir = getDataDir()): boolean {
+  const dir = path.join(dataDir, 'delegations');
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return false;
+  }
+  for (const name of names) {
+    if (name.endsWith('.json.starting')) {
+      try {
+        const holder = JSON.parse(readBoundedFileSync(path.join(dir, name), 1024)) as { pid?: unknown; identity?: unknown };
+        if (
+          typeof holder?.pid === 'number' &&
+          isRecordedProcessAlive(holder.pid, typeof holder.identity === 'string' ? holder.identity : undefined)
+        ) {
+          return true;
+        }
+      } catch {
+        // Ignore unreadable or vanished claim files.
+      }
+      continue;
+    }
+    if (!name.endsWith('.json')) continue;
+    const handle = name.slice(0, -'.json'.length);
+    if (!TASK_HANDLE.test(handle)) continue;
+    try {
+      const task = JSON.parse(readBoundedFileSync(path.join(dir, name), MAX_TASK_BYTES)) as DelegationTask;
+      if (task.state !== 'running') continue;
+      if (readEndNote(handle, task.startedAt, dataDir)) continue;
+      if (isRecordedProcessAlive(task.serverPid, task.serverIdentity)) return true;
+    } catch {
+      // Ignore unreadable or vanished task files.
+    }
+  }
+  return false;
 }
 
 /**

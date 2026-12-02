@@ -623,7 +623,10 @@ error.
   CLI chat registrations once to the stable runtime launcher
   (`~/.coagent8/runtime/current/index.cjs`), so VS Code may still ask to
   restart after the update (Restart > Update > Restart) one last time. Future
-  updates need only VS Code's own restart and no CLI chat configuration update.
+  updates switch the runtime automatically without a window reload (waiting for
+  running CoAgent8 tasks to finish first) and need no CLI chat configuration
+  update; `doctor` with `scope: "health"` shows the running build version and
+  short digest.
 
 ## Reporting problems
 

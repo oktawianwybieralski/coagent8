@@ -1161,3 +1161,46 @@ test('#254/#263: runDoctor reports not_responding within budget when fixture CLI
     budget.dispose();
   }
 });
+
+test('#295: doctor reports running runtime build (version and 8-char bundle digest) in report, summary, and MCP tool', async t => {
+  const { createHash } = require('node:crypto');
+  const { formatDoctorSummary } = require('../../src/diagnostics/doctor.ts');
+  const { handleDoctor } = require('../../src/mcp/tools/doctor.tool.ts');
+  const runtimePathSymbol = Symbol.for('coagent8.runtimePath');
+  const prevRuntimePath = globalThis[runtimePathSymbol];
+  const fakeBundle = path.join(tempDir, 'fake-runtime-index.cjs');
+  const bundleContent = '// fixture runtime bundle for #295\n';
+  fs.writeFileSync(fakeBundle, bundleContent);
+  const expectedDigest = createHash('sha256').update(bundleContent).digest('hex').slice(0, 8);
+  globalThis[runtimePathSymbol] = fakeBundle;
+  const original = { ...adapterRegistry };
+  t.after(() => {
+    Object.assign(adapterRegistry, original);
+    if (prevRuntimePath === undefined) delete globalThis[runtimePathSymbol];
+    else globalThis[runtimePathSymbol] = prevRuntimePath;
+  });
+
+  for (const id of ['codex', 'claude', 'agy']) {
+    adapterRegistry[id] = {
+      ...original[id],
+      inspectQuota: async () => undefined,
+      probe: async () => ({
+        id,
+        installed: false,
+        executionSupported: false,
+        authStatus: 'unauthenticated',
+        capabilities: { readOnlyVerified: true, resume: false, streaming: false, reasoningEffort: false },
+      }),
+    };
+  }
+
+  const report = await runDoctor({ quota: false });
+  const expectedBuild = `${report.server_version} (${expectedDigest})`;
+  assert.equal(report.runtime_build, expectedBuild);
+  assert.ok(formatDoctorSummary(report).includes(`v${expectedBuild}`), formatDoctorSummary(report));
+
+  const mcpSummary = await handleDoctor({ scope: 'health' });
+  assert.ok(mcpSummary.content[0].text.includes(`v${expectedBuild}`), mcpSummary.content[0].text);
+  const mcpFull = await handleDoctor({ scope: 'health', detail: 'full' });
+  assert.equal(mcpFull.structuredContent.runtime_build, expectedBuild);
+});
