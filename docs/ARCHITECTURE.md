@@ -408,10 +408,11 @@ in-memory set tracks active tokens of this server process. At the start of a rev
 inspects `<gitCommonDir>/worktrees/` directly without relying on `git worktree list` (skipping cleanup
 only when `<gitCommonDir>/worktrees/` itself is unreadable as a whole) and walks `<name>.owner` markers
 for that workspace: an allocation whose marker's PID is no longer running (checked with `process.kill(pid, 0)`)
-or whose PID is this server with an inactive token is reclaimed regardless of Git state (unlocking and
-`worktree remove --force --force` if Git knows it, otherwise removing any matching admin directory under
-`<gitCommonDir>/worktrees/` including interrupted registrations without `gitdir`, then deleting its ref,
-directory, and finally the `.owner` marker), stopping before disk deletion on cancellation or timeout.
+or whose PID is this server with an inactive token is reclaimed regardless of Git state (unlocking and `worktree remove --force --force` if Git knows it, deleting only the allocation's own
+admin directory under `<gitCommonDir>/worktrees/` without ever running `git worktree prune`, and
+deleting its ref under the lock, then deleting its directory and `.owner` marker off-lock bounded by
+remaining time and leaving slow deletions in the background with an active reservation token until
+finished), stopping before disk deletion on cancellation or timeout.
 Unmarked registry entries and snapshots of other live processes are never touched, and an incomplete
 entry that is not ours never stops cleanup of marked allocations. The checkout is detached and runs no
 hooks; a workspace in a subdirectory runs in the same subdirectory of the snapshot. A repository whose
@@ -426,8 +427,8 @@ unregistration and ref deletion run under the repository lock within a single mo
 deadline (`performance.now()` bounded by the call budget's remaining teardown allowance), and any
 remaining directory removal runs after releasing the repository lock, racing `fs.promises.rm` against
 the remaining teardown time (letting slow removals finish in the background with errors ignored and
-keeping `.owner` until the directory is gone so a later review reclaims what is left); server checks
-still run in the workspace. Review Git commands
+keeping both the active token and `.owner` until removal finishes so no later review reclaims or
+reuses the path prematurely); server checks still run in the workspace. Review Git commands
 (collection, snapshot materialization, line counting and post-turn verification) are bounded by
 the call's execution budget or teardown budget during teardown (`reviewGitTimeout`), keeping
 15 s only when no budget exists (#286). The snapshot is a working directory, not a boundary: the

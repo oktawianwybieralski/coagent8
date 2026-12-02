@@ -1894,3 +1894,361 @@ test('slow fallback directory removal runs off the repository lock and does not 
     budget.dispose();
   }
 });
+
+test('active token stays reserved until background removal and marker cleanup complete, even after error', async () => {
+  const { dir, git } = repo();
+  const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
+  const scope = await collectGitScope('uncommitted', dir);
+
+  const binDir = path.join(tempDir, 'bg-token-bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const findRealGit = () => {
+    const extensions = process.platform === 'win32' ? ['.exe'] : [''];
+    for (const d of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      for (const ext of extensions) {
+        const candidate = path.join(d, `git${ext}`);
+        if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      }
+    }
+    throw new Error('git executable not found on PATH');
+  };
+  const realGit = findRealGit();
+  const wrapperJs = path.join(binDir, 'git-wrapper.cjs');
+  fs.writeFileSync(
+    wrapperJs,
+    [
+      "const { spawn } = require('node:child_process');",
+      `const realGit = ${JSON.stringify(realGit)};`,
+      'const args = process.argv.slice(2);',
+      "if (args[0] === 'worktree' && args[1] === 'remove') {",
+      "  process.stderr.write('fatal: simulated removal failure\\n');",
+      '  process.exit(1);',
+      '} else {',
+      "  const child = spawn(realGit, args, { stdio: 'inherit', windowsHide: true });",
+      "  child.on('exit', (code, signal) => { if (signal) process.kill(process.pid, signal); else process.exit(code ?? 1); });",
+      '}',
+    ].join('\n'),
+  );
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, 'git.cmd'), '@echo off\r\nnode "%~dp0git-wrapper.cjs" %*\r\n');
+  } else {
+    const sh = path.join(binDir, 'git');
+    fs.writeFileSync(sh, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(wrapperJs)} "$@"\n`);
+    fs.chmodSync(sh, 0o755);
+  }
+
+  let trackedTarget;
+  let mode = 'slow';
+  let slowRmCalls = 0;
+  let releaseSlowRm;
+  const slowRmGate = new Promise(resolve => {
+    releaseSlowRm = resolve;
+  });
+  let notifyRejected;
+  const rejectedDone = new Promise(resolve => {
+    notifyRejected = resolve;
+  });
+  const originalPromisesRm = fs.promises.rm.bind(fs.promises);
+  fs.promises.rm = async (targetPath, options) => {
+    if (trackedTarget && path.resolve(String(targetPath)) === path.resolve(trackedTarget)) {
+      slowRmCalls += 1;
+      if (mode === 'slow') {
+        await slowRmGate;
+      } else if (mode === 'reject') {
+        mode = 'pass';
+        setTimeout(notifyRejected, 20);
+        throw new Error('simulated background rm failure');
+      }
+    }
+    return originalPromisesRm(targetPath, options);
+  };
+
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const savedPath = process.env[pathKey];
+  const budget1 = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 1_500 });
+  let slowPath;
+  let failPath;
+  try {
+    process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
+
+    // 1. Slow background removal keeps token active so another review neither reclaims nor reuses it yet.
+    slowPath = await withReviewSnapshot(scope, dir, { budget: budget1 }, async snapshot => {
+      assert.ok(snapshot);
+      trackedTarget = snapshot.path;
+      return snapshot.path;
+    });
+    assert.equal(slowRmCalls, 1);
+
+    const secondPath = await withReviewSnapshot(
+      scope,
+      dir,
+      undefined,
+      async second => {
+        assert.ok(second);
+        assert.notEqual(second.path, slowPath, 'later review must not reuse path while background deletion runs');
+        assert.ok(second.fallbackWarning);
+        assert.equal(slowRmCalls, 1, 'later review must not reclaim allocation while background deletion runs');
+        assert.equal(fs.existsSync(`${slowPath}.owner`), true);
+        return second.path;
+      },
+      { preferredName: path.basename(slowPath) },
+    );
+    assert.equal(fs.existsSync(secondPath), false);
+
+    releaseSlowRm();
+    const waitDeadline = Date.now() + 5_000;
+    while (fs.existsSync(`${slowPath}.owner`) && Date.now() < waitDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(fs.existsSync(slowPath), false);
+    assert.equal(fs.existsSync(`${slowPath}.owner`), false);
+
+    // 2. When background removal fails after deadline, token is released on failure and next review reclaims it.
+    let releaseFailGate;
+    const failGate = new Promise(resolve => {
+      releaseFailGate = resolve;
+    });
+    const budget2 = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 1_500 });
+    fs.promises.rm = async (targetPath, options) => {
+      if (trackedTarget && path.resolve(String(targetPath)) === path.resolve(trackedTarget) && mode === 'reject-after-wait') {
+        await failGate;
+        mode = 'pass';
+        setTimeout(notifyRejected, 20);
+        throw new Error('simulated async rm failure');
+      }
+      return originalPromisesRm(targetPath, options);
+    };
+    try {
+      failPath = await withReviewSnapshot(scope, dir, { budget: budget2 }, async snapshot => {
+        assert.ok(snapshot);
+        trackedTarget = snapshot.path;
+        mode = 'reject-after-wait';
+        return snapshot.path;
+      });
+    } finally {
+      budget2.dispose();
+    }
+    assert.equal(fs.existsSync(`${failPath}.owner`), true);
+    releaseFailGate();
+    await rejectedDone;
+    assert.equal(fs.existsSync(failPath), true);
+    assert.equal(fs.existsSync(`${failPath}.owner`), true);
+
+    await withReviewSnapshot(scope, dir, undefined, async snapshot => {
+      assert.ok(snapshot);
+      assert.equal(fs.existsSync(failPath), false, 'later review reclaims leftover after background removal failed');
+      assert.equal(fs.existsSync(`${failPath}.owner`), false);
+    });
+  } finally {
+    releaseSlowRm?.();
+    fs.promises.rm = originalPromisesRm;
+    process.env[pathKey] = savedPath;
+    budget1.dispose();
+    if (slowPath) fs.rmSync(`${slowPath}.owner`, { force: true });
+    if (failPath) fs.rmSync(`${failPath}.owner`, { force: true });
+    void git;
+  }
+});
+
+test('reclaiming a leftover deletes its directory off the repository lock within remaining time and reserves ownership', async () => {
+  const { dir, git } = repo();
+  const { withFileLock } = require('../../src/storage/lock.ts');
+  const dead = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { windowsHide: true });
+  const deadPid = dead.pid;
+  assert.ok(Number.isSafeInteger(deadPid) && deadPid > 0);
+
+  const gitCommonDir = path.resolve(dir, git('rev-parse', '--git-common-dir'));
+  const repoKey = crypto.createHash('sha256').update(canonicalPath(gitCommonDir)).digest('hex').slice(0, 12);
+  const repoLockPath = path.join(snapshotRoot(), `${repoKey}.lock`);
+
+  const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+  const deadName = `${key}-slowleft`;
+  const deadDir = path.join(snapshotRoot(), deadName);
+  const deadRef = `refs/coagent8/review/${deadName}`;
+  fs.writeFileSync(`${deadDir}.owner`, JSON.stringify({ pid: deadPid, token: 'slowleft', workspaceKey: key }));
+  git('update-ref', deadRef, 'HEAD');
+  git('worktree', 'add', '--detach', deadDir, 'HEAD');
+
+  const binDir = path.join(tempDir, 'leftover-offlock-bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const findRealGit = () => {
+    const extensions = process.platform === 'win32' ? ['.exe'] : [''];
+    for (const d of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      for (const ext of extensions) {
+        const candidate = path.join(d, `git${ext}`);
+        if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      }
+    }
+    throw new Error('git executable not found on PATH');
+  };
+  const realGit = findRealGit();
+  const wrapperJs = path.join(binDir, 'git-wrapper.cjs');
+  fs.writeFileSync(
+    wrapperJs,
+    [
+      "const { spawn } = require('node:child_process');",
+      `const realGit = ${JSON.stringify(realGit)};`,
+      'const args = process.argv.slice(2);',
+      "if (args[0] === 'worktree' && args[1] === 'remove') {",
+      "  process.stderr.write('fatal: simulated removal failure\\n');",
+      '  process.exit(1);',
+      '} else {',
+      "  const child = spawn(realGit, args, { stdio: 'inherit', windowsHide: true });",
+      "  child.on('exit', (code, signal) => { if (signal) process.kill(process.pid, signal); else process.exit(code ?? 1); });",
+      '}',
+    ].join('\n'),
+  );
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, 'git.cmd'), '@echo off\r\nnode "%~dp0git-wrapper.cjs" %*\r\n');
+  } else {
+    const sh = path.join(binDir, 'git');
+    fs.writeFileSync(sh, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(wrapperJs)} "$@"\n`);
+    fs.chmodSync(sh, 0o755);
+  }
+
+  let deadRmCalls = 0;
+  let leasePresentDuringRm = true;
+  let releaseDeadRm;
+  const deadRmGate = new Promise(resolve => {
+    releaseDeadRm = resolve;
+  });
+  const originalPromisesRm = fs.promises.rm.bind(fs.promises);
+  fs.promises.rm = async (targetPath, options) => {
+    if (path.resolve(String(targetPath)) === path.resolve(deadDir)) {
+      deadRmCalls += 1;
+      leasePresentDuringRm = fs.existsSync(`${repoLockPath}.lease`);
+      await deadRmGate;
+    }
+    return originalPromisesRm(targetPath, options);
+  };
+
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const savedPath = process.env[pathKey];
+  try {
+    process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'leftover off-lock\n');
+    const scope = await collectGitScope('uncommitted', dir);
+    await withReviewSnapshot(scope, dir, { timeoutMs: 2_500 }, async snapshot => {
+      assert.ok(snapshot);
+      assert.equal(deadRmCalls, 1, 'leftover deletion started in background');
+      assert.equal(leasePresentDuringRm, false, 'repository lock released before leftover directory removal started');
+      assert.equal(git('for-each-ref', deadRef), '', 'leftover ref already unregistered under lock');
+      assert.equal(fs.existsSync(`${deadDir}.owner`), true, 'marker retained while background rm runs');
+
+      let lockAcquired = false;
+      await withFileLock(
+        repoLockPath,
+        async () => {
+          lockAcquired = true;
+        },
+        { timeoutMs: 300 },
+      );
+      assert.equal(lockAcquired, true, 'repository lock free while leftover rm runs in background');
+
+      // Concurrent review must not reclaim deadDir a second time while background removal holds its reservation.
+      await withReviewSnapshot(scope, dir, undefined, async nested => {
+        assert.ok(nested);
+        assert.equal(deadRmCalls, 1, 'reserved leftover not reclaimed twice');
+      });
+    });
+
+    releaseDeadRm();
+    const waitDeadline = Date.now() + 5_000;
+    while (fs.existsSync(`${deadDir}.owner`) && Date.now() < waitDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(fs.existsSync(deadDir), false, 'background leftover rm completed');
+    assert.equal(fs.existsSync(`${deadDir}.owner`), false, 'marker deleted once directory was gone');
+  } finally {
+    releaseDeadRm?.();
+    fs.promises.rm = originalPromisesRm;
+    process.env[pathKey] = savedPath;
+    fs.rmSync(`${deadDir}.owner`, { force: true });
+    fs.rmSync(deadDir, { recursive: true, force: true });
+  }
+});
+
+test('unregistering a snapshot whose worktree removal fails removes only its own admin dir without running git worktree prune', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'no prune check\n');
+  const gitCommonDir = path.resolve(dir, git('rev-parse', '--git-common-dir'));
+
+  // Create an unrelated user worktree whose directory is offline/missing so `git worktree prune` would delete it.
+  const userWt = path.join(tempDir, 'offline-user-worktree');
+  const userAdmin = path.join(gitCommonDir, 'worktrees', path.basename(userWt));
+  git('worktree', 'add', '--detach', userWt, 'HEAD');
+  fs.rmSync(userWt, { recursive: true, force: true });
+  assert.equal(fs.existsSync(userAdmin), true, 'unrelated offline worktree admin dir exists beforehand');
+
+  const binDir = path.join(tempDir, 'no-prune-bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const logFile = path.join(binDir, 'git-calls.log');
+  const findRealGit = () => {
+    const extensions = process.platform === 'win32' ? ['.exe'] : [''];
+    for (const d of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      for (const ext of extensions) {
+        const candidate = path.join(d, `git${ext}`);
+        if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      }
+    }
+    throw new Error('git executable not found on PATH');
+  };
+  const realGit = findRealGit();
+  const wrapperJs = path.join(binDir, 'git-wrapper.cjs');
+  fs.writeFileSync(
+    wrapperJs,
+    [
+      "const { spawn } = require('node:child_process');",
+      "const fs = require('node:fs');",
+      `const realGit = ${JSON.stringify(realGit)};`,
+      `const logFile = ${JSON.stringify(logFile)};`,
+      'const args = process.argv.slice(2);',
+      "fs.appendFileSync(logFile, JSON.stringify(args) + '\\n');",
+      "if (args[0] === 'worktree' && args[1] === 'remove') {",
+      "  process.stderr.write('fatal: simulated removal failure\\n');",
+      '  process.exit(1);',
+      '} else {',
+      "  const child = spawn(realGit, args, { stdio: 'inherit', windowsHide: true });",
+      "  child.on('exit', (code, signal) => { if (signal) process.kill(process.pid, signal); else process.exit(code ?? 1); });",
+      '}',
+    ].join('\n'),
+  );
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, 'git.cmd'), '@echo off\r\nnode "%~dp0git-wrapper.cjs" %*\r\n');
+  } else {
+    const sh = path.join(binDir, 'git');
+    fs.writeFileSync(sh, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(wrapperJs)} "$@"\n`);
+    fs.chmodSync(sh, 0o755);
+  }
+
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const savedPath = process.env[pathKey];
+  let ownPath;
+  try {
+    process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
+    const scope = await collectGitScope('uncommitted', dir);
+    ownPath = await withReviewSnapshot(scope, dir, undefined, async snapshot => {
+      assert.ok(snapshot);
+      return snapshot.path;
+    });
+  } finally {
+    process.env[pathKey] = savedPath;
+  }
+
+  const calls = fs
+    .readFileSync(logFile, 'utf8')
+    .trim()
+    .split(/\r?\n/)
+    .map(line => JSON.parse(line));
+  assert.equal(
+    calls.some(args => args[0] === 'worktree' && args[1] === 'prune'),
+    false,
+    'never invoked repository-wide git worktree prune',
+  );
+  assert.equal(fs.existsSync(userAdmin), true, 'unrelated offline worktree admin dir preserved');
+  assert.equal(fs.existsSync(ownPath), false, 'own snapshot directory removed');
+  assert.equal(fs.existsSync(`${ownPath}.owner`), false, 'own snapshot marker removed');
+  assert.equal(fs.existsSync(path.join(gitCommonDir, 'worktrees', path.basename(ownPath))), false, 'own snapshot admin dir removed');
+  assert.equal(git('for-each-ref', `refs/coagent8/review/${path.basename(ownPath)}`), '', 'own snapshot ref removed');
+  fs.rmSync(userAdmin, { recursive: true, force: true });
+});

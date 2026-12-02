@@ -20,8 +20,9 @@
  * removal runs off the repository lock and races against the remaining monotonic teardown allowance,
  * letting slow removals finish in the background while keeping `.owner` until the directory is gone.
  * At the start of a review, allocations of this workspace whose `.owner` marker names a dead PID
- * or an inactive token of this process are reclaimed regardless of Git state (stopping before disk
- * deletion on cancellation or timeout). Unmarked entries are never touched. A
+ * or an inactive token of this process have their Git registration and ref removed under the lock,
+ * then their directory and marker removed off-lock (stopping before disk deletion on cancellation
+ * or timeout, and never running `git worktree prune`). Unmarked entries are never touched. A
  * repository whose attributes name any filter (such as Git LFS) is not materialized: neither its
  * clean nor its smudge filter runs; nor is one with submodules. Uncommitted and staged reviews
  * fall back to running in the workspace when a snapshot cannot be materialized; commit, branch
@@ -266,6 +267,7 @@ interface WorktreeState {
   ref: string;
   token: string;
   created: boolean;
+  cleaningInBackground?: boolean;
 }
 
 async function runInSnapshot<T>(
@@ -308,12 +310,15 @@ async function runInSnapshot<T>(
     if (typeof made === 'string') skipped = made;
     else snapshot = made;
   } catch (err) {
+    let handedOffToBackground = false;
     try {
       if (state.created) {
-        await cleanUp(workspace, state.lockPath, state.target, state.ref, state.token, state.gitCommonDir, context);
+        handedOffToBackground = await cleanUp(workspace, state.lockPath, state.target, state.ref, state.token, state.gitCommonDir, context);
       }
     } finally {
-      activeSnapshotTokens.delete(state.token);
+      if (!handedOffToBackground && !state.cleaningInBackground) {
+        activeSnapshotTokens.delete(state.token);
+      }
     }
     if (err instanceof ToolError && (err.code === 'TIMEOUT' || err.code === 'ABORTED')) throw err;
     skipped = `the snapshot could not be prepared: ${(err as Error).message.slice(0, 200)}`;
@@ -327,10 +332,13 @@ async function runInSnapshot<T>(
   try {
     return await fn(snapshot, skipped);
   } finally {
+    let handedOffToBackground = false;
     try {
-      if (snapshot) await cleanUp(workspace, state.lockPath, state.target, state.ref, state.token, state.gitCommonDir, context);
+      if (snapshot) {
+        handedOffToBackground = await cleanUp(workspace, state.lockPath, state.target, state.ref, state.token, state.gitCommonDir, context);
+      }
     } finally {
-      activeSnapshotTokens.delete(state.token);
+      if (!handedOffToBackground) activeSnapshotTokens.delete(state.token);
     }
   }
 }
@@ -369,7 +377,7 @@ async function materialize(
   state.gitCommonDir = gitCommonDir;
   state.lockPath = path.join(snapshotRoot(), `${pathKey(gitCommonDir)}.lock`);
   // Remove crashed-server leftovers for this workspace before checking filters or creating a new worktree.
-  await cleanLeftovers(git, gitCommonDir, state.lockPath, key, context);
+  await cleanLeftovers(workspace, git, gitCommonDir, state.lockPath, key, context);
   // Exactly as Git prints it, without its trailing slash: a directory name may start with a space.
   const prefix = prefixLine.replace(/\/+$/, '');
   // Any filter in any attribute source keeps the review in the workspace, before a filter could run.
@@ -441,17 +449,21 @@ async function materialize(
         }
       } catch (err) {
         // Unregister the failed allocation while still holding the creation lock; delete any
-        // leftover directory after the lock is released, leaving the marker until it is gone.
-        const cleanup = createCleanupContext(workspace, context);
+        // leftover directory after the lock is released, keeping the token/marker until gone.
+        const cleanup = createCleanupContext(workspace, context, 'teardown');
+        let reservedForPostLock = false;
         if (cleanup.remainingMs() > 0) {
           const unregistered = await unregisterWorktree(cleanup.git, state.target, state.ref, state.token, state.gitCommonDir, () =>
             cleanup.assertTimeLeft('snapshot cleanup'),
           ).catch(() => false);
           if (unregistered) {
-            cleanupAfterLock = () => finishDirectoryRemoval(state.target, cleanup);
+            reservedForPostLock = true;
+            cleanupAfterLock = async () => {
+              state.cleaningInBackground = await finishDirectoryRemoval(state.target, cleanup, state.token);
+            };
           }
         }
-        activeSnapshotTokens.delete(state.token);
+        if (!reservedForPostLock) activeSnapshotTokens.delete(state.token);
         state.created = false;
         throw err;
       }
@@ -602,8 +614,11 @@ function isRegisteredWorktree(gitCommonDir: string, target: string): boolean {
  * Reclaims allocations of this workspace whose `.owner` marker names a dead PID or an inactive
  * token of this process, regardless of what state Git left the worktree in. Skips cleanup only if
  * `<gitCommonDir>/worktrees/` is unreadable as a whole; unmarked entries are never touched.
+ * Under the lock, only Git registration and ref are removed; any remaining directory deletion runs
+ * off-lock, bounded by remaining time with ownership reserved until background completion.
  */
 async function cleanLeftovers(
+  workspace: string,
   git: (args: string[]) => Promise<string>,
   gitCommonDir: string,
   lockPath: string,
@@ -613,6 +628,8 @@ async function cleanLeftovers(
   const budgetSignal = context?.phase === 'teardown' ? context.budget?.teardownSignal : context?.budget?.executionSignal;
   const effectiveSignal = combineSignals(context?.abortSignal, budgetSignal);
   const assertBeforeDelete = () => assertNotExpired(effectiveSignal, context, 'Snapshot leftover cleanup');
+  const leftoverCleanup = createCleanupContext(workspace, context, 'execution');
+  const pendingRemovals: Array<{ target: string; token: string }> = [];
   await withWorktreeLock(lockPath, context, async () => {
     const registry = readWorktreeRegistry(gitCommonDir);
     if (!registry.readable) return;
@@ -636,57 +653,33 @@ async function cleanLeftovers(
       } else if (isProcessAlive(owner.pid)) {
         continue;
       }
-      await reclaimMarkerAllocation(git, registry.entries, path.join(root, name), markerPath, snapshotRef(name), assertBeforeDelete);
-    }
-  });
-}
-
-async function reclaimMarkerAllocation(
-  git: (args: string[]) => Promise<string>,
-  registryEntries: readonly WorktreeRegistryEntry[],
-  target: string,
-  markerPath: string,
-  ref: string,
-  beforeDelete: () => void,
-): Promise<void> {
-  const rethrowIfBudget = (err: unknown) => {
-    if (err instanceof ToolError) throw err;
-  };
-  const targetCanonical = canonicalPath(target);
-  const name = path.basename(target);
-  const knownByGit = registryEntries.filter(entry => entry.wtPath && canonicalPath(entry.wtPath) === targetCanonical);
-  const interruptedAdmins = registryEntries.filter(entry => !entry.wtPath && entry.adminName === name);
-
-  if (knownByGit.length > 0) {
-    await git(['worktree', 'unlock', target]).catch(rethrowIfBudget);
-    if (fs.existsSync(target)) {
-      await git(['worktree', 'remove', '--force', '--force', target]).catch(rethrowIfBudget);
-    }
-    for (const entry of knownByGit) {
-      if (fs.existsSync(entry.adminDir)) {
-        beforeDelete();
-        await fs.promises.rm(entry.adminDir, { recursive: true, force: true, maxRetries: 3 });
+      const target = path.join(root, name);
+      await unregisterWorktree(git, target, snapshotRef(name), owner.token, gitCommonDir, assertBeforeDelete, registry.entries);
+      if (fs.existsSync(target)) {
+        const reclaimToken = crypto.randomBytes(6).toString('hex');
+        activeSnapshotTokens.add(reclaimToken);
+        try {
+          fs.writeFileSync(markerPath, JSON.stringify({ pid: process.pid, token: reclaimToken, workspaceKey: key }));
+        } catch (err) {
+          activeSnapshotTokens.delete(reclaimToken);
+          throw err;
+        }
+        pendingRemovals.push({ target, token: reclaimToken });
+      } else {
+        assertBeforeDelete();
+        await fs.promises.rm(markerPath, { force: true });
       }
     }
-  }
-  for (const entry of interruptedAdmins) {
-    beforeDelete();
-    await fs.promises.rm(entry.adminDir, { recursive: true, force: true, maxRetries: 3 });
-  }
-  await git(['update-ref', '-d', ref]).catch(rethrowIfBudget);
-  if (fs.existsSync(target)) {
-    beforeDelete();
-    await fs.promises.rm(target, { recursive: true, force: true, maxRetries: 3 });
-  }
-  if (!fs.existsSync(target)) {
-    beforeDelete();
-    await fs.promises.rm(markerPath, { force: true });
+  });
+  if (pendingRemovals.length > 0) {
+    await Promise.all(pendingRemovals.map(item => finishDirectoryRemoval(item.target, leftoverCleanup, item.token, effectiveSignal)));
+    assertBeforeDelete();
   }
 }
 
-function cleanupAllowanceMs(context: BackendReadContext | undefined): number {
+function cleanupAllowanceMs(context: BackendReadContext | undefined, phase: 'execution' | 'teardown' = 'teardown'): number {
   if (context?.budget) {
-    return reviewGitTimeout({ budget: context.budget, phase: 'teardown' });
+    return reviewGitTimeout({ budget: context.budget, phase });
   }
   if (context?.timeoutMs !== undefined && Number.isFinite(context.timeoutMs)) {
     return Math.max(0, Math.min(15000, context.timeoutMs));
@@ -702,22 +695,26 @@ interface CleanupContext {
 
 /**
  * Tracks one monotonic cleanup deadline from `performance.now()` (also honoring the call
- * budget's monotonic remaining teardown time when available, including after caller abort).
+ * budget's monotonic remaining time when available, including teardown after caller abort).
  */
-function createCleanupContext(workspace: string, context: BackendReadContext | undefined): CleanupContext {
-  const allowanceMs = cleanupAllowanceMs(context);
+function createCleanupContext(
+  workspace: string,
+  context: BackendReadContext | undefined,
+  phase: 'execution' | 'teardown' = 'teardown',
+): CleanupContext {
+  const allowanceMs = cleanupAllowanceMs(context, phase);
   const startedAtMs = performance.now();
   const deadlineMs = startedAtMs + allowanceMs;
   const remainingMs = (): number => {
     const perfLeft = Math.ceil(Math.max(0, deadlineMs - performance.now()));
     if (context?.budget) {
-      return Math.min(perfLeft, Math.max(0, reviewGitTimeout({ budget: context.budget, phase: 'teardown' })));
+      return Math.min(perfLeft, Math.max(0, reviewGitTimeout({ budget: context.budget, phase })));
     }
     return perfLeft;
   };
-  const assertTimeLeft = (phase: string): void => {
+  const assertTimeLeft = (label: string): void => {
     if (remainingMs() <= 0) {
-      throw new ToolError('TIMEOUT', `Teardown deadline expired during ${phase}.`);
+      throw new ToolError('TIMEOUT', `Teardown deadline expired during ${label}.`);
     }
   };
   const git = (args: string[]): Promise<string> => {
@@ -726,8 +723,8 @@ function createCleanupContext(workspace: string, context: BackendReadContext | u
       return Promise.reject(new ToolError('TIMEOUT', 'Teardown deadline expired during snapshot cleanup.'));
     }
     if (context?.budget && !context.budget.isCallerAborted()) {
-      const teardownCtx: BackendReadContext = { budget: context.budget, phase: 'teardown', timeoutMs: left };
-      return runGit(args, workspace, teardownCtx, left);
+      const ctx: BackendReadContext = { budget: context.budget, phase, timeoutMs: left };
+      return runGit(args, workspace, ctx, left);
     }
     return runGit(args, workspace, null, left);
   };
@@ -735,8 +732,9 @@ function createCleanupContext(workspace: string, context: BackendReadContext | u
 }
 
 /**
- * Unregisters `target` and deletes `ref` while holding the repository worktree lock. Directory
- * removal runs afterward outside the lock.
+ * Unregisters `target` and deletes `ref` while holding the repository worktree lock (removing only
+ * this allocation's own admin directory under `<gitCommonDir>/worktrees/`, never `git worktree prune`).
+ * Directory removal runs afterward outside the lock.
  */
 async function unregisterWorktree(
   git: (args: string[]) => Promise<string>,
@@ -745,36 +743,29 @@ async function unregisterWorktree(
   token: string,
   gitCommonDir: string | undefined,
   beforeDelete: () => void,
+  registryEntries?: readonly WorktreeRegistryEntry[],
 ): Promise<boolean> {
   const marker = readOwnerMarker(ownerMarkerPath(target));
   if (marker && marker.token !== token) return false;
   const rethrowIfBudget = (err: unknown) => {
     if (err instanceof ToolError) throw err;
   };
-  await git(['worktree', 'unlock', target]).catch(rethrowIfBudget);
-  if (fs.existsSync(target)) {
-    const removed = await git(['worktree', 'remove', '--force', '--force', target]).then(
-      () => true,
-      err => {
-        rethrowIfBudget(err);
-        return false;
-      },
-    );
-    if (!removed) {
-      await git(['worktree', 'prune']).catch(rethrowIfBudget);
+  const entries = registryEntries ?? (gitCommonDir ? readWorktreeRegistry(gitCommonDir).entries : []);
+  const targetCanonical = canonicalPath(target);
+  const name = path.basename(target);
+  const knownByGit = entries.filter(entry => entry.wtPath && canonicalPath(entry.wtPath) === targetCanonical);
+  const interruptedAdmins = entries.filter(entry => !entry.wtPath && entry.adminName === name);
+
+  if (knownByGit.length > 0 || !gitCommonDir) {
+    await git(['worktree', 'unlock', target]).catch(rethrowIfBudget);
+    if (fs.existsSync(target)) {
+      await git(['worktree', 'remove', '--force', '--force', target]).catch(rethrowIfBudget);
     }
   }
-  if (gitCommonDir) {
-    const registry = readWorktreeRegistry(gitCommonDir);
-    if (registry.readable) {
-      const targetCanonical = canonicalPath(target);
-      const name = path.basename(target);
-      for (const entry of registry.entries) {
-        const matches = entry.wtPath ? canonicalPath(entry.wtPath) === targetCanonical : entry.adminName === name;
-        if (!matches) continue;
-        beforeDelete();
-        await fs.promises.rm(entry.adminDir, { recursive: true, force: true, maxRetries: 3 });
-      }
+  for (const entry of [...knownByGit, ...interruptedAdmins]) {
+    if (fs.existsSync(entry.adminDir)) {
+      beforeDelete();
+      await fs.promises.rm(entry.adminDir, { recursive: true, force: true, maxRetries: 3 });
     }
   }
   await git(['update-ref', '-d', ref]).catch(rethrowIfBudget);
@@ -782,11 +773,20 @@ async function unregisterWorktree(
 }
 
 /**
- * Deletes any remaining directory off the repository lock, racing against remaining teardown time;
- * when time expires, lets it finish in the background and keeps `.owner` until it is gone.
+ * Deletes any remaining directory off the repository lock, racing against remaining time; keeps
+ * `.owner` and `activeToken` until the background removal finishes (success or failure). Returns
+ * true when ownership of `activeToken` was handled or handed off to the background task.
  */
-async function finishDirectoryRemoval(target: string, cleanup: CleanupContext): Promise<void> {
-  if (cleanup.remainingMs() <= 0) return;
+async function finishDirectoryRemoval(
+  target: string,
+  cleanup: CleanupContext,
+  activeToken?: string,
+  abortSignal?: AbortSignal | null,
+): Promise<boolean> {
+  if (abortSignal?.aborted || cleanup.remainingMs() <= 0) {
+    if (activeToken) activeSnapshotTokens.delete(activeToken);
+    return false;
+  }
   const markerPath = ownerMarkerPath(target);
   const rmWork = (async () => {
     if (fs.existsSync(target)) {
@@ -795,27 +795,41 @@ async function finishDirectoryRemoval(target: string, cleanup: CleanupContext): 
     if (!fs.existsSync(target)) {
       await fs.promises.rm(markerPath, { force: true });
     }
-  })().catch(() => {
-    /* Marker remains until the directory is gone so a later review reclaims what is left. */
-  });
+  })()
+    .catch(() => {
+      /* Marker remains until the directory is gone so a later review reclaims what is left. */
+    })
+    .finally(() => {
+      if (activeToken) activeSnapshotTokens.delete(activeToken);
+    });
   const left = cleanup.remainingMs();
-  if (left <= 0) return;
+  if (left <= 0 || abortSignal?.aborted) {
+    return true;
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   await Promise.race([
     rmWork,
     new Promise<void>(resolve => {
       timer = setTimeout(resolve, left);
       timer.unref?.();
+      if (abortSignal) {
+        onAbort = resolve;
+        abortSignal.addEventListener('abort', onAbort, { once: true });
+      }
     }),
   ]).finally(() => {
     if (timer) clearTimeout(timer);
+    if (abortSignal && onAbort) abortSignal.removeEventListener('abort', onAbort);
   });
+  return true;
 }
 
 /**
  * Removes the snapshot's ref, registration and work tree under one monotonic cleanup deadline
  * bounded by the call's remaining teardown allowance; deletes any leftover directory after
- * releasing the repository lock and leaves `.owner` until it is gone.
+ * releasing the repository lock and keeps `token` + `.owner` until removal completes. Returns
+ * true when `token` removal was handled or handed off to a background removal task.
  */
 async function cleanUp(
   workspace: string,
@@ -825,10 +839,10 @@ async function cleanUp(
   token: string,
   gitCommonDir: string | undefined,
   context: BackendReadContext | undefined,
-): Promise<void> {
-  const cleanup = createCleanupContext(workspace, context);
+): Promise<boolean> {
+  const cleanup = createCleanupContext(workspace, context, 'teardown');
   const allowanceMs = cleanup.remainingMs();
-  if (allowanceMs <= 0) return;
+  if (allowanceMs <= 0) return false;
   const lockController = new AbortController();
   const lockTimer = setTimeout(
     () => lockController.abort(new ToolError('TIMEOUT', 'Teardown deadline expired waiting for snapshot lock.')),
@@ -853,7 +867,6 @@ async function cleanUp(
   } finally {
     clearTimeout(lockTimer);
   }
-  if (unregistered) {
-    await finishDirectoryRemoval(target, cleanup);
-  }
+  if (!unregistered) return false;
+  return finishDirectoryRemoval(target, cleanup, token);
 }
