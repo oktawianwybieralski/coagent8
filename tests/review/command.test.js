@@ -887,3 +887,38 @@ test('an ignored file at a staged-deleted generated path does not bind the ident
   fs.writeFileSync(path.join(dir, 'package-lock.json'), '{"v": 2}\n');
   assert.equal(await identity(), before);
 });
+
+test('whitespace at the end of a working diff binds the identity', async () => {
+  const { collectReviewInput } = require('../../src/review/input.ts');
+  const { dir } = repo();
+  const identity = async () => (await collectReviewInput('uncommitted', dir, null)).context.expectedSnapshot;
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'value \n');
+  const one = await identity();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'value  \n');
+  assert.notEqual(await identity(), one);
+});
+
+test('a snapshot is not made inside the workspace it copies', async () => {
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'inside\n');
+  git('commit', '-qam', 'inside');
+  const saved = { TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR };
+  const inside = path.join(dir, 'tmp');
+  fs.mkdirSync(inside);
+  process.env.TEMP = process.env.TMP = process.env.TMPDIR = inside;
+  const f = fixture();
+  try {
+    await assert.rejects(
+      executeReview({ backend: 'agy', scope: 'HEAD' }, dir),
+      err => err.code === 'POLICY_DENIED' && /inside the workspace/.test(err.message),
+    );
+    assert.equal(f.seen.length, 0, 'no model turn');
+  } finally {
+    f.restore();
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

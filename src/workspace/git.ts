@@ -10,6 +10,7 @@ import fs from 'node:fs/promises';
 import { readBoundedFile } from '../storage/read.js';
 import { truncateToByteLength } from '../execution/runtime/stream.js';
 import { ToolError } from '../contracts/error.js';
+import { createHash } from 'node:crypto';
 import type { BackendReadContext } from '../contracts/execution.js';
 
 export interface GitScopeInfo {
@@ -46,6 +47,8 @@ export interface GitScopeInfo {
   generatedIds?: string[];
   /** Git blob ids of the unfiltered bytes of the untracked text files collected in `diff`. */
   untrackedIds?: string[];
+  /** SHA-256 of the collected diff text before it was trimmed, so whitespace at its ends binds too. */
+  diffDigest?: string;
   /** Whether working changes include staged ones, which `git commit` would record as staged. */
   hasStaged?: boolean;
   /**
@@ -300,7 +303,7 @@ export async function collectGitScope(
   const describe = async (
     info: Omit<
       GitScopeInfo,
-      'inputComplete' | 'omissions' | 'changedPaths' | 'generatedPaths' | 'generatedIds' | 'binaryFiles' | 'changedPathsCut'
+      'inputComplete' | 'omissions' | 'changedPaths' | 'generatedPaths' | 'generatedIds' | 'binaryFiles' | 'changedPathsCut' | 'diffDigest'
     >,
   ): Promise<GitScopeInfo> => {
     if (/^GIT binary patch$|^Submodule |^[+-]Subproject commit |^(?:new|deleted) file mode 160000$/m.test(info.diff))
@@ -356,6 +359,7 @@ export async function collectGitScope(
     const generatedPaths = inventoried.filter(file => isExcludedPath(file));
     // Commits bind their generated files by their ids; working changes need their contents named.
     const generatedIds = info.type === 'uncommitted' || info.type === 'staged' ? await identifyGenerated(generatedPaths) : undefined;
+    const diffDigest = info.diff ? createHash('sha256').update(info.diff).digest('hex') : undefined;
     const diff = boundedSnapshot(info.diff, omissions);
     const binaryFiles = await identifyBinaries(info);
     // The snapshot is trimmed and may be cut: its offsets move with the trim and end at the cut.
@@ -370,6 +374,7 @@ export async function collectGitScope(
       changedPaths,
       generatedPaths,
       ...(generatedIds ? { generatedIds } : {}),
+      ...(diffDigest ? { diffDigest } : {}),
       ...(listingCut ? { changedPathsCut: true } : {}),
       binaryFiles,
       inputComplete: omissions.length === 0,

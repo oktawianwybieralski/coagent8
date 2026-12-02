@@ -73,6 +73,9 @@ export async function collectReviewInput(
           head: info.head,
           workingIdentity,
           diff: info.diff,
+          // The text above is trimmed; this binds what Git gave, whitespace at its ends included.
+          diffDigest: info.diffDigest,
+          workingDiffDigest: working?.diffDigest,
           workspace: working?.diff,
           changedPaths: info.changedPaths,
           // Named to the reviewer, so a change to one is a different review.

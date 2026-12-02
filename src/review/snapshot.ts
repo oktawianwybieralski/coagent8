@@ -215,6 +215,15 @@ async function materialize(
   target: string,
   ref: string,
 ): Promise<ReviewSnapshot | string> {
+  // A snapshot inside the reviewed work tree would add itself to the change it is a copy of.
+  const realTarget = canonicalPath(path.dirname(target));
+  const realWorkspace = canonicalPath(workspace);
+  if (realTarget && realWorkspace) {
+    const relative = path.relative(realWorkspace, realTarget);
+    if (relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))) {
+      return 'the temporary directory for snapshots lies inside the workspace';
+    }
+  }
   const revision = targetRevision(info);
   const none = Promise.resolve('');
   // Independent reads at once: each Git start costs time, on Windows most of all.
