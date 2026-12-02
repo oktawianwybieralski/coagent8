@@ -438,7 +438,8 @@ so no byte budget makes its input incomplete, a branch name that moves during th
 change what is reviewed, and the work tree beside it is no part of its identity: without `checks`
 its review reads only the snapshot and does not require the work tree to hold the reviewed commit
 (#281); with `checks`, which run in the work tree, it still does. A merge commit is compared with
-its first parent, not Git's combined diff. Uncommitted and staged changes are still collected as
+its first parent, not Git's combined diff. Binary files of a commit, branch or range are named by the reviewed commit's
+attributes (`--attr-source`); Git before 2.40 has no such option and uses the work tree's. Uncommitted and staged changes are still collected as
 text to bind them (4 MiB per Git command, 3 MiB in all), and above that their input is incomplete.
 This replaces the diff file and its end mark (#214, #247) and the review in parts with a synthesis
 turn (2026-11-03): a part of up to 200,000 characters was more than Codex shows a model of one

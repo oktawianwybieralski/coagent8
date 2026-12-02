@@ -387,11 +387,11 @@ export async function collectGitScope(
     const numstatOf = async (comparison: string[]) => {
       const args = [...comparison, '--numstat', ...options, '--', '.'];
       if (!info.head) return git(args);
-      // Without --attr-source (Git before 2.40) the work tree's attributes would decide, which may
-      // not be the snapshot's: no file is named binary then; the reviewer sees them in the diff.
+      // Git before 2.40 has no --attr-source: the work tree's attributes decide there, which may
+      // differ from the commit's (a documented limitation of those Git versions).
       return listGit([`--attr-source=${info.head}`, ...args]).catch((err: unknown) => {
         if (err instanceof ToolError || !/attr-source/i.test((err as Error).message)) throw err;
-        return '';
+        return listGit(args);
       });
     };
     for (const comparison of comparisons) {
@@ -593,12 +593,28 @@ export async function collectGitScope(
     const base = hasHead ? await optionalCommit('HEAD') : undefined;
     // The text of an untracked file is decoded for the diff, which may lose bytes; its Git blob id,
     // of the unfiltered bytes, binds it exactly.
+    // Untracked generated files are left out of the collected text but are part of the change:
+    // a binary one is named like any other.
+    const generatedUntracked = (await git(['ls-files', '-z', '--others', '--exclude-standard', '--', '.']))
+      .split('\0')
+      .filter(file => file && isExcludedPath(file));
+    const generatedModes = await attributeTextModes(git, generatedUntracked);
+    for (const file of generatedUntracked) {
+      const full = path.resolve(workspaceCwd, file);
+      if (!(await fs.lstat(full).catch(() => undefined))?.isFile()) continue;
+      const mode = generatedModes.get(file);
+      if (mode === 'binary' || (mode !== 'text' && (await startsBinary(full)))) untrackedBinaries.push(file);
+    }
     const untrackedText = untrackedLayout?.files.map(file => file.path) ?? [];
     const untrackedIds: string[] = [];
     for (let start = 0; start < untrackedText.length; start += 100) {
       const batch = untrackedText.slice(start, start + 100);
       const hashes = (await git(['hash-object', '--no-filters', '--', ...batch])).split(/\r?\n/);
-      batch.forEach((file, index) => untrackedIds.push(`${file}:${hashes[index] ?? 'unknown'}`));
+      for (const [index, file] of batch.entries()) {
+        // The executable bit is part of what the diff shows, so it binds too.
+        const executable = ((await fs.stat(path.resolve(workspaceCwd, file)).catch(() => undefined))?.mode ?? 0) & 0o111 ? 'x' : '-';
+        untrackedIds.push(`${file}:${executable}:${hashes[index] ?? 'unknown'}`);
+      }
     }
     return describe({
       type: 'uncommitted',
@@ -934,21 +950,16 @@ export async function countStagedDrift(
       },
       context,
     );
-  const staged = (await git(['diff', '--cached', '--name-only', '-z', '--', '.'])).split('\0').filter(Boolean);
-  let total = 0;
-  for (let start = 0; start < staged.length; start += 100) {
-    const batch = staged.slice(start, start + 100).map(file => `:(top,literal)${file}`);
-    for (const entry of (await git(['diff', '--numstat', '-z', '--no-ext-diff', '--no-textconv', '--', ...batch])).split('\0')) {
-      const match = /^(\d+)\t(\d+)\t/.exec(entry.replace(/^\n/, ''));
-      if (match) total += Number(match[1]) + Number(match[2]);
-    }
-  }
-  // A staged deletion whose path is back as an untracked file: `git diff` does not compare them,
-  // and the final state may show nothing, so the deleted lines a commit would record count here.
+  // The staged files whose final state differs from what is staged: the staged command shows a
+  // change the final one does not, and its lines count. A staged deletion whose path is back as an
+  // untracked file is one of them, though `git diff` does not compare the two.
+  const staged = new Set((await git(['diff', '--cached', '--name-only', '-z', '--', '.'])).split('\0').filter(Boolean));
+  const drifted = new Set((await git(['diff', '--name-only', '-z', '--', '.'])).split('\0').filter(file => staged.has(file)));
   const deleted = (await git(['diff', '--cached', '--name-only', '-z', '--diff-filter=D', '--', '.'])).split('\0').filter(Boolean);
   const top = deleted.length ? (await git(['rev-parse', '--show-toplevel'])).trim() : '';
-  const recreated = [];
-  for (const file of deleted) if ((await fs.lstat(path.join(top, file)).catch(() => undefined))?.isFile()) recreated.push(file);
+  for (const file of deleted) if ((await fs.lstat(path.join(top, file)).catch(() => undefined))?.isFile()) drifted.add(file);
+  const recreated = [...drifted];
+  let total = 0;
   for (let start = 0; start < recreated.length; start += 100) {
     const batch = recreated.slice(start, start + 100).map(file => `:(top,literal)${file}`);
     for (const entry of (await git(['diff', '--cached', '--numstat', '-z', '--no-ext-diff', '--no-textconv', '--', ...batch])).split(

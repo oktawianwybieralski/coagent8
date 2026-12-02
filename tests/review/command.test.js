@@ -786,3 +786,30 @@ test('a change of generated files only is no prose and names a binary generated 
     ['package-lock.json'],
   );
 });
+
+test('staged content replaced in the work tree counts what both commands show, once each', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'staged\n'.repeat(100));
+  git('add', 'new.txt');
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'final\n'.repeat(100));
+  assert.equal(await countStagedDrift(dir), 100, 'the staged command shows 100 added lines');
+});
+
+test('an untracked generated binary file is named binary', async () => {
+  const { dir } = repo();
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), Buffer.from([0, 1, 2, 10]));
+  const info = await collectGitScope('uncommitted', dir);
+  assert.deepEqual(
+    info.binaryFiles.map(file => file.path),
+    ['package-lock.json'],
+  );
+});
+
+test('the executable bit of an untracked file binds the identity', { skip: process.platform === 'win32' }, async () => {
+  const { collectReviewInput } = require('../../src/review/input.ts');
+  const { dir } = repo();
+  fs.writeFileSync(path.join(dir, 'tool.sh'), 'echo hi\n');
+  const before = (await collectReviewInput('uncommitted', dir, null)).context.expectedSnapshot;
+  fs.chmodSync(path.join(dir, 'tool.sh'), 0o755);
+  assert.notEqual((await collectReviewInput('uncommitted', dir, null)).context.expectedSnapshot, before);
+});
