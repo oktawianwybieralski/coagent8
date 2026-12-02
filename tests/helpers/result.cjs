@@ -82,7 +82,7 @@ function readResult(result) {
   }
   for (const line of lines) {
     let match;
-    if ((match = /^Verdict: (READY|BLOCKED)(?: \((.*)\))?$/.exec(line))) {
+    if ((match = /^Verdict: (READY|BLOCKED|NOT_RUN)(?: \((.*)\))?$/.exec(line))) {
       parsed.verdict = match[1];
       parsed.reason = match[2] || null;
     } else if (line === 'Notice: Output reached buffer limit.') parsed.truncated = true;

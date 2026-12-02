@@ -112,7 +112,7 @@ The retired src/constants.ts forwarding module has no compatibility exemption.
 | Tool | Contract |
 | --- | --- |
 | consult | Plain second opinion; proposal required, optional architecture/debug/implementation analysis |
-| review | Git review the reviewer reads itself in one turn (REVIEW-002, #282), State Envelope and server-derived READY/BLOCKED; approved `checks` run by the server first (REVIEW-003) |
+| review | Git review the reviewer reads itself in one turn (REVIEW-002, #282), State Envelope and server-derived READY/BLOCKED/NOT_RUN (#284); approved `checks` run by the server first (REVIEW-003) |
 | delegate | Host turn (after consent) that edits the work tree, with task, scope and checks; disjoint writers per work tree under a root budget; observed Git changes reported apart from the answer ([DELEGATE-001w](#write-delegation-delegate-001w)); returns a task handle at once, `wait` and caller wake-up, optional server-owned `loop` ([DELEGATE-001c](#asynchronous-delegation-and-caller-wake-up-delegate-001c)) |
 | doctor | Default model view (cached): per backend its models, efforts, output prices, default and approval need; scope health: installation/auth/profile evidence, server version, runtime path, defaults, quotas |
 | session | Workspace-scoped list (`mine`), history or messages only (`from: start|end`), a delegation's task record with a progress view (elapsed time against the budget; from a backward history scan of at most 4 pages of 50 events, redacted like diagnostics: the running tool matched by tool id, the latest 10 events and the last assistant text, redacted whole before its end is taken and omitted when only a fragment was read; for a running delegate the files changed so far, by Git status entries compared both ways with the status at its start plus committed paths, no file content read, every Git read lock-free under one 5 s deadline; a part that cannot be read or established is `unavailable`), a root's limits and tasks, close; continuation uses session_handle |
@@ -480,11 +480,10 @@ The reviewer maps them to typecheck and tests; a kind none of them covers stays 
 with checks is never answered from an earlier verdict, and the work tree is checked again after
 them, also for staged and revision scopes.
 
-The envelope of every turn:
+The envelope the reviewer writes (the server writes `SNAPSHOT: <snapshot>` after `REVIEW` and appends `END_REVIEW`):
 
 ~~~text
 REVIEW: <turn>
-SNAPSHOT: <snapshot>
 COVERAGE: COMPLETE | PARTIAL
 VERDICT: READY | BLOCKED
 [P1|P2|P3] <file>:<line>
@@ -494,8 +493,12 @@ Fix: <action>
 CHECKS: typecheck=<PASS|FAIL|NOT_RUN>; tests=<PASS|FAIL|NOT_RUN>
 ~~~
 
-The gate requires complete input/output, exact snapshot, recognized fields and an
-end, COMPLETE/READY and no literal [P1]/[P2]. A finding header that lost its brackets
+The gate requires complete input/output, recognized fields and an
+end, COMPLETE/READY and no literal [P1]/[P2]. The prompt does not ask the model to
+copy the snapshot hash (#285): an envelope without `SNAPSHOT` is complete, any
+model-written `SNAPSHOT` line is ignored by the gate, and the formatter writes
+`SNAPSHOT: <snapshot>` (replacing any model-written line or inserting it after `REVIEW`).
+A finding header that lost its brackets
 blocks as well: a line that, after Markdown list, quote, heading or emphasis marks,
 opens with P1 or P2 and cites a `<file>:<line>` (`P2 sum.js:4`, `**P1:** a.ts:10`).
 Prose that does not open with the severity or cites no location does not block; the
@@ -511,6 +514,13 @@ scopes require both checks; a reviewer's NOT_RUN does not block and the server v
 `Verdict: READY (typecheck and tests not run)`. A reported PASS is not evidence
 either; the author runs the checks locally and CI on the pull request (owner
 decision 2026-10-11, replacing the AX-007a BLOCKED verdict).
+Errors, refusals before any turn (`POLICY_DENIED`, `INPUT_LIMIT`, etc.), timeouts,
+cancellations and rate limits where no turn was judged report `Verdict: NOT_RUN (<short reason>)`
+instead of `BLOCKED`, in sync and async results, the task record and `wait` (#284).
+When a continuation turn fails, times out or is cancelled after an earlier turn was already
+judged, the earlier judged verdict (`BLOCKED` for `PARTIAL`) stands alongside the error or
+warning. `NOT_RUN` is never recorded as a completed review for repeat reuse, and the
+server-owned delegate loop treats it as a failed review round.
 A judged review (complete, untruncated envelope for the collected snapshot)
 stores its snapshot, scope, model and server verdict in its session record. A
 later request in the same workspace with the same snapshot, scope, resolved
@@ -1884,6 +1894,7 @@ only with a new owner decision; details and evidence remain in Git history.
 | 2026-11-27 | Owner decision (#224): every agy turn on Windows, with its recovery, resume and the check before it, runs with a CoAgent8-owned profile that only the turn path creates (setup's checks, `--version`, `agy models` and `/usage` keep the user's own; doctor never creates it) (`USERPROFILE`), verified to configure no MCP server or plugin before every turn; commands in agy turns see that profile as their user profile, sessions of the user's own profile are not resumed, and macOS and Linux keep the inherited tools for now. |
 | 2026-12-01 | Owner decision (#288): `delegate` supports an opt-in fixed trailing `RESULT` section (`Changed`, `Check`, `Undone`), off by default, configured via `delegate.resultSection` in `config.json` to preserve the 7,700 B model-visible tool-definition budget; when enabled, the prompt asks for it, the formatted result places it last before the footer (after observed changes and any loop report), and a missing or incomplete section adds a warning. |
 | 2026-12-02 | Owner request (#286, #287, #290, #292): review Git commands run under the call's own execution or teardown budget instead of a fixed 15 s per-command timeout; each review allocates its own snapshot work tree (`<key>-<id>`) and ref (`refs/coagent8/review/<key>-<id>`), locked with `CoAgent8 review snapshot, pid <pid>` while running, with a short per-repository lock only for worktree registration/cleanup and dead-PID leftover removal at review start; post-turn `snapshotChanged` ignores new untracked files while continuing to block on moved HEAD, index flags and tracked changes. |
+| 2026-12-02 | Owner request (#284, #285): reviews that never ran or finished without judgement (errors, refusals before the turn, timeouts, cancellations, rate limits) report `Verdict: NOT_RUN (<short reason>)` instead of `BLOCKED`, while keeping the judged `BLOCKED` verdict when a continuation fails after an earlier judged turn; and the server owns the `SNAPSHOT:` envelope line (prompt omits it, gate ignores any model-written value, formatter writes `SNAPSHOT: <server snapshot>` while post-turn `verifyReviewSnapshot` / `snapshotChanged` still block). |
 
 ## Known limitations
 

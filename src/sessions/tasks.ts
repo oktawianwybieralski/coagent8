@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ToolError, type TaskRole, type TimeoutBound } from '../contracts/index.js';
+import { ToolError, type ReviewVerdict, type TaskRole, type TimeoutBound } from '../contracts/index.js';
 import { getDataDir } from '../paths.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { atomicWrite, withFileLock } from '../storage/lock.js';
@@ -63,8 +63,9 @@ export interface DelegationTask {
   timeoutBound?: TimeoutBound;
   /** Server-derived review verdict for `review` tasks. */
   review?: {
-    verdict: 'READY' | 'BLOCKED' | 'NOT_APPLICABLE';
+    verdict: ReviewVerdict;
     reason?: string;
+    snapshot?: string;
   };
   /** The complete result as the tool formats it, written before the state turns terminal. */
   result?: { text: string; isError: boolean };

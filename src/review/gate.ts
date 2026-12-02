@@ -2,40 +2,45 @@
  * State Envelope verdict gate for review responses.
  *
  * @remarks
- * AI-to-AI communication between Author (Antigravity) and Reviewer (Codex) uses structured envelopes:
+ * AI-to-AI communication between Author (Antigravity) and Reviewer (Codex) uses structured envelopes.
+ * The reviewer answers with:
  *
  * ```text
  * REVIEW: <turn>
- * SNAPSHOT: <sha>
  * COVERAGE: COMPLETE | PARTIAL
  * VERDICT: READY | BLOCKED
  * [P1/P2/P3] <file>:<line>
  * CHECKS: typecheck=<PASS|FAIL|NOT_RUN>; tests=<PASS|FAIL|NOT_RUN>
- * END_REVIEW
  * ```
  *
- * The terminator belongs to the server (owner decision 2026-10-18, `ENVELOPE-001`): the prompt
- * ends the envelope with `CHECKS`, and an envelope without `END_REVIEW` is complete only when
- * `CHECKS` is its last line and the turn's own completion evidence says the answer was not
+ * The server owns the turn counter (`REVIEW: <turn>`), the snapshot binding (`SNAPSHOT: <sha>`,
+ * `#285`), and the terminator (`END_REVIEW`, `ENVELOPE-001`): the prompt does not ask the model
+ * to copy the snapshot hash or write `END_REVIEW`, an envelope without `SNAPSHOT` is complete,
+ * and any model-written `SNAPSHOT` value is ignored by the gate and replaced with the server's
+ * collected snapshot in the formatted output. An envelope without `END_REVIEW` is complete only
+ * when `CHECKS` is its last line and the turn's own completion evidence says the answer was not
  * cut off; the formatter then appends the terminator. A model-written `END_REVIEW` is still
  * accepted, and an observed length stop blocks either way.
  *
  * CoAgent8 evaluates the review verdict programmatically: any P1/P2 blocker, PARTIAL coverage,
- * truncation or an incomplete envelope makes the server verdict `BLOCKED`. The reviewer's text is
- * never rewritten; the server verdict and its causes are reported beside it. A read-only
- * reviewer cannot run checks, so a required check reported `NOT_RUN` does not block: READY then
- * says which checks did not run, and the author and CI run them (rule 13).
+ * truncation, changed snapshot or workspace, or an incomplete envelope makes the server verdict
+ * `BLOCKED`. Errors, refusals before the turn, timeouts, cancellations and rate limits where no
+ * turn was judged report `NOT_RUN` (`#284`). A read-only reviewer cannot run checks, so a
+ * required check reported `NOT_RUN` does not block: READY then says which checks did not run,
+ * and the author and CI run them (rule 13).
  *
  * @packageDocumentation
  */
 
+import type { ReviewVerdict } from '../contracts/execution.js';
+
 /** Server verdict after evaluating envelope structure and severity markers. */
 export interface StateEnvelopeEvaluation {
-  verdict: 'READY' | 'BLOCKED' | 'NOT_APPLICABLE';
+  verdict: ReviewVerdict;
   reason?: string;
   /**
-   * The reviewer returned a complete, untruncated envelope with valid checks for the expected
-   * snapshot: a judgement that repeating the same request would not change (`AX-007c`).
+   * The reviewer returned a complete, untruncated envelope with valid checks:
+   * a judgement that repeating the same request would not change (`AX-007c`).
    */
   judged?: boolean;
   /** Evaluated coverage reported in the state envelope. */
@@ -45,6 +50,8 @@ export interface StateEnvelopeEvaluation {
    * Set only after completeness was established, for a BLOCKED review as well.
    */
   appendTerminator?: boolean;
+  /** Server-collected snapshot bound to this review, written into the formatted envelope (`#285`). */
+  snapshot?: string;
 }
 
 /**
@@ -98,14 +105,15 @@ export interface ReviewGateContext {
  * @param output - Model-written review text.
  * @param truncated - Public output truncation.
  * @param requireEnvelope - Require an envelope even when none is detected in the answer.
- * @param context - Server-collected snapshot, input completeness and required checks.
+ * @param context - Server-collected snapshot, input completeness, invalidation and required checks.
  * @param completion - The turn's completion evidence; without it only a model-written
  * `END_REVIEW` terminates the envelope.
  * @returns The server verdict and, when blocked, every cause; a reviewer READY it overrides is
  * named, and a READY names the required checks that did not run.
  * @remarks Literal P1/P2 markers, P1/P2 finding headers without brackets, partial coverage
  * and malformed/truncated output block.
- * With context, SNAPSHOT must match and input must be complete and unchanged. Failed
+ * With context, input must be complete and the verified workspace/snapshot unchanged
+ * (`invalidatedReason`); any model-written `SNAPSHOT` line is ignored by the gate (#285). Failed
  * checks always block. A required check reported NOT_RUN does not: a reported PASS is not
  * evidence either, since this does not execute tests, verify a reported PASS or bind a
  * release artifact. A reviewer's BLOCKED without a P1/P2 finding quotes its `Blocked:` line.
@@ -122,8 +130,7 @@ export function evaluateStateEnvelopeGate(
 
   let reviewCount = 0,
     reviewVal = '';
-  let snapshotCount = 0,
-    snapshotVal = '';
+  let hasSnapshot = false;
   let coverageCount = 0,
     coverageVal: 'COMPLETE' | 'PARTIAL' | undefined = undefined;
   let verdictCount = 0,
@@ -146,12 +153,8 @@ export function evaluateStateEnvelopeGate(
       reviewCount++;
     }
 
-    const snapshotMatch = trimmed.match(/^SNAPSHOT:[^\S\r\n]+(\S.*)$/i);
-    if (snapshotMatch) {
-      snapshotCount++;
-      snapshotVal = snapshotMatch[1].trim();
-    } else if (/^SNAPSHOT:\s*$/i.test(trimmed)) {
-      snapshotCount++;
+    if (/^SNAPSHOT:/i.test(trimmed)) {
+      hasSnapshot = true;
     }
 
     const covMatch = trimmed.match(/^COVERAGE:[^\S\r\n]+(COMPLETE|PARTIAL)$/i);
@@ -190,8 +193,7 @@ export function evaluateStateEnvelopeGate(
   // A model may drop the brackets of a finding header (`P2 sum.js:4`); only a line shaped
   // like a header counts then, so prose that mentions P1 or P2 does not block.
   const hasBlockers = /\[P[12]\]/i.test(output) || rawLines.some(line => UNBRACKETED_BLOCKER.test(line.trim()));
-  const isEnveloped =
-    reviewCount > 0 || snapshotCount > 0 || coverageCount > 0 || verdictCount > 0 || checksCount > 0 || endReviewCount > 0;
+  const isEnveloped = reviewCount > 0 || hasSnapshot || coverageCount > 0 || verdictCount > 0 || checksCount > 0 || endReviewCount > 0;
   const isEndReviewLast = nonEmptyLines.length > 0 && /^END_REVIEW$/i.test(nonEmptyLines[nonEmptyLines.length - 1]);
   const isChecksLast = nonEmptyLines.length > 0 && /^CHECKS:/i.test(nonEmptyLines[nonEmptyLines.length - 1]);
   const lengthLimited = completion?.lengthLimited === true;
@@ -251,8 +253,6 @@ export function evaluateStateEnvelopeGate(
       isEnveloped &&
       reviewCount === 1 &&
       reviewVal.length > 0 &&
-      snapshotCount === 1 &&
-      snapshotVal.length > 0 &&
       coverageCount === 1 &&
       coverageVal !== undefined &&
       verdictCount === 1 &&
@@ -269,15 +269,13 @@ export function evaluateStateEnvelopeGate(
     const failedChecks = serverChecks ? serverFailed.length > 0 : checkValues && Object.values(checkValues).includes('FAIL');
     // Unrun required checks are named on READY; the author and CI run them.
     const notRunChecks = checkValues ? (context?.requiredChecks ?? []).filter(check => checkValues[check] === 'NOT_RUN') : [];
-    const wrongSnapshot = Boolean(context?.expectedSnapshot && snapshotVal !== context.expectedSnapshot);
     const incompleteInput = Boolean(context && context.inputComplete === false);
-    const judged = Boolean(isCompleteEnvelope && checks && !truncated && !lengthLimited && !wrongSnapshot && !deniedRequiredScope);
+    const judged = Boolean(isCompleteEnvelope && checks && !truncated && !lengthLimited && !deniedRequiredScope);
     const appendTerminator = Boolean(isCompleteEnvelope && serverTerminated);
     const shouldBlock =
       !isCompleteEnvelope ||
       !checks ||
       failedChecks ||
-      wrongSnapshot ||
       incompleteInput ||
       context?.invalidatedReason ||
       truncated ||
@@ -313,7 +311,6 @@ export function evaluateStateEnvelopeGate(
       else if (!isCompleteEnvelope) reasons.push('Incomplete State Envelope');
       if (context?.invalidatedReason) reasons.push(context.invalidatedReason);
       if (incompleteInput) reasons.push('Review input is incomplete');
-      if (isEnveloped && wrongSnapshot) reasons.push('Review snapshot does not match the collected input');
       if (isEnveloped && !checks) reasons.push('Invalid CHECKS outcomes');
       if (failedChecks)
         reasons.push(
@@ -384,4 +381,66 @@ export function appendEnvelopeTerminator(
 export function alignEnvelopeReviewTurn(output: string, turn: number): string {
   if (turn <= 0 || !Number.isFinite(turn)) return output;
   return output.replace(/^([^\S\r\n]*REVIEW:)[^\S\r\n]+\S.*$/im, `$1 ${Math.floor(turn)}`);
+}
+
+/**
+ * Ensures the returned review envelope carries `SNAPSHOT: <snapshot>` owned by the server (`#285`).
+ *
+ * @remarks
+ * Replaces any model-written `SNAPSHOT:` line with the server-collected snapshot, or inserts
+ * `SNAPSHOT: <snapshot>` right after the `REVIEW:` line when the model omitted it.
+ *
+ * @param output - Output containing a review envelope.
+ * @param snapshot - Server-collected snapshot identifier, or undefined/empty to leave output unchanged.
+ * @returns Output with the server's `SNAPSHOT:` line when an envelope is present.
+ */
+export function alignEnvelopeSnapshot(output: string, snapshot: string | undefined): string {
+  if (!snapshot) return output;
+  const eol = output.includes('\r\n') ? '\r\n' : '\n';
+  const lines = output.split(/\r?\n/);
+  const review = lines.findIndex(line => /^\s*REVIEW:\s+\S/i.test(line));
+  if (review < 0) return output;
+  // Only the envelope header counts: the lines from REVIEW up to COVERAGE or VERDICT. A line that
+  // starts with SNAPSHOT inside a finding, such as quoted configuration, is the reviewer's text.
+  let headerEnd = lines.findIndex((line, index) => index > review && /^\s*(?:COVERAGE|VERDICT):/i.test(line));
+  if (headerEnd < 0) headerEnd = lines.length;
+  const own = lines.findIndex((line, index) => index > review && index < headerEnd && /^\s*SNAPSHOT:/i.test(line));
+  if (own >= 0) lines[own] = `${/^\s*/.exec(lines[own]!)![0]}SNAPSHOT: ${snapshot}`;
+  else lines.splice(review + 1, 0, `SNAPSHOT: ${snapshot}`);
+  return lines.join(eol);
+}
+
+const NOT_RUN_REASONS: Readonly<Record<string, string>> = Object.freeze({
+  ABORTED: 'cancelled',
+  TIMEOUT: 'timed out',
+  RATE_LIMITED: 'rate limited',
+  POLICY_DENIED: 'policy denied',
+  AUTH_REQUIRED: 'auth required',
+  CLI_NOT_FOUND: 'CLI not found',
+  CLI_UNSUPPORTED: 'CLI unsupported',
+  MODEL_UNAVAILABLE: 'model unavailable',
+  SANDBOX_UNAVAILABLE: 'sandbox unavailable',
+  SESSION_INVALID: 'session invalid',
+  SESSION_BUSY: 'session busy',
+  PROTOCOL_ERROR: 'protocol error',
+  BUFFER_LIMIT: 'output limit',
+  INPUT_LIMIT: 'input limit',
+  PRICE_LIMIT: 'price limit',
+  ROOT_LIMIT: 'root limit',
+  HISTORY_ERROR: 'history error',
+  PROCESS_ERROR: 'process error',
+});
+
+/**
+ * Returns a short, single-line reason why a review reached no judgement (`#284`).
+ *
+ * @param status - Terminal execution status (`'cancelled'`, `'timed_out'`, `'failed'`, etc.).
+ * @param error - Typed execution error, if any.
+ * @returns Short reason string suitable for `Verdict: NOT_RUN (<reason>)`.
+ */
+export function notRunReason(status?: string, error?: { code?: string }): string {
+  if (status === 'cancelled' || error?.code === 'ABORTED') return 'cancelled';
+  if (status === 'timed_out' || error?.code === 'TIMEOUT') return 'timed out';
+  if (error?.code && NOT_RUN_REASONS[error.code]) return NOT_RUN_REASONS[error.code];
+  return 'execution error';
 }

@@ -688,8 +688,8 @@ export function findCompletedReview(
       r.instructionsHash !== requestedInstructionsHash
     )
       continue;
-    // Only a completed review with complete coverage suppresses an unchanged repeat (FEEDBACK-061j).
-    if (r.coverage !== 'COMPLETE') continue;
+    // Only a completed review with complete coverage and a judged verdict suppresses an unchanged repeat (FEEDBACK-061j, #284).
+    if ((r.verdict !== 'READY' && r.verdict !== 'BLOCKED') || r.coverage !== 'COMPLETE') continue;
     if (!found || Date.parse(r.completedAt) > Date.parse(found.review.completedAt)) {
       found = { sessionHandle: s.sessionHandle, review: r, continuationAvailable: !active(s) && s.state === 'idle' && Boolean(s.threadId) };
     }

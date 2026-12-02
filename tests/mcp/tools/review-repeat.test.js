@@ -74,7 +74,7 @@ function installReviewers(
           continuationAvailable: true,
           nativeSessionId,
           model: options.model,
-          output: answer(prompt.match(/^SNAPSHOT: (.+)$/m)[1]),
+          output: answer(prompt.match(/^SNAPSHOT: (.+)$/m)?.[1] ?? 'server-owned'),
         };
       },
     };
@@ -390,7 +390,6 @@ test('a typed execution failure is retried and starts a new model turn', async (
         model: options.model,
         output: [
           'REVIEW: 1',
-          `SNAPSHOT: ${prompt.match(/^SNAPSHOT: (.+)$/m)[1]}`,
           'COVERAGE: COMPLETE',
           'VERDICT: READY',
           'Reviewed: a.ts',
@@ -406,6 +405,7 @@ test('a typed execution failure is retried and starts a new model turn', async (
   assert.equal(attempts, 1);
   assert.ok(first.error);
   assert.equal(first.error.code, 'EXECUTION_FAILED');
+  assert.equal(first.verdict, 'NOT_RUN');
 
   // Retry starts a new model turn and succeeds
   const second = readResult(await handleReview('review', {}, repo, null, null, approve));
@@ -436,7 +436,6 @@ test('a review that failed before a native thread existed is retried with its se
         model: options.model,
         output: [
           'REVIEW: 1',
-          `SNAPSHOT: ${prompt.match(/^SNAPSHOT: (.+)$/m)[1]}`,
           'COVERAGE: COMPLETE',
           'VERDICT: READY',
           'Reviewed: a.ts',
@@ -450,6 +449,7 @@ test('a review that failed before a native thread existed is retried with its se
 
   const first = readResult(await handleReview('review', {}, repo, null, null, approve));
   assert.equal(first.error?.code, 'EXECUTION_FAILED');
+  assert.equal(first.verdict, 'NOT_RUN');
   assert.ok(first.sessionHandle, 'the failed review returns its session_handle');
   assert.equal(getSession(first.sessionHandle).threadId, null);
 
@@ -528,9 +528,8 @@ test('an unchanged repeat after a review blocked by filesystem denials starts a 
     id: 'codex',
     name: 'fixture',
     probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
-    execute: async (prompt, options) => {
+    execute: async (_prompt, options) => {
       round++;
-      const snapshot = prompt.match(/^SNAPSHOT: (.+)$/m)[1];
       if (round === 1) {
         return {
           status: 'completed',
@@ -541,7 +540,6 @@ test('an unchanged repeat after a review blocked by filesystem denials starts a 
           model: options.model,
           output: [
             'REVIEW: 1',
-            `SNAPSHOT: ${snapshot}`,
             'COVERAGE: COMPLETE',
             'VERDICT: READY',
             'Reviewed: a.ts',
@@ -560,7 +558,6 @@ test('an unchanged repeat after a review blocked by filesystem denials starts a 
         model: options.model,
         output: [
           'REVIEW: 2',
-          `SNAPSHOT: ${snapshot}`,
           'COVERAGE: COMPLETE',
           'VERDICT: READY',
           'Reviewed: a.ts',
@@ -624,9 +621,8 @@ test('ENVELOPE-001: a server-terminated review is judged and deduplicated; a len
     id: 'agy',
     name: 'fixture',
     probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
-    execute: async prompt => {
+    execute: async () => {
       limitedTurns++;
-      const snapshot = prompt.match(/^SNAPSHOT: (.+)$/m)[1];
       return {
         status: 'completed',
         isError: false,
@@ -637,7 +633,6 @@ test('ENVELOPE-001: a server-terminated review is judged and deduplicated; a len
         model: 'fixture-model',
         output: [
           'REVIEW: 1',
-          `SNAPSHOT: ${snapshot}`,
           'COVERAGE: COMPLETE',
           'VERDICT: READY',
           'Reviewed: a.ts',
@@ -795,4 +790,53 @@ test('a legacy session record without instructionsHash never matches and runs a 
   assert.equal(turns.agy, 4, 'legacy record without instructionsHash does not match a request with instructions');
   assert.notEqual(withInstr.sessionHandle, legacySession.sessionHandle);
   assert.equal(withInstr.verdict, 'READY');
+});
+
+test('NOT_RUN outcomes (timeout, cancel, rate limit) are never recorded or reused on repeat (#284)', async () => {
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  for (const [label, failure, expectedReason] of [
+    ['timeout', { status: 'timed_out', error: { code: 'TIMEOUT', message: 'deadline hit', retryable: false } }, 'timed out'],
+    ['cancel', { status: 'cancelled', error: { code: 'ABORTED', message: 'cancelled', retryable: false } }, 'cancelled'],
+    ['rate-limit', { status: 'failed', error: { code: 'RATE_LIMITED', message: 'quota exhausted', retryable: true } }, 'rate limited'],
+  ]) {
+    const { repo } = fixtureRepo(`not-run-repeat-${label}`);
+    let attempts = 0;
+    adapterRegistry.agy = {
+      id: 'agy',
+      name: 'fixture',
+      probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+      execute: async (_prompt, options) => {
+        attempts++;
+        if (attempts === 1) {
+          return {
+            ...failure,
+            isError: true,
+            output: '',
+            truncated: false,
+            continuationAvailable: false,
+            model: options.model,
+          };
+        }
+        return {
+          status: 'completed',
+          isError: false,
+          truncated: false,
+          continuationAvailable: true,
+          nativeSessionId: `11111111-2222-3333-4444-77777777777${attempts}`,
+          model: options.model,
+          output: ['REVIEW: 1', 'COVERAGE: COMPLETE', 'VERDICT: READY', 'Reviewed: a.ts', 'CHECKS: typecheck=NOT_RUN; tests=NOT_RUN'].join(
+            '\n',
+          ),
+        };
+      },
+    };
+    const first = readResult(await handleReview('review', {}, repo, null, null, approve));
+    assert.equal(first.verdict, 'NOT_RUN', label);
+    assert.equal(first.reason, expectedReason, label);
+    assert.equal(getSession(first.sessionHandle, { workspace: repo })?.lastReview, undefined, `${label}: NOT_RUN is not stored`);
+
+    const second = readResult(await handleReview('review', {}, repo, null, null, approve));
+    assert.equal(attempts, 2, `${label}: unchanged repeat starts a new turn`);
+    assert.equal(second.verdict, 'READY', label);
+  }
 });
