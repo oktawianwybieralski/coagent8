@@ -134,8 +134,9 @@ export interface PreparedTask {
   /** The explicit effort of the call or its session; the only one the session keeps. */
   readonly reasoningEffort?: string;
   /**
-   * `backends.<id>.defaultEffort` when it applies to this turn (#294): no explicit effort, and the
-   * catalog lists the model with it. The rules and consent already saw it.
+   * The effort a turn without an explicit one runs (#294): `backends.<id>.defaultEffort` when the
+   * catalog lists the model with it, else the CLI's own effort for the model (`nativeEffort`).
+   * The rules and consent already saw it.
    */
   readonly defaultReasoningEffort?: string;
   /** Why a configured default effort was not applied, for the turn's warnings. */
@@ -355,13 +356,17 @@ export async function prepareTask(args: ExecutionRequest, cwd: string, options: 
   const sameModel = args.model === undefined || args.model === previousSession?.model || selection.model === previousSession?.model;
   const reasoningEffort = args.reasoning_effort ?? (sameModel ? previousSession?.reasoningEffort : undefined);
   // Without an explicit effort, the backend's configured default (#294) applies when the catalog
-  // lists the model with it. It is resolved here, so the rules and consent below govern the effort
-  // the turn runs, as for an explicit one; the session keeps only an explicit effort.
+  // lists the model with it, else the effort the CLI itself would use (Codex: config.toml, else the
+  // model's catalog default). It is resolved here and passed to the turn, so the rules and consent
+  // below govern the effort the turn runs, as for an explicit one: a denied effort variant cannot
+  // run as a default. Only when neither can be established is no effort passed. The session keeps
+  // only an explicit effort.
   const configuredEffort = configSnapshot.config.backends[backend.id]?.defaultEffort;
   const replacesSuffix = backend.adapter.effortReplacesModelSuffix === true;
+  const nativeEffort = backend.adapter.nativeEffort?.bind(backend.adapter);
   let defaultReasoningEffort: string | undefined;
   const effortWarnings: string[] = [];
-  if (configuredEffort && reasoningEffort === undefined && !replacesSuffix) {
+  if ((configuredEffort || nativeEffort) && reasoningEffort === undefined && !replacesSuffix) {
     let effortCatalog;
     try {
       effortCatalog = await withTimeoutClassification(
@@ -374,7 +379,7 @@ export async function prepareTask(args: ExecutionRequest, cwd: string, options: 
     }
     assertNotCancelledOrExpired('reading model catalog');
     const resolved = resolveConfiguredEffort(backend.id, configuredEffort, undefined, selection.model, effortCatalog, replacesSuffix);
-    defaultReasoningEffort = resolved.effort;
+    defaultReasoningEffort = resolved.effort ?? nativeEffort?.(selection.model, effortCatalog);
     if (resolved.warning) effortWarnings.push(resolved.warning);
   }
   const run = effortRun(backend.id, reasoningEffort ?? defaultReasoningEffort);

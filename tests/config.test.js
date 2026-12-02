@@ -700,13 +700,99 @@ test('a default model-effort pair the user denies is refused, and setDefaultEffo
   await setDefaultModel('codex', 'gpt-6-astra', isolated, { effort: 'xhigh' });
   assert.deepEqual(read(), { defaultModel: 'gpt-6-astra', defaultEffort: 'xhigh' });
 
-  // The previous value is returned; an undo with ifCurrent writes only while the value is still its own.
-  assert.deepEqual(await setDefaultEffort('codex', 'medium', isolated), { previous: 'xhigh', written: true });
-  assert.deepEqual(await setDefaultEffort('codex', 'xhigh', isolated, { ifCurrent: 'medium' }), { previous: 'medium', written: true });
-  assert.equal(read().defaultEffort, 'xhigh', 'restored');
-  await setDefaultEffort('codex', 'max', isolated); // another window
-  assert.deepEqual(await setDefaultEffort('codex', null, isolated, { ifCurrent: 'medium' }), { previous: 'max', written: false });
-  assert.equal(read().defaultEffort, 'max', 'a concurrent change is kept');
-  assert.deepEqual(await setDefaultEffort('codex', null, isolated, { ifCurrent: 'max' }), { previous: 'max', written: true });
-  assert.equal(read().defaultEffort, undefined);
+  assert.deepEqual(await setDefaultEffort('codex', 'medium', isolated), { previous: 'xhigh' }, 'the previous value is returned');
+});
+
+test('Set as Default with a VS Code setting is one commit under the config lease: deny rechecks, rollback, serialization (#294)', async () => {
+  const { setDefaultModel, setDefaultEffort, DefaultSelectionError } = require('../src/config.ts');
+  const isolated = path.join(testTempDir, 'default-commit.json');
+  const read = () => JSON.parse(fs.readFileSync(isolated, 'utf8'));
+  const reset = (deny = []) =>
+    fs.writeFileSync(
+      isolated,
+      JSON.stringify({
+        backends: { codex: { defaultModel: 'gpt-6-luna', defaultEffort: 'low' } },
+        governance: { models: { allow: [], ask: [], deny } },
+      }),
+    );
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  // CLI default (null) and no effort step recheck the model's own deny rule under the lease.
+  reset(['gpt-6-astra']);
+  for (const options of [
+    { effort: null },
+    { effort: null, editorWrite: async () => assert.fail('not reached') },
+    { editorWrite: async () => assert.fail('not reached') },
+  ]) {
+    await assert.rejects(() => setDefaultModel('codex', 'gpt-6-astra', isolated, options), { code: 'POLICY_DENIED' });
+  }
+  await assert.rejects(() => setDefaultEffort('codex', null, isolated, { model: 'gpt-6-astra' }), { code: 'POLICY_DENIED' });
+  assert.deepEqual(read().backends.codex, { defaultModel: 'gpt-6-luna', defaultEffort: 'low' }, 'nothing written');
+
+  // The editor write runs after the effort write; the file's model is left alone.
+  reset();
+  let seen;
+  await setDefaultModel('codex', 'gpt-6-astra', isolated, {
+    effort: 'high',
+    editorWrite: async () => {
+      seen = read().backends.codex;
+    },
+  });
+  assert.deepEqual(seen, { defaultModel: 'gpt-6-luna', defaultEffort: 'high' });
+  assert.deepEqual(read().backends.codex, { defaultModel: 'gpt-6-luna', defaultEffort: 'high' });
+
+  // A failed editor write puts the effort back; a save that another writer makes meanwhile waits
+  // for the lease, so it lands after the rollback and stays, even with the same effort.
+  reset();
+  const failing = setDefaultModel('codex', 'gpt-6-astra', isolated, {
+    effort: 'high',
+    editorWrite: async () => {
+      await wait(100);
+      throw new Error('settings are read-only');
+    },
+  });
+  await wait(20);
+  const later = setDefaultEffort('codex', 'high', isolated);
+  const failure = await failing.catch(error => error);
+  assert.ok(failure instanceof DefaultSelectionError);
+  assert.equal(failure.effortRestored, true);
+  assert.match(failure.message, /settings are read-only/);
+  assert.deepEqual(await later, { previous: 'low' }, 'the other save saw the restored value');
+  assert.equal(read().backends.codex.defaultEffort, 'high', 'and its own save stays');
+
+  // A hand edit (no lease) during the editor write is kept, and the error says so.
+  reset();
+  const edited = await setDefaultModel('codex', 'gpt-6-astra', isolated, {
+    effort: 'high',
+    editorWrite: async () => {
+      const current = read();
+      current.backends.codex.defaultEffort = 'max';
+      fs.writeFileSync(isolated, JSON.stringify(current));
+      throw new Error('settings are read-only');
+    },
+  }).catch(error => error);
+  assert.equal(edited.effortRestored, false);
+  assert.equal(read().backends.codex.defaultEffort, 'max');
+
+  // Two commits from two windows do not interleave: the second's checks and writes start after the first's editor write.
+  reset();
+  const order = [];
+  const first = setDefaultModel('codex', 'gpt-6-astra', isolated, {
+    effort: 'high',
+    editorWrite: async () => {
+      order.push('first:start');
+      await wait(80);
+      order.push('first:end');
+    },
+  });
+  await wait(10);
+  const second = setDefaultModel('codex', 'gpt-6-luna', isolated, {
+    effort: 'xhigh',
+    editorWrite: async () => {
+      order.push(`second:start:${read().backends.codex.defaultEffort}`);
+    },
+  });
+  await Promise.all([first, second]);
+  assert.deepEqual(order, ['first:start', 'first:end', 'second:start:xhigh']);
+  assert.equal(read().backends.codex.defaultEffort, 'xhigh', 'the last commit wins model and effort together');
 });

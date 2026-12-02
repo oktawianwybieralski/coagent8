@@ -2412,7 +2412,7 @@ test('Manage Model Approvals offers a default effort for Codex models that take 
     steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: 'low' }],
   });
   assert.equal(concurrent.errors.length, 1);
-  assert.match(concurrent.errors[0], /the default effort low in .*config\.json could not be restored to medium \(it was changed meanwhile/);
+  assert.match(concurrent.errors[0], /the default effort low in .*config\.json could not be restored \(config\.json was edited meanwhile/);
   assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'xhigh', 'the concurrent edit is kept');
   const reset = JSON.parse(fs.readFileSync(configFile, 'utf8'));
   reset.backends.codex.defaultEffort = 'medium';
@@ -2499,6 +2499,39 @@ test('Manage Model Approvals does not offer or save a denied model-effort pair, 
     assert.equal(refused.errors.length, 1, JSON.stringify(editorSettings));
     assert.match(refused.errors[0], /'gpt-6-astra' with reasoning effort 'medium' is denied/);
     assert.deepEqual(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex, { defaultModel: 'gpt-6-luna' });
+    assert.deepEqual(refused.settingUpdates, []);
+  }
+
+  // 2b. CLI default for a model denied after the picker opened is refused too, on both write paths.
+  const denyAstra = () =>
+    write({
+      backends: { codex: { defaultModel: 'gpt-6-luna', defaultEffort: 'low' } },
+      governance: { models: { allow: [], ask: [], deny: ['gpt-6-astra'] } },
+    });
+  for (const editorSettings of [{}, { 'codex.defaultModel': 'gpt-6-luna' }]) {
+    write({
+      backends: { codex: { defaultModel: 'gpt-6-luna', defaultEffort: 'low' } },
+      governance: { models: { allow: [], ask: [], deny: [] } },
+    });
+    const refused = await runExtension({
+      home,
+      command,
+      codexEfforts,
+      editorSettings,
+      steps: [
+        { label: /Codex CLI$/ },
+        { label: /gpt-6-astra$/ },
+        { label: '$(star) Set as Default' },
+        { label: 'CLI default', before: denyAstra },
+      ],
+    });
+    assert.equal(refused.errors.length, 1, JSON.stringify(editorSettings));
+    assert.match(refused.errors[0], /'gpt-6-astra' is denied by the user/);
+    assert.deepEqual(
+      JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex,
+      { defaultModel: 'gpt-6-luna', defaultEffort: 'low' },
+      'the effort is not cleared',
+    );
     assert.deepEqual(refused.settingUpdates, []);
   }
 
