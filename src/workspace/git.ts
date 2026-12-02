@@ -332,7 +332,7 @@ export async function collectGitScope(
       // A listing cut at the bound may have missed a gitlink: one in either tree then counts.
       else if (listingCut) {
         for (const tree of [info.base, info.head].filter((rev): rev is string => Boolean(rev))) {
-          const modes = await git(['ls-tree', '-r', '-z', '--format=%(objectmode)', tree, '--', '.']);
+          const modes = await listGit(['ls-tree', '-r', '-z', '--format=%(objectmode)', tree, '--', '.']);
           if (/(?:^|\0)160000(?:\0|$)/.test(modes)) {
             omissions.push('Submodule contents were omitted.');
             break;
@@ -385,7 +385,7 @@ export async function collectGitScope(
     // A committed scope is binary or text by the reviewed commit's attributes, as in its snapshot,
     // not by the work tree beside it; Git before 2.40 has no --attr-source and uses the work tree's.
     const numstatOf = async (comparison: string[]) => {
-      const args = [...comparison, '--numstat', ...options, '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS];
+      const args = [...comparison, '--numstat', ...options, '--', '.'];
       if (!info.head) return git(args);
       // Without --attr-source (Git before 2.40) the work tree's attributes would decide, which may
       // not be the snapshot's: no file is named binary then; the reviewer sees them in the diff.
@@ -401,9 +401,7 @@ export async function collectGitScope(
       );
       if (!binary.size) continue;
       // `--raw -z`: a `:<modes> <old> <new> <status>` field, then the path.
-      const raw = (
-        await (info.head ? listGit : git)([...comparison, '--raw', '--no-abbrev', ...options, '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS])
-      ).split('\0');
+      const raw = (await (info.head ? listGit : git)([...comparison, '--raw', '--no-abbrev', ...options, '--', '.'])).split('\0');
       for (let i = 0; i + 1 < raw.length; i += 2) {
         const match = /^:\d{6} (\d{6}) [0-9a-f]+ ([0-9a-f]+) ([A-Z])/.exec(raw[i].replace(/^\n/, ''));
         const file = raw[i + 1];
@@ -470,7 +468,11 @@ export async function collectGitScope(
       }
       if (present.length) {
         const hashes = (await git(['hash-object', '--no-filters', '--', ...present.map(file => path.join(top, file))])).split(/\r?\n/);
-        present.forEach((file, index) => ids.push(`${file}:${hashes[index] ?? 'unknown'}`));
+        for (const [index, file] of present.entries()) {
+          // The executable bit is part of what the diff shows, so it binds too.
+          const executable = ((await fs.stat(path.join(top, file)).catch(() => undefined))?.mode ?? 0) & 0o111 ? 'x' : '-';
+          ids.push(`${file}:${executable}:${hashes[index] ?? 'unknown'}`);
+        }
       }
     }
     return ids;

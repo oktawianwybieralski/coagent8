@@ -769,3 +769,20 @@ test('a committed review with server checks is invalidated when the checked work
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, allowedChecks: undefined });
   }
 });
+
+test('a change of generated files only is no prose and names a binary generated file', async () => {
+  const { collectReviewInput } = require('../../src/review/input.ts');
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, '.gitattributes'), 'package-lock.json -diff\n');
+  git('add', '.gitattributes');
+  git('commit', '-qm', 'attributes');
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), '{"v": 1}\n');
+  git('add', 'package-lock.json');
+  git('commit', '-qm', 'lockfile');
+  const input = await collectReviewInput('HEAD', dir, null);
+  assert.deepEqual(input.context.requiredChecks, ['typecheck', 'tests'], 'a lockfile alone is no prose');
+  assert.deepEqual(
+    input.info.binaryFiles.map(file => file.path),
+    ['package-lock.json'],
+  );
+});

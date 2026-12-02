@@ -156,12 +156,12 @@ export async function executeReview(
    * Whether the work tree still holds the reviewed state. Commits do not change, so a committed
    * scope only needs the work tree to still match them; working changes are collected again.
    */
-  const unchanged = async () => {
+  const unchanged = async (readContext: BackendReadContext | undefined = reviewReadContext) => {
     if (!committed) {
-      const after = await collectReviewInput(effectiveScope, workspaceCwd, abortSignal, tracker, reviewReadContext);
+      const after = await collectReviewInput(effectiveScope, workspaceCwd, abortSignal, tracker, readContext);
       if (after.context.expectedSnapshot !== context.expectedSnapshot) return false;
     }
-    return assertReviewWorkspace(scopeInfo, workspaceCwd, abortSignal, reviewReadContext).then(
+    return assertReviewWorkspace(scopeInfo, workspaceCwd, abortSignal, readContext).then(
       () => true,
       (err: unknown) => {
         if (err instanceof ToolError && err.code === 'POLICY_DENIED') return false;
@@ -295,7 +295,7 @@ export async function executeReview(
     // can change what it reviewed, unless server checks ran there; then it must still hold the commit.
     if (committed) {
       if (!serverChecks?.length) return undefined;
-      return (await unchanged()) ? undefined : 'The work tree where the server checks ran changed during the turn';
+      return (await unchanged(teardownReadContext)) ? undefined : 'The work tree where the server checks ran changed during the turn';
     }
     const verifyHandle = tracker.startPhase('git_collection');
     try {

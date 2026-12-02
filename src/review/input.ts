@@ -105,5 +105,6 @@ export async function collectReviewInput(
 }
 
 export function proseOnly(info: GitScopeInfo): boolean {
-  return info.changedPaths.every(file => /\.md$/i.test(file));
+  // Generated files are part of the change too: a lockfile alone is no prose.
+  return [...info.changedPaths, ...info.generatedPaths].every(file => /\.md$/i.test(file));
 }
