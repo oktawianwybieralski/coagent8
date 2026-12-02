@@ -17,6 +17,7 @@ import { executeReview } from './review.tool.js';
 import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode, waitCommand } from './async-task.js';
 import { findRootOfSession } from '../../sessions/roots.js';
 import type { ExecutionRequest, TaskOptions } from '../../execution/controller.js';
+import type { TaskExecutionResult } from '../../contracts/execution.js';
 import { normalizeScopeEntry } from '../../workspace/changes.js';
 import { ToolError } from '../../contracts/error.js';
 
@@ -72,8 +73,21 @@ function list(values: unknown, name: string): string[] {
   return entries.map(v => v.trim());
 }
 
-/** Builds the worker's prompt: the task, its scope and checks, and the rules of a delegated change. */
-export function delegatePrompt(task: string, scope: readonly string[], checks: readonly string[], loop = false): string {
+/**
+ * Builds the worker's prompt: the task, its scope and checks, and the rules of a delegated change.
+ * @param task - Task description and acceptance criteria.
+ * @param scope - Workspace-relative paths the worker may edit; empty allows the whole workspace.
+ * @param checks - Commands the worker should run before reporting.
+ * @param loop - Whether the server runs checks and an independent review after the worker finishes.
+ * @param resultSection - When true, requests a trailing fixed `RESULT` section (#288).
+ */
+export function delegatePrompt(
+  task: string,
+  scope: readonly string[],
+  checks: readonly string[],
+  loop = false,
+  resultSection = false,
+): string {
   return [
     '[TASK: DELEGATED CODE CHANGE]',
     'Another agent delegates this change to you. Make it by editing files in this workspace, then report.',
@@ -91,7 +105,15 @@ export function delegatePrompt(task: string, scope: readonly string[], checks: r
     // Turns run without a sandbox (#211), but a backend or the system can still refuse an action.
     'A command that fails for another reason is no denial: try another way to make the change.',
     'If a command is denied or cannot start, do not work around the restriction: report that check as NOT_RUN; the calling agent runs it.',
-    'End with a short report: the files you changed and why, each check with PASS, FAIL or NOT_RUN, and anything left undone.',
+    ...(resultSection
+      ? [
+          'End your answer with this exact section after any other text:',
+          'RESULT',
+          'Changed: <path> - <why>   (one line per file, or "Changed: none")',
+          'Check: <command>: PASS | FAIL | NOT_RUN   (one line per check, or "Check: none")',
+          'Undone: <what is left undone, or none>',
+        ]
+      : ['End with a short report: the files you changed and why, each check with PASS, FAIL or NOT_RUN, and anything left undone.']),
     'TASK:',
     task,
     checks.length ? 'CHECKS:' : '',
@@ -99,6 +121,61 @@ export function delegatePrompt(task: string, scope: readonly string[], checks: r
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+const RESULT_SECTION_LINE = /^(?:Changed|Check|Undone):/;
+const MISSING_RESULT_SECTION_WARNING = "The worker's answer has no RESULT section.";
+
+function trimBlankEdges(lines: string[]): string[] {
+  let start = 0;
+  while (start < lines.length && lines[start].trim() === '') start++;
+  let end = lines.length;
+  while (end > start && lines[end - 1].trim() === '') end--;
+  return lines.slice(start, end);
+}
+
+/**
+ * Ensures the worker's trailing `RESULT` section is placed at the end of the answer text,
+ * separated from preceding text by a blank line, moving any text written after the section's
+ * lines before it (#288).
+ * @param output - Raw worker answer text.
+ * @returns Normalized answer text and whether a `RESULT` header line was missing.
+ */
+export function placeResultSection(output: string): { output: string; missing: boolean } {
+  const lines = output.split(/\r?\n/);
+  const resultIndex = lines.lastIndexOf('RESULT');
+  if (resultIndex < 0) return { output, missing: true };
+
+  // Collect contiguous section lines (`Changed:`, `Check:`, `Undone:`, allowing blank lines between them).
+  let sectionEnd = resultIndex + 1;
+  for (let i = resultIndex + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (RESULT_SECTION_LINE.test(line)) {
+      sectionEnd = i + 1;
+    } else if (line.trim() !== '') {
+      break;
+    }
+  }
+
+  const before = trimBlankEdges(lines.slice(0, resultIndex));
+  const section = ['RESULT', ...trimBlankEdges(lines.slice(resultIndex + 1, sectionEnd))];
+  const after = trimBlankEdges(lines.slice(sectionEnd));
+  const prose = before.length && after.length ? [...before, '', ...after] : before.length ? before : after;
+  const combined = prose.length ? [...prose, '', ...section] : section;
+  return { output: combined.join('\n'), missing: false };
+}
+
+function withResultSection(outcome: TaskExecutionResult, enabled: boolean): TaskExecutionResult {
+  if (!enabled) return outcome;
+  const { output, missing } = placeResultSection(outcome.result.output);
+  const warnings =
+    missing && !outcome.result.error && !outcome.isError ? [...outcome.warnings, MISSING_RESULT_SECTION_WARNING] : outcome.warnings;
+  if (output === outcome.result.output && warnings === outcome.warnings) return outcome;
+  return {
+    ...outcome,
+    ...(output === outcome.result.output ? {} : { result: { ...outcome.result, output } }),
+    ...(warnings === outcome.warnings ? {} : { warnings }),
+  };
 }
 
 /** The loop of one delegation: the review runs on another backend, in one session across rounds. */
@@ -212,7 +289,8 @@ export async function handleDelegate(
     if (loop) await approveChecks(checks, config.allowedChecks ?? [], options.askChecks, signal);
   };
   const supervise = loop ? loopSupervisor(task, checks, workspaceCwd, options.clock) : undefined;
-  const prompt = delegatePrompt(task, effectiveScope, checks, loop);
+  const resultSection = config.delegate?.resultSection === true;
+  const prompt = delegatePrompt(task, effectiveScope, checks, loop, resultSection);
   if (effectiveMode === 'async') {
     const started = await startDelegation({
       prompt,
@@ -233,10 +311,10 @@ export async function handleDelegate(
       requestId: typeof requestId === 'string' && requestId ? requestId : undefined,
       requestSignal: abortSignal,
       callerBudget: options.budget,
-      format: formatTaskOutcome,
+      format: outcome => formatTaskOutcome(withResultSection(outcome, resultSection)),
       options: { requireEnvelope: false, askConsent: options.askConsent, warnings: options.warnings, clock: options.clock },
     });
-    if ('outcome' in started) return formatExecutionResult(started.outcome);
+    if ('outcome' in started) return formatExecutionResult(withResultSection(started.outcome, resultSection));
     return formatTaskStarted(started.task, { role: 'delegate', clientName: options.clientName });
   }
   // A synchronous call has no task, so nothing could stop or count it under a root.
@@ -253,5 +331,5 @@ export async function handleDelegate(
     exclusive: loop,
     approveStart: approve,
   });
-  return formatExecutionResult(outcome);
+  return formatExecutionResult(withResultSection(outcome, resultSection));
 }

@@ -63,6 +63,11 @@ export interface CoAgent8Config {
   rootLimits?: Partial<RootLimits>;
   /** Turn timeout defaults and caps in milliseconds for synchronous and asynchronous calls. */
   limits?: Partial<ExecutionLimits>;
+  /** Optional `delegate` behavior settings; `resultSection` is off unless set to `true` (#288). */
+  delegate?: {
+    /** Ask workers for a trailing `RESULT` section, place it last in the answer, and warn when missing. */
+    resultSection?: boolean;
+  };
   routing: RoutingConfig;
   /** Per-backend settings; doctor records a default model here when it finds none. */
   backends: Partial<Record<ProviderId, BackendSettings>>;
@@ -256,6 +261,24 @@ export function validateConfig(value: unknown): CoAgent8Config {
     }
   }
 
+  const delegate = config.delegate;
+  let validatedDelegate: CoAgent8Config['delegate'];
+  if (delegate !== undefined) {
+    if (!delegate || typeof delegate !== 'object' || Array.isArray(delegate)) {
+      throw new Error('Configuration Error: Invalid delegate: expected an object.');
+    }
+    const entries = Object.entries(delegate);
+    for (const [key, entry] of entries) {
+      if (key !== 'resultSection') {
+        throw new Error(`Configuration Error: Invalid delegate.${key.slice(0, 40)}: expected only resultSection.`);
+      }
+      if (typeof entry !== 'boolean') {
+        throw new Error('Configuration Error: Invalid delegate.resultSection: expected a boolean.');
+      }
+    }
+    validatedDelegate = entries.length > 0 ? { resultSection: (delegate as { resultSection: boolean }).resultSection } : {};
+  }
+
   const routing = config.routing;
   let strategy = DEFAULT_CONFIG.routing.strategy;
   let allowedBackends = [...DEFAULT_CONFIG.routing.allowedBackends];
@@ -385,6 +408,7 @@ export function validateConfig(value: unknown): CoAgent8Config {
     ...(allowedChecks === undefined ? {} : { allowedChecks: allowedChecks as string[] }),
     ...(rootLimits === undefined ? {} : { rootLimits: rootLimits as Partial<RootLimits> }),
     ...(validatedLimits === undefined ? {} : { limits: validatedLimits }),
+    ...(validatedDelegate === undefined ? {} : { delegate: validatedDelegate }),
     routing: {
       strategy,
       allowedBackends,
@@ -504,6 +528,7 @@ function computeChangeIdentity(config: CoAgent8Config, provenance: ConfigProvena
     allowedChecks: config.allowedChecks,
     rootLimits: config.rootLimits,
     limits: config.limits,
+    delegate: config.delegate,
     routing: config.routing,
     backends: config.backends,
     governance: config.governance,
