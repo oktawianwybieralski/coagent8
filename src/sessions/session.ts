@@ -52,6 +52,7 @@ function parseCompletedReview(raw: unknown): CompletedReview | undefined {
     return undefined;
   if (r.instructionsHash !== undefined && (typeof r.instructionsHash !== 'string' || !/^[a-f0-9]{64}$/.test(r.instructionsHash)))
     return undefined;
+  if (r.reviewerChecks !== undefined && r.reviewerChecks !== 'none' && r.reviewerChecks !== 'run') return undefined;
   if ((r.verdict !== 'READY' && r.verdict !== 'BLOCKED') || !Number.isFinite(Date.parse(r.completedAt))) return undefined;
   if (r.reason !== undefined && !boundedString(r.reason, MAX_REVIEW_REASON_CHARS)) return undefined;
   if (r.coverage !== undefined && r.coverage !== 'COMPLETE' && r.coverage !== 'PARTIAL') return undefined;
@@ -60,6 +61,7 @@ function parseCompletedReview(raw: unknown): CompletedReview | undefined {
     scope: r.scope,
     model: r.model,
     ...(r.instructionsHash ? { instructionsHash: r.instructionsHash } : {}),
+    ...(r.reviewerChecks ? { reviewerChecks: r.reviewerChecks } : {}),
     verdict: r.verdict,
     ...(r.coverage ? { coverage: r.coverage } : {}),
     ...(r.reason ? { reason: r.reason } : {}),
@@ -673,6 +675,7 @@ export function findCompletedReview(
 ): { sessionHandle: string; review: CompletedReview; continuationAvailable: boolean } | null {
   let found: { sessionHandle: string; review: CompletedReview; continuationAvailable: boolean } | null = null;
   const requestedInstructionsHash = identity.instructionsHash || EMPTY_INSTRUCTIONS_HASH;
+  const requestedReviewerChecks = identity.reviewerChecks ?? 'none';
   for (const s of listSessions(workspace)) {
     const r = s.lastReview;
     if (
@@ -682,7 +685,8 @@ export function findCompletedReview(
       r.snapshot !== identity.snapshot ||
       r.scope !== identity.scope ||
       r.model !== identity.model ||
-      r.instructionsHash !== requestedInstructionsHash
+      r.instructionsHash !== requestedInstructionsHash ||
+      (r.reviewerChecks ?? 'none') !== requestedReviewerChecks
     )
       continue;
     // Only a completed review with complete coverage and a judged verdict suppresses an unchanged repeat (FEEDBACK-061j, #284).

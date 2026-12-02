@@ -664,16 +664,77 @@ test('gate accepts CHECKS: not run by the reviewer without turning READY into NO
     },
   );
 
-  // Server checks still govern pass/fail when present alongside CHECKS: not run by the reviewer.
-  assert.equal(
+  // Server checks still govern pass/fail when present alongside CHECKS: not run by the reviewer,
+  // and the READY caveat omits "not run" for kinds the server ran.
+  assert.deepEqual(
+    evaluateStateEnvelopeGate(
+      envelope('not run by the reviewer'),
+      false,
+      true,
+      {
+        ...context,
+        serverChecks: [
+          { command: 'npm run typecheck', status: 'passed' },
+          { command: 'npm test', status: 'passed' },
+        ],
+      },
+      { completed: true },
+    ),
+    {
+      verdict: 'READY',
+      judged: true,
+      coverage: 'COMPLETE',
+      appendTerminator: true,
+      reason: '2 checks passed on the server',
+    },
+  );
+  assert.deepEqual(
     evaluateStateEnvelopeGate(
       envelope('not run by the reviewer'),
       false,
       true,
       { ...context, serverChecks: [{ command: 'npm test', status: 'passed' }] },
       { completed: true },
-    ).verdict,
-    'READY',
+    ),
+    {
+      verdict: 'READY',
+      judged: true,
+      coverage: 'COMPLETE',
+      appendTerminator: true,
+      reason: 'typecheck not run; 1 check passed on the server',
+    },
+  );
+  assert.deepEqual(
+    evaluateStateEnvelopeGate(
+      envelope('not run by the reviewer'),
+      false,
+      true,
+      { ...context, serverChecks: [{ command: 'tsc --noEmit', status: 'passed' }] },
+      { completed: true },
+    ),
+    {
+      verdict: 'READY',
+      judged: true,
+      coverage: 'COMPLETE',
+      appendTerminator: true,
+      reason: 'tests not run; 1 check passed on the server',
+    },
+  );
+  assert.deepEqual(
+    evaluateStateEnvelopeGate(
+      envelope('not run by the reviewer'),
+      false,
+      true,
+      { ...context, serverChecks: [{ command: 'node -e "process.exit(0)"', status: 'passed' }] },
+      { completed: true },
+    ),
+    {
+      verdict: 'READY',
+      judged: true,
+      coverage: 'COMPLETE',
+      appendTerminator: true,
+      reason: 'typecheck and tests not run; 1 check passed on the server',
+    },
   );
   assert.equal(
     evaluateStateEnvelopeGate(

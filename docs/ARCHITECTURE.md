@@ -453,7 +453,8 @@ and itself defaulting to `"none"`. With `"none"`, the prompt instructs the revie
 with Git, files and searches only, not to run typecheck, tests, builds or other project commands, to
 rely on the server `checks` results when given, and to report `CHECKS: not run by the reviewer`; the
 envelope gate accepts that line as unrun checks without turning the verdict into `NOT_RUN` or `BLOCKED`
-for that alone. With `"run"`, the reviewer may run project commands in its snapshot as before. `review`
+for that alone, and derives the verdict caveat from any server `checks` evidence so kinds the server
+ran are not reported as unrun. With `"run"`, the reviewer may run project commands in its snapshot as before. `review`
 takes `checks`, approved like those of the
 `delegate` loop (an exact entry of `allowedChecks` or the user's form). The server runs them in
 the work tree, which `assertReviewWorkspace` has made the reviewed state, before the turn; a check

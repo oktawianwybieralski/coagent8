@@ -1532,7 +1532,7 @@ test('reviewer_checks parameter and review.reviewerChecks config control reviewe
     assert.ok(!lastPrompt.includes('run commands (git, tests, builds)'));
     assert.ok(lastPrompt.endsWith('CHECKS: not run by the reviewer'));
 
-    // 5. reviewer_checks: 'none' with server checks tells reviewer to rely on them and map to CHECKS
+    // 5. reviewer_checks: 'none' with server checks still requests CHECKS: not run by the reviewer
     const withServerChecks = readResult(
       await handleReview(
         'review',
@@ -1544,10 +1544,15 @@ test('reviewer_checks parameter and review.reviewerChecks config control reviewe
     assert.match(lastPrompt, /Read the change with Git, files and searches only/);
     assert.match(
       lastPrompt,
-      /Do not run typecheck, tests, builds or other project commands; rely on the server checks below, map them to PASS or FAIL in the CHECKS line, and report NOT_RUN where no server check covers that kind\./,
+      /Do not run typecheck, tests, builds or other project commands; rely on the server checks when given, and report `CHECKS: not run by the reviewer`\./,
     );
+    assert.doesNotMatch(lastPrompt, /map them to PASS or FAIL in the CHECKS line/);
     assert.ok(!lastPrompt.includes('run commands (git, tests, builds)'));
-    assert.match(lastPrompt, /The server ran these checks on exactly this change/);
+    assert.match(
+      lastPrompt,
+      /The server ran these checks on exactly this change; they are the CHECKS evidence, and the server applies their outcomes\./,
+    );
+    assert.ok(lastPrompt.endsWith('CHECKS: not run by the reviewer'));
 
     // 6. Invalid reviewer_checks value is rejected with INPUT_LIMIT
     await assert.rejects(

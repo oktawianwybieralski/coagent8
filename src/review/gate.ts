@@ -83,8 +83,8 @@ export interface ReviewGateContext {
   requiredChecks?: readonly ('typecheck' | 'tests')[];
   /**
    * Checks the server ran on the reviewed state before the turn (`REVIEW-003`). When present they
-   * decide whether a check failed, not the reviewer's CHECKS line; the reviewer maps them to
-   * typecheck and tests, and one it cannot map stays NOT_RUN.
+   * decide whether a check failed and which required check kinds were covered, not the
+   * reviewer's CHECKS line.
    */
   serverChecks?: readonly { command: string; status: string }[];
   /**
@@ -274,8 +274,11 @@ export function evaluateStateEnvelopeGate(
     const serverChecks = context?.serverChecks;
     const serverFailed = (serverChecks ?? []).filter(check => check.status !== 'passed');
     const failedChecks = serverChecks ? serverFailed.length > 0 : checkValues && Object.values(checkValues).includes('FAIL');
-    // Unrun required checks are named on READY; the author and CI run them.
-    const notRunChecks = checkValues ? (context?.requiredChecks ?? []).filter(check => checkValues[check] === 'NOT_RUN') : [];
+    const serverCovered = serverCheckKinds(serverChecks);
+    // Unrun required checks are named on READY; the author and CI run them. Kinds the server ran are covered.
+    const notRunChecks = checkValues
+      ? (context?.requiredChecks ?? []).filter(check => checkValues[check] === 'NOT_RUN' && !serverCovered.has(check))
+      : [];
     const incompleteInput = Boolean(context && context.inputComplete === false);
     const judged = Boolean(isCompleteEnvelope && checksValid && !truncated && !lengthLimited && !deniedRequiredScope);
     const appendTerminator = Boolean(isCompleteEnvelope && serverTerminated);
@@ -450,4 +453,18 @@ export function notRunReason(status?: string, error?: { code?: string }): string
   if (status === 'timed_out' || error?.code === 'TIMEOUT') return 'timed out';
   if (error?.code && NOT_RUN_REASONS[error.code]) return NOT_RUN_REASONS[error.code];
   return 'execution error';
+}
+
+/**
+ * Classifies passing server check commands into the required check kinds they cover so the READY
+ * caveat does not report a kind as unrun when the server ran it.
+ */
+function serverCheckKinds(checks: readonly { command: string; status: string }[] | undefined): Set<'typecheck' | 'tests'> {
+  const kinds = new Set<'typecheck' | 'tests'>();
+  for (const check of checks ?? []) {
+    if (check.status !== 'passed') continue;
+    if (/\b(?:type[-_]?check|tsc|mypy|pyright|basedpyright|cargo\s+check)\b/i.test(check.command)) kinds.add('typecheck');
+    if (/\b(?:test|tests|vitest|jest|pytest|mocha|ava|rspec|phpunit|ctest)\b/i.test(check.command)) kinds.add('tests');
+  }
+  return kinds;
 }

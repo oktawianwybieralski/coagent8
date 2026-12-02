@@ -840,3 +840,38 @@ test('NOT_RUN outcomes (timeout, cancel, rate limit) are never recorded or reuse
     assert.equal(second.verdict, 'READY', label);
   }
 });
+
+test('changing reviewer_checks (none -> run and run -> none) starts a new review turn (#296)', async () => {
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review: undefined });
+
+  const { repo: repo1 } = fixtureRepo('reviewer-checks-none-to-run');
+  const turns1 = installReviewers();
+  const firstNone = readResult(await handleReview('review', { reviewer_checks: 'none' }, repo1, null, null, approve));
+  assert.equal(turns1.agy, 1);
+  assert.equal(firstNone.verdict, 'READY');
+
+  // Same reviewer_checks ('none', explicit or default) still deduplicates.
+  const repeatNone = readResult(await handleReview('review', {}, repo1, null, null, approve));
+  assert.equal(turns1.agy, 1, 'same reviewer_checks deduplicates');
+  assert.equal(repeatNone.verdict, 'READY');
+
+  // Switching none -> run starts a new model turn.
+  const switchToRun = readResult(await handleReview('review', { reviewer_checks: 'run' }, repo1, null, null, approve));
+  assert.equal(turns1.agy, 2, 'none -> run starts a new turn');
+  assert.equal(switchToRun.verdict, 'READY');
+
+  // Switching run -> none on a fresh repo also starts a new model turn.
+  const { repo: repo2 } = fixtureRepo('reviewer-checks-run-to-none');
+  const turns2 = installReviewers();
+  const firstRun = readResult(await handleReview('review', { reviewer_checks: 'run' }, repo2, null, null, approve));
+  assert.equal(turns2.agy, 1);
+  assert.equal(firstRun.verdict, 'READY');
+
+  const repeatRun = readResult(await handleReview('review', { reviewer_checks: 'run' }, repo2, null, null, approve));
+  assert.equal(turns2.agy, 1, 'same reviewer_checks=run deduplicates');
+  assert.equal(repeatRun.verdict, 'READY');
+
+  const switchToNone = readResult(await handleReview('review', { reviewer_checks: 'none' }, repo2, null, null, approve));
+  assert.equal(turns2.agy, 2, 'run -> none starts a new turn');
+  assert.equal(switchToNone.verdict, 'READY');
+});
