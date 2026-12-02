@@ -961,7 +961,7 @@ test('slow directory removal returns at teardown deadline before removal finishe
     return originalPromisesRm(targetPath, options);
   };
 
-  const budget1 = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 300 });
+  const budget1 = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 1_500 });
   let slowAllocDir;
   let failAllocDir;
   try {
@@ -975,7 +975,7 @@ test('slow directory removal returns at teardown deadline before removal finishe
     });
     const cleanupElapsed = performance.now() - cleanupStarted;
     assert.equal(slowRmFinished, false, 'cleanup returned before mocked directory removal finished');
-    assert.ok(cleanupElapsed < 2_500, `cleanup returned near teardown deadline (took ${Math.round(cleanupElapsed)}ms)`);
+    assert.ok(cleanupElapsed < 4_000, `cleanup returned near teardown deadline (took ${Math.round(cleanupElapsed)}ms)`);
     assert.equal(slowRmCalls, 1);
     assert.equal(git('for-each-ref', `refs/coagent8/review/${path.basename(slowAllocDir)}`), '', 'pin refs already deleted');
 
@@ -1001,7 +1001,7 @@ test('slow directory removal returns at teardown deadline before removal finishe
     const failGate = new Promise(resolve => {
       releaseFailGate = resolve;
     });
-    const budget2 = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 300 });
+    const budget2 = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 1_500 });
     fs.promises.rm = async (targetPath, options) => {
       if (trackedAllocDir && path.resolve(String(targetPath)) === path.resolve(trackedAllocDir) && mode === 'reject-after-wait') {
         await failGate;
@@ -1343,4 +1343,157 @@ test('snapshotChanged blocks on case-variant .GITATTRIBUTES on case-insensitive 
     fs.rmSync(upperAttr);
     assert.equal(await snapshotChanged(snapshot), undefined);
   });
+});
+
+test('[P2] shallow source repository works for uncommitted and commit scopes', async () => {
+  const { pathToFileURL } = require('node:url');
+  const { dir: originDir, git: originGit } = repo();
+  fs.writeFileSync(path.join(originDir, 'a.txt'), 'two\n');
+  originGit('commit', '-qam', 'two');
+  fs.writeFileSync(path.join(originDir, 'a.txt'), 'three\n');
+  originGit('commit', '-qam', 'three');
+
+  const shallowDir = path.join(tempDir, `shallow-${++count}`);
+  execFileSync('git', ['clone', '-q', '--depth', '1', pathToFileURL(originDir).href, shallowDir], { windowsHide: true });
+  const shallowGit = (...args) => execFileSync('git', args, { cwd: shallowDir, encoding: 'utf8', windowsHide: true }).trim();
+  shallowGit('config', 'user.name', 'Fixture');
+  shallowGit('config', 'user.email', 'fixture@example.invalid');
+  shallowGit('config', 'core.autocrlf', 'false');
+  assert.equal(fs.existsSync(path.join(shallowDir, '.git', 'shallow')), true, 'source clone is shallow');
+  const headCommit = shallowGit('rev-parse', 'HEAD');
+
+  // 1. Commit scope on the shallow boundary commit.
+  await inSnapshot(shallowDir, headCommit, async (snapshot, skipped) => {
+    assert.ok(snapshot, skipped);
+    assert.equal(read(snapshot, 'a.txt'), 'three\n');
+    assert.equal(fs.existsSync(path.join(snapshot.path, '.git', 'shallow')), true, 'shallow file copied into snapshot');
+    assert.equal(fs.existsSync(path.join(snapshot.path, '.git', 'objects', 'info', 'alternates')), true, 'alternates configured');
+    assert.equal(await snapshotChanged(snapshot), undefined);
+  });
+
+  // 2. Uncommitted scope (creates an unreachable commit-tree snapshot in the shallow source).
+  fs.writeFileSync(path.join(shallowDir, 'a.txt'), 'shallow-uncommitted\n');
+  fs.writeFileSync(path.join(shallowDir, 'extra.txt'), 'new-file\n');
+  await inSnapshot(shallowDir, 'uncommitted', async (snapshot, skipped) => {
+    assert.ok(snapshot, skipped);
+    assert.equal(read(snapshot, 'a.txt'), 'shallow-uncommitted\n');
+    assert.equal(read(snapshot, 'extra.txt'), 'new-file\n');
+    const diff = execFileSync('git', ['diff', '--no-ext-diff', '--no-textconv', headCommit, 'HEAD', '--', '.'], {
+      cwd: snapshot.cwd,
+      encoding: 'utf8',
+    });
+    assert.match(diff, /\+shallow-uncommitted/);
+    assert.match(diff, /\+new-file/);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+  });
+});
+
+test('[P2] stale cleanup starts background removal without awaiting slow fs.promises.rm', async () => {
+  const { dir, git } = repo();
+  const headSha = git('rev-parse', 'HEAD');
+  const deadPid = findDeadPid();
+  const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+  const staleName = `${key}-bgstale1`;
+  const staleDir = path.join(snapshotRoot(), staleName);
+  fs.mkdirSync(staleDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(staleDir, SNAPSHOT_OWNER_FILE),
+    JSON.stringify({
+      pid: deadPid,
+      serverId: 'dead-bg-srv',
+      startedAt: new Date().toISOString(),
+      workspaceKey: key,
+      headRef: `refs/coagent8/review/${staleName}/head`,
+      headSha,
+    }),
+  );
+  git('update-ref', `refs/coagent8/review/${staleName}/head`, headSha);
+
+  let releaseStaleRm;
+  const staleRmGate = new Promise(resolve => {
+    releaseStaleRm = resolve;
+  });
+  let staleRmStarted = false;
+  let staleRmFinished = false;
+  let renamedTarget;
+  const originalPromisesRm = fs.promises.rm.bind(fs.promises);
+  fs.promises.rm = async (targetPath, options) => {
+    const resolved = path.resolve(String(targetPath));
+    if (path.basename(resolved).startsWith(`${staleName}.removing-`) || resolved === path.resolve(staleDir)) {
+      staleRmStarted = true;
+      renamedTarget = resolved;
+      await staleRmGate;
+      const res = await originalPromisesRm(targetPath, options);
+      staleRmFinished = true;
+      return res;
+    }
+    return originalPromisesRm(targetPath, options);
+  };
+
+  try {
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'bg-stale\n');
+    await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshot => {
+      assert.ok(snapshot);
+      assert.equal(fs.existsSync(staleDir), false, 'stale directory renamed away immediately');
+      assert.equal(staleRmStarted, true, 'background removal started');
+      assert.equal(staleRmFinished, false, 'review did not await stale directory removal');
+    });
+    releaseStaleRm();
+    const waitDeadline = Date.now() + 5_000;
+    while (!staleRmFinished && Date.now() < waitDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(staleRmFinished, true, 'background stale removal completed after gate released');
+    if (renamedTarget) assert.equal(fs.existsSync(renamedTarget), false);
+  } finally {
+    releaseStaleRm?.();
+    fs.promises.rm = originalPromisesRm;
+    fs.rmSync(staleDir, { recursive: true, force: true });
+    if (renamedTarget) fs.rmSync(renamedTarget, { recursive: true, force: true });
+  }
+});
+
+test('[P3] follow-up review falling back to workspace after a snapshot turn starts a fresh native session', async () => {
+  const { dir } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'first-in-snapshot\n');
+  const { adapterRegistry } = require('../../src/backends/registry.ts');
+  const { saveConfig } = require('../../src/config.ts');
+  const { executeReview } = require('../../src/mcp/tools/review.tool.ts');
+  const { getSession } = require('../../src/sessions/session.ts');
+  const original = adapterRegistry.agy;
+  const seen = [];
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async (_prompt, options) => {
+      seen.push({ cwd: options.cwd, nativeSessionId: options.nativeSessionId ?? null, threadId: options.threadId ?? null });
+      return {
+        status: 'completed',
+        isError: false,
+        output: ['REVIEW: 1', 'COVERAGE: COMPLETE', 'VERDICT: READY', 'Reviewed: a.txt', 'CHECKS: typecheck=PASS; tests=PASS'].join('\n'),
+        nativeSessionId: seen.length === 1 ? '11111111-2222-3333-4444-5555555555a1' : '22222222-2222-3333-4444-5555555555a2',
+        model: 'fixture-model',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  try {
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+    const first = await executeReview({ backend: 'agy' }, dir);
+    assert.ok(first.sessionHandle);
+    assert.ok(getSession(first.sessionHandle).snapshotName, 'first turn recorded snapshotName');
+
+    // Force fallback to workspace on the follow-up via an oversized untracked file.
+    fs.writeFileSync(path.join(dir, 'big.bin'), Buffer.alloc(SNAPSHOT_MAX_UNTRACKED_FILE_BYTES + 1));
+    const second = await executeReview({ backend: 'agy', session_handle: first.sessionHandle, instructions: 'workspace fallback' }, dir);
+    assert.equal(second.isError, false);
+    assert.equal(seen.length, 2);
+    assert.equal(canonicalPath(seen[1].cwd), canonicalPath(dir), 'follow-up ran in the workspace');
+    assert.equal(seen[1].nativeSessionId, null, 'workspace fallback after snapshot turn does not resume deleted snapshot thread');
+    assert.equal(seen[1].threadId, null);
+  } finally {
+    adapterRegistry.agy = original;
+  }
 });

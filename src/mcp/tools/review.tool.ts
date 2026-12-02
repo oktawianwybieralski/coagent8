@@ -318,9 +318,12 @@ export async function executeReview(
   const reviewIn = async (workTree: ReviewSnapshot | undefined, skipped?: string): Promise<TaskExecutionResult> => {
     const workTreeNote = skipped ? `The reviewer ran in the workspace: ${redactDiagnostic(skipped, 256)}.` : undefined;
     activeSnapshot = workTree;
-    // Every review allocates a fresh snapshot directory; a continuation whose recorded directory
-    // differs starts a fresh native session and persists the new threadId + snapshotName together.
-    const freshNativeOnFirstTurn = Boolean(requestedSession && workTree && workTree.name !== requestedSession.snapshotName);
+    // Every review allocates a fresh snapshot directory; a continuation whose directory differs
+    // from the recorded snapshot (including falling back to the workspace) starts a fresh native
+    // session and persists the new threadId + snapshotName together on success.
+    const freshNativeOnFirstTurn = Boolean(
+      requestedSession && (workTree ? workTree.name !== requestedSession.snapshotName : Boolean(requestedSession.snapshotName)),
+    );
     // The only bound on what a reviewer reads is one the user set (#282), counted where the
     // reviewer runs: in a snapshot exactly what its command shows.
     const maxDiffLines = config.review?.maxDiffLines;

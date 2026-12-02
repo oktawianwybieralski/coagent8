@@ -11,11 +11,14 @@
  * (`.coagent8-owner.json` with `pid`, `serverId`, `startedAt`, `workspaceKey`, and pin ref names
  * and expected SHAs) inside that freshly created directory (#287, #290). Empty Git template,
  * hooks, and `core.attributesFile` paths are created inside the allocation directory, and the
- * copy is cloned into `<allocation>/repo` with `git clone --shared --no-checkout --template=<tpl>`
- * (stripping repository-local Git routing environment variables such as `GIT_DIR` and
- * `GIT_INDEX_FILE`), verified with `git rev-parse --absolute-git-dir --show-toplevel` to resolve
- * inside the allocation before copying the source's `info/attributes`, checking attributes in the
- * clone for checkout filters, and running `git -c core.hooksPath=<hooks> checkout --detach <commit>`.
+ * copy is initialized into `<allocation>/repo` with `git init --template=<tpl>` (stripping
+ * repository-local Git routing environment variables such as `GIT_DIR` and `GIT_INDEX_FILE`),
+ * verified with `git rev-parse --absolute-git-dir --show-toplevel` to resolve inside the
+ * allocation, linked to the source repository's object store (and any source alternates) via
+ * `objects/info/alternates` plus a copy of `shallow` when present so shallow repositories work,
+ * configured with the workspace's checkout settings and empty `core.attributesFile`, given a copy
+ * of the source's `info/attributes`, checked for checkout filters, and checked out detached with
+ * `git -c core.hooksPath=<hooks> checkout --detach <commit>`.
  * Replace objects (`GIT_NO_REPLACE_OBJECTS=1` / `--no-replace-objects`) are disabled across
  * collection, materialization, verification, and reviewer commands so source and copy always see
  * identical commits and patches. Short-lived pin refs in the user's repository
@@ -447,7 +450,7 @@ async function materialize(
   };
   // Independent reads at once: each Git start costs time, on Windows most of all.
   const [where, untracked, head, targetCommit, systemAttributes, globalAttributes, checkoutConfigRaw] = await Promise.all([
-    git(['rev-parse', '--show-toplevel', '--git-dir', '--show-prefix', '--git-path', 'info/attributes']),
+    git(['rev-parse', '--git-dir', '--show-prefix', '--git-path', 'info/attributes', '--git-path', 'objects', '--git-path', 'shallow']),
     info.type === 'uncommitted' ? list(['ls-files', '--others', '--exclude-standard', '-z', '--', ':(top)']) : none,
     revision ? none : git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).catch(ignoreMissing),
     revision ? git(['rev-parse', '--verify', `${revision}^{commit}`]) : none,
@@ -456,9 +459,10 @@ async function materialize(
     git(['var', 'GIT_ATTR_GLOBAL']),
     git(['config', '--get-regexp', '-z', CHECKOUT_CONFIG_PATTERN]).catch(ignoreMissing),
   ]);
-  const [topLevelLine = '', gitDirLine = '', prefixLine = '', infoAttributesLine = ''] = where.split(/\r?\n/);
-  const topLevel = path.resolve(workspace, topLevelLine.trim());
+  const [gitDirLine = '', prefixLine = '', infoAttributesLine = '', objectsDirLine = '', shallowFileLine = ''] = where.split(/\r?\n/);
   const gitDir = path.resolve(workspace, gitDirLine.trim());
+  const sourceObjectsDir = path.resolve(workspace, objectsDirLine.trim());
+  const sourceShallowFile = shallowFileLine.trim() ? path.resolve(workspace, shallowFileLine.trim()) : '';
   // Best-effort stale cleanup before checking filters or allocating; never fails the review.
   await cleanStaleSnapshots(git, key, context);
   // Exactly as Git prints it, without its trailing slash: a directory name may start with a space.
@@ -550,11 +554,9 @@ async function materialize(
   const checkoutSettings = parseCheckoutConfig(checkoutConfigRaw);
   checkoutSettings.set('core.attributesfile', emptyAttrsFile);
   checkoutSettings.set('core.longpaths', 'true');
-  const configArgs = [...checkoutSettings.entries()].flatMap(([setting, value]) => ['-c', `${setting}=${value}`]);
-  await copyGit(
-    ['clone', '--shared', '--no-checkout', `--template=${templateDir}`, ...configArgs, '--', topLevel, repoDir],
-    state.allocDir,
-  );
+  // Initialize directly instead of `git clone --shared`, which falls back to a non-local fetch
+  // without alternates in shallow repositories and would miss unreachable snapshot commits.
+  await copyGit(['init', '-q', `--template=${templateDir}`, repoDir], state.allocDir);
 
   // Verify the copy's git-dir and top-level both resolve inside this allocation before modifying or checking out.
   const clonePathsRaw = await copyGit(['rev-parse', '--absolute-git-dir', '--show-toplevel'], repoDir);
@@ -568,6 +570,18 @@ async function materialize(
     canonicalPath(cloneGitDir) !== canonicalPath(path.join(repoDir, '.git'))
   ) {
     throw new Error('snapshot clone did not resolve inside its allocation directory');
+  }
+
+  // Borrow objects from the source repository (and any alternates it uses) and copy shallow boundaries if present.
+  const alternateLines = readSourceAlternates(sourceObjectsDir).map(dir => (process.platform === 'win32' ? dir.replace(/\\/g, '/') : dir));
+  const cloneAlternatesFile = path.join(cloneGitDir, 'objects', 'info', 'alternates');
+  fs.mkdirSync(path.dirname(cloneAlternatesFile), { recursive: true });
+  fs.writeFileSync(cloneAlternatesFile, `${alternateLines.join('\n')}\n`);
+  if (sourceShallowFile && fs.statSync(sourceShallowFile, { throwIfNoEntry: false })?.isFile()) {
+    fs.copyFileSync(sourceShallowFile, path.join(cloneGitDir, 'shallow'));
+  }
+  for (const [setting, value] of checkoutSettings.entries()) {
+    await copyGit(['config', '--local', setting, value], repoDir);
   }
 
   const sourceInfoAttributes = infoAttributesLine.trim() ? path.resolve(workspace, infoAttributesLine.trim()) : '';
@@ -657,6 +671,33 @@ function readText(file: string): string {
   }
 }
 
+/**
+ * Resolves the source repository's objects directory plus any lines in its own
+ * `objects/info/alternates` to absolute paths for the snapshot copy's alternates file.
+ */
+function readSourceAlternates(sourceObjectsDir: string): string[] {
+  const alternates: string[] = [sourceObjectsDir];
+  const seen = new Set<string>([canonicalPath(sourceObjectsDir)]);
+  let raw: string;
+  try {
+    raw = fs.readFileSync(path.join(sourceObjectsDir, 'info', 'alternates'), 'utf8');
+  } catch {
+    return alternates;
+  }
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const unquoted = trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2 ? trimmed.slice(1, -1) : trimmed;
+    const resolved = path.resolve(sourceObjectsDir, unquoted);
+    const canon = canonicalPath(resolved);
+    if (!seen.has(canon)) {
+      seen.add(canon);
+      alternates.push(resolved);
+    }
+  }
+  return alternates;
+}
+
 /** The reason to skip a snapshot whose untracked files exceed the review bounds, if any. */
 function untrackedOverBounds(listing: string, workspace: string): string | null {
   let total = 0;
@@ -676,10 +717,46 @@ async function deletePinnedRef(git: (args: string[]) => Promise<string>, ref: st
 }
 
 /**
+ * Renames a stale allocation out of the way (when possible) and starts its recursive removal in the
+ * background while keeping it tracked in `liveAllocations`; never awaited in the review path.
+ */
+function startBackgroundRemoval(allocDir: string, name: string): void {
+  const removingName = `${name}.removing-${crypto.randomBytes(4).toString('hex')}`;
+  const removingDir = path.join(path.dirname(allocDir), removingName);
+  let targetDir = allocDir;
+  let trackedName = name;
+  liveAllocations.add(name);
+  liveAllocations.add(removingName);
+  try {
+    fs.renameSync(allocDir, removingDir);
+    targetDir = removingDir;
+    trackedName = removingName;
+    liveAllocations.delete(name);
+  } catch (err) {
+    liveAllocations.delete(removingName);
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      liveAllocations.delete(name);
+      return;
+    }
+    // Rename failed (for example, locked on Windows): still remove in background under original name.
+  }
+  void fs.promises
+    .rm(targetDir, { recursive: true, force: true, maxRetries: 3 })
+    .catch(err => {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        logCleanupFailure(`could not remove stale directory ${trackedName}`, err);
+      }
+    })
+    .finally(() => {
+      liveAllocations.delete(trackedName);
+    });
+}
+
+/**
  * Best-effort stale cleanup at the start of a review; never fails the review.
- * Removes stale snapshot directories of dead owners (or unowned snapshot-like directories older
- * than 24 h) after deleting their pin refs with expected SHAs, and sweeps orphaned
- * `refs/coagent8/review/<name>/head|base` pins in the source repository.
+ * Deletes pin refs of dead-owner snapshots with expected SHAs, starts background removal of stale
+ * directories (dead owners or unowned snapshot-like directories older than 24 h) without awaiting
+ * them, and sweeps orphaned `refs/coagent8/review/<name>/head|base` pins in the source repository.
  */
 async function cleanStaleSnapshots(
   git: (args: string[]) => Promise<string>,
@@ -719,7 +796,7 @@ async function cleanStaleSnapshots(
           await deletePinnedRef(git, owner.baseRef ?? snapshotBaseRef(item.name), owner.baseSha).catch(() => undefined);
         }
         if (stopped()) return;
-        await fs.promises.rm(allocDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+        startBackgroundRemoval(allocDir, item.name);
         continue;
       }
 
@@ -739,7 +816,7 @@ async function cleanStaleSnapshots(
       }
       const looksLikeOurs = entries.length === 0 || entries.includes(SNAPSHOT_OWNER_FILE);
       if (!looksLikeOurs) continue;
-      await fs.promises.rm(allocDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+      startBackgroundRemoval(allocDir, item.name);
     }
 
     if (stopped()) return;

@@ -395,24 +395,26 @@ run independently in their own snapshots (#290). An owner record (`.coagent8-own
 inside that freshly created directory, proving CoAgent8 created it; there are no sibling `.owner`
 markers, claim files, or rename-based reclamation (#287). Empty Git template (`tpl/`), empty hooks
 (`hooks/`), and an empty `core.attributesFile` (`empty-attrs`) are created inside the allocation
-directory, and the copy is materialized into `<allocation>/repo` with
-`git clone --shared --no-checkout --template=<tpl> <workspace top-level> <repo>` (stripping
-repository-local Git routing environment variables such as `GIT_DIR` and `GIT_INDEX_FILE` from
-every command targeting the copy), verified with `git rev-parse --absolute-git-dir --show-toplevel`
-to resolve inside the allocation before copying the source's `info/attributes` (if present),
-checking attributes in the clone for checkout filters, and checking out detached with
-`git -c core.hooksPath=<hooks> checkout --detach <commit>`. The clone is configured with the
-workspace's effective checkout settings (`core.autocrlf`, `core.eol`, `core.symlinks`,
-`core.ignorecase`, and `core.longpaths=true`) and `core.attributesFile` pointed at the empty file
-inside the allocation (never at the source's external attributes file). When the reviewer backend
+directory, and the copy is initialized into `<allocation>/repo` with
+`git init --template=<tpl> <repo>` (stripping repository-local Git routing environment variables
+such as `GIT_DIR` and `GIT_INDEX_FILE` from every command targeting the copy), verified with
+`git rev-parse --absolute-git-dir --show-toplevel` to resolve inside the allocation, linked to the
+source repository's object store (and any source `objects/info/alternates` resolved absolute) via
+`objects/info/alternates` plus a copy of `shallow` when present so shallow repositories work,
+configured locally with the workspace's effective checkout settings (`core.autocrlf`, `core.eol`,
+`core.symlinks`, `core.ignorecase`, `core.longpaths=true`, and `core.attributesFile` pointed at
+the empty file inside the allocation, never at the source's external attributes file), given a copy
+of the source's `info/attributes` (if present), checked for checkout filters, and checked out
+detached with `git -c core.hooksPath=<hooks> checkout --detach <commit>`. When the reviewer backend
 runs inside a snapshot copy, its process environment also strips repository-local Git routing
 variables (`REPOSITORY_LOCAL_GIT_ENV_VARS`) and sets `GIT_NO_REPLACE_OBJECTS=1`; replace objects
 are disabled across collection, materialization, verification, the reviewer backend process, and
 reviewer prompt commands (`--no-replace-objects`) so source and copy always see identical commits
-and patches. When a session continuation cannot reuse the session's recorded snapshot directory,
-it runs as a fresh native session (without passing the earlier native thread id) and persists the
-new native id together with the new `snapshotName` in the controller's post-turn session update
-under its turn lease; a failed fresh turn leaves the session unchanged. Short-lived pin refs in
+and patches. When a session continuation runs in a different snapshot directory (or falls back to
+the workspace after a recorded snapshot turn), it runs as a fresh native session (without passing
+the earlier native thread id) and persists the new native id together with the new `snapshotName`
+in the controller's post-turn session update under its turn lease; a failed fresh turn leaves the
+session unchanged. Short-lived pin refs in
 the user's repository (`refs/coagent8/review/<name>/head` and, when a base exists,
 `refs/coagent8/review/<name>/base`) are created create-only (`update-ref --no-deref <ref> <sha> ""`)
 and deleted with their expected SHA (`update-ref --no-deref -d <ref> <sha>`) to protect the
@@ -422,11 +424,11 @@ is used. Registered worktrees from earlier versions (`0.8.x`) are never touched 
 and are left for `git worktree prune` / the user. At the start of a review, best-effort stale
 cleanup (which never fails the review) scans directories of this workspace under `c8wt`: any
 directory whose owner record shows a dead process (or that has no owner record, is older than
-24 h, and is empty or contains `.coagent8-owner.json`) has its pin refs deleted with expected SHAs
-and is removed (ignoring `ENOENT`, which is harmless across concurrent cleaners because names are
-never reused); stale cleanup also sweeps `git for-each-ref refs/coagent8/review/` in the source
-repository and deletes (with expected SHA) any pin whose directory is absent or whose owner is
-dead. Unmarked directories and snapshots of live owners are never touched. A repository whose
+24 h, and is empty or contains `.coagent8-owner.json`) has its pin refs deleted with expected SHAs,
+is renamed out of the way, and has its recursive removal started in the background (tracked in
+`liveAllocations` and never awaited in the review path, ignoring `ENOENT`); stale cleanup also
+sweeps `git for-each-ref refs/coagent8/review/` in the source repository and deletes (with
+expected SHA) any pin whose directory is absent or whose owner is dead. Unmarked directories and snapshots of live owners are never touched. A repository whose
 attributes name any filter (Git LFS and the like, in any attribute file the snapshot has,
 `info/attributes`, `core.attributesFile`, or the system or global file Git reports), submodules,
 untracked files over the bounds, a revision without the workspace's subdirectory or a failed step
