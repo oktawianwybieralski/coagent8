@@ -79,6 +79,18 @@ export function snapshotRoot(): string {
   return path.join(os.tmpdir(), 'c8wt');
 }
 
+/** Whether a directory is the workspace or inside it, by their real paths; a missing one is outside. */
+function insideWorkspace(dir: string, workspace: string): boolean {
+  const realWorkspace = canonicalPath(workspace);
+  // The directory may not exist yet: its nearest existing parent decides.
+  let probe = path.resolve(dir);
+  while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
+  const realDir = canonicalPath(probe);
+  if (!realDir || !realWorkspace) return false;
+  const relative = path.relative(realWorkspace, realDir);
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
 /** The workspace's key: one snapshot directory, lock and ref per workspace. */
 function workspaceKey(workspace: string): string {
   return crypto.createHash('sha256').update(canonicalPath(workspace)).digest('hex').slice(0, 12);
@@ -130,6 +142,14 @@ export async function withReviewSnapshot<T>(
   context: BackendReadContext | undefined,
   fn: (snapshot: ReviewSnapshot | undefined, skipped?: string) => Promise<T>,
 ): Promise<T> {
+  // A snapshot, or its lock, inside the reviewed work tree would add itself to the change it copies.
+  if (insideWorkspace(snapshotRoot(), workspace)) {
+    const reason = 'the temporary directory for snapshots lies inside the workspace';
+    if (!canFallbackToWorkspace(info)) {
+      throw new ToolError('POLICY_DENIED', `Cannot review ${info.label} without a snapshot work tree: ${reason}. No model turn started.`);
+    }
+    return fn(undefined, reason);
+  }
   const lock = path.join(snapshotRoot(), `${workspaceKey(workspace)}.lock`);
   let ran = false;
   try {
@@ -215,15 +235,6 @@ async function materialize(
   target: string,
   ref: string,
 ): Promise<ReviewSnapshot | string> {
-  // A snapshot inside the reviewed work tree would add itself to the change it is a copy of.
-  const realTarget = canonicalPath(path.dirname(target));
-  const realWorkspace = canonicalPath(workspace);
-  if (realTarget && realWorkspace) {
-    const relative = path.relative(realWorkspace, realTarget);
-    if (relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))) {
-      return 'the temporary directory for snapshots lies inside the workspace';
-    }
-  }
   const revision = targetRevision(info);
   const none = Promise.resolve('');
   // Independent reads at once: each Git start costs time, on Windows most of all.

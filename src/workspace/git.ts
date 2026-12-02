@@ -303,7 +303,7 @@ export async function collectGitScope(
   const describe = async (
     info: Omit<
       GitScopeInfo,
-      'inputComplete' | 'omissions' | 'changedPaths' | 'generatedPaths' | 'generatedIds' | 'binaryFiles' | 'changedPathsCut' | 'diffDigest'
+      'inputComplete' | 'omissions' | 'changedPaths' | 'generatedPaths' | 'generatedIds' | 'binaryFiles' | 'changedPathsCut'
     >,
   ): Promise<GitScopeInfo> => {
     if (/^GIT binary patch$|^Submodule |^[+-]Subproject commit |^(?:new|deleted) file mode 160000$/m.test(info.diff))
@@ -359,7 +359,15 @@ export async function collectGitScope(
     const generatedPaths = inventoried.filter(file => isExcludedPath(file));
     // Commits bind their generated files by their ids; working changes need their contents named.
     const generatedIds = info.type === 'uncommitted' || info.type === 'staged' ? await identifyGenerated(generatedPaths) : undefined;
-    const diffDigest = info.diff ? createHash('sha256').update(info.diff).digest('hex') : undefined;
+    // The collected text, and any digest of Git's untrimmed output the caller gave, bind the change.
+    const diffDigest =
+      info.diff || info.diffDigest
+        ? createHash('sha256')
+            .update(info.diff)
+            .update('\0')
+            .update(info.diffDigest ?? '')
+            .digest('hex')
+        : undefined;
     const diff = boundedSnapshot(info.diff, omissions);
     const binaryFiles = await identifyBinaries(info);
     // The snapshot is trimmed and may be cut: its offsets move with the trim and end at the cut.
@@ -565,6 +573,8 @@ export async function collectGitScope(
       ? await git(['diff', '--unified=1', '--no-ext-diff', '--no-textconv', '--cached', 'HEAD', '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS])
       : await git(['diff', '--unified=1', '--no-ext-diff', '--no-textconv', '--cached', '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS]);
 
+    // The parts are trimmed to join them; whitespace at their ends still binds through this digest.
+    const untrimmed = createHash('sha256').update(staged).update('\0').update(unstaged).digest('hex');
     let diff = [staged.trim(), unstaged.trim()].filter(Boolean).join('\n\n');
     if (!diff && hasHead) {
       diff = (
@@ -652,6 +662,7 @@ export async function collectGitScope(
       type: 'uncommitted',
       label: 'Uncommitted working changes (staged, unstaged, untracked)',
       diff,
+      diffDigest: untrimmed,
       ...(base ? { base } : {}),
       nativeArgs: ['--uncommitted'],
       // Generated files are left out of the collected text, but a staged one is still staged.
