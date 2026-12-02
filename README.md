@@ -245,16 +245,18 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   stop it (#281).
 - From 0.8.0 the reviewing agent works in a temporary copy of exactly the reviewed state and
   is told to leave your work tree alone; nothing enforces that until containers come (#215).
-  Each review gets its own snapshot directory and ref locked with Git's worktree lock naming
-  CoAgent8 and the server PID (#287, #290), so concurrent reviews of one workspace run in
-  their own snapshots and repository hooks do not prune active ones. The copy is removed
-  afterwards (also after cancellation), and leftovers from a crashed server are cleaned at the
-  start of the next review. Review Git commands run under the call's own budget rather than a
-  fixed 15 s per-command limit (#286), and untracked test or build outputs left in the snapshot
-  do not block readiness (#292), while moved HEAD, index flags or tracked changes still block.
-  When no copy can be made (Git filters such as LFS, or submodules), an uncommitted or staged
-  review runs in your work tree with a warning, and a commit, branch or range review is
-  refused.
+  Each review runs in its own lightweight shared clone (`git clone --shared`) under the temporary
+  snapshot root, borrowing objects from your repository while short-lived pin refs
+  (`refs/coagent8/review/...`) protect the reviewed commits from garbage collection (#287, #290).
+  Nothing is registered in `git worktree list`, an owner marker naming CoAgent8 and the server PID
+  tracks active snapshots so concurrent reviews of one workspace run in their own snapshots, the
+  copy and its pin refs are removed afterwards (also after cancellation), and leftovers from a
+  crashed server are cleaned at the start of the next review. Review Git commands run under the
+  call's own budget rather than a fixed 15 s per-command limit (#286), and untracked test or
+  build outputs left in the snapshot do not block readiness (#292), while moved HEAD, index flags
+  or tracked changes still block. When no copy can be made (Git filters such as LFS, or
+  submodules), an uncommitted or staged review runs in your work tree with a warning, and a
+  commit, branch or range review is refused.
 - From 0.8.0, `checks`, such as `npm test`, are run by CoAgent8 on the reviewed change
   before the turn, and a check that does not pass blocks the verdict. The
   checks run with your account and execute the code under review. A check runs only with
