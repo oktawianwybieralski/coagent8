@@ -57,6 +57,9 @@ export async function snapshotChanged(snapshot: ReviewSnapshot, context?: Backen
   const git = (args: string[]) => runGit(args, snapshot.path, context, 15000);
   const head = (await git(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
   if (head !== snapshot.commit) return 'The reviewer moved the snapshot off the reviewed commit';
+  // Index flags would hide an edit from status: a snapshot is made without any, so one is a change.
+  const flags = await git(['ls-files', '-v', '-z']);
+  if (flags.split('\0').some(entry => /^[a-zS] /.test(entry))) return 'The reviewer set index flags in the snapshot of the reviewed state';
   const status = await git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none']);
   return status.trim() ? 'The reviewer changed files in the snapshot of the reviewed state' : undefined;
 }

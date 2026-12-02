@@ -856,3 +856,19 @@ test('READY says binary files may not all be listed when the file listing was cu
   assert.equal(result.verdict, 'READY');
   assert.match(result.reason, /binary files of this change may not all be listed/);
 });
+
+test('index flags set in the snapshot count as a change, and an ignored recreated file is no staged drift', async () => {
+  const { snapshotChanged } = require('../../src/review/snapshot.ts');
+  const { dir, git } = repo();
+  const commit = git('rev-parse', 'HEAD');
+  git('update-index', '--assume-unchanged', 'a.txt');
+  assert.match(await snapshotChanged({ path: dir, cwd: dir, commit }), /index flags/);
+  git('update-index', '--no-assume-unchanged', 'a.txt');
+  assert.equal(await snapshotChanged({ path: dir, cwd: dir, commit }), undefined);
+
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'b.txt\n');
+  git('add', '.gitignore');
+  git('commit', '-qm', 'ignore');
+  git('rm', '-q', '--cached', 'b.txt');
+  assert.equal(await countStagedDrift(dir), 0, 'the ignored file is not in the final state, which shows the deletion');
+});

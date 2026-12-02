@@ -757,7 +757,10 @@ export async function snapshotId(
   if (scope.type === 'range') return scope.revision as string;
   const short = async (rev: string) =>
     (await runGit(['rev-parse', '--short', rev], workspaceCwd, abortSignal, 15000, undefined, context)).trim();
-  if (scope.type === 'commit') return short(scope.revision as string);
+  // The commits resolved at collection name it, so a ref that moves since cannot change the name.
+  if (scope.type === 'commit') return short(scope.head ?? (scope.revision as string));
+  if (scope.type === 'branch' && scope.head) return `${scope.revision}...${await short(scope.head)}`;
+  if (scope.base) return `${await short(scope.base)}+${scope.type}`;
   let head: string;
   try {
     head = await short('HEAD');
@@ -976,7 +979,16 @@ export async function countStagedDrift(
   const present = async (file: string) => {
     if (!top) top = (await git(['rev-parse', '--show-toplevel'])).trim();
     const stat = await fs.lstat(path.join(top, file)).catch(() => undefined);
-    return Boolean(stat?.isFile() || stat?.isSymbolicLink());
+    if (!stat?.isFile() && !stat?.isSymbolicLink()) return false;
+    // An ignored file is no part of the reviewed final state, which then shows the deletion itself.
+    const ignored = await git(['check-ignore', '-q', '--no-index', '--', path.join(top, file)]).then(
+      () => true,
+      (err: unknown) => {
+        if (err instanceof ToolError) throw err;
+        return false;
+      },
+    );
+    return !ignored;
   };
   for (const file of deleted) if (await present(file)) drifted.add(file);
   // The whole staged comparison, as the staged command shows it (renames detected), then only its
