@@ -46,6 +46,8 @@ export interface GitScopeInfo {
   generatedIds?: string[];
   /** Git blob ids of the unfiltered bytes of the untracked text files collected in `diff`. */
   untrackedIds?: string[];
+  /** Whether working changes include staged ones, which `git commit` would record as staged. */
+  hasStaged?: boolean;
   /**
    * Binary files the scope changes: named, with an identity of their content, but not
    * collected, since a model cannot review them as text (`FEEDBACK-070d`).
@@ -564,6 +566,7 @@ export async function collectGitScope(
       diff,
       ...(base ? { base } : {}),
       nativeArgs: ['--uncommitted'],
+      ...(staged.trim() ? { hasStaged: true } : {}),
       ...(untrackedLayout ? { untracked: untrackedLayout } : {}),
       ...(untrackedIds.length ? { untrackedIds } : {}),
     });

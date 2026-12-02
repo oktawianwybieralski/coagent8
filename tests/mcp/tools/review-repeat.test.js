@@ -273,7 +273,8 @@ test('a review ending with PARTIAL coverage and BLOCKED is retried without and w
       'END_REVIEW',
     ].join('\n');
   });
-  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  // Manual retries are what this checks, so the server does not continue a partial review itself.
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review: { maxContinuations: 0 } });
 
   const first = readResult(await handleReview('review', {}, repo, null, null, approve));
   assert.equal(turns.agy, 1);
@@ -311,6 +312,7 @@ test('a review ending with PARTIAL coverage and BLOCKED is retried without and w
   assert.equal(turns2.agy, 2, 'unchanged retry with session_handle starts a new model turn');
   assert.equal(retryWithHandle.sessionHandle, firstWithHandle.sessionHandle);
   assert.equal(retryWithHandle.verdict, 'READY');
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review: undefined });
 });
 
 test('incomplete collected input is retried even if reviewer reported COVERAGE: COMPLETE', async () => {

@@ -235,7 +235,9 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   `git diff <base> HEAD`) and the changed files, and the reviewer reads the change and any
   other file with its own tools, in one turn however large the change is. CoAgent8 sets no
   size limit; set `review.maxDiffLines` in the configuration if you want reviews above a
-  number of added and removed lines refused before any turn. A commit, branch or range is
+  number of added and removed lines refused before any turn. When the reviewer answers that it did
+  not read every file (COVERAGE: PARTIAL), CoAgent8 asks it in the same session to finish, up to
+  `review.maxContinuations` times (default 3, 0 turns it off). A commit, branch or range is
   bound to its commit ids; uncommitted and staged changes are still collected to bind them
   (4 MiB per Git command, 3 MiB in all, above which the input counts as incomplete). A merge
   commit is compared with its first parent. A commit, branch or range review without

@@ -395,3 +395,93 @@ test('the binary probe reads the file bytes, and a driver name may hold any prin
   );
   assert.equal(await countChangedLines(info, dir), 2);
 });
+
+/** A reviewer that answers PARTIAL until `completeAt`, in one native session; `same` repeats its Reviewed line. */
+function partialReviewer({ completeAt, same = false }) {
+  const seen = [];
+  const original = adapterRegistry.agy;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async (prompt, options) => {
+      seen.push({ prompt, nativeSessionId: options.nativeSessionId ?? null });
+      const turn = seen.length;
+      const complete = turn >= completeAt;
+      const text = [
+        'REVIEW: 1',
+        `SNAPSHOT: ${/SNAPSHOT: (\S+)/.exec(prompt)[1]}`,
+        `COVERAGE: ${complete ? 'COMPLETE' : 'PARTIAL'}`,
+        `VERDICT: ${complete ? 'READY' : 'BLOCKED'}`,
+        `Reviewed: ${same ? 'some files' : `files of round ${turn}`}`,
+        ...(complete ? [] : ['Blocked: Not every changed file was read.']),
+        'CHECKS: typecheck=NOT_RUN; tests=NOT_RUN',
+      ].join('\n');
+      options.onEvent({ type: 'assistant_message', messageId: `m${turn}`, text });
+      return {
+        status: 'completed',
+        isError: false,
+        output: text,
+        nativeSessionId: '11111111-2222-3333-4444-555555555555',
+        model: 'fixture-model',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  return { seen, restore: () => (adapterRegistry.agy = original) };
+}
+
+test('a review that ends PARTIAL continues in its session until COMPLETE, stops without progress, and can be turned off', async () => {
+  const config = review => saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review });
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'changed\n');
+  git('commit', '-qam', 'change');
+
+  await config(undefined);
+  let f = partialReviewer({ completeAt: 3 });
+  try {
+    const outcome = await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
+    assert.equal(f.seen.length, 3, 'two continuations');
+    assert.match(f.seen[1].prompt, /Continue this review: your previous answer reported COVERAGE: PARTIAL/);
+    assert.equal(f.seen[1].nativeSessionId, '11111111-2222-3333-4444-555555555555', 'the same session');
+    assert.equal(outcome.review.verdict, 'READY');
+    assert.ok(outcome.warnings.some(w => /continued 2 times in its session/.test(w)));
+  } finally {
+    f.restore();
+  }
+
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'changed again\n');
+  git('commit', '-qam', 'again');
+  f = partialReviewer({ completeAt: 99, same: true });
+  try {
+    const outcome = await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
+    assert.equal(f.seen.length, 2, 'a round without progress ends the continuations');
+    assert.equal(outcome.review.verdict, 'BLOCKED');
+  } finally {
+    f.restore();
+  }
+
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'changed a third time\n');
+  git('commit', '-qam', 'third');
+  await config({ maxContinuations: 0 });
+  f = partialReviewer({ completeAt: 2 });
+  try {
+    await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
+    assert.equal(f.seen.length, 1, 'continuations off');
+  } finally {
+    f.restore();
+    await config(undefined);
+  }
+});
+
+test('an uncommitted review with staged changes tells the reviewer how to see what a commit would record', async () => {
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'staged\n');
+  git('add', 'a.txt');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'one\n');
+  const { prompt } = await reviewOnce(dir);
+  assert.ok(prompt.includes('Some changes are staged.'), prompt.slice(0, 800));
+  assert.ok(prompt.includes(`git -C "${dir}" diff --no-ext-diff --no-textconv --cached -- .`));
+});

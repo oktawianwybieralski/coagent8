@@ -11,12 +11,13 @@ import { combineSignals } from '../../storage/lock.js';
 import { ToolError } from '../../contracts/error.js';
 import { approveChecks, parseCheckCommand, runCheck, type CheckApprovalPrompt } from '../../execution/checks.js';
 import type { CheckResult } from '../../contracts/execution.js';
-import { loadConfig, resolveExecutionLimits, resolveTurnTimeout } from '../../config.js';
+import { DEFAULT_REVIEW_CONTINUATIONS, loadConfig, resolveExecutionLimits, resolveTurnTimeout } from '../../config.js';
 import { startBackgroundTask } from '../../execution/delegation.js';
 import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode } from './async-task.js';
 import { withReviewSnapshot, type ReviewSnapshot } from '../../review/snapshot.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { hashReviewInstructions } from '../../sessions/session.js';
+import type { StateEnvelopeEvaluation } from '../../review/gate.js';
 import type { TaskExecutionResult } from '../../contracts/execution.js';
 
 export function getCanonicalReviewToolDefinition() {
@@ -206,7 +207,7 @@ export async function executeReview(
   const snapshot = context.expectedSnapshot ?? '';
   // The reviewer gets the change the way a person would ask for it in a chat: what to review and
   // how to see it. It reads the change and anything else with its own tools (#282).
-  const prompt = (inSnapshot: boolean) =>
+  const prompt = (inSnapshot: boolean, continuing = false) =>
     [
       `Review this change: ${scopeInfo.label}.`,
       inSnapshot
@@ -216,6 +217,12 @@ export async function executeReview(
       ...reviewCommands(scopeInfo, inSnapshot).map(command => `  ${command}`),
       ...(!inSnapshot && scopeInfo.type === 'uncommitted'
         ? ['The last command lists the untracked files; they are part of the change, so read each one.']
+        : []),
+      // The final state of each file is shown; what is staged, which a commit would record, may differ.
+      ...(scopeInfo.type === 'uncommitted' && scopeInfo.hasStaged
+        ? [
+            `Some changes are staged. To see what \`git commit\` would record, run: git -C "${workspaceCwd}" diff --no-ext-diff --no-textconv --cached -- .   Review it too where it differs from the files' final state.`,
+          ]
         : []),
       ...(scopeInfo.generatedPaths.length
         ? [
@@ -235,9 +242,13 @@ export async function executeReview(
       'P1: defect, security flaw, crash or breaking change. P2: logic bug, regression, missing error handling or edge case. Any P1 or P2 means VERDICT: BLOCKED, none means READY. P3: style or polish, one line without Evidence and Fix. Any other BLOCKED states its cause on the Blocked line.',
       // A round that reports a few findings and stops lets each fix batch reveal the next (#62).
       'Report every P1 and P2 finding in the whole change, not the first few. COVERAGE: COMPLETE means you read every changed file; otherwise PARTIAL.',
-      ...(args.session_handle
-        ? ['This is a follow-up round: review the whole change again, including code an earlier round already saw.']
-        : []),
+      ...(continuing
+        ? [
+            'Continue this review: your previous answer reported COVERAGE: PARTIAL. Read the changed files you have not read yet, then answer for the whole change: repeat every earlier P1 and P2 finding that still holds and add any new one. COVERAGE: COMPLETE only when you have now read every changed file.',
+          ]
+        : args.session_handle
+          ? ['This is a follow-up round: review the whole change again, including code an earlier round already saw.']
+          : []),
       `Required checks for this scope: ${(context.requiredChecks ?? []).join(', ') || 'none (prose only)'}. Report NOT_RUN when no check was executed; never infer PASS from reading code. A check that cannot run here is NOT_RUN, not FAIL. The server applies the check outcomes; do not set BLOCKED for a check that did not run.`,
       `Collected input: ${context.inputComplete ? 'COMPLETE' : 'PARTIAL'}. Omitted input prevents READY regardless of reported coverage.`,
       // Binary contents cannot be reviewed as text; they are named, not omitted (FEEDBACK-070d).
@@ -308,32 +319,58 @@ export async function executeReview(
       }
     }
     startedTurn = true;
-    const outcome = await runTask('review', {
-      prompt: prompt(Boolean(workTree)),
-      publicInput: 'Review ' + scopeInfo.label + '\n' + instructions,
-      args: { ...args, backend: args.backend },
-      cwd: workspaceCwd,
-      abortSignal,
-      onProgress,
-      options: {
-        tracker,
-        askConsent: options.askConsent,
-        onTurnStart: options.onTurnStart,
-        beforeExtraTurn: options.beforeExtraTurn,
-        reviewContext: context,
-        // A repeat with checks runs again: a verdict reached with other check results must not return.
-        ...(serverChecks?.length
-          ? {}
-          : { reviewIdentity: { snapshot, scope: scopeInfo.label, instructionsHash: hashReviewInstructions(normalizedInstructions) } }),
-        onTiming: options.onTiming,
-        clock: options.clock,
-        budget: budget,
-        context: reviewReadContext,
-        verifyReviewSnapshot,
-        ...(workTree ? { executionCwd: workTree.cwd } : {}),
-      },
-    });
-    return workTreeNote ? { ...outcome, warnings: [...(outcome.warnings ?? []), workTreeNote] } : outcome;
+    const turn = (continuing: TaskExecutionResult | null) =>
+      runTask('review', {
+        prompt: prompt(Boolean(workTree), Boolean(continuing)),
+        publicInput: (continuing ? 'Continue the review of ' : 'Review ') + scopeInfo.label + '\n' + instructions,
+        args: { ...args, backend: args.backend, ...(continuing?.sessionHandle ? { session_handle: continuing.sessionHandle } : {}) },
+        cwd: workspaceCwd,
+        abortSignal,
+        onProgress,
+        options: turnOptions,
+      });
+    const turnOptions = {
+      tracker,
+      askConsent: options.askConsent,
+      onTurnStart: options.onTurnStart,
+      beforeExtraTurn: options.beforeExtraTurn,
+      reviewContext: context,
+      // A repeat with checks runs again: a verdict reached with other check results must not return.
+      ...(serverChecks?.length
+        ? {}
+        : { reviewIdentity: { snapshot, scope: scopeInfo.label, instructionsHash: hashReviewInstructions(normalizedInstructions) } }),
+      onTiming: options.onTiming,
+      clock: options.clock,
+      budget: budget,
+      context: reviewReadContext,
+      verifyReviewSnapshot,
+      ...(workTree ? { executionCwd: workTree.cwd } : {}),
+    };
+    let outcome = await turn(null);
+    // A reviewer that stopped before reading every file finishes in the same session, as a person
+    // would ask it to; it stops at COMPLETE, when a round makes no progress, or when the call ends (#282).
+    const maxContinuations = config.review?.maxContinuations ?? DEFAULT_REVIEW_CONTINUATIONS;
+    let continued = 0;
+    while (
+      continued < maxContinuations &&
+      unfinished(outcome) &&
+      !budget.isTimedOut() &&
+      !budget.isCallerAborted() &&
+      !abortSignal?.aborted
+    ) {
+      const next = await turn(outcome);
+      continued++;
+      const progressed = reviewedLine(next) !== reviewedLine(outcome);
+      outcome = next;
+      if (!progressed) break;
+    }
+    const notes = [
+      ...(workTreeNote ? [workTreeNote] : []),
+      ...(continued
+        ? [`The review continued ${continued} ${continued === 1 ? 'time' : 'times'} in its session after COVERAGE: PARTIAL.`]
+        : []),
+    ];
+    return notes.length ? { ...outcome, warnings: [...(outcome.warnings ?? []), ...notes] } : outcome;
   };
   try {
     return await withReviewSnapshot(scopeInfo, workspaceCwd, reviewReadContext, reviewIn);
@@ -350,6 +387,26 @@ export async function executeReview(
   } finally {
     call.dispose();
   }
+}
+
+/**
+ * Whether a review turn ended with the reviewer's own partial coverage and can go on in its session:
+ * a completed turn, no denied access (which another turn would meet again).
+ */
+function unfinished(outcome: TaskExecutionResult): boolean {
+  const review = outcome.review as StateEnvelopeEvaluation | undefined;
+  return (
+    review?.coverage === 'PARTIAL' &&
+    !outcome.isError &&
+    Boolean(outcome.sessionHandle) &&
+    outcome.result.continuationAvailable &&
+    !(outcome.result.denials?.length ?? 0)
+  );
+}
+
+/** The reviewer's own account of what it read, to tell whether a continuation made progress. */
+function reviewedLine(outcome: TaskExecutionResult): string {
+  return /^Reviewed:.*$/m.exec(outcome.result.output ?? '')?.[0] ?? '';
 }
 
 /** Whether a scope is a commit, range or branch: reviewed from its commits, not from the work tree. */

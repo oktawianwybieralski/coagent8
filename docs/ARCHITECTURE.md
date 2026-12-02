@@ -418,8 +418,15 @@ that they agree with the rest of the change, and their contents bind working cha
 `instructions` add a focus to it and never narrow it, so a coordinator asking whether a fix closes a
 finding still gets the whole change reviewed. The reviewer
 reads the change and any other file with its own tools, in one turn and one session however large
-the change is; nothing splits it, and COVERAGE: PARTIAL still blocks, since the reviewer now has
-what it needs to finish, and a follow-up in the same session can finish it. The only bound on the
+the change is; nothing splits it, and COVERAGE: PARTIAL still blocks. A reviewer may still stop
+before it has read everything (Codex did after 146 s on 83 files, 2026-12-02), so a turn that ends
+with the reviewer's own PARTIAL coverage, completed and without denied access, is continued in the
+same session, as a person would ask it to finish: the next turn asks it to read the files it has not
+read and answer for the whole change. It stops at COMPLETE, when a round's `Reviewed` line does not
+change, when the call's budget ends, or after `review.maxContinuations` turns (default 3, 0 turns it
+off); each turn is charged like any other. For uncommitted changes with staged parts the prompt also
+names `git -C <workspace> diff --cached`, since the snapshot holds each file's final state and a
+commit records the staged one. The only bound on the
 size of a change is `review.maxDiffLines` in the configuration, unset by default: when the user
 sets it, a change with more added and removed lines (Git numstat of what the commands show, every
 line of each untracked file) is refused before any turn (`INPUT_LIMIT`).

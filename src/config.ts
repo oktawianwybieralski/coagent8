@@ -76,7 +76,17 @@ export interface CoAgent8Config {
 export interface ReviewSettings {
   /** Added plus removed lines above which a review is refused before any turn; unset: none. */
   maxDiffLines?: number;
+  /**
+   * Turns that continue a review in its session after it answered COVERAGE: PARTIAL, so the
+   * reviewer finishes the files it did not read; 0 turns it off. Unset: {@link DEFAULT_REVIEW_CONTINUATIONS}.
+   */
+  maxContinuations?: number;
 }
+
+/** Continuations of a review that ended with partial coverage, unless the configuration says otherwise. */
+export const DEFAULT_REVIEW_CONTINUATIONS = 3;
+/** Most continuations a configuration may ask for. */
+const MAX_REVIEW_CONTINUATIONS = 20;
 
 /** Longest `governance.models` list. */
 const MAX_GOVERNED_MODELS = 256;
@@ -241,8 +251,16 @@ export function validateConfig(value: unknown): CoAgent8Config {
       throw new Error('Configuration Error: Invalid review: expected an object.');
     }
     for (const [key, value] of Object.entries(review)) {
-      if (key !== 'maxDiffLines' || !Number.isSafeInteger(value) || (value as number) < 1) {
-        throw new Error(`Configuration Error: Invalid review.${key.slice(0, 40)}: expected maxDiffLines, a whole number from 1.`);
+      const valid =
+        key === 'maxDiffLines'
+          ? Number.isSafeInteger(value) && (value as number) >= 1
+          : key === 'maxContinuations'
+            ? Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= MAX_REVIEW_CONTINUATIONS
+            : false;
+      if (!valid) {
+        throw new Error(
+          `Configuration Error: Invalid review.${key.slice(0, 40)}: expected maxDiffLines (a whole number from 1) or maxContinuations (0 to ${MAX_REVIEW_CONTINUATIONS}).`,
+        );
       }
     }
   }

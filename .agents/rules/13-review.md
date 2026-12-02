@@ -45,7 +45,8 @@ END_REVIEW
 The reviewer is asked for the change the way a person asks an agent in a chat (owner
 decision 2026-12-01, #282): the prompt names the scope, the Git command that shows it
 and the changed files, and the reviewer reads the change itself, in one turn however
-large; only the user's `review.maxDiffLines` bounds its size. A commit, branch or range
+large; only the user's `review.maxDiffLines` bounds its size, and a reviewer that stops with
+PARTIAL coverage is asked to finish in the same session (`review.maxContinuations`). A commit, branch or range
 review without `checks` reads only its snapshot, so the work tree beside it may change
 (#281); working changes, and any review with `checks`, still need the work tree to hold
 the reviewed state.

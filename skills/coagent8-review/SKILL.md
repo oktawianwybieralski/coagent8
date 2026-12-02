@@ -54,8 +54,9 @@ finding to recheck) and never narrow the review. Only when
 the user set `review.maxDiffLines` does a larger change fail with `INPUT_LIMIT`
 before any turn; then narrow the scope, for example put a mechanical commit first,
 review the range after it and verify the mechanical part by rerunning its command,
-and say which part no reviewer saw. A COVERAGE: PARTIAL review stays BLOCKED;
-continue it with its `session_handle` so the reviewer finishes the files it did not read.
+and say which part no reviewer saw. A reviewer that answers COVERAGE: PARTIAL is asked by
+the server to finish in the same session; if the result is still PARTIAL, it stays BLOCKED,
+and you may continue it with its `session_handle`.
 
 Report the server verdict, each finding with its location and your disposition
 (fixed, rejected with the reason, or deferred), and the checks you ran.
