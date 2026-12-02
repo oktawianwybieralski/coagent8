@@ -23,8 +23,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { withFileLock } from '../../../src/storage/lock.js';
-import { readGovernance, setBackendExecutable, setDefaultModel, setModelRule, setPriceRules, validateConfig } from '../../../src/config.js';
-import { effortVariant, isValidModelIdentifier, namesModelOrVariant } from '../../../src/contracts/models.js';
+import {
+  readDefaultEffort,
+  readGovernance,
+  setBackendExecutable,
+  setDefaultEffort,
+  setDefaultModel,
+  setModelRule,
+  setPriceRules,
+  validateConfig,
+} from '../../../src/config.js';
+import { effortVariant, isReasoningEffort, isValidModelIdentifier, namesModelOrVariant } from '../../../src/contracts/models.js';
 import { runCommand } from '../../../src/execution/process.js';
 import type { ModelReport } from '../../../src/diagnostics/doctor.js';
 import type { ModelCandidate } from '../../../src/models/selection.js';
@@ -1724,7 +1733,30 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       `${backendLabel(id)} default model set to ${model} in ${shownPath(file, os.homedir())}. New requests use it; running sessions keep theirs.`,
     );
   }
+  /**
+   * Writes or clears `backends.<id>.defaultEffort` in config.json under its lock (#294); there
+   * is no VS Code setting for it. `null` lets the CLI's own default apply.
+   */
+  async function writeDefaultEffort(id: ProviderId, effort: string | null): Promise<void> {
+    if (effort !== null && !isReasoningEffort(effort)) {
+      throw new Error(`Invalid reasoning effort: '${redactDiagnostic(effort, 32)}'`);
+    }
+    const file = configurationFile();
+    await startTracked(() => setDefaultEffort(id, effort, file));
+    void vscode.window.showInformationMessage(
+      `${backendLabel(id)} default effort ${effort === null ? 'cleared: the CLI default applies' : `set to ${effort}`} in ${shownPath(file, os.homedir())}. New requests use it; running sessions keep an effort they were given.`,
+    );
+  }
+  /** The configured default effort of a backend, or undefined when none is set or config.json cannot be read. */
+  function configuredEffort(id: ProviderId): string | undefined {
+    try {
+      return readDefaultEffort(id, configurationFile());
+    } catch {
+      return undefined;
+    }
+  }
   type ModelActionItem = vscode.QuickPickItem & { rule?: ApprovalRule | null; setDefault?: boolean };
+  type EffortItem = vscode.QuickPickItem & { effort: string | null };
   /**
    * Lists one backend's models, most expensive first, and sets the approval rule or default
    * model of the chosen one; the list is read again after each change.
@@ -1768,6 +1800,10 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       const deniedList = readGovernance(configurationFile()).models.deny;
       const isDeniedModel = (model: string) => deniedList.some(listed => namesModelOrVariant(listed, model));
       const requiresEffort = row.effortRequired === true && row.efforts.length > 0;
+      // Codex and Claude Code take an optional effort beside the model: its default is CoAgent8's
+      // backends.<id>.defaultEffort, or the CLI's own (#294). agy carries the effort in the name.
+      const offersEffort = !requiresEffort && id !== 'agy' && row.efforts.length > 0;
+      const currentEffort = offersEffort ? configuredEffort(id) : undefined;
       const allowedEfforts = requiresEffort ? row.efforts.filter(effort => !isDeniedModel(effortVariant(row.model, effort))) : [];
       // A denied current effort variant must not block switching to another allowed effort of the same model.
       const canSetDefault = requiresEffort
@@ -1793,8 +1829,10 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
                 description: row.defaultSource
                   ? requiresEffort
                     ? `current${defaultEffort ? ` (${defaultEffort})` : ''} - choose effort for ${backendLabel(id)}`
-                    : `current - default for ${backendLabel(id)}`
-                  : requiresEffort
+                    : offersEffort
+                      ? `current (effort: ${currentEffort ?? 'CLI default'}) - choose effort for ${backendLabel(id)}`
+                      : `current - default for ${backendLabel(id)}`
+                  : requiresEffort || offersEffort
                     ? `choose effort and use for ${backendLabel(id)}`
                     : `use for ${backendLabel(id)}`,
               },
@@ -1836,8 +1874,30 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           if (!effortChoice?.length) return;
           targetModel = effortVariant(row.model, effortChoice[0]!.label);
         }
+        let targetEffort: string | null | undefined;
+        if (offersEffort) {
+          const items: EffortItem[] = [
+            {
+              label: 'CLI default',
+              effort: null,
+              description: currentEffort === undefined ? 'current' : `the ${backendLabel(id)} CLI's own setting`,
+            },
+            ...row.efforts.map(effort => ({ label: effort, effort, description: effort === currentEffort ? 'current' : undefined })),
+          ];
+          const effortChoice = await choose<EffortItem>({
+            title: `${row.model} - Default Effort`,
+            step: [4, 4],
+            back: true,
+            placeholder: `Choose the reasoning effort ${backendLabel(id)} uses when a request names none`,
+            items,
+          });
+          if (effortChoice === 'back') continue;
+          if (!effortChoice?.length) return;
+          targetEffort = effortChoice[0]!.effort;
+        }
         try {
           await writeDefaultModel(id, targetModel);
+          if (targetEffort !== undefined && targetEffort !== (currentEffort ?? null)) await writeDefaultEffort(id, targetEffort);
         } catch (error) {
           if (isDeactivating) return;
           void vscode.window.showErrorMessage(

@@ -503,7 +503,10 @@ export async function executeClaude(prompt: string, options: ExecutionOptions = 
     model,
   ];
   const effort = options.reasoningEffort?.toLowerCase();
+  // Explicit effort, then the CoAgent8 configured default; without either, Claude Code's own.
+  const configured = options.defaultReasoningEffort?.toLowerCase();
   if (effort && VALID_REASONING_EFFORTS.includes(effort)) args.push('--effort', effort);
+  else if (!effort && configured && VALID_REASONING_EFFORTS.includes(configured)) args.push('--effort', configured);
   else if (effort)
     options.onEvent?.({
       type: 'warning',

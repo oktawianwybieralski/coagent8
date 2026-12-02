@@ -7,7 +7,13 @@ import { readBoundedFileSync } from './storage/read.js';
 import { atomicWrite, withFileLock, isAbortSignal, type FileLockOptions } from './storage/lock.js';
 import type { BackendReadContext } from './contracts/execution.js';
 import { redactDiagnostic } from './security/redaction.js';
-import { isValidModelIdentifier, namesModelOrVariant } from './contracts/models.js';
+import {
+  REASONING_EFFORTS,
+  isReasoningEffort,
+  isValidModelIdentifier,
+  namesModelOrVariant,
+  type ReasoningEffort,
+} from './contracts/models.js';
 import { MODEL_RULES, type GovernanceSettings, type ModelRules } from './contracts/governance.js';
 import { applyEditorSetting, readEditorSettings, type EditorSettingKey } from './config-overrides.js';
 import { COAGENT_SKILL_NAME, type SkillSelection } from './contracts/skills.js';
@@ -32,6 +38,12 @@ export interface RoutingConfig {
 export interface BackendSettings {
   /** Model a turn runs when neither the call nor its session names one. */
   defaultModel?: string;
+  /**
+   * Reasoning effort a turn runs with when the call and its session name none, ahead of the
+   * CLI's own default (#294). Ignored for a model that does not accept it, and for agy, whose
+   * models carry the effort in their name.
+   */
+  defaultEffort?: ReasoningEffort;
   /**
    * The CLI to run: an absolute path, a path starting with `~/`, or `vscode-extension` for
    * the newest copy the vendor's VS Code extension provides. Omitted, the CLI is found on
@@ -357,9 +369,12 @@ export function validateConfig(value: unknown): CoAgent8Config {
       if (!value || typeof value !== 'object' || Array.isArray(value)) {
         throw new Error(`Configuration Error: backends.${id} must be an object.`);
       }
-      const { defaultModel, executable, skills } = value as Record<string, unknown>;
+      const { defaultModel, defaultEffort, executable, skills } = value as Record<string, unknown>;
       if (defaultModel !== undefined && !isValidModelIdentifier(defaultModel)) {
         throw new Error(`Configuration Error: backends.${id}.defaultModel is not a valid model identifier.`);
+      }
+      if (defaultEffort !== undefined && !isReasoningEffort(defaultEffort)) {
+        throw new Error(`Configuration Error: backends.${id}.defaultEffort must be one of ${REASONING_EFFORTS.join(', ')}.`);
       }
       if (executable !== undefined && !isValidExecutable(executable)) {
         throw new Error(
@@ -386,6 +401,7 @@ export function validateConfig(value: unknown): CoAgent8Config {
       }
       backends[id as ProviderId] = {
         ...(defaultModel === undefined ? {} : { defaultModel: defaultModel as string }),
+        ...(defaultEffort === undefined ? {} : { defaultEffort: defaultEffort as ReasoningEffort }),
         ...(executable === undefined ? {} : { executable: executable as string }),
         ...(selection === undefined ? {} : { skills: selection }),
       };
@@ -530,6 +546,7 @@ function collectSources(
         if (val && typeof val === 'object' && !Array.isArray(val)) {
           const b = val as Record<string, unknown>;
           if (b.defaultModel !== undefined) sources[`backends.${id}.defaultModel`] = 'file';
+          if (b.defaultEffort !== undefined) sources[`backends.${id}.defaultEffort`] = 'file';
           if (b.executable !== undefined) sources[`backends.${id}.executable`] = 'file';
         }
       }
@@ -885,6 +902,43 @@ export async function setDefaultModel(id: ProviderId, model: string, file = getC
       file,
     );
   });
+}
+
+/**
+ * Sets or clears a backend's default reasoning effort in the configuration file under its lease.
+ * @param id - Backend.
+ * @param effort - One of {@link REASONING_EFFORTS}, or null to remove `backends.<id>.defaultEffort`
+ * so that the CLI's own default applies again.
+ * @param file - The configuration file; the VS Code extension passes the one it gives the runtime.
+ * @throws `ToolError` (`INPUT_LIMIT`) on an unknown backend or effort.
+ * @throws When the configuration cannot be locked, read, validated or written.
+ */
+export async function setDefaultEffort(id: ProviderId, effort: ReasoningEffort | null, file = getConfigFile()): Promise<void> {
+  if (!(PROVIDERS as readonly string[]).includes(id)) {
+    throw new ToolError('INPUT_LIMIT', `Invalid backend '${redactDiagnostic(String(id), 32)}'. Supported: ${PROVIDERS.join(', ')}.`);
+  }
+  if (effort !== null && !isReasoningEffort(effort)) {
+    throw new ToolError(
+      'INPUT_LIMIT',
+      `Invalid reasoning effort '${redactDiagnostic(String(effort), 32)}'. Supported: ${REASONING_EFFORTS.join(', ')}.`,
+    );
+  }
+  ensureConfigDir(file);
+  await withFileLock(file, async () => {
+    const current = loadFileConfig(file);
+    const { defaultEffort: _previous, ...rest } = current.backends[id] ?? {};
+    const settings: BackendSettings = effort === null ? rest : { ...rest, defaultEffort: effort };
+    await writeConfig(validateConfig({ ...current, backends: { ...current.backends, [id]: settings } }), file);
+  });
+}
+
+/**
+ * Reads `backends.<id>.defaultEffort` from one configuration file.
+ * @returns The configured effort, or undefined when the CLI's own default applies.
+ * @throws `ToolError` (`POLICY_DENIED`) when the file is unusable.
+ */
+export function readDefaultEffort(id: ProviderId, file = getConfigFile()): ReasoningEffort | undefined {
+  return loadFileConfig(file).backends[id]?.defaultEffort;
 }
 
 /**

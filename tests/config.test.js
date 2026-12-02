@@ -584,3 +584,73 @@ test('review.maxDiffLines is optional, unset by default, and a whole number from
     assert.throws(() => validateConfig({ review }), /Invalid review/, JSON.stringify(review));
   }
 });
+
+test('backends.<id>.defaultEffort is validated, set, cleared and kept beside the default model (#294)', async () => {
+  const { setDefaultEffort, readDefaultEffort, setDefaultModel, loadConfigSnapshot } = require('../src/config.ts');
+  const { resolveConfiguredEffort } = require('../src/backends/effort.ts');
+  for (const effort of ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
+    assert.deepEqual(validateConfig({ backends: { codex: { defaultModel: 'gpt-6-astra', defaultEffort: effort } } }).backends.codex, {
+      defaultModel: 'gpt-6-astra',
+      defaultEffort: effort,
+    });
+  }
+  for (const effort of ['High', 'ultra', '', 3, null]) {
+    assert.throws(
+      () => validateConfig({ backends: { claude: { defaultEffort: effort } } }),
+      /backends\.claude\.defaultEffort must be one of none, minimal, low, medium, high, xhigh, max/,
+      JSON.stringify(effort),
+    );
+  }
+
+  const isolated = path.join(testTempDir, 'set-default-effort.json');
+  fs.writeFileSync(isolated, JSON.stringify({ backends: { codex: { defaultModel: 'gpt-6-astra' } } }));
+  assert.equal(readDefaultEffort('codex', isolated), undefined);
+  await setDefaultEffort('codex', 'high', isolated);
+  assert.deepEqual(JSON.parse(fs.readFileSync(isolated, 'utf8')).backends.codex, { defaultModel: 'gpt-6-astra', defaultEffort: 'high' });
+  assert.equal(readDefaultEffort('codex', isolated), 'high');
+  await setDefaultModel('codex', 'gpt-6-luna', isolated);
+  assert.equal(readDefaultEffort('codex', isolated), 'high', 'a new default model keeps the effort');
+  await setDefaultEffort('codex', null, isolated);
+  assert.deepEqual(JSON.parse(fs.readFileSync(isolated, 'utf8')).backends.codex, { defaultModel: 'gpt-6-luna' });
+  await assert.rejects(() => setDefaultEffort('codex', 'ultra', isolated), { code: 'INPUT_LIMIT' });
+  await assert.rejects(() => setDefaultEffort('unknown', 'high', isolated), { code: 'INPUT_LIMIT' });
+
+  // The setting counts in the configuration's identity and provenance.
+  const savedEnv = process.env.coagent8_CONFIG;
+  process.env.coagent8_CONFIG = isolated;
+  try {
+    const before = loadConfigSnapshot();
+    await setDefaultEffort('codex', 'low', isolated);
+    const after = loadConfigSnapshot();
+    assert.notEqual(after.changeIdentity, before.changeIdentity);
+    assert.equal(after.provenance.sources['backends.codex.defaultEffort'], 'file');
+  } finally {
+    if (savedEnv === undefined) delete process.env.coagent8_CONFIG;
+    else process.env.coagent8_CONFIG = savedEnv;
+  }
+
+  // Resolution: explicit > configured (when the model accepts it) > the CLI's default; agy is untouched.
+  const catalog = {
+    source: 'fixture',
+    models: [
+      { id: 'gpt-6-astra', efforts: ['low', 'high'] },
+      { id: 'plain', efforts: [] },
+    ],
+  };
+  assert.deepEqual(resolveConfiguredEffort('codex', 'high', undefined, 'gpt-6-astra', catalog), { effort: 'high' });
+  assert.deepEqual(resolveConfiguredEffort('codex', 'high', 'low', 'gpt-6-astra', catalog), {});
+  assert.deepEqual(resolveConfiguredEffort('codex', undefined, undefined, 'gpt-6-astra', catalog), {});
+  assert.deepEqual(
+    resolveConfiguredEffort('codex', 'high', undefined, 'gpt-6-astra', undefined),
+    { effort: 'high' },
+    'no catalog: the adapter decides',
+  );
+  assert.deepEqual(resolveConfiguredEffort('claude', 'high', undefined, 'unlisted', catalog), { effort: 'high' });
+  assert.deepEqual(resolveConfiguredEffort('agy', 'high', undefined, 'gemini-4-hydrogen-low', undefined, true), {});
+  assert.match(
+    resolveConfiguredEffort('codex', 'max', undefined, 'gpt-6-astra', catalog).warning,
+    /'max' is not accepted by gpt-6-astra \(low, high\)/,
+  );
+  assert.equal(resolveConfiguredEffort('codex', 'max', undefined, 'gpt-6-astra', catalog).effort, undefined);
+  assert.match(resolveConfiguredEffort('codex', 'low', undefined, 'plain', catalog).warning, /plain takes no reasoning effort/);
+});

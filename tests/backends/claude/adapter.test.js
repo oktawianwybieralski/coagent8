@@ -90,6 +90,21 @@ test('Claude runs restricted print mode with the host tools, streaming, a pinned
     assert.equal(result.usage.outputTokens, 48);
   }));
 
+test('Claude passes an explicit effort, else the configured defaultEffort, else no --effort (#294)', () =>
+  withFixture(async ({ dir, captured }) => {
+    const effortOf = argv => (argv.includes('--effort') ? argv[argv.indexOf('--effort') + 1] : undefined);
+    await executeClaude('x', { cwd: dir, model: MODEL, reasoningEffort: 'low', defaultReasoningEffort: 'high' });
+    assert.equal(effortOf(captured().argv), 'low', 'an explicit effort wins');
+    await executeClaude('x', { cwd: dir, model: MODEL, defaultReasoningEffort: 'high' });
+    assert.equal(effortOf(captured().argv), 'high', 'the configured default effort');
+    await executeClaude('x', { cwd: dir, model: MODEL });
+    assert.equal(effortOf(captured().argv), undefined, "Claude Code's own default");
+    const events = [];
+    await executeClaude('x', { cwd: dir, model: MODEL, defaultReasoningEffort: 'minimal', onEvent: e => events.push(e) });
+    assert.equal(effortOf(captured().argv), undefined, 'an effort Claude Code does not take is left out');
+    assert.ok(!events.some(e => e.type === 'warning' && /reasoning effort/.test(e.message)), 'without a warning');
+  }));
+
 test('Claude continues a native session with --resume and rejects malformed or unknown sessions', () =>
   withFixture(async ({ dir, captured }) => {
     const session = '859bbd7d-81ae-440c-b76a-a80e596d0fa5';

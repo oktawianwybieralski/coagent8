@@ -365,6 +365,46 @@ test('readCodexConfig and normalizeReasoningEffort default safe reasoning depth 
   assert.equal(normalizeReasoningEffort('max'), 'max');
 });
 
+test('Codex runs an explicit effort, else the configured defaultEffort, else config.toml (#294)', async () => {
+  const turnEffort = () =>
+    JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8')).records.find(r => r.method === 'turn/start').params.effort;
+  fs.writeFileSync(process.env.CODEX_CONFIG_PATH, 'model_reasoning_effort = "medium"\n');
+  try {
+    // Adapter: explicit > defaultReasoningEffort > config.toml.
+    assert.equal((await execute('x', { ...options, reasoningEffort: 'high', defaultReasoningEffort: 'xhigh' })).status, 'completed');
+    assert.equal(turnEffort(), 'high');
+    await execute('x', { ...options, defaultReasoningEffort: 'xhigh' });
+    assert.equal(turnEffort(), 'xhigh');
+    await execute('x', { ...options });
+    assert.equal(turnEffort(), 'medium', 'config.toml without either');
+    await execute('x', { ...options, defaultReasoningEffort: 'bogus' });
+    assert.equal(turnEffort(), 'medium', 'an invalid configured effort falls back to config.toml');
+
+    // Controller: backends.codex.defaultEffort reaches a turn without reasoning_effort; an explicit one wins.
+    const routing = { strategy: 'fixed', allowedBackends: ['codex'] };
+    await saveConfig({ defaultBackend: 'codex', routing, backends: { codex: { defaultEffort: 'xhigh' } } });
+    const configured = await executeTask('q', 'q', { backend: 'codex', model: options.model }, directory);
+    assert.equal(configured.isError, false);
+    assert.equal(turnEffort(), 'xhigh');
+    const explicit = await executeTask('q', 'q', { backend: 'codex', model: options.model, reasoning_effort: 'low' }, directory);
+    assert.equal(explicit.isError, false);
+    assert.equal(turnEffort(), 'low');
+
+    // A configured effort the model does not accept is left out with a warning; the CLI's default applies.
+    await saveConfig({ defaultBackend: 'codex', routing, backends: { codex: { defaultEffort: 'minimal' } } });
+    const unaccepted = await executeTask('q', 'q', { backend: 'codex', model: options.model }, directory);
+    assert.equal(unaccepted.isError, false);
+    assert.equal(turnEffort(), 'medium');
+    assert.ok(
+      unaccepted.warnings.some(w => /backends\.codex\.defaultEffort 'minimal' is not accepted by gpt-6\.1-sol/.test(w)),
+      JSON.stringify(unaccepted.warnings),
+    );
+  } finally {
+    fs.rmSync(process.env.CODEX_CONFIG_PATH, { force: true });
+    await saveConfig({ defaultBackend: 'codex', routing: { strategy: 'fixed', allowedBackends: ['codex'] } });
+  }
+});
+
 test('readCodexConfig reads only the top-level model keys, never comments, other keys or tables (AUD-P1-11)', () => {
   const file = path.join(directory, 'audit-config.toml');
   fs.writeFileSync(

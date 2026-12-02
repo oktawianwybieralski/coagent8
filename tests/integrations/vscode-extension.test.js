@@ -119,6 +119,7 @@ async function runExtension({
   pathAdapter = new MockPathAdapter('C:\\Tools', 'REG_SZ'),
   editorSettings = {},
   extraAgyModels = [],
+  codexEfforts = [],
   runtimeBundle,
   extensionVersion,
   useRealSetup = false,
@@ -574,7 +575,9 @@ async function runExtension({
       return {
         status: 'completed',
         exitCode: 0,
-        stdout: JSON.stringify(fixtureModelReport(options.env.coagent8_CONFIG, options.env.coagent8_EDITOR_SETTINGS, extraAgyModels)),
+        stdout: JSON.stringify(
+          fixtureModelReport(options.env.coagent8_CONFIG, options.env.coagent8_EDITOR_SETTINGS, extraAgyModels, codexEfforts),
+        ),
         stderr: '',
       };
     },
@@ -804,7 +807,7 @@ async function runExtension({
  * The model view `coagent8 models --json` returns for a configuration file: two Codex models
  * and one agy model, tagged by the file's lists, else by a 20 USD price rule.
  */
-function fixtureModelReport(configFile, editorSettingsRaw, extraAgyModels = []) {
+function fixtureModelReport(configFile, editorSettingsRaw, extraAgyModels = [], codexEfforts = []) {
   const parsed = fs.existsSync(configFile) ? JSON.parse(fs.readFileSync(configFile, 'utf8')) : {};
   const governance = parsed.governance ?? {};
   const editor = editorSettingsRaw ? JSON.parse(editorSettingsRaw) : {};
@@ -858,14 +861,22 @@ function fixtureModelReport(configFile, editorSettingsRaw, extraAgyModels = []) 
       },
     },
     selection: [
-      row(
-        'codex',
-        'gpt-6-luna',
-        0.5,
-        codexDefault ? (codexDefault.model === 'gpt-6-luna' ? { defaultSource: codexDefault.source } : {}) : { defaultSource: 'catalog' },
-      ),
-      row('codex', 'gpt-6-astra', 50, codexDefault?.model === 'gpt-6-astra' ? { defaultSource: codexDefault.source } : {}),
-      row('codex', 'gpt-7-nova', null, codexDefault?.model === 'gpt-7-nova' ? { defaultSource: codexDefault.source } : {}),
+      row('codex', 'gpt-6-luna', 0.5, {
+        efforts: codexEfforts,
+        ...(codexDefault
+          ? codexDefault.model === 'gpt-6-luna'
+            ? { defaultSource: codexDefault.source }
+            : {}
+          : { defaultSource: 'catalog' }),
+      }),
+      row('codex', 'gpt-6-astra', 50, {
+        efforts: codexEfforts,
+        ...(codexDefault?.model === 'gpt-6-astra' ? { defaultSource: codexDefault.source } : {}),
+      }),
+      row('codex', 'gpt-7-nova', null, {
+        efforts: codexEfforts,
+        ...(codexDefault?.model === 'gpt-7-nova' ? { defaultSource: codexDefault.source } : {}),
+      }),
       ...agyCatalog.map(item => {
         const isDefault = item === agyMatched;
         const runs = isDefault ? (agyDefault?.model ?? item.defaultRuns) : undefined;
@@ -2261,6 +2272,91 @@ test('Manage Model Approvals sets default models in config.json or VS Code setti
   assert.equal(concurrentDeniedEditor.errors.length, 1);
   assert.match(concurrentDeniedEditor.errors[0], /denied by the user and cannot be set as the default/);
   assert.deepEqual(concurrentDeniedEditor.settingUpdates, [], 'denied variant is refused before updating VS Code setting');
+});
+test('Manage Model Approvals offers a default effort for Codex models that take an optional one (#294)', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-default-effort-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const command = 'coagent8.manageModelApprovals';
+  const codexEfforts = ['low', 'medium', 'high', 'xhigh'];
+  const configFile = path.join(home, '.coagent8/config.json');
+
+  // 1. Choosing an effort writes defaultModel and defaultEffort; Back from the effort picker returns one step.
+  const chosen = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    steps: [
+      { label: /Codex CLI$/ },
+      { label: /gpt-6-astra$/ },
+      { label: '$(star) Set as Default' },
+      { button: 'Back' },
+      { label: '$(star) Set as Default' },
+      { label: 'high' },
+    ],
+  });
+  assert.deepEqual(chosen.errors, []);
+  assert.equal(
+    chosen.menus[2].items.find(item => item.label === '$(star) Set as Default').description,
+    'choose effort and use for Codex CLI',
+  );
+  assert.deepEqual(
+    [chosen.menus[3].title, chosen.menus[3].step, chosen.menus[3].buttons.includes('Back')],
+    ['gpt-6-astra - Default Effort', '4/4', true],
+  );
+  assert.deepEqual(
+    chosen.menus[3].items.map(item => [item.label, item.description]),
+    [
+      ['CLI default', 'current'],
+      ['low', undefined],
+      ['medium', undefined],
+      ['high', undefined],
+      ['xhigh', undefined],
+    ],
+    'the model efforts plus CLI default, which is current while none is configured',
+  );
+  assert.equal(chosen.menus[4].title, 'gpt-6-astra', 'Back from the effort picker returns to the model action menu');
+  assert.deepEqual(chosen.config.backends.codex, { defaultModel: 'gpt-6-astra', defaultEffort: 'high' });
+  assert.match(chosen.notifications.at(-1).message, /default effort set to high in .*config\.json/);
+
+  // 2. The picker shows the configured effort as current; CLI default removes it.
+  const cleared = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: 'CLI default' }],
+  });
+  assert.deepEqual(cleared.errors, []);
+  assert.equal(
+    cleared.menus[2].items.find(item => item.label === '$(star) Set as Default').description,
+    'current (effort: high) - choose effort for Codex CLI',
+  );
+  assert.equal(cleared.menus[3].items.find(item => item.label === 'high').description, 'current');
+  assert.notEqual(cleared.menus[3].items.find(item => item.label === 'CLI default').description, 'current');
+  assert.deepEqual(cleared.config.backends.codex, { defaultModel: 'gpt-6-astra' });
+  assert.match(cleared.notifications.at(-1).message, /default effort cleared: the CLI default applies/);
+
+  // 3. With a VS Code defaultModel setting the model goes there; the effort still goes to config.json.
+  const editor = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    editorSettings: { 'codex.defaultModel': 'gpt-6-luna' },
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: 'medium' }],
+  });
+  assert.deepEqual(editor.errors, []);
+  assert.deepEqual(editor.settingUpdates, [{ key: 'codex.defaultModel', value: 'gpt-6-astra', target: 1 }]);
+  assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'medium');
+
+  // 4. A model without efforts sets the default with no effort step.
+  const noEfforts = await runExtension({
+    home,
+    command,
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-luna$/ }, { label: '$(star) Set as Default' }],
+  });
+  assert.deepEqual(noEfforts.errors, []);
+  assert.equal(noEfforts.config.backends.codex.defaultModel, 'gpt-6-luna');
+  assert.equal(noEfforts.config.backends.codex.defaultEffort, 'medium', 'the configured effort stays');
+  assert.equal(noEfforts.menus[3].title, 'Codex CLI Models', 'no effort picker');
 });
 test('Manage Model Approvals opens in a multi-root window, where setup asks for one workspace', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-approvals-roots-'));
