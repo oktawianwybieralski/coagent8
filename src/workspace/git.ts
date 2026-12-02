@@ -332,8 +332,19 @@ export async function collectGitScope(
       // A listing cut at the bound may have missed a gitlink: one in either tree then counts.
       else if (listingCut) {
         for (const tree of [info.base, info.head].filter((rev): rev is string => Boolean(rev))) {
-          const modes = await listGit(['ls-tree', '-r', '-z', '--format=%(objectmode)', tree, '--', '.']);
-          if (/(?:^|\0)160000(?:\0|$)/.test(modes)) {
+          // A tree too large to list whole may hide a gitlink: then the input cannot be called complete.
+          let treeCut = false;
+          const modes = await runGit(
+            ['ls-tree', '-r', '-z', '--format=%(objectmode)', tree, '--', '.'],
+            workspaceCwd,
+            abortSignal,
+            15000,
+            () => {
+              treeCut = true;
+            },
+            context,
+          );
+          if (treeCut || /(?:^|\0)160000(?:\0|$)/.test(modes)) {
             omissions.push('Submodule contents were omitted.');
             break;
           }
@@ -961,7 +972,13 @@ export async function countStagedDrift(
   const drifted = new Set((await git(['diff', '--name-only', '-z', '--', '.'])).split('\0').filter(file => staged.has(file)));
   const deleted = (await git(['diff', '--cached', '--name-only', '-z', '--diff-filter=D', '--', '.'])).split('\0').filter(Boolean);
   let top = deleted.length ? (await git(['rev-parse', '--show-toplevel'])).trim() : '';
-  for (const file of deleted) if ((await fs.lstat(path.join(top, file)).catch(() => undefined))?.isFile()) drifted.add(file);
+  // Back as a file or a link: either differs from the staged deletion.
+  const present = async (file: string) => {
+    if (!top) top = (await git(['rev-parse', '--show-toplevel'])).trim();
+    const stat = await fs.lstat(path.join(top, file)).catch(() => undefined);
+    return Boolean(stat?.isFile() || stat?.isSymbolicLink());
+  };
+  for (const file of deleted) if (await present(file)) drifted.add(file);
   // The whole staged comparison, as the staged command shows it (renames detected), then only its
   // drifted entries: with `-z`, an entry is `added\tdeleted\tpath`, or `added\tdeleted\t` then the
   // source and destination of a rename.
@@ -976,13 +993,7 @@ export async function countStagedDrift(
       i += 2;
     }
     // A rename whose source is back as an untracked file also differs from the final state.
-    const recreatedSource =
-      paths.length === 2 &&
-      Boolean(
-        (
-          await fs.lstat(path.join(top || (top = (await git(['rev-parse', '--show-toplevel'])).trim()), paths[0]!)).catch(() => undefined)
-        )?.isFile(),
-      );
+    const recreatedSource = paths.length === 2 && (await present(paths[0]!));
     if ((recreatedSource || paths.some(file => drifted.has(file))) && match[1] !== '-') total += Number(match[1]) + Number(match[2]);
   }
   return total;
