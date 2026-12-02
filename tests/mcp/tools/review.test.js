@@ -93,7 +93,7 @@ test('review prompt asks for the change as in a chat: the Git command, the chang
     }
     // ENVELOPE-001: the server owns the terminator, so the prompt no longer asks for it.
     assert.ok(!prompt.includes('END_REVIEW'), 'the prompt does not request END_REVIEW');
-    assert.ok(prompt.endsWith('CHECKS: typecheck=<PASS|FAIL|NOT_RUN>; tests=<PASS|FAIL|NOT_RUN>'), 'the envelope ends the prompt');
+    assert.ok(prompt.endsWith('CHECKS: not run by the reviewer'), 'the envelope ends the prompt (default reviewer_checks=none)');
     assert.ok(!prompt.includes('+export const a = 2;'), 'no diff text in the prompt');
     assert.ok(!/DIFF:|END OF DIFF|from the file/.test(prompt), 'no diff file in the prompt');
     assert.ok(!prompt.includes('Read other files only'), 'the reviewer reads any file it needs');
@@ -1443,5 +1443,109 @@ test('#284: refusal before the turn, failed turn, timeout, cancellation and rate
     adapterRegistry.agy = original;
     if (previousHostConsentEnv === undefined) delete process.env.COAGENT8_HOST_EXECUTION;
     else process.env.COAGENT8_HOST_EXECUTION = previousHostConsentEnv;
+  }
+});
+
+test('reviewer_checks parameter and review.reviewerChecks config control reviewer check instructions and gate (#296)', async () => {
+  const repo = path.join(tempDir, 'repo-reviewer-checks');
+  fs.mkdirSync(repo);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 1;\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 2;\n');
+
+  const original = adapterRegistry.agy;
+  let lastPrompt = '';
+  let checksReply = 'not run by the reviewer';
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async received => {
+      lastPrompt = received;
+      return {
+        status: 'completed',
+        isError: false,
+        truncated: false,
+        continuationAvailable: true,
+        nativeSessionId: '11111111-2222-3333-4444-555555555599',
+        model: 'fixture-model',
+        output: ['REVIEW: 1', 'COVERAGE: COMPLETE', 'VERDICT: READY', 'Reviewed: a.ts', `CHECKS: ${checksReply}`].join('\n'),
+      };
+    },
+  };
+
+  try {
+    // 1. Default (config unset, param unset) -> 'none'
+    await saveConfig({
+      defaultBackend: 'agy',
+      routing: { strategy: 'fixed', allowedBackends: ['agy'] },
+      allowedChecks: ['node -e "process.exit(0)"'],
+      review: undefined,
+    });
+    checksReply = 'not run by the reviewer';
+    const defaultResult = readResult(await handleReview('review', { instructions: 'case-default' }, repo));
+    assert.equal(defaultResult.verdict, 'READY');
+    assert.equal(defaultResult.reason, 'typecheck and tests not run');
+    assert.match(lastPrompt, /Read the change with Git, files and searches only/);
+    assert.match(lastPrompt, /Do not run typecheck, tests, builds or other project commands/);
+    assert.match(lastPrompt, /rely on the server checks when given/);
+    assert.ok(lastPrompt.endsWith('CHECKS: not run by the reviewer'));
+
+    // 2. Explicit reviewer_checks: 'run' overrides default 'none'
+    checksReply = 'typecheck=PASS; tests=PASS';
+    const runResult = readResult(await handleReview('review', { reviewer_checks: 'run', instructions: 'case-explicit-run' }, repo));
+    assert.equal(runResult.verdict, 'READY');
+    assert.doesNotMatch(lastPrompt, /Do not run typecheck, tests, builds or other project commands/);
+    assert.ok(lastPrompt.endsWith('CHECKS: typecheck=<PASS|FAIL|NOT_RUN>; tests=<PASS|FAIL|NOT_RUN>'));
+
+    // 3. Configured review.reviewerChecks: 'run' applies when param is omitted
+    await saveConfig({
+      defaultBackend: 'agy',
+      routing: { strategy: 'fixed', allowedBackends: ['agy'] },
+      allowedChecks: ['node -e "process.exit(0)"'],
+      review: { reviewerChecks: 'run' },
+    });
+    const configRunResult = readResult(await handleReview('review', { instructions: 'case-config-run' }, repo));
+    assert.equal(configRunResult.verdict, 'READY');
+    assert.doesNotMatch(lastPrompt, /Do not run typecheck, tests, builds or other project commands/);
+    assert.ok(lastPrompt.endsWith('CHECKS: typecheck=<PASS|FAIL|NOT_RUN>; tests=<PASS|FAIL|NOT_RUN>'));
+
+    // 4. Explicit reviewer_checks: 'none' overrides configured review.reviewerChecks: 'run'
+    checksReply = 'not run by the reviewer';
+    const overrideNoneResult = readResult(
+      await handleReview('review', { reviewer_checks: 'none', instructions: 'case-override-none' }, repo),
+    );
+    assert.equal(overrideNoneResult.verdict, 'READY');
+    assert.equal(overrideNoneResult.reason, 'typecheck and tests not run');
+    assert.match(lastPrompt, /Read the change with Git, files and searches only/);
+    assert.match(lastPrompt, /Do not run typecheck, tests, builds or other project commands/);
+    assert.ok(lastPrompt.endsWith('CHECKS: not run by the reviewer'));
+
+    // 5. reviewer_checks: 'none' with server checks tells reviewer to rely on them and accepts not-run CHECKS
+    const withServerChecks = readResult(
+      await handleReview(
+        'review',
+        { reviewer_checks: 'none', checks: ['node -e "process.exit(0)"'], instructions: 'case-none-with-server-checks' },
+        repo,
+      ),
+    );
+    assert.equal(withServerChecks.verdict, 'READY');
+    assert.match(lastPrompt, /Read the change with Git, files and searches only/);
+    assert.match(lastPrompt, /Do not run typecheck, tests, builds or other project commands; rely on the server checks below/);
+    assert.match(lastPrompt, /The server ran these checks on exactly this change/);
+
+    // 6. Invalid reviewer_checks value is rejected with INPUT_LIMIT
+    await assert.rejects(
+      handleReview('review', { reviewer_checks: 'always', instructions: 'case-invalid' }, repo),
+      err => err instanceof ToolError && err.code === 'INPUT_LIMIT' && /reviewer_checks must be none or run/.test(err.message),
+    );
+  } finally {
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review: undefined });
+    adapterRegistry.agy = original;
   }
 });

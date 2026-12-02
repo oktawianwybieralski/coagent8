@@ -584,3 +584,26 @@ test('review.maxDiffLines is optional, unset by default, and a whole number from
     assert.throws(() => validateConfig({ review }), /Invalid review/, JSON.stringify(review));
   }
 });
+
+test('review.reviewerChecks defaults to none, accepts none or run, rejects invalid values, and matches schema (#296)', async () => {
+  const { DEFAULT_REVIEWER_CHECKS, validateConfig, saveConfig, loadConfig } = require('../src/config.ts');
+  const schemaReview = require('../extensions/vscode/schemas/config.schema.json').properties.review;
+
+  assert.equal(DEFAULT_REVIEWER_CHECKS, 'none');
+  assert.equal(validateConfig({}).review, undefined);
+  assert.deepEqual(validateConfig({ review: { reviewerChecks: 'none' } }).review, { reviewerChecks: 'none' });
+  assert.deepEqual(validateConfig({ review: { reviewerChecks: 'run' } }).review, { reviewerChecks: 'run' });
+
+  assert.equal(schemaReview.additionalProperties, false);
+  assert.deepEqual(schemaReview.properties.reviewerChecks.enum, ['none', 'run']);
+  assert.equal(schemaReview.properties.reviewerChecks.default, 'none');
+
+  for (const reviewerChecks of ['all', 'auto', '', null, true, 1]) {
+    assert.throws(() => validateConfig({ review: { reviewerChecks } }), /Invalid review/, JSON.stringify(reviewerChecks));
+  }
+
+  const saved = await saveConfig({ review: { reviewerChecks: 'run' } });
+  assert.deepEqual(saved.review, { reviewerChecks: 'run' });
+  assert.deepEqual(loadConfig().review, { reviewerChecks: 'run' });
+  await saveConfig({ review: undefined });
+});

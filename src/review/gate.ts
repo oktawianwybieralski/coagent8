@@ -263,18 +263,24 @@ export function evaluateStateEnvelopeGate(
       ((endReviewCount === 1 && isEndReviewLast) || serverTerminated);
 
     const checks = /^typecheck=(PASS|FAIL|NOT_RUN);\s*tests=(PASS|FAIL|NOT_RUN)$/i.exec(checksVal);
-    const checkValues = checks ? { typecheck: checks[1].toUpperCase(), tests: checks[2].toUpperCase() } : undefined;
+    const notRunByReviewer = /^not\s+run\s+by\s+(?:the\s+)?reviewer\.?$/i.test(checksVal);
+    const checksValid = Boolean(checks || notRunByReviewer);
+    const checkValues = checks
+      ? { typecheck: checks[1].toUpperCase(), tests: checks[2].toUpperCase() }
+      : notRunByReviewer
+        ? { typecheck: 'NOT_RUN', tests: 'NOT_RUN' }
+        : undefined;
     const serverChecks = context?.serverChecks;
     const serverFailed = (serverChecks ?? []).filter(check => check.status !== 'passed');
     const failedChecks = serverChecks ? serverFailed.length > 0 : checkValues && Object.values(checkValues).includes('FAIL');
     // Unrun required checks are named on READY; the author and CI run them.
     const notRunChecks = checkValues ? (context?.requiredChecks ?? []).filter(check => checkValues[check] === 'NOT_RUN') : [];
     const incompleteInput = Boolean(context && context.inputComplete === false);
-    const judged = Boolean(isCompleteEnvelope && checks && !truncated && !lengthLimited && !deniedRequiredScope);
+    const judged = Boolean(isCompleteEnvelope && checksValid && !truncated && !lengthLimited && !deniedRequiredScope);
     const appendTerminator = Boolean(isCompleteEnvelope && serverTerminated);
     const shouldBlock =
       !isCompleteEnvelope ||
-      !checks ||
+      !checksValid ||
       failedChecks ||
       incompleteInput ||
       context?.invalidatedReason ||
@@ -311,7 +317,7 @@ export function evaluateStateEnvelopeGate(
       else if (!isCompleteEnvelope) reasons.push('Incomplete State Envelope');
       if (context?.invalidatedReason) reasons.push(context.invalidatedReason);
       if (incompleteInput) reasons.push('Review input is incomplete');
-      if (isEnveloped && !checks) reasons.push('Invalid CHECKS outcomes');
+      if (isEnveloped && !checksValid) reasons.push('Invalid CHECKS outcomes');
       if (failedChecks)
         reasons.push(
           serverChecks
