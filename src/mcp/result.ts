@@ -19,6 +19,7 @@ import type {
   TerminalExecutionResult,
   ListPrice,
   LoopReport,
+  ReviewVerdict,
   TimeoutBound,
   WorkspaceChanges,
 } from '../contracts/execution.js';
@@ -29,7 +30,9 @@ import { stripAnsi } from '../execution/cli-output.js';
 import {
   evaluateStateEnvelopeGate,
   alignEnvelopeReviewTurn,
+  alignEnvelopeSnapshot,
   appendEnvelopeTerminator,
+  notRunReason,
   type ReviewGateContext,
   type StateEnvelopeEvaluation,
 } from '../review/index.js';
@@ -297,19 +300,19 @@ export function formatExecutionResult(
   const rawOutput = res.output || fallbackText;
   const cleaned = stripAnsi(rawOutput).trim();
 
-  let verdict: 'READY' | 'BLOCKED' | 'NOT_APPLICABLE';
+  let verdict: ReviewVerdict;
   let reason: string | undefined;
   // Whether the server appends the terminator it owns (ENVELOPE-001).
   let evaluation: StateEnvelopeEvaluation | undefined;
 
   if (preEvaluatedReview) {
     verdict = preEvaluatedReview.verdict;
-    reason = preEvaluatedReview.reason;
+    reason = preEvaluatedReview.reason ?? (verdict === 'NOT_RUN' ? notRunReason(res.status, error) : undefined);
     evaluation = preEvaluatedReview;
   } else if (formatOpts.requireEnvelope) {
     if (res.isError || error) {
-      verdict = 'BLOCKED';
-      reason = error?.message || 'Execution error';
+      verdict = 'NOT_RUN';
+      reason = notRunReason(res.status, error);
     } else {
       const reviewCtx = res.denials?.length ? { ...formatOpts.reviewContext, observedDenials: res.denials } : formatOpts.reviewContext;
       evaluation = evaluateStateEnvelopeGate(cleaned, res.truncated, true, reviewCtx, {
@@ -322,9 +325,13 @@ export function formatExecutionResult(
     verdict = 'NOT_APPLICABLE';
   }
 
+  const expectedSnapshot = preEvaluatedReview?.snapshot ?? formatOpts.reviewContext?.expectedSnapshot;
   let output = redactCredentialFormats(cleaned);
   if (verdict !== 'NOT_APPLICABLE' && executionMeta.turn > 0) {
     output = alignEnvelopeReviewTurn(output, executionMeta.turn);
+  }
+  if (verdict !== 'NOT_APPLICABLE' && expectedSnapshot) {
+    output = alignEnvelopeSnapshot(output, expectedSnapshot);
   }
   if (verdict !== 'NOT_APPLICABLE' && !error) output = appendEnvelopeTerminator(output, evaluation);
   const cleanedResultSection = resultSection ? redactCredentialFormats(stripAnsi(resultSection).trim()) : '';
@@ -359,9 +366,8 @@ export function formatExecutionResult(
 
   const footerLines: string[] = [`CoAgent8: ${provider || 'CLI'} - ${res.model || 'provider default'} - ${durationSec}s${ops}${session}`];
   if (verdict !== 'NOT_APPLICABLE') {
-    // A failed run states its reason in the error line already.
-    // The reason may quote the reviewer's own Blocked line.
-    footerLines.push(`Verdict: ${verdict}${reason && !error ? ` (${redactCredentialFormats(reason)})` : ''}`);
+    // The reason may quote the reviewer's own Blocked line, or name why a review did not run.
+    footerLines.push(`Verdict: ${verdict}${reason ? ` (${redactCredentialFormats(reason)})` : ''}`);
   }
   if (budgetBound) {
     footerLines.push(`Budget: ${budgetBound.ms} ms (${TIMEOUT_BOUND_LABELS[budgetBound.bound]})`);

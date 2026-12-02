@@ -285,6 +285,25 @@ test('a failed worker turn stops the loop, and so does a broken review', async (
   assert.equal(result.loop.outcome, 'review_failed');
 });
 
+test('a NOT_RUN review verdict is treated as review_failed in the loop (#284)', async () => {
+  const { calls, steps: s } = steps({
+    review: async () => ({
+      isError: false,
+      provider: 'codex',
+      result: { status: 'completed', isError: false, output: '', truncated: false, continuationAvailable: false },
+      sessionHandle: 'reviewer',
+      meta: { turn: 0, toolCount: 0, durationMs: 1, historyAvailable: false },
+      warnings: [],
+      review: { verdict: 'NOT_RUN', reason: 'rate limited' },
+    }),
+  });
+  const result = await superviseChange(workerResult(), s);
+  assert.equal(result.loop.outcome, 'review_failed');
+  assert.equal(result.loop.review.verdict, 'NOT_RUN');
+  assert.equal(result.loop.detail, 'rate limited');
+  assert.equal(calls.fix.length, 0);
+});
+
 test('a review moves on from a backend out of quota, never to the writer', async () => {
   const limited = { ...reviewResult('BLOCKED'), result: { status: 'failed', error: { code: 'RATE_LIMITED' } } };
   const order = ['agy', 'claude'];

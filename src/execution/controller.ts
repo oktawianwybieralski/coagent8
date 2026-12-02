@@ -62,7 +62,7 @@ import { recordTurnSuccess } from '../backends/probe-cache.js';
 import { createExecutionBudget } from './runtime/budget.js';
 import { parseResetTimestamp } from '../backends/rate-limit.js';
 import { stripAnsi } from './cli-output.js';
-import { evaluateStateEnvelopeGate, type ReviewGateContext, type StateEnvelopeEvaluation } from '../review/index.js';
+import { evaluateStateEnvelopeGate, notRunReason, type ReviewGateContext, type StateEnvelopeEvaluation } from '../review/index.js';
 import type {
   TaskExecutionResult,
   ExecutionMeta,
@@ -824,14 +824,17 @@ async function executeTaskInternal(
       if (options.requireEnvelope) {
         if (result.isError || result.error) {
           review = {
-            verdict: 'BLOCKED',
-            reason: result.error?.message || 'Execution error',
+            verdict: 'NOT_RUN',
+            reason: notRunReason(result.status, result.error),
           };
         } else {
           review = evaluateStateEnvelopeGate(stripAnsi(result.output || '').trim(), result.truncated, true, reviewContext, {
             completed: result.status === 'completed',
             lengthLimited: result.lengthLimited,
           });
+          if (reviewContext?.expectedSnapshot && review.verdict !== 'NOT_APPLICABLE') {
+            review = { ...review, snapshot: reviewContext.expectedSnapshot };
+          }
         }
       }
       // Only a completed turn whose input stayed unchanged identifies a review to refuse repeating.
@@ -843,7 +846,7 @@ async function executeTaskInternal(
       if (
         reviewIdentity &&
         review?.judged &&
-        review.verdict !== 'NOT_APPLICABLE' &&
+        (review.verdict === 'READY' || review.verdict === 'BLOCKED') &&
         !snapshotError &&
         !result.isError &&
         !result.error &&
