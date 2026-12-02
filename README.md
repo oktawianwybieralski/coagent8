@@ -555,8 +555,8 @@ CLI is found on PATH, then in the vendor's VS Code extension. The workspace come
 
 Set `"delegate": { "resultSection": true }` to ask `delegate` workers to end
 their answer with a fixed `RESULT` section (`Changed`, `Check`, `Undone`),
-place it at the end of the answer, and warn when it is missing (off by
-default).
+place it at the end of the result after observed changes and loop reports,
+and warn when it is missing or incomplete (off by default).
 
 | Variable | Effect |
 | --- | --- |

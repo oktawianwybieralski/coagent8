@@ -124,6 +124,7 @@ export function delegatePrompt(
 }
 
 const RESULT_SECTION_LINE = /^(?:Changed|Check|Undone):/;
+const REQUIRED_RESULT_FIELDS = ['Changed', 'Check', 'Undone'] as const;
 const MISSING_RESULT_SECTION_WARNING = "The worker's answer has no RESULT section.";
 
 function trimBlankEdges(lines: string[]): string[] {
@@ -134,17 +135,23 @@ function trimBlankEdges(lines: string[]): string[] {
   return lines.slice(start, end);
 }
 
+function joinOr(items: readonly string[]): string {
+  if (items.length <= 1) return items[0] ?? '';
+  return `${items.slice(0, -1).join(', ')} or ${items[items.length - 1]}`;
+}
+
 /**
- * Ensures the worker's trailing `RESULT` section is placed at the end of the answer text,
- * separated from preceding text by a blank line, moving any text written after the section's
- * lines before it (#288).
+ * Extracts a complete trailing `RESULT` section (containing `Changed:`, `Check:`, and `Undone:`
+ * lines after the last `RESULT` header line) from worker output so it can be presented as the
+ * final block before the footer (#288). Missing or incomplete sections leave `output` unchanged
+ * and return a warning describing what is missing.
  * @param output - Raw worker answer text.
- * @returns Normalized answer text and whether a `RESULT` header line was missing.
+ * @returns Remaining worker prose, extracted `resultSection` when complete, and any `warning`.
  */
-export function placeResultSection(output: string): { output: string; missing: boolean } {
+export function extractResultSection(output: string): { output: string; resultSection?: string; warning?: string } {
   const lines = output.split(/\r?\n/);
   const resultIndex = lines.lastIndexOf('RESULT');
-  if (resultIndex < 0) return { output, missing: true };
+  if (resultIndex < 0) return { output, warning: MISSING_RESULT_SECTION_WARNING };
 
   // Collect contiguous section lines (`Changed:`, `Check:`, `Undone:`, allowing blank lines between them).
   let sectionEnd = resultIndex + 1;
@@ -157,23 +164,38 @@ export function placeResultSection(output: string): { output: string; missing: b
     }
   }
 
+  const sectionBody = trimBlankEdges(lines.slice(resultIndex + 1, sectionEnd));
+  const missingFields = REQUIRED_RESULT_FIELDS.filter(field => !sectionBody.some(line => line.startsWith(`${field}:`)));
+  if (missingFields.length > 0) {
+    return {
+      output,
+      warning: `The worker's RESULT section is incomplete: missing ${joinOr(missingFields)}.`,
+    };
+  }
+
   const before = trimBlankEdges(lines.slice(0, resultIndex));
-  const section = ['RESULT', ...trimBlankEdges(lines.slice(resultIndex + 1, sectionEnd))];
   const after = trimBlankEdges(lines.slice(sectionEnd));
   const prose = before.length && after.length ? [...before, '', ...after] : before.length ? before : after;
-  const combined = prose.length ? [...prose, '', ...section] : section;
-  return { output: combined.join('\n'), missing: false };
+  return {
+    output: prose.join('\n'),
+    resultSection: ['RESULT', ...sectionBody].join('\n'),
+  };
 }
 
 function withResultSection(outcome: TaskExecutionResult, enabled: boolean): TaskExecutionResult {
   if (!enabled) return outcome;
-  const { output, missing } = placeResultSection(outcome.result.output);
-  const warnings =
-    missing && !outcome.result.error && !outcome.isError ? [...outcome.warnings, MISSING_RESULT_SECTION_WARNING] : outcome.warnings;
-  if (output === outcome.result.output && warnings === outcome.warnings) return outcome;
+  const hasOutput = outcome.result.output.trim().length > 0;
+  if (!hasOutput && (outcome.result.error || outcome.isError)) return outcome;
+
+  const { output, resultSection, warning } = extractResultSection(outcome.result.output);
+  const warnings = warning ? [...outcome.warnings, warning] : outcome.warnings;
+  if (output === outcome.result.output && resultSection === outcome.resultSection && warnings === outcome.warnings) {
+    return outcome;
+  }
   return {
     ...outcome,
     ...(output === outcome.result.output ? {} : { result: { ...outcome.result, output } }),
+    ...(resultSection !== undefined ? { resultSection } : {}),
     ...(warnings === outcome.warnings ? {} : { warnings }),
   };
 }

@@ -1395,7 +1395,7 @@ and deleted paths with a diff stat; paths outside `scope`; files that were dirty
 before and changed (the user's uncommitted work); a moved HEAD, a new commit or
 a changed branch. The worker is told not to commit, push, reset, stash or
 switch branches; the server never does any of them and never cleans up.
-When `delegate.resultSection` is `true` (off by default, #288), `delegate` asks the worker to end with a fixed `RESULT` section (`Changed`, `Check`, `Undone`), places it at the end of the answer, and warns when it is missing.
+When `delegate.resultSection` is `true` (off by default, #288), `delegate` asks the worker to end with a fixed `RESULT` section (`Changed`, `Check`, `Undone`), places it last before the footer (after observed changes and any loop report), and warns when it is missing or incomplete.
 
 **Checks.** The worker runs `checks` where it can and reports each as PASS, FAIL
 or NOT_RUN; a denied command is reported, not worked around.
@@ -1830,7 +1830,7 @@ only with a new owner decision; details and evidence remain in Git history.
 | 2026-11-21 | Owner decision (#208, #211): one runner for every role, and every turn runs on the host without a sandbox after a one-time user consent (`hostExecution`). Codex runs danger-full-access, Claude Code gets Bash, edits and web tools, agy skips permission prompts; tool features and inherited MCP servers stay off where the backend allows. On Windows every role needs the job helper. Containers or microVMs come later (#215). |
 | 2026-11-24 | Owner decision (#212): the delegated coordinator (`delegate` with `coordinate: true`, #164) is removed; the calling agent coordinates its workers, and `coordinate` is refused with that replacement. |
 | 2026-11-27 | Owner decision (#224): every agy turn on Windows, with its recovery, resume and the check before it, runs with a CoAgent8-owned profile that only the turn path creates (setup's checks, `--version`, `agy models` and `/usage` keep the user's own; doctor never creates it) (`USERPROFILE`), verified to configure no MCP server or plugin before every turn; commands in agy turns see that profile as their user profile, sessions of the user's own profile are not resumed, and macOS and Linux keep the inherited tools for now. |
-| 2026-12-01 | Owner decision (#288): `delegate` supports an opt-in fixed trailing `RESULT` section (`Changed`, `Check`, `Undone`), off by default, configured via `delegate.resultSection` in `config.json` to preserve the 7,700 B model-visible tool-definition budget; when enabled, the prompt asks for it, the formatted answer places it last, and a missing section adds a warning. |
+| 2026-12-01 | Owner decision (#288): `delegate` supports an opt-in fixed trailing `RESULT` section (`Changed`, `Check`, `Undone`), off by default, configured via `delegate.resultSection` in `config.json` to preserve the 7,700 B model-visible tool-definition budget; when enabled, the prompt asks for it, the formatted result places it last before the footer (after observed changes and any loop report), and a missing or incomplete section adds a warning. |
 
 ## Known limitations
 
