@@ -705,3 +705,16 @@ test('a reviewer that changes its snapshot cannot get READY', async () => {
     adapterRegistry.agy = original;
   }
 });
+
+test('a staged change whose final state matches is counted once against review.maxDiffLines', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'staged.txt'), 'line\n'.repeat(100));
+  git('add', 'staged.txt');
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review: { maxDiffLines: 100 } });
+  try {
+    const { outcome } = await reviewOnce(dir);
+    assert.equal(outcome.review.verdict, 'READY', 'counted as 100, not 200');
+  } finally {
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review: undefined });
+  }
+});

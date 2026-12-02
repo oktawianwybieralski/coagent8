@@ -85,8 +85,6 @@ export interface ReviewSettings {
 
 /** Continuations of a review that ended with partial coverage, unless the configuration says otherwise. */
 export const DEFAULT_REVIEW_CONTINUATIONS = 3;
-/** Most continuations a configuration may ask for. */
-const MAX_REVIEW_CONTINUATIONS = 20;
 
 /** Longest `governance.models` list. */
 const MAX_GOVERNED_MODELS = 256;
@@ -255,11 +253,11 @@ export function validateConfig(value: unknown): CoAgent8Config {
         key === 'maxDiffLines'
           ? Number.isSafeInteger(value) && (value as number) >= 1
           : key === 'maxContinuations'
-            ? Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= MAX_REVIEW_CONTINUATIONS
+            ? Number.isSafeInteger(value) && (value as number) >= 0
             : false;
       if (!valid) {
         throw new Error(
-          `Configuration Error: Invalid review.${key.slice(0, 40)}: expected maxDiffLines (a whole number from 1) or maxContinuations (0 to ${MAX_REVIEW_CONTINUATIONS}).`,
+          `Configuration Error: Invalid review.${key.slice(0, 40)}: expected maxDiffLines (a whole number from 1) or maxContinuations (a whole number from 0).`,
         );
       }
     }

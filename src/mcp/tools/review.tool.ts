@@ -3,7 +3,7 @@ import { EXECUTION_PARAMETERS } from '../schema.js';
 import type { TaskOptions } from '../../execution/controller.js';
 import { openCallScope, runTask, type CallScopeOptions } from '../../execution/task.js';
 import { collectReviewInput } from '../../review/index.js';
-import { assertReviewWorkspace, countChangedLines, countSnapshotLines, type GitScopeInfo } from '../../workspace/git.js';
+import { assertReviewWorkspace, countChangedLines, countSnapshotLines, countStagedDrift, type GitScopeInfo } from '../../workspace/git.js';
 import { CANONICAL_TOOL_NAMES, HOST_TOOL_GUIDANCE } from '../constants.js';
 import { formatExecutionResult } from '../result.js';
 import type { BackendReadContext } from '../../contracts/execution.js';
@@ -322,7 +322,7 @@ export async function executeReview(
           : await countChangedLines(scopeInfo, workspaceCwd, abortSignal, reviewReadContext)) +
         // The staged diff the prompt also asks the reviewer to read.
         (scopeInfo.type === 'uncommitted' && scopeInfo.hasStaged
-          ? await countChangedLines({ ...scopeInfo, type: 'staged' }, workspaceCwd, abortSignal, reviewReadContext)
+          ? await countStagedDrift(workspaceCwd, abortSignal, reviewReadContext)
           : 0);
       if (lines > maxDiffLines) {
         throw new ToolError(
@@ -522,6 +522,7 @@ const LISTED_CHANGED_FILES = 300;
 /** The changed files, as orientation; the command shows the change itself. */
 function changedFileLines(info: GitScopeInfo, inSnapshot: boolean): string[] {
   const paths = info.changedPaths;
+  if (info.changedPathsCut) return [`The list of changed files is too long to give here; list them with: ${listCommand(info, inSnapshot)}`];
   if (paths.length <= LISTED_CHANGED_FILES) return [`Changed files (${paths.length}):`, ...paths.map(entry => `- ${entry}`)];
   return [`${paths.length} changed files; list them with: ${listCommand(info, inSnapshot)}`];
 }

@@ -425,7 +425,7 @@ before it has read everything (Codex did after 146 s on 83 files, 2026-12-02), s
 with the reviewer's own PARTIAL coverage, completed and without denied access, is continued in the
 same session, as a person would ask it to finish: the next turn asks it to read the files it has not
 read and answer for the whole change. It stops at COMPLETE, when the call's budget ends, or after
-`review.maxContinuations` turns (default 3, 0 turns it off); each turn is charged like any other. A
+`review.maxContinuations` turns (any whole number, default 3, 0 turns it off); each turn is charged like any other. A
 continuation that fails keeps the earlier turn's findings, and one cancelled or out of time ends the
 call that way with them as its partial answer. For uncommitted changes with staged parts the prompt also
 names `git diff --cached` to run in the workspace, whose path it gives as a JSON string, since the snapshot holds each file's final state and a

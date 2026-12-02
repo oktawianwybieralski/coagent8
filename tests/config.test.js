@@ -552,7 +552,6 @@ test('review.maxDiffLines is optional, unset by default, and a whole number from
     { maxDiffLines: 1.5 },
     { maxDiffLines: '100' },
     { maxParts: 3 },
-    { maxContinuations: 21 },
     { maxContinuations: -1 },
     [],
     null,

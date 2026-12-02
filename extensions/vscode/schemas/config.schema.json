@@ -47,7 +47,6 @@
         "maxContinuations": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 20,
           "default": 3,
           "description": "Turns that continue a review in its session after it answered COVERAGE: PARTIAL, so the reviewer finishes the files it did not read. 0 turns it off."
         }

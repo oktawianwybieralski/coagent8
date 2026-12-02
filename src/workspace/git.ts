@@ -49,6 +49,12 @@ export interface GitScopeInfo {
   /** Whether working changes include staged ones, which `git commit` would record as staged. */
   hasStaged?: boolean;
   /**
+   * A committed scope's file listing passed Git's output bound, so `changedPaths` is not every
+   * changed file. The commits still bind the review and the reviewer runs the full command; the
+   * prompt then gives the command that lists the files.
+   */
+  changedPathsCut?: boolean;
+  /**
    * Binary files the scope changes: named, with an identity of their content, but not
    * collected, since a model cannot review them as text (`FEEDBACK-070d`).
    */
@@ -277,8 +283,25 @@ export async function collectGitScope(
       },
       context,
     );
+  // Listings of a committed scope: commits bind it, so a listing cut at the bound only shortens
+  // the orientation the prompt gives; it does not make the reviewed input incomplete.
+  let listingCut = false;
+  const listGit = (args: string[]) =>
+    runGit(
+      args,
+      workspaceCwd,
+      abortSignal,
+      15000,
+      () => {
+        listingCut = true;
+      },
+      context,
+    );
   const describe = async (
-    info: Omit<GitScopeInfo, 'inputComplete' | 'omissions' | 'changedPaths' | 'generatedPaths' | 'generatedIds' | 'binaryFiles'>,
+    info: Omit<
+      GitScopeInfo,
+      'inputComplete' | 'omissions' | 'changedPaths' | 'generatedPaths' | 'generatedIds' | 'binaryFiles' | 'changedPathsCut'
+    >,
   ): Promise<GitScopeInfo> => {
     if (/^GIT binary patch$|^Submodule |^[+-]Subproject commit |^(?:new|deleted) file mode 160000$/m.test(info.diff))
       omissions.push('Submodule contents were omitted.');
@@ -301,9 +324,9 @@ export async function collectGitScope(
       inventory += await git(['ls-files', '-z', '--full-name', '--others', '--exclude-standard', '--', '.']);
     } else if (info.type === 'staged') inventory = await git(['diff', '--cached', ...names, '--', '.']);
     else {
-      inventory = await git([...committedComparison(info), ...names, '--', '.']);
+      inventory = await listGit([...committedComparison(info), ...names, '--', '.']);
       // A gitlink added, changed or removed by the commits: its contents are no part of them.
-      const raw = await git([...committedComparison(info), '--raw', '-z', '--no-renames', '--no-ext-diff', '--', '.']);
+      const raw = await listGit([...committedComparison(info), '--raw', '-z', '--no-renames', '--no-ext-diff', '--', '.']);
       if (raw.split('\0').some(entry => /^\n?:(?:160000 \d{6}|\d{6} 160000) /.test(entry)))
         omissions.push('Submodule contents were omitted.');
     }
@@ -326,6 +349,7 @@ export async function collectGitScope(
       changedPaths,
       generatedPaths,
       ...(generatedIds ? { generatedIds } : {}),
+      ...(listingCut ? { changedPathsCut: true } : {}),
       binaryFiles,
       inputComplete: omissions.length === 0,
       omissions,
@@ -353,9 +377,9 @@ export async function collectGitScope(
     const numstatOf = async (comparison: string[]) => {
       const args = [...comparison, '--numstat', ...options, '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS];
       if (!info.head) return git(args);
-      return git([`--attr-source=${info.head}`, ...args]).catch((err: unknown) => {
+      return listGit([`--attr-source=${info.head}`, ...args]).catch((err: unknown) => {
         if (err instanceof ToolError || !/attr-source/i.test((err as Error).message)) throw err;
-        return git(args);
+        return listGit(args);
       });
     };
     for (const comparison of comparisons) {
@@ -365,7 +389,9 @@ export async function collectGitScope(
       );
       if (!binary.size) continue;
       // `--raw -z`: a `:<modes> <old> <new> <status>` field, then the path.
-      const raw = (await git([...comparison, '--raw', '--no-abbrev', ...options, '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS])).split('\0');
+      const raw = (
+        await (info.head ? listGit : git)([...comparison, '--raw', '--no-abbrev', ...options, '--', '.', ...GIT_DIFF_PATHSPEC_EXCLUSIONS])
+      ).split('\0');
       for (let i = 0; i + 1 < raw.length; i += 2) {
         const match = /^:\d{6} (\d{6}) [0-9a-f]+ ([0-9a-f]+) ([A-Z])/.exec(raw[i].replace(/^\n/, ''));
         const file = raw[i + 1];
@@ -868,6 +894,40 @@ export async function countSnapshotLines(
   for (const entry of numstat.split('\0')) {
     const match = /^(\d+)\t(\d+)\t/.exec(entry.replace(/^\n/, ''));
     if (match) total += Number(match[1]) + Number(match[2]);
+  }
+  return total;
+}
+
+/**
+ * Added plus removed lines between the index and the work tree in the files that have staged
+ * changes: the staged content a commit would record that the final state does not show, which an
+ * uncommitted review also asks the reviewer to read (#282).
+ */
+export async function countStagedDrift(
+  cwd: string,
+  signalOrContext?: AbortSignal | null | BackendReadContext,
+  explicitContext?: BackendReadContext,
+): Promise<number> {
+  const { abortSignal, context } = normalizeSignalAndContext(signalOrContext, explicitContext);
+  const git = (args: string[]) =>
+    runGit(
+      args,
+      cwd,
+      abortSignal,
+      15000,
+      () => {
+        throw new ToolError('INPUT_LIMIT', 'The change is too large to count against review.maxDiffLines. No model turn started.');
+      },
+      context,
+    );
+  const staged = (await git(['diff', '--cached', '--name-only', '-z', '--', '.'])).split('\0').filter(Boolean);
+  let total = 0;
+  for (let start = 0; start < staged.length; start += 100) {
+    const batch = staged.slice(start, start + 100).map(file => `:(top,literal)${file}`);
+    for (const entry of (await git(['diff', '--numstat', '-z', '--no-ext-diff', '--no-textconv', '--', ...batch])).split('\0')) {
+      const match = /^(\d+)\t(\d+)\t/.exec(entry.replace(/^\n/, ''));
+      if (match) total += Number(match[1]) + Number(match[2]);
+    }
   }
   return total;
 }
