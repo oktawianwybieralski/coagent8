@@ -929,6 +929,21 @@ export async function countStagedDrift(
       if (match) total += Number(match[1]) + Number(match[2]);
     }
   }
+  // A staged deletion whose path is back as an untracked file: `git diff` does not compare them,
+  // and the final state may show nothing, so the deleted lines a commit would record count here.
+  const deleted = (await git(['diff', '--cached', '--name-only', '-z', '--diff-filter=D', '--', '.'])).split('\0').filter(Boolean);
+  const top = deleted.length ? (await git(['rev-parse', '--show-toplevel'])).trim() : '';
+  const recreated = [];
+  for (const file of deleted) if ((await fs.lstat(path.join(top, file)).catch(() => undefined))?.isFile()) recreated.push(file);
+  for (let start = 0; start < recreated.length; start += 100) {
+    const batch = recreated.slice(start, start + 100).map(file => `:(top,literal)${file}`);
+    for (const entry of (await git(['diff', '--cached', '--numstat', '-z', '--no-ext-diff', '--no-textconv', '--', ...batch])).split(
+      '\0',
+    )) {
+      const match = /^(\d+)\t(\d+)\t/.exec(entry.replace(/^\n/, ''));
+      if (match) total += Number(match[1]) + Number(match[2]);
+    }
+  }
   return total;
 }
 

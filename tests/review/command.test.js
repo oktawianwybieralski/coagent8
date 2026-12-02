@@ -18,7 +18,7 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-command-'));
 process.env.coagent8_DIR = path.join(tempDir, 'data');
 
 const { executeReview, reviewCommands } = require('../../src/mcp/tools/review.tool.ts');
-const { collectGitScope, countChangedLines } = require('../../src/workspace/git.ts');
+const { collectGitScope, countChangedLines, countStagedDrift } = require('../../src/workspace/git.ts');
 const { adapterRegistry } = require('../../src/backends/registry.ts');
 const { saveConfig } = require('../../src/config.ts');
 
@@ -717,4 +717,13 @@ test('a staged change whose final state matches is counted once against review.m
   } finally {
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review: undefined });
   }
+});
+
+test('a staged deletion recreated as an untracked file counts its deleted lines', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'gone.txt'), 'line\n'.repeat(30));
+  git('add', 'gone.txt');
+  git('commit', '-qm', 'gone');
+  git('rm', '-q', '--cached', 'gone.txt');
+  assert.equal(await countStagedDrift(dir), 30);
 });
