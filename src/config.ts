@@ -990,6 +990,24 @@ export async function setDefaultEffort(
 }
 
 /**
+ * Runs `write` under the configuration lease after rechecking that `governance.models.deny`
+ * does not name `model`, without changing the file. The VS Code extension writes its default
+ * model setting this way, so Set as Default in another window waits for it.
+ * @param model - The model about to be set as a default.
+ * @param file - The configuration file whose lease and deny list apply.
+ * @param write - The write to run while the lease is held.
+ * @throws `ToolError` (`POLICY_DENIED`) for a denied model; otherwise what `write` throws, or
+ * when the configuration cannot be locked or read.
+ */
+export async function withDefaultModelLease(model: string, file: string, write: () => Promise<void>): Promise<void> {
+  ensureConfigDir(file);
+  await withFileLock(file, async () => {
+    assertModelAllowed(loadFileConfig(file), model);
+    await write();
+  });
+}
+
+/**
  * Reads `backends.<id>.defaultEffort` from one configuration file.
  * @returns The configured effort, or undefined when the CLI's own default applies.
  * @throws `ToolError` (`POLICY_DENIED`) when the file is unusable.

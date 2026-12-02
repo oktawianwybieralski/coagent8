@@ -28,6 +28,7 @@ import {
   readGovernance,
   setBackendExecutable,
   setDefaultEffort,
+  withDefaultModelLease,
   setDefaultModel,
   setModelRule,
   setPriceRules,
@@ -1742,8 +1743,9 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       }
       // The model goes to the VS Code setting as before (#238); the effort, which has no setting,
       // goes to config.json (deny checks for the model and the pair under its lease). The setting
-      // is written while that lease is held, so Set as Default in another window waits for both
-      // writes. A failed setting write is reported; the effort stays as written.
+      // is written while that lease is held (also without an effort choice, after the deny recheck),
+      // so Set as Default in another window waits for both writes. A failed setting write is
+      // reported; the effort stays as written.
       const chosen = effort as ReasoningEffort | null | undefined;
       const updateSetting = async () => {
         await configuration.update(settingKey, model, vscode.ConfigurationTarget.Global);
@@ -1751,7 +1753,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       let effortWritten = false;
       try {
         await startTracked(async () => {
-          if (chosen === undefined) return updateSetting();
+          if (chosen === undefined) return withDefaultModelLease(model, file, updateSetting);
           await setDefaultEffort(id, chosen, file, {
             model,
             afterWrite: () => {

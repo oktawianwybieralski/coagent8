@@ -2425,6 +2425,43 @@ test('Manage Model Approvals offers a default effort for Codex models that take 
   assert.deepEqual(order, ['first window setting', 'second window'], 'the second write waits for both writes of the first');
   assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'xhigh');
 
+  // 3d. Without an effort choice (a model with no efforts) the setting is written under the same
+  // lease too, after the deny recheck: another window's Set as Default waits for it.
+  const noEffortOrder = [];
+  let otherWindow;
+  const noEffortSerialized = await runExtension({
+    home,
+    command,
+    editorSettings: { 'codex.defaultModel': 'gpt-6-astra' },
+    onSettingUpdate: async () => {
+      otherWindow = setDefaultEffort('codex', 'low', configFile, { model: 'gpt-6-astra' }).then(() => noEffortOrder.push('second window'));
+      await new Promise(resolve => setTimeout(resolve, 300));
+      noEffortOrder.push('first window setting');
+    },
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-luna$/ }, { label: '$(star) Set as Default' }],
+  });
+  assert.deepEqual(noEffortSerialized.errors, []);
+  await otherWindow;
+  assert.deepEqual(noEffortOrder, ['first window setting', 'second window'], 'the other window waits for the setting write');
+  assert.deepEqual(noEffortSerialized.settingUpdates, [{ key: 'codex.defaultModel', value: 'gpt-6-luna', target: 1 }]);
+  // A deny written by another window before the lease is taken is rechecked under it.
+  const { setModelRule } = require('../../src/config.ts');
+  const denyLuna = () => {
+    const current = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    current.governance = { ...current.governance, models: { allow: [], ask: [], deny: ['gpt-6-luna'] } };
+    fs.writeFileSync(configFile, JSON.stringify(current));
+  };
+  const deniedMeanwhile = await runExtension({
+    home,
+    command,
+    editorSettings: { 'codex.defaultModel': 'gpt-6-astra' },
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-luna$/ }, { label: '$(star) Set as Default', before: denyLuna }],
+  });
+  assert.equal(deniedMeanwhile.errors.length, 1);
+  assert.match(deniedMeanwhile.errors[0], /'gpt-6-luna' is denied by the user/);
+  assert.deepEqual(deniedMeanwhile.settingUpdates, []);
+  await setModelRule('gpt-6-luna', null, configFile);
+
   const reset = JSON.parse(fs.readFileSync(configFile, 'utf8'));
   reset.backends.codex.defaultEffort = 'medium';
   fs.writeFileSync(configFile, JSON.stringify(reset));

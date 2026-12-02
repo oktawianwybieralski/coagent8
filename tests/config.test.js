@@ -722,5 +722,16 @@ test('Set as Default rechecks the model deny rule under the lease, also for CLI 
   }
   // The effort-only write of the VS Code setting path checks the model it is chosen with.
   await assert.rejects(() => setDefaultEffort('codex', null, isolated, { model: 'gpt-6-astra' }), { code: 'POLICY_DENIED' });
+  // The VS Code setting write without an effort choice rechecks the model under the lease too.
+  const { withDefaultModelLease } = require('../src/config.ts');
+  let wrote = false;
+  const write = async () => {
+    wrote = true;
+  };
+  await assert.rejects(() => withDefaultModelLease('gpt-6-astra-high', isolated, write), { code: 'POLICY_DENIED' });
+  assert.equal(wrote, false, 'a denied model is not written');
+  await withDefaultModelLease('gpt-6-luna', isolated, write);
+  assert.equal(wrote, true);
+  assert.equal(fs.existsSync(`${isolated}.lease`), false, 'the lease is released');
   assert.deepEqual(JSON.parse(fs.readFileSync(isolated, 'utf8')).backends.codex, { defaultModel: 'gpt-6-luna', defaultEffort: 'low' });
 });
