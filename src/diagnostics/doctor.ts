@@ -5,11 +5,20 @@ import {
   recordDefaultModel,
   resolveExecutionLimits,
   type ConfigProvenance,
+  type CoAgent8Config,
   type ConfigSnapshot,
 } from '../config.js';
 import { PROVIDERS, ToolError, type ProbeError, type ProviderId, type ModelCatalog } from '../contracts/index.js';
 import { inspectQuotas } from '../backends/availability.js';
-import { catalogNames, listModelCandidates, type ModelCandidate, type ModelSelection, type ModelSource } from '../models/selection.js';
+import {
+  catalogNames,
+  effectiveEffort,
+  listModelCandidates,
+  type ModelCandidate,
+  type ModelSelection,
+  type ModelSource,
+} from '../models/selection.js';
+import { findCatalogEntry } from '../models/catalog.js';
 import { selectModel } from '../execution/selection.js';
 import { jobHelperPath } from '../execution/job-helper.js';
 import { redactDiagnostic } from '../security/redaction.js';
@@ -84,6 +93,48 @@ export interface DoctorConfigProvenance {
  */
 export const DOCTOR_SUMMARY_MAX_BYTES = 3900;
 
+/** One configured `backends.<id>.defaultEffort` (#294) as doctor reports it. */
+export interface ConfiguredEffortEntry {
+  effort: string;
+  /** False for agy, whose models carry the effort in their name. */
+  used: boolean;
+}
+
+/** The configured default efforts by backend, from the report's configuration snapshot. */
+export type ConfiguredEfforts = Partial<Record<ProviderId, ConfiguredEffortEntry>>;
+
+/**
+ * The configured default efforts of the diagnosed backends, from one configuration.
+ * @param config - The configuration snapshot that also supplies the report's models.
+ * @param ids - The diagnosed backends.
+ */
+export function configuredEffortsOf(config: CoAgent8Config, ids: readonly ProviderId[]): ConfiguredEfforts {
+  const result: ConfiguredEfforts = {};
+  for (const id of ids) {
+    const effort = config.backends[id]?.defaultEffort;
+    if (effort) result[id] = { effort, used: !effortReplacesSuffix(id) };
+  }
+  return result;
+}
+
+/**
+ * One summary line naming the configured default efforts, or an empty string when there are none.
+ * @param efforts - The report's `configuredEfforts`.
+ */
+export function formatConfiguredEfforts(efforts: ConfiguredEfforts | undefined): string {
+  const shown = (Object.entries(efforts ?? {}) as [ProviderId, ConfiguredEffortEntry][]).map(([id, entry]) =>
+    entry.used ? `${id} ${entry.effort}` : `${id} ${entry.effort} (not used: ${id} models carry the effort in their name)`,
+  );
+  return shown.length
+    ? `Configured default effort (used when a call names no reasoning_effort and the model accepts it): ${shown.join(', ')}`
+    : '';
+}
+
+/** The CLI drops an effort suffix and runs the passed effort's variant (agy). */
+function effortReplacesSuffix(id: ProviderId): boolean {
+  return adapterRegistry[id]?.effortReplacesModelSuffix === true;
+}
+
 export interface DoctorReport {
   status: string;
   active_backends: ProviderId[];
@@ -130,6 +181,8 @@ export interface DoctorReport {
   configProvenance?: DoctorConfigProvenance;
   /** Effective turn timeout limits in milliseconds. */
   limits: ExecutionLimits;
+  /** Configured default efforts (#294), from the same configuration snapshot as the models. */
+  configuredEfforts?: ConfiguredEfforts;
   /**
    * MCP servers and plugins a backend's turns would offer the model (agy, `CUR-002`); only
    * backends that report any. On Windows agy's are those of CoAgent8's agy profile, see `agyProfile`.
@@ -424,7 +477,11 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
             defaultModels[id] = {
               ...selection,
               ...(recorded ? { recorded } : {}),
-              ...defaultApproval(selection.model, prices, config.governance),
+              ...defaultApproval(selection.model, prices, config.governance, {
+                catalog: catalogs[selected.indexOf(id)],
+                configured: config.backends[id]?.defaultEffort,
+                replacesSuffix: effortReplacesSuffix(id),
+              }),
             };
           }),
       );
@@ -432,7 +489,17 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
 
     const selection = selected
       .filter(id => probes[id]!.installed)
-      .flatMap(id => listModelCandidates(id, catalogs[selected.indexOf(id)], defaults[id], prices, config.governance));
+      .flatMap(id =>
+        listModelCandidates(
+          id,
+          catalogs[selected.indexOf(id)],
+          defaults[id],
+          prices,
+          config.governance,
+          config.backends[id]?.defaultEffort,
+          effortReplacesSuffix(id),
+        ),
+      );
     const backends: DoctorReport['backends'] = {};
     const quotas: DoctorReport['quotas'] = {};
     for (const id of selected) {
@@ -541,6 +608,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       ...(configError ? { configError } : {}),
       configProvenance,
       limits,
+      configuredEfforts: configuredEffortsOf(config, selected),
       inheritedTools,
       ...(agyProfile ? { agyProfile } : {}),
       trace,
@@ -601,8 +669,12 @@ function defaultApproval(
   model: string,
   prices: PriceList | undefined,
   governance: GovernanceSettings,
+  effort?: { catalog: ModelCatalog | undefined; configured: string | undefined; replacesSuffix: boolean },
 ): Pick<DoctorDefaultModel, 'asks' | 'denied'> {
-  const decision = decideConsent(model, model, prices, governance);
+  // A turn without an effort runs the configured default effort the model accepts (#294).
+  const entry = effort?.catalog ? findCatalogEntry(effort.catalog, model)?.entry : undefined;
+  const runEffort = effort ? effectiveEffort(entry, undefined, effort.configured, effort.replacesSuffix) : undefined;
+  const decision = decideConsent(model, model, prices, governance, runEffort ? { effort: runEffort, replacesSuffix: false } : undefined);
   return decision.deny ? { denied: true } : decision.ask ? { asks: true } : {};
 }
 
@@ -750,6 +822,8 @@ export function formatDoctorSummary(report: DoctorReport): string {
       });
       if (unlisted) lines.push(unlisted);
     }
+    const efforts = formatConfiguredEfforts(report.configuredEfforts);
+    if (efforts) lines.push(efforts);
     if (report.recommendations.length) lines.push(...report.recommendations.map(text => `- ${text}`));
     return lines.join('\n');
   });
@@ -787,6 +861,8 @@ export interface ModelReport {
   configProvenance?: DoctorConfigProvenance;
   /** Effective turn timeout limits in milliseconds. */
   limits: ExecutionLimits;
+  /** Configured default efforts (#294), from the same configuration snapshot as the models. */
+  configuredEfforts?: ConfiguredEfforts;
   trace?: ExecutionTrace;
 }
 
@@ -930,7 +1006,18 @@ export async function runModelReport(options: DoctorOptions = {}): Promise<Model
         ...(probe.probeError ? { probeError: probe.probeError } : {}),
         allowed: config.routing.allowedBackends.includes(id),
         ...(probe.version ? { version: probe.version } : {}),
-        ...(fallback ? { defaultModel: { ...fallback, ...defaultApproval(fallback.model, prices, config.governance) } } : {}),
+        ...(fallback
+          ? {
+              defaultModel: {
+                ...fallback,
+                ...defaultApproval(fallback.model, prices, config.governance, {
+                  catalog,
+                  configured: config.backends[id]?.defaultEffort,
+                  replacesSuffix: effortReplacesSuffix(id),
+                }),
+              },
+            }
+          : {}),
         ...(catalog ? { catalogSource: catalog.source, ...(catalog.acceptsUnlisted ? { acceptsUnlisted: true } : {}) } : {}),
         ...(!catalog && probe.availableModels?.length ? { availableModels: probe.availableModels } : {}),
       };
@@ -999,11 +1086,22 @@ export async function runModelReport(options: DoctorOptions = {}): Promise<Model
         : null,
       backends,
       selection: selected.flatMap((id, index) =>
-        probes[index].installed ? listModelCandidates(id, catalogs[index], defaults[index], prices, config.governance) : [],
+        probes[index].installed
+          ? listModelCandidates(
+              id,
+              catalogs[index],
+              defaults[index],
+              prices,
+              config.governance,
+              config.backends[id]?.defaultEffort,
+              effortReplacesSuffix(id),
+            )
+          : [],
       ),
       recommendations: [...recommendations, ...configNotes, ...observerNotes],
       configProvenance,
       limits,
+      configuredEfforts: configuredEffortsOf(config, selected),
       trace,
     };
   } finally {
@@ -1038,6 +1136,8 @@ export function formatModelSummary(report: ModelReport): string {
       });
       if (unlisted) lines.push(unlisted);
     }
+    const efforts = formatConfiguredEfforts(report.configuredEfforts);
+    if (efforts) lines.push(efforts);
     if (report.recommendations.length) lines.push(...report.recommendations.map(text => `- ${text}`));
     return lines.join('\n');
   });

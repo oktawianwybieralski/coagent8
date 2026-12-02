@@ -250,7 +250,10 @@ async function runExtension({
             return Object.hasOwn(editorValues, key) ? { globalValue: editorValues[key] } : {};
           },
           async update(key, value, target) {
-            if (failSettingUpdate) throw new Error('fixture: settings are read-only');
+            if (failSettingUpdate) {
+              if (typeof failSettingUpdate === 'function') failSettingUpdate();
+              throw new Error('fixture: settings are read-only');
+            }
             settingUpdates.push({ key, value, target });
             if (value === undefined) delete editorValues[key];
             else editorValues[key] = value;
@@ -827,8 +830,11 @@ function fixtureModelReport(configFile, editorSettingsRaw, extraAgyModels = [], 
     ? agyCatalog.find(item => agyDefault.model === item.model || agyDefault.model.startsWith(`${item.model}-`))
     : agyCatalog[0];
   // `runs`: the name a default model runs as (agy's `<id>-<effort>`), which its rules see.
+  // Like the real report, a codex row is evaluated at the configured default effort it accepts (#294).
+  const codexConfiguredEffort = parsed.backends?.codex?.defaultEffort;
   const row = (backend, model, output, { runs, efforts = [], effortRequired = false, ...extra } = {}) => {
-    const names = [runs ?? model, model];
+    const effort = backend === 'codex' && efforts.includes(codexConfiguredEffort) ? codexConfiguredEffort : undefined;
+    const names = [...(effort ? [`${model}-${effort}`] : []), runs ?? model, model];
     const rule = ['deny', 'ask', 'allow'].find(name => models[name].some(listed => names.includes(listed)));
     const ruleEntry = rule && models[rule].find(listed => names.includes(listed));
     const required = rule
@@ -841,7 +847,15 @@ function fixtureModelReport(configFile, editorSettingsRaw, extraAgyModels = [], 
       efforts,
       ...(effortRequired ? { effortRequired } : {}),
       price: { outputUsdPerMTok: output, match: output === null ? 'unknown' : 'exact' },
-      approval: { required, denied: rule === 'deny', basis, reason: 'fixture', rememberable: false, ...(ruleEntry ? { ruleEntry } : {}) },
+      approval: {
+        required,
+        denied: rule === 'deny',
+        basis,
+        reason: 'fixture',
+        rememberable: false,
+        ...(ruleEntry ? { ruleEntry } : {}),
+        ...(effort ? { effort } : {}),
+      },
       ...extra,
     };
   };
@@ -2367,7 +2381,7 @@ test('Manage Model Approvals offers a default effort for Codex models that take 
   assert.equal(defaultNotices(editor).length, 1);
   assert.match(defaultNotices(editor)[0].message, /coagent8\.codex\.defaultModel, default effort medium in .*config\.json/);
 
-  // 3b. When the VS Code setting cannot be written, no success is reported and the error names the partial state.
+  // 3b. When the VS Code setting cannot be written, the effort written first is restored and no success is reported.
   const failed = await runExtension({
     home,
     command,
@@ -2379,10 +2393,30 @@ test('Manage Model Approvals offers a default effort for Codex models that take 
   assert.equal(failed.errors.length, 1);
   assert.match(
     failed.errors[0],
-    /default effort low was saved in .*config\.json, but the VS Code setting coagent8\.codex\.defaultModel was not changed, so the default model stays as it was/,
+    /coagent8\.codex\.defaultModel could not be written, so neither the default model nor the default effort changed/,
   );
   assert.equal(defaultNotices(failed).length, 0);
-  assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'low');
+  assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'medium', 'the previous effort is restored');
+
+  // 3c. An effort another window wrote in between is kept, and the error says the effort was not restored.
+  const concurrent = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    failSettingUpdate: () => {
+      const current = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+      current.backends.codex.defaultEffort = 'xhigh';
+      fs.writeFileSync(configFile, JSON.stringify(current));
+    },
+    editorSettings: { 'codex.defaultModel': 'gpt-6-luna' },
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: 'low' }],
+  });
+  assert.equal(concurrent.errors.length, 1);
+  assert.match(concurrent.errors[0], /the default effort low in .*config\.json could not be restored to medium \(it was changed meanwhile/);
+  assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'xhigh', 'the concurrent edit is kept');
+  const reset = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+  reset.backends.codex.defaultEffort = 'medium';
+  fs.writeFileSync(configFile, JSON.stringify(reset));
 
   // 4. A model without efforts sets the default with no effort step.
   const noEfforts = await runExtension({
@@ -2392,7 +2426,7 @@ test('Manage Model Approvals offers a default effort for Codex models that take 
   });
   assert.deepEqual(noEfforts.errors, []);
   assert.equal(noEfforts.config.backends.codex.defaultModel, 'gpt-6-luna');
-  assert.equal(noEfforts.config.backends.codex.defaultEffort, 'low', 'the configured effort stays');
+  assert.equal(noEfforts.config.backends.codex.defaultEffort, 'medium', 'the configured effort stays');
   assert.equal(noEfforts.menus[3].title, 'Codex CLI Models', 'no effort picker');
 
   // 5. A stored effort the model does not take is shown as inactive, and CLI default as current.
@@ -2412,6 +2446,82 @@ test('Manage Model Approvals offers a default effort for Codex models that take 
     inactive.menus[3].items.filter(item => /current/.test(item.description ?? '')).map(item => [item.label, item.description]),
     [['CLI default', 'current - configured max is not taken by gpt-6-astra']],
   );
+});
+
+test('Manage Model Approvals does not offer or save a denied model-effort pair, and keeps other efforts of a model denied at the configured one (#294)', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-default-effort-deny-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const command = 'coagent8.manageModelApprovals';
+  const codexEfforts = ['low', 'medium', 'high', 'xhigh'];
+  const configFile = path.join(home, '.coagent8/config.json');
+  const write = config => {
+    fs.mkdirSync(path.dirname(configFile), { recursive: true });
+    fs.writeFileSync(configFile, JSON.stringify(config));
+  };
+
+  // 1. A denied variant is not offered.
+  write({
+    backends: { codex: { defaultModel: 'gpt-6-luna' } },
+    governance: { models: { allow: [], ask: [], deny: ['gpt-6-astra-high'] } },
+  });
+  const offered = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }],
+  });
+  assert.deepEqual(offered.errors, []);
+  assert.deepEqual(
+    offered.menus[3].items.map(item => item.label),
+    ['CLI default', 'low', 'medium', 'xhigh'],
+  );
+
+  // 2. A pair denied after the picker opened is refused before either value is written, on both write paths.
+  const denyMedium = () =>
+    write({
+      backends: { codex: { defaultModel: 'gpt-6-luna' } },
+      governance: { models: { allow: [], ask: [], deny: ['gpt-6-astra-medium'] } },
+    });
+  for (const editorSettings of [{}, { 'codex.defaultModel': 'gpt-6-luna' }]) {
+    write({ backends: { codex: { defaultModel: 'gpt-6-luna' } }, governance: { models: { allow: [], ask: [], deny: [] } } });
+    const refused = await runExtension({
+      home,
+      command,
+      codexEfforts,
+      editorSettings,
+      steps: [
+        { label: /Codex CLI$/ },
+        { label: /gpt-6-astra$/ },
+        { label: '$(star) Set as Default' },
+        { label: 'medium', before: denyMedium },
+      ],
+    });
+    assert.equal(refused.errors.length, 1, JSON.stringify(editorSettings));
+    assert.match(refused.errors[0], /'gpt-6-astra' with reasoning effort 'medium' is denied/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex, { defaultModel: 'gpt-6-luna' });
+    assert.deepEqual(refused.settingUpdates, []);
+  }
+
+  // 3. A model allowed as such but denied at the configured effort is shown denied at that effort, and
+  // Set as Default still offers its permitted efforts and CLI default.
+  write({
+    backends: { codex: { defaultModel: 'gpt-6-astra', defaultEffort: 'low' } },
+    governance: { models: { allow: ['gpt-6-astra'], ask: [], deny: ['gpt-6-astra-low'] } },
+  });
+  const atEffort = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: 'high' }],
+  });
+  assert.deepEqual(atEffort.errors, []);
+  assert.match(atEffort.menus[1].items.find(item => item.label.endsWith('gpt-6-astra')).description, / at effort low$/);
+  assert.ok(atEffort.menus[1].items.find(item => item.label.endsWith('gpt-6-astra')).label.startsWith('$(circle-slash)'), 'shown denied');
+  assert.deepEqual(
+    atEffort.menus[3].items.map(item => item.label),
+    ['CLI default', 'medium', 'high', 'xhigh'],
+  );
+  assert.deepEqual(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex, { defaultModel: 'gpt-6-astra', defaultEffort: 'high' });
 });
 test('Manage Model Approvals opens in a multi-root window, where setup asks for one workspace', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-approvals-roots-'));

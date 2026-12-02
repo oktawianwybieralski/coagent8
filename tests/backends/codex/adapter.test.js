@@ -365,20 +365,27 @@ test('readCodexConfig and normalizeReasoningEffort default safe reasoning depth 
   assert.equal(normalizeReasoningEffort('max'), 'max');
 });
 
-test('Codex runs an explicit effort, else the configured defaultEffort, else config.toml (#294)', async () => {
-  const turnEffort = () =>
-    JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8')).records.find(r => r.method === 'turn/start').params.effort;
-  fs.writeFileSync(process.env.CODEX_CONFIG_PATH, 'model_reasoning_effort = "medium"\n');
+test('Codex runs an explicit effort, else the configured defaultEffort, else no override so Codex applies its own default (#294)', async () => {
+  const turnStart = () =>
+    JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8')).records.find(r => r.method === 'turn/start').params;
+  const turnEffort = () => turnStart().effort;
+  // A native value this parser does not know (`ultra`) must reach Codex untouched, not become 'low'.
+  fs.writeFileSync(process.env.CODEX_CONFIG_PATH, 'model_reasoning_effort = "ultra"\n');
   try {
-    // Adapter: explicit > defaultReasoningEffort > config.toml.
+    // Adapter: explicit > defaultReasoningEffort > no effort in turn/start.
     assert.equal((await execute('x', { ...options, reasoningEffort: 'high', defaultReasoningEffort: 'xhigh' })).status, 'completed');
     assert.equal(turnEffort(), 'high');
     await execute('x', { ...options, defaultReasoningEffort: 'xhigh' });
     assert.equal(turnEffort(), 'xhigh');
     await execute('x', { ...options });
-    assert.equal(turnEffort(), 'medium', 'config.toml without either');
+    assert.ok(!('effort' in turnStart()), 'without either, turn/start names no effort');
     await execute('x', { ...options, defaultReasoningEffort: 'bogus' });
-    assert.equal(turnEffort(), 'medium', 'an invalid configured effort falls back to config.toml');
+    assert.ok(!('effort' in turnStart()), 'an invalid configured effort sends none either');
+    // A resumed thread names none either.
+    await execute('x', { ...options, threadId: '11111111-aaaa-bbbb-cccc-123456789012' });
+    const capture = JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8'));
+    assert.ok(capture.records.some(r => r.method === 'thread/resume'));
+    assert.ok(!('effort' in turnStart()), 'a resumed thread keeps Codex default');
 
     // Controller: backends.codex.defaultEffort reaches a turn without reasoning_effort; an explicit one wins.
     const routing = { strategy: 'fixed', allowedBackends: ['codex'] };
@@ -394,7 +401,7 @@ test('Codex runs an explicit effort, else the configured defaultEffort, else con
     await saveConfig({ defaultBackend: 'codex', routing, backends: { codex: { defaultEffort: 'minimal' } } });
     const unaccepted = await executeTask('q', 'q', { backend: 'codex', model: options.model }, directory);
     assert.equal(unaccepted.isError, false);
-    assert.equal(turnEffort(), 'medium');
+    assert.equal(turnEffort(), undefined, "Codex's own default");
     assert.ok(
       unaccepted.warnings.some(w => /backends\.codex\.defaultEffort 'minimal' is not accepted by gpt-6\.1-sol/.test(w)),
       JSON.stringify(unaccepted.warnings),

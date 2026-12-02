@@ -12,6 +12,7 @@ import {
   isReasoningEffort,
   isValidModelIdentifier,
   namesModelOrVariant,
+  namesModelRun,
   type ReasoningEffort,
 } from './contracts/models.js';
 import { MODEL_RULES, type GovernanceSettings, type ModelRules } from './contracts/governance.js';
@@ -905,6 +906,7 @@ export async function setDefaultModel(
         `Model '${redactDiagnostic(model, 64)}' is denied by the user and cannot be set as the default.`,
       );
     }
+    if (options.effort) assertPairAllowed(current, model, options.effort);
     const settings = { ...current.backends[id], defaultModel: model };
     await writeConfig(
       validateConfig({
@@ -914,6 +916,19 @@ export async function setDefaultModel(
       file,
     );
   });
+}
+
+/**
+ * Throws `POLICY_DENIED` when `governance.models.deny` names the variant `model` runs as with
+ * `effort` passed beside it (`<model>-<effort>`), which a turn would refuse (#294).
+ */
+function assertPairAllowed(config: CoAgent8Config, model: string, effort: ReasoningEffort): void {
+  if (config.governance.models.deny.some(listed => namesModelRun(listed, model, { effort }))) {
+    throw new ToolError(
+      'POLICY_DENIED',
+      `Model '${redactDiagnostic(model, 64)}' with reasoning effort '${effort}' is denied by the user and cannot be set as the default.`,
+    );
+  }
 }
 
 /** Throws `INPUT_LIMIT` unless `effort` is null or an accepted effort name. */
@@ -938,19 +953,32 @@ function withDefaultEffort(settings: BackendSettings, effort: ReasoningEffort | 
  * @param effort - One of {@link REASONING_EFFORTS}, or null to remove `backends.<id>.defaultEffort`
  * so that the CLI's own default applies again.
  * @param file - The configuration file; the VS Code extension passes the one it gives the runtime.
- * @throws `ToolError` (`INPUT_LIMIT`) on an unknown backend or effort.
+ * @param options - `model`: refuse the write when `governance.models.deny` names that model with
+ * `effort`. `ifCurrent`: write only when the stored effort (null for none) is still this value,
+ * so that undoing an earlier write keeps a change made meanwhile.
+ * @returns The effort stored before (null for none) and whether this call wrote.
+ * @throws `ToolError` (`INPUT_LIMIT`) on an unknown backend or effort; `POLICY_DENIED` for a denied pair.
  * @throws When the configuration cannot be locked, read, validated or written.
  */
-export async function setDefaultEffort(id: ProviderId, effort: ReasoningEffort | null, file = getConfigFile()): Promise<void> {
+export async function setDefaultEffort(
+  id: ProviderId,
+  effort: ReasoningEffort | null,
+  file = getConfigFile(),
+  options: { model?: string; ifCurrent?: ReasoningEffort | null } = {},
+): Promise<{ previous: ReasoningEffort | null; written: boolean }> {
   if (!(PROVIDERS as readonly string[]).includes(id)) {
     throw new ToolError('INPUT_LIMIT', `Invalid backend '${redactDiagnostic(String(id), 32)}'. Supported: ${PROVIDERS.join(', ')}.`);
   }
   assertEffortChoice(effort);
   ensureConfigDir(file);
-  await withFileLock(file, async () => {
+  return withFileLock(file, async () => {
     const current = loadFileConfig(file);
+    const previous = current.backends[id]?.defaultEffort ?? null;
+    if ('ifCurrent' in options && previous !== (options.ifCurrent ?? null)) return { previous, written: false };
+    if (options.model && effort) assertPairAllowed(current, options.model, effort);
     const settings = withDefaultEffort(current.backends[id] ?? {}, effort);
     await writeConfig(validateConfig({ ...current, backends: { ...current.backends, [id]: settings } }), file);
+    return { previous, written: true };
   });
 }
 

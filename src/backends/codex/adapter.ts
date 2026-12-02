@@ -96,6 +96,17 @@ export function normalizeReasoningEffort(effort?: string | null, defaultEffort =
   return defaultEffort;
 }
 
+/**
+ * The effort CoAgent8 sends with a Codex turn: a valid explicit effort, else a valid configured
+ * default (`backends.codex.defaultEffort`), else undefined so that Codex uses its own default.
+ */
+export function codexTurnEffort(explicit?: string | null, configured?: string | null): string | undefined {
+  for (const effort of [explicit, configured]) {
+    if (typeof effort === 'string' && VALID_REASONING_EFFORTS.includes(effort.toLowerCase())) return effort.toLowerCase();
+  }
+  return undefined;
+}
+
 export async function probe(context?: BackendReadContext): Promise<AdapterProbeResult> {
   const versionProbe = await probeVersion(id, name, 'Codex probe', context);
   if (!versionProbe.resolved) return versionProbe.unresolved;
@@ -161,13 +172,11 @@ export async function probe(context?: BackendReadContext): Promise<AdapterProbeR
 }
 
 export async function execute(prompt: string, options: ExecutionOptions = {}): Promise<TerminalExecutionResult> {
-  const config = readCodexConfig();
   const model = options.model;
-  // Explicit effort, then the CoAgent8 configured default, then config.toml (or 'low').
-  const effort = normalizeReasoningEffort(
-    options.reasoningEffort,
-    normalizeReasoningEffort(options.defaultReasoningEffort, config.defaultReasoningEffort),
-  );
+  // Explicit effort, then the CoAgent8 configured default; without either no override is sent,
+  // so Codex applies its own effective default (config.toml, else the model's own), including
+  // values this parser does not know.
+  const effort = codexTurnEffort(options.reasoningEffort, options.defaultReasoningEffort);
   const requestedThread = options.nativeSessionId || options.threadId || null;
   const rejected = (code: ExecutionError['code'], message: string): TerminalExecutionResult => ({
     status: 'failed',

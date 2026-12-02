@@ -183,8 +183,10 @@ models) to the file. For a model with an optional effort (Codex, Claude Code) it
 also offers that model's efforts plus "CLI default" and writes or removes
 `backends.<id>.defaultEffort` in the file (no VS Code setting exists for it, #294).
 The model and the effort are one write under the file lease, applied to the file as
-it is then; on the VS Code setting path the effort is written first and a failed
-setting update is reported with the saved effort. Preparation (`prepareTask`)
+it is then and refused when `governance.models.deny` names the pair; the picker does
+not offer denied pairs. On the VS Code setting path the effort is written first
+(with the same pair check) and, when the setting update fails, restored with a
+conditional write (`setDefaultEffort` `ifCurrent`) that keeps a concurrent change. Preparation (`prepareTask`)
 resolves the configured effort before the deny rule, consent and its revalidation,
 so the user's rules govern it like an explicit effort: it applies only when the
 turn has no explicit or session `reasoning_effort` (a session's effort is kept when
@@ -192,12 +194,18 @@ the call names the session's model by another spelling, compared after
 resolution), the backend is not agy and the CLI's catalog lists the model with that
 effort; otherwise a warning, and the CLI's own default applies. The controller
 passes it to the adapter as `defaultReasoningEffort`; the session keeps only an
-explicit effort. Codex uses explicit > configured > `model_reasoning_effort` of
-`config.toml` (fallback `low`); Claude Code passes `--effort` and sets
+explicit effort. Codex sends explicit > configured, and otherwise no effort in
+`turn/start` (new or resumed thread), so Codex applies its own effective default;
+Claude Code passes `--effort` and sets
 `CLAUDE_CODE_EFFORT_LEVEL` (which outranks `--effort`) only for an explicit or
-configured effort, and otherwise leaves an inherited value alone. doctor reads the
-configured efforts once per call and reports them in the summary and in the full
-report (`configuredEfforts`). Workspace/default editor settings are not passed. Recorded defaults and remembered approvals write
+configured effort, and otherwise leaves an inherited value alone. A price-limited
+call (`output_price_below` without a model) evaluates each candidate, the default
+included, with the effort it would run (explicit, else the configured one it
+accepts) against the deny list (`effectiveEffort` in src/models/selection.ts). The
+model report and Manage Model Approvals evaluate approval the same way
+(`approval.effort`), while other permitted efforts stay selectable. doctor fills
+`configuredEfforts` from the configuration snapshot that supplies its models and
+renders the summary line inside the byte budget, before model rows are fitted. Workspace/default editor settings are not passed. Recorded defaults and remembered approvals write
 only to the file. Other hosts/CLI read the file, not VS Code settings. Unknown
 file properties are ignored and dropped on write; malformed/unreadable/invalid
 existing config blocks execution with POLICY_DENIED. Discovery remains available.
@@ -1888,7 +1896,7 @@ only with a new owner decision; details and evidence remain in Git history.
 | 2026-11-27 | Owner decision (#224): every agy turn on Windows, with its recovery, resume and the check before it, runs with a CoAgent8-owned profile that only the turn path creates (setup's checks, `--version`, `agy models` and `/usage` keep the user's own; doctor never creates it) (`USERPROFILE`), verified to configure no MCP server or plugin before every turn; commands in agy turns see that profile as their user profile, sessions of the user's own profile are not resumed, and macOS and Linux keep the inherited tools for now. |
 | 2026-12-01 | Owner decision (#288): `delegate` supports an opt-in fixed trailing `RESULT` section (`Changed`, `Check`, `Undone`), off by default, configured via `delegate.resultSection` in `config.json` to preserve the 7,700 B model-visible tool-definition budget; when enabled, the prompt asks for it, the formatted result places it last before the footer (after observed changes and any loop report), and a missing or incomplete section adds a warning. |
 | 2026-12-02 | Owner request (#284, #285): reviews that never ran or finished without judgement (errors, refusals before the turn, timeouts, cancellations, rate limits) report `Verdict: NOT_RUN (<short reason>)` instead of `BLOCKED`, while keeping the judged `BLOCKED` verdict when a continuation fails after an earlier judged turn; and the server owns the `SNAPSHOT:` envelope line (prompt omits it, gate ignores any model-written value, formatter writes `SNAPSHOT: <server snapshot>` while post-turn `verifyReviewSnapshot` / `snapshotChanged` still block). |
-| 2026-12-02 | Owner request (#294): a backend's default reasoning effort is a CoAgent8 setting, `backends.<id>.defaultEffort` (`none` to `max`) in config.json. A turn without an explicit or session `reasoning_effort` uses it ahead of the CLI's own default, governed by the user's model rules like an explicit effort; an effort the CLI's catalog does not list for the model is left out with a warning instead of failing the turn; agy, whose models carry the effort in their name, ignores it. Manage Model Approvals' "Set as Default" offers it for models with an optional effort, with "CLI default" to remove it. |
+| 2026-12-02 | Owner request (#294): a backend's default reasoning effort is a CoAgent8 setting, `backends.<id>.defaultEffort` (`none` to `max`) in config.json. A turn without an explicit or session `reasoning_effort` uses it ahead of the CLI's own default, governed by the user's model rules like an explicit effort (also in price-limited selection and in doctor's approval view); without an explicit or configured effort Codex gets no effort override; an effort the CLI's catalog does not list for the model is left out with a warning instead of failing the turn; agy, whose models carry the effort in their name, ignores it. Manage Model Approvals' "Set as Default" offers it for models with an optional effort, with "CLI default" to remove it. |
 
 ## Known limitations
 

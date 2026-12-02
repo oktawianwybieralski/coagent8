@@ -677,3 +677,36 @@ test('backends.<id>.defaultEffort is validated, set, cleared and kept beside the
   assert.equal(resolveConfiguredEffort('codex', 'max', undefined, 'gpt-6-astra', catalog).effort, undefined);
   assert.match(resolveConfiguredEffort('codex', 'low', undefined, 'plain', catalog).warning, /plain takes no reasoning effort/);
 });
+
+test('a default model-effort pair the user denies is refused, and setDefaultEffort can undo only its own write (#294)', async () => {
+  const { setDefaultModel, setDefaultEffort } = require('../src/config.ts');
+  const isolated = path.join(testTempDir, 'default-effort-pair.json');
+  const read = () => JSON.parse(fs.readFileSync(isolated, 'utf8')).backends.codex;
+  fs.writeFileSync(
+    isolated,
+    JSON.stringify({
+      backends: { codex: { defaultModel: 'gpt-6-luna', defaultEffort: 'low' } },
+      governance: { models: { allow: [], ask: [], deny: ['gpt-6-astra-high'] } },
+    }),
+  );
+  // Denied pair: neither the model nor the effort is written, by either writer.
+  await assert.rejects(() => setDefaultModel('codex', 'gpt-6-astra', isolated, { effort: 'high' }), {
+    code: 'POLICY_DENIED',
+    message: /'gpt-6-astra' with reasoning effort 'high' is denied/,
+  });
+  await assert.rejects(() => setDefaultEffort('codex', 'high', isolated, { model: 'gpt-6-astra' }), { code: 'POLICY_DENIED' });
+  assert.deepEqual(read(), { defaultModel: 'gpt-6-luna', defaultEffort: 'low' });
+  // Another effort, or CLI default, of the same model is allowed.
+  await setDefaultModel('codex', 'gpt-6-astra', isolated, { effort: 'xhigh' });
+  assert.deepEqual(read(), { defaultModel: 'gpt-6-astra', defaultEffort: 'xhigh' });
+
+  // The previous value is returned; an undo with ifCurrent writes only while the value is still its own.
+  assert.deepEqual(await setDefaultEffort('codex', 'medium', isolated), { previous: 'xhigh', written: true });
+  assert.deepEqual(await setDefaultEffort('codex', 'xhigh', isolated, { ifCurrent: 'medium' }), { previous: 'medium', written: true });
+  assert.equal(read().defaultEffort, 'xhigh', 'restored');
+  await setDefaultEffort('codex', 'max', isolated); // another window
+  assert.deepEqual(await setDefaultEffort('codex', null, isolated, { ifCurrent: 'medium' }), { previous: 'max', written: false });
+  assert.equal(read().defaultEffort, 'max', 'a concurrent change is kept');
+  assert.deepEqual(await setDefaultEffort('codex', null, isolated, { ifCurrent: 'max' }), { previous: 'max', written: true });
+  assert.equal(read().defaultEffort, undefined);
+});

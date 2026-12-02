@@ -202,3 +202,123 @@ test('a Claude turn runs the model Claude Code reports for its name, so consent 
     delete process.env.CLAUDE_FIXTURE_MODELS;
   }
 });
+
+/** A price list of exact entries, as the price tests build it. */
+function priceListOf(entries) {
+  const { matchPrices } = require('../../src/models/prices.ts');
+  const listed = entries.map(([id, output]) => ({
+    id: `openai/${id}`,
+    output,
+    input: null,
+    cachedInput: null,
+    cacheWrite: null,
+    cacheWriteLong: null,
+    tieredFrom: null,
+    released: null,
+  }));
+  return {
+    fetchedAt: Date.now(),
+    source: 'openrouter',
+    models: matchPrices(
+      listed,
+      entries.map(([id]) => id),
+    ),
+  };
+}
+
+test('a price limit chooses with the configured default effort each candidate runs, so a denied variant is skipped (#294)', () => {
+  const { choosePricedModel } = require('../../src/models/selection.ts');
+  const catalog = {
+    source: 'model/list',
+    models: [
+      { id: 'gpt-6-sol', efforts: ['low', 'high'], isDefault: true },
+      { id: 'gpt-6-luna', efforts: ['low', 'high'] },
+      { id: 'gpt-6-plain', efforts: [] },
+    ],
+  };
+  const prices = priceListOf([
+    ['gpt-6-sol', 10],
+    ['gpt-6-luna', 0.5],
+    ['gpt-6-plain', 0.1],
+  ]);
+  const sol = { model: 'gpt-6-sol', source: 'catalog' };
+  const deny = ['gpt-6-sol-high'];
+  // Explicit high: the default's high variant is denied, gpt-6-luna qualifies.
+  assert.deepEqual(choosePricedModel('codex', catalog, sol, { below: 20, effort: 'high' }, prices, deny), {
+    model: 'gpt-6-luna',
+    source: 'price-limit',
+  });
+  // Configured high behaves the same instead of keeping the default that preparation would refuse.
+  assert.deepEqual(choosePricedModel('codex', catalog, sol, { below: 20, configuredEffort: 'high' }, prices, deny), {
+    model: 'gpt-6-luna',
+    source: 'price-limit',
+  });
+  // Without a configured effort the default runs at the CLI default, which the variant rule does not cover.
+  assert.deepEqual(choosePricedModel('codex', catalog, sol, { below: 20 }, prices, deny), sol);
+  // A configured effort a model does not accept neither filters nor denies it: it runs the CLI default.
+  assert.deepEqual(
+    choosePricedModel('codex', catalog, undefined, { below: 20, configuredEffort: 'high' }, prices, ['gpt-6-sol-high', 'gpt-6-luna-high']),
+    { model: 'gpt-6-plain', source: 'price-limit' },
+  );
+  // agy replaces effort suffixes and ignores the configured effort.
+  assert.deepEqual(choosePricedModel('codex', catalog, sol, { below: 20, configuredEffort: 'high' }, prices, deny, true), sol);
+});
+
+test('doctor rows and the default are approved for the configured default effort a turn runs, as execution does (#294)', () => {
+  const { listModelCandidates } = require('../../src/models/selection.ts');
+  const catalog = {
+    source: 'model/list',
+    models: [
+      { id: 'gpt-6.1-sol', efforts: ['low', 'high'], isDefault: true },
+      { id: 'gpt-6-plain', efforts: [] },
+    ],
+  };
+  const prices = priceListOf([
+    ['gpt-6.1-sol', 1],
+    ['gpt-6-plain', 1],
+  ]);
+  const settings = { priceMultiplier: 2, askAbovePrice: 20, models: { allow: ['gpt-6.1-sol'], ask: [], deny: ['gpt-6.1-sol-low'] } };
+  const sol = { model: 'gpt-6.1-sol', source: 'catalog' };
+  const [withLow, plain] = listModelCandidates('codex', catalog, sol, prices, settings, 'low');
+  assert.equal(withLow.approval.denied, true, 'allowed as a model, denied at the configured low');
+  assert.equal(withLow.approval.effort, 'low');
+  assert.equal(withLow.approval.ruleEntry, 'gpt-6.1-sol-low');
+  assert.deepEqual(withLow.efforts, ['low', 'high'], 'the other efforts stay listed');
+  assert.equal(plain.approval.effort, undefined, 'a model without that effort is evaluated at the CLI default');
+  const [atHigh] = listModelCandidates('codex', catalog, sol, prices, settings, 'high');
+  assert.equal(atHigh.approval.denied, false);
+  assert.equal(atHigh.approval.basis, 'allow');
+  const [cliDefault] = listModelCandidates('codex', catalog, sol, prices, settings);
+  assert.equal(cliDefault.approval.denied, false, 'without a configured effort the model rule applies');
+  const [agy] = listModelCandidates('agy', catalog, sol, prices, settings, 'low', true);
+  assert.equal(agy.approval.effort, undefined, 'agy ignores the configured effort');
+});
+
+test('doctor reports a default model denied at its configured effort, and the configured efforts from its own snapshot (#294)', async () => {
+  const { runModelReport, formatModelSummary } = require('../../src/diagnostics/doctor.ts');
+  for (const id of ['codex', 'claude', 'agy']) {
+    adapterRegistry[id] = {
+      ...original[id],
+      inspectQuota: async () => undefined,
+      observeModel: undefined,
+      listModels:
+        id === 'codex'
+          ? async () => ({ source: 'codex fixture', models: [{ id: 'gpt-6.1-sol', efforts: ['low', 'high'], isDefault: true }] })
+          : undefined,
+      probe: async () => ({ id, installed: id === 'codex', version: `${id} 9.9.${randomUUID().slice(0, 4)}`, executionSupported: true }),
+    };
+  }
+  await saveConfig({
+    routing: { strategy: 'fixed', allowedBackends: ['codex'] },
+    backends: { codex: { defaultEffort: 'low' } },
+    governance: { models: { allow: ['gpt-6.1-sol'], ask: [], deny: ['gpt-6.1-sol-low'] } },
+  });
+  try {
+    const report = await runModelReport({ backend: 'codex' });
+    assert.equal(report.backends.codex.defaultModel.denied, true, 'the default runs at low, which is denied');
+    assert.deepEqual(report.configuredEfforts, { codex: { effort: 'low', used: true } });
+    assert.match(formatModelSummary(report), /Configured default effort \(.*\): codex low/);
+  } finally {
+    await saveConfig({ backends: { codex: {} }, governance: { models: { allow: [], ask: [], deny: [] } } });
+  }
+});
