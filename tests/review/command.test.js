@@ -872,3 +872,18 @@ test('index flags set in the snapshot count as a change, and an ignored recreate
   git('rm', '-q', '--cached', 'b.txt');
   assert.equal(await countStagedDrift(dir), 0, 'the ignored file is not in the final state, which shows the deletion');
 });
+
+test('an ignored file at a staged-deleted generated path does not bind the identity', async () => {
+  const { collectReviewInput } = require('../../src/review/input.ts');
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), '{"v": 1}\n');
+  git('add', 'package-lock.json');
+  git('commit', '-qm', 'lockfile');
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'package-lock.json\n');
+  git('add', '.gitignore');
+  git('rm', '-q', '--cached', 'package-lock.json');
+  const identity = async () => (await collectReviewInput('uncommitted', dir, null)).context.expectedSnapshot;
+  const before = await identity();
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), '{"v": 2}\n');
+  assert.equal(await identity(), before);
+});

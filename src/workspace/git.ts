@@ -476,7 +476,19 @@ export async function collectGitScope(
       const present: string[] = [];
       for (const file of batch) {
         const stat = await fs.lstat(path.join(top, file)).catch(() => undefined);
-        if (stat?.isFile()) present.push(file);
+        // An ignored file at a generated path is no part of the change: its bytes do not bind it.
+        if (
+          stat &&
+          (await git(['check-ignore', '-q', '--', path.join(top, file)]).then(
+            () => true,
+            (err: unknown) => {
+              if (err instanceof ToolError) throw err;
+              return false;
+            },
+          ))
+        )
+          ids.push(`${file}:ignored`);
+        else if (stat?.isFile()) present.push(file);
         // A link is its target, as Git stores it.
         else if (stat?.isSymbolicLink()) ids.push(`${file}:link:${await fs.readlink(path.join(top, file)).catch(() => 'unreadable')}`);
         else ids.push(`${file}:absent`);

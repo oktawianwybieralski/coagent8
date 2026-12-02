@@ -227,7 +227,7 @@ export async function executeReview(
         : []),
       ...(scopeInfo.generatedPaths.length
         ? [
-            `${scopeInfo.generatedPaths.length > LISTED_CHANGED_FILES ? `${scopeInfo.generatedPaths.length} changed files are` : 'These changed files are'} generated (lockfiles, source maps, dist/); they are part of the change${scopeInfo.generatedPaths.length > LISTED_CHANGED_FILES ? '.' : `: ${scopeInfo.generatedPaths.join(', ')}.`}`,
+            `${scopeInfo.generatedPaths.length > LISTED_CHANGED_FILES ? `${scopeInfo.generatedPaths.length} changed files are` : 'These changed files are'} generated (lockfiles, source maps, dist/); they are part of the change${scopeInfo.generatedPaths.length > LISTED_CHANGED_FILES ? `; list every changed file with: ${listCommand(scopeInfo, inSnapshot)}` : `: ${scopeInfo.generatedPaths.join(', ')}.`}`,
           ]
         : []),
       "Read the whole change and any other file you need to judge it, as you would for a colleague's pull request. When a command's output is cut, read that file or hunk again in smaller pieces until you have seen every changed line.",
@@ -528,6 +528,10 @@ const LISTED_CHANGED_FILES = 300;
 function changedFileLines(info: GitScopeInfo, inSnapshot: boolean): string[] {
   const paths = info.changedPaths;
   if (info.changedPathsCut) return [`The list of changed files is too long to give here; list them with: ${listCommand(info, inSnapshot)}`];
-  if (paths.length <= LISTED_CHANGED_FILES) return [`Changed files (${paths.length}):`, ...paths.map(entry => `- ${entry}`)];
+  if (paths.length <= LISTED_CHANGED_FILES)
+    return [
+      `Changed files${info.generatedPaths.length ? ' besides the generated ones' : ''} (${paths.length}):`,
+      ...paths.map(entry => `- ${entry}`),
+    ];
   return [`${paths.length} changed files; list them with: ${listCommand(info, inSnapshot)}`];
 }
