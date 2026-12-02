@@ -91,6 +91,9 @@ export interface ListPrice {
   source: string;
 }
 
+/** Server-derived review verdict of a turn or task (`#284`). */
+export type ReviewVerdict = 'READY' | 'BLOCKED' | 'NOT_RUN' | 'NOT_APPLICABLE';
+
 export interface TaskExecutionResult {
   isError: boolean;
   provider: ProviderId | null;
@@ -103,8 +106,10 @@ export interface TaskExecutionResult {
   /** List price of the model, when the price list matched it exactly. */
   listPrice?: ListPrice;
   review?: {
-    verdict: 'READY' | 'BLOCKED' | 'NOT_APPLICABLE';
+    verdict: ReviewVerdict;
     reason?: string;
+    /** Server-collected snapshot bound to this review, written into the formatted envelope (`#285`). */
+    snapshot?: string;
   };
   /** What the server observed in the workspace around a `workspace-write` turn (`DELEGATE-001w`). */
   changes?: WorkspaceChanges;

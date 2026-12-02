@@ -65,10 +65,8 @@ function fixture() {
     probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
     execute: async (prompt, options) => {
       seen.push({ prompt, cwd: options.cwd, shown: shownBy(prompt, options.cwd) });
-      const snapshot = /SNAPSHOT: (\S+)/.exec(prompt)[1];
       const text = [
         'REVIEW: 1',
-        `SNAPSHOT: ${snapshot}`,
         'COVERAGE: COMPLETE',
         'VERDICT: READY',
         'Reviewed: the change',
@@ -410,7 +408,6 @@ function partialReviewer({ completeAt, same = false }) {
       const complete = turn >= completeAt;
       const text = [
         'REVIEW: 1',
-        `SNAPSHOT: ${/SNAPSHOT: (\S+)/.exec(prompt)[1]}`,
         `COVERAGE: ${complete ? 'COMPLETE' : 'PARTIAL'}`,
         `VERDICT: ${complete ? 'READY' : 'BLOCKED'}`,
         `Reviewed: ${same ? 'some files' : `files of round ${turn}`}`,
@@ -519,7 +516,6 @@ test('a continuation that fails keeps the earlier turn findings, and a staged ge
       }
       const text = [
         'REVIEW: 1',
-        `SNAPSHOT: ${/SNAPSHOT: (\S+)/.exec(prompt)[1]}`,
         'COVERAGE: PARTIAL',
         'VERDICT: BLOCKED',
         'Reviewed: part of a.txt',
@@ -544,6 +540,7 @@ test('a continuation that fails keeps the earlier turn findings, and a staged ge
   try {
     const outcome = await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
     assert.equal(calls, 2);
+    assert.equal(outcome.review.verdict, 'BLOCKED', 'earlier judged turn keeps BLOCKED when continuation fails');
     assert.match(outcome.result.output, /The early finding/);
     assert.ok(outcome.warnings.some(w => /A continuation of the review failed \(RATE_LIMITED/.test(w)));
   } finally {
@@ -583,7 +580,6 @@ test('a continuation that runs out of time ends the call as timed out, with the 
       }
       const text = [
         'REVIEW: 1',
-        `SNAPSHOT: ${/SNAPSHOT: (\S+)/.exec(prompt)[1]}`,
         'COVERAGE: PARTIAL',
         'VERDICT: BLOCKED',
         'Reviewed: half of a.txt',
@@ -609,6 +605,7 @@ test('a continuation that runs out of time ends the call as timed out, with the 
     const outcome = await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
     assert.equal(outcome.result.status, 'timed_out');
     assert.equal(outcome.isError, true);
+    assert.equal(outcome.review.verdict, 'BLOCKED', 'earlier judged turn keeps BLOCKED when continuation times out');
     assert.match(outcome.result.output, /The finding before the timeout/);
   } finally {
     adapterRegistry.agy = original;
@@ -633,7 +630,6 @@ test('a continuation without a usable envelope keeps the earlier findings', asyn
           ? 'I looked at more files but ran out of room.'
           : [
               'REVIEW: 1',
-              `SNAPSHOT: ${/SNAPSHOT: (\S+)/.exec(prompt)[1]}`,
               'COVERAGE: PARTIAL',
               'VERDICT: BLOCKED',
               'Reviewed: half of a.txt',
@@ -679,7 +675,6 @@ test('a reviewer that changes its snapshot cannot get READY', async () => {
       fs.writeFileSync(path.join(options.cwd, 'a.txt'), 'edited by the reviewer\n');
       const text = [
         'REVIEW: 1',
-        `SNAPSHOT: ${/SNAPSHOT: (\S+)/.exec(prompt)[1]}`,
         'COVERAGE: COMPLETE',
         'VERDICT: READY',
         'Reviewed: a.txt',
@@ -740,14 +735,9 @@ test('a committed review with server checks is invalidated when the checked work
     probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
     execute: async (prompt, options) => {
       fs.writeFileSync(path.join(dir, 'a.txt'), 'edited in the work tree during the turn\n');
-      const text = [
-        'REVIEW: 1',
-        `SNAPSHOT: ${/SNAPSHOT: (\S+)/.exec(prompt)[1]}`,
-        'COVERAGE: COMPLETE',
-        'VERDICT: READY',
-        'Reviewed: a.txt',
-        'CHECKS: typecheck=NOT_RUN; tests=PASS',
-      ].join('\n');
+      const text = ['REVIEW: 1', 'COVERAGE: COMPLETE', 'VERDICT: READY', 'Reviewed: a.txt', 'CHECKS: typecheck=NOT_RUN; tests=PASS'].join(
+        '\n',
+      );
       options.onEvent({ type: 'assistant_message', messageId: 'm', text });
       return {
         status: 'completed',

@@ -324,8 +324,8 @@ test('CONTEXT-001: an execution result is text only and its footer carries every
     ),
   );
   assert.deepEqual(failed.error, { code: 'AUTH_REQUIRED', retryable: false, message: 'Sign in to Codex.' });
-  assert.equal(failed.verdict, 'BLOCKED');
-  assert.equal(failed.reason, null, 'the error line already states why');
+  assert.equal(failed.verdict, 'NOT_RUN');
+  assert.equal(failed.reason, 'auth required');
 
   const consult = readResult(
     await formatExecutionResult(
@@ -468,4 +468,56 @@ test('a refused call that started no turn does not claim its session has no hist
   const text = refused.content[0].text;
   assert.match(text, /session_handle=syn_sess_closed \(finished\)/);
   assert.doesNotMatch(text, /no history/);
+});
+
+test('#284: review errors report Verdict: NOT_RUN (<short reason>), while pre-evaluated BLOCKED on continuation timeout stays BLOCKED', () => {
+  for (const [status, error, expectedReason] of [
+    ['failed', { code: 'POLICY_DENIED', message: 'No model turn started.', retryable: false }, 'policy denied'],
+    ['cancelled', { code: 'ABORTED', message: 'Request cancelled.', retryable: false }, 'cancelled'],
+    ['timed_out', { code: 'TIMEOUT', message: 'Execution deadline exceeded.', retryable: false }, 'timed out'],
+    ['failed', { code: 'RATE_LIMITED', message: 'Quota exhausted.', retryable: true }, 'rate limited'],
+  ]) {
+    const formatted = formatExecutionResult(
+      'codex',
+      {
+        status,
+        isError: true,
+        output: '',
+        error,
+        truncated: false,
+        continuationAvailable: false,
+      },
+      '',
+      null,
+      { turn: 0, toolCount: 0, durationMs: 3400, historyAvailable: false },
+      { requireEnvelope: true },
+    );
+    const parsed = readResult(formatted);
+    assert.equal(parsed.verdict, 'NOT_RUN');
+    assert.equal(parsed.reason, expectedReason);
+    assert.match(formatted.content[0].text, new RegExp(`^Verdict: NOT_RUN \\(${expectedReason}\\)$`, 'm'));
+  }
+
+  // Earlier judged PARTIAL review whose continuation timed out keeps BLOCKED with the error shown.
+  const partialOutcome = formatExecutionResult({
+    isError: true,
+    provider: 'agy',
+    result: {
+      status: 'timed_out',
+      isError: true,
+      output: 'REVIEW: 1\nCOVERAGE: PARTIAL\nVERDICT: BLOCKED\n[P2] a.ts:1\nProblem: Bug.\nCHECKS: typecheck=NOT_RUN; tests=NOT_RUN',
+      error: { code: 'TIMEOUT', message: 'Review timed out before it could continue.', retryable: false },
+      truncated: false,
+      continuationAvailable: true,
+    },
+    sessionHandle: 'syn_sess_partial',
+    meta: { turn: 1, toolCount: 0, durationMs: 5000, historyAvailable: true },
+    warnings: [],
+    review: { verdict: 'BLOCKED', reason: 'Blocker issue [P1/P2] reported; Review coverage is partial', snapshot: 's#1' },
+  });
+  const parsedPartial = readResult(partialOutcome);
+  assert.equal(parsedPartial.error?.code, 'TIMEOUT');
+  assert.equal(parsedPartial.verdict, 'BLOCKED');
+  assert.match(parsedPartial.answer, /^SNAPSHOT: s#1$/m);
+  assert.match(partialOutcome.content[0].text, /^Verdict: BLOCKED \(Blocker issue \[P1\/P2\] reported; Review coverage is partial\)$/m);
 });

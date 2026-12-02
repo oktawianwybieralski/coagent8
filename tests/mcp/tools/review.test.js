@@ -58,7 +58,6 @@ test('review prompt asks for the change as in a chat: the Git command, the chang
         model: 'gemini-test',
         output: [
           'REVIEW: 1',
-          received.match(/^SNAPSHOT: .+$/m)[0],
           'COVERAGE: COMPLETE',
           'VERDICT: READY',
           'Reviewed: a.ts',
@@ -74,7 +73,12 @@ test('review prompt asks for the change as in a chat: the Git command, the chang
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
     const result = await handleReview('review', {}, repo);
     assert.ok(prompt.startsWith(withAnswerLanguage('Review this change: Uncommitted working changes')), prompt.slice(0, 80));
-    assert.match(prompt, new RegExp(`SNAPSHOT: ${head}\\+uncommitted#[0-9a-f]{64}\\n`));
+    assert.ok(!prompt.includes('SNAPSHOT:'), 'the prompt does not ask the model to copy SNAPSHOT (#285)');
+    assert.match(
+      readResult(result).answer,
+      new RegExp(`^REVIEW: 1\\nSNAPSHOT: ${head}\\+uncommitted#[0-9a-f]{64}\\nCOVERAGE: COMPLETE`, 'm'),
+      'the server writes SNAPSHOT into the returned envelope (#285)',
+    );
     for (const line of [
       'REVIEW: <turn>',
       'COVERAGE: COMPLETE | PARTIAL',
@@ -149,15 +153,23 @@ test('CUR-001 reproductions cannot turn fake COMPLETE/READY into approval', asyn
     name: 'fixture',
     probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
     execute: async prompt => {
-      const snapshot = wrongSnapshot ? 'not-the-requested-snapshot' : prompt.match(/^SNAPSHOT: (.+)$/m)[1];
       const mark = readMark(prompt);
       if (mutate) fs.appendFileSync(path.join(repo, 'README.md'), 'Changed during review.\n');
+      const snapshotLine = wrongSnapshot ? ['SNAPSHOT: not-the-requested-snapshot'] : [];
       return {
         status: 'completed',
         isError: false,
         truncated: false,
         continuationAvailable: false,
-        output: `REVIEW: 1\nSNAPSHOT: ${snapshot}\nCOVERAGE: COMPLETE\nVERDICT: READY\nReviewed: files (${mark})\nCHECKS: ${checks}\nEND_REVIEW`,
+        output: [
+          'REVIEW: 1',
+          ...snapshotLine,
+          'COVERAGE: COMPLETE',
+          'VERDICT: READY',
+          `Reviewed: files (${mark})`,
+          `CHECKS: ${checks}`,
+          'END_REVIEW',
+        ].join('\n'),
       };
     },
   };
@@ -191,13 +203,20 @@ test('CUR-001 reproductions cannot turn fake COMPLETE/READY into approval', asyn
     );
     git('commit', '-qm', 'rename fixture');
     wrongSnapshot = true;
-    assert.equal(readResult(await handleReview('review', {}, repo)).verdict, 'BLOCKED');
+    const wrongSnapshotResult = readResult(await handleReview('review', {}, repo));
+    assert.equal(wrongSnapshotResult.verdict, 'READY', 'miscopied model SNAPSHOT stays READY when server checks pass (#285)');
+    assert.doesNotMatch(wrongSnapshotResult.answer, /not-the-requested-snapshot/, 'server replaces model-written SNAPSHOT');
+    assert.match(wrongSnapshotResult.answer, /^SNAPSHOT: \S+#[0-9a-f]{64}$/m);
     wrongSnapshot = false;
     checks = 'typecheck=FAIL; tests=PASS';
-    assert.equal(readResult(await handleReview('review', {}, repo)).verdict, 'BLOCKED');
+    assert.equal(readResult(await handleReview('review', { instructions: 'check fail' }, repo)).verdict, 'BLOCKED');
     checks = 'typecheck=PASS; tests=PASS';
     mutate = true;
-    assert.equal(readResult(await handleReview('review', {}, repo)).verdict, 'BLOCKED', 'changes during the turn invalidate the snapshot');
+    assert.equal(
+      readResult(await handleReview('review', { instructions: 'mutate during turn' }, repo)).verdict,
+      'BLOCKED',
+      'changes during the turn invalidate the snapshot',
+    );
     mutate = false;
     fs.writeFileSync(path.join(repo, 'oversized.md'), 'x'.repeat(256 * 1024 + 1));
     assert.equal(readResult(await handleReview('review', {}, repo)).verdict, 'BLOCKED', 'omitted untracked input must block');
@@ -333,13 +352,11 @@ test('recheck failure or workspace mutation during review turn blocks READY verd
       // Simulate workspace change during turn execution
       const mark = readMark(prompt);
       fs.writeFileSync(path.join(repo, 'file.ts'), 'const x = 3;\n');
-      const snapshot = prompt.match(/^SNAPSHOT: (.+)$/m)[1];
       return {
         status: 'completed',
         isError: false,
         output: [
           'REVIEW: 1',
-          `SNAPSHOT: ${snapshot}`,
           'COVERAGE: COMPLETE',
           'VERDICT: READY',
           `Reviewed: file.ts (${mark})`,
@@ -382,14 +399,12 @@ test('an untracked binary is named to the reviewer and READY says it was not rev
     probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
     execute: async prompt => {
       seenPrompt = prompt;
-      const snapshot = prompt.match(/^SNAPSHOT: (.+)$/m)[1];
       const mark = readMark(prompt);
       return {
         status: 'completed',
         isError: false,
         output: [
           'REVIEW: 1',
-          `SNAPSHOT: ${snapshot}`,
           'COVERAGE: COMPLETE',
           'VERDICT: READY',
           `Reviewed: file.ts (${mark})`,
@@ -680,7 +695,6 @@ test('review mode: async returns a task handle, runs checks/snapshot/gate identi
         }
       }
       if (mutateDuringTurn) fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 99;\n');
-      const snapshot = prompt.match(/^SNAPSHOT: (.+)$/m)[1];
       const mark = readMark(prompt);
       return {
         status: 'completed',
@@ -691,7 +705,6 @@ test('review mode: async returns a task handle, runs checks/snapshot/gate identi
         model: 'fixture-model',
         output: [
           'REVIEW: 1',
-          `SNAPSHOT: ${snapshot}`,
           'COVERAGE: COMPLETE',
           'VERDICT: READY',
           `Reviewed: a.ts (${mark})`,
@@ -787,7 +800,8 @@ test('review mode: async returns a task handle, runs checks/snapshot/gate identi
     holdExecute = null;
     const cancelDone = await waitTask(cancelStart.structuredContent.taskHandle);
     assert.equal(cancelDone.state, 'cancelled');
-    assert.match(cancelDone.result.text, /Verdict: BLOCKED/);
+    assert.equal(cancelDone.review?.verdict, 'NOT_RUN');
+    assert.match(cancelDone.result.text, /Verdict: NOT_RUN \(cancelled\)/);
   } finally {
     await stopActiveDelegations();
     adapterRegistry.agy = original;
@@ -817,7 +831,6 @@ test('review mode: async fails closed on failed server check and invalid State E
     name: 'fixture',
     probe: async () => ({ id: 'agy', installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
     execute: async prompt => {
-      const snapshot = prompt.match(/^SNAPSHOT: (.+)$/m)[1];
       const mark = readMark(prompt);
       return {
         status: 'completed',
@@ -828,14 +841,9 @@ test('review mode: async fails closed on failed server check and invalid State E
         model: 'fixture-model',
         output: invalidEnvelope
           ? 'Looks good to me! VERDICT: READY'
-          : [
-              'REVIEW: 1',
-              `SNAPSHOT: ${snapshot}`,
-              'COVERAGE: COMPLETE',
-              'VERDICT: READY',
-              `Reviewed: a.ts (${mark})`,
-              'CHECKS: typecheck=PASS; tests=PASS',
-            ].join('\n'),
+          : ['REVIEW: 1', 'COVERAGE: COMPLETE', 'VERDICT: READY', `Reviewed: a.ts (${mark})`, 'CHECKS: typecheck=PASS; tests=PASS'].join(
+              '\n',
+            ),
       };
     },
   };
@@ -935,7 +943,6 @@ test('a large async review runs in one turn, is charged once, continues in its s
           };
         }
       }
-      const snapshot = prompt.match(/^SNAPSHOT: (.+)$/m)[1];
       return {
         status: 'completed',
         isError: false,
@@ -945,7 +952,6 @@ test('a large async review runs in one turn, is charged once, continues in its s
         model: 'fixture-model',
         output: [
           'REVIEW: 1',
-          `SNAPSHOT: ${snapshot}`,
           'COVERAGE: COMPLETE',
           'VERDICT: READY',
           'Reviewed: part1.ts and part2.ts',
@@ -1030,7 +1036,8 @@ test('a large async review runs in one turn, is charged once, continues in its s
     const cancelBySessionDone = await waitTask(cancelBySessionStart.structuredContent.taskHandle);
     assert.equal(cancelBySessionDone.state, 'cancelled');
     assert.equal(executeCalls, 1, 'no further turn after the cancel');
-    assert.match(cancelBySessionDone.result.text, /Verdict: BLOCKED/);
+    assert.equal(cancelBySessionDone.review?.verdict, 'NOT_RUN');
+    assert.match(cancelBySessionDone.result.text, /Verdict: NOT_RUN \(cancelled\)/);
 
     // 4. Cancelling a running async review via task_handle stops the entire background task.
     executeCalls = 0;
@@ -1048,7 +1055,8 @@ test('a large async review runs in one turn, is charged once, continues in its s
     const cancelByTaskDone = await waitTask(cancelByTaskStart.structuredContent.taskHandle);
     assert.equal(cancelByTaskDone.state, 'cancelled');
     assert.equal(executeCalls, 1, 'no further turn after the task_handle cancel');
-    assert.match(cancelByTaskDone.result.text, /Verdict: BLOCKED/);
+    assert.equal(cancelByTaskDone.review?.verdict, 'NOT_RUN');
+    assert.match(cancelByTaskDone.result.text, /Verdict: NOT_RUN \(cancelled\)/);
   } finally {
     releaseHeldTurn?.();
     await stopActiveDelegations();
@@ -1111,7 +1119,6 @@ test('MCP server deducts pre-launch setup and consent time from async deadline a
           };
         }
       }
-      const snapshot = prompt.match(/^SNAPSHOT: (.+)$/m)[1];
       const mark = readMark(prompt);
       return {
         status: 'completed',
@@ -1122,7 +1129,6 @@ test('MCP server deducts pre-launch setup and consent time from async deadline a
         model: 'fixture-model',
         output: [
           'REVIEW: 1',
-          `SNAPSHOT: ${snapshot}`,
           'COVERAGE: COMPLETE',
           'VERDICT: READY',
           `Reviewed: a.ts (${mark})`,
@@ -1266,6 +1272,171 @@ test('MCP server deducts pre-launch setup and consent time from async deadline a
     }
   } finally {
     holdExecute?.resolve?.();
+    await stopActiveDelegations();
+    await client.close().catch(() => {});
+    await server.close().catch(() => {});
+    adapterRegistry.agy = original;
+    if (previousHostConsentEnv === undefined) delete process.env.COAGENT8_HOST_EXECUTION;
+    else process.env.COAGENT8_HOST_EXECUTION = previousHostConsentEnv;
+  }
+});
+
+test('#284: refusal before the turn, failed turn, timeout, cancellation and rate limit report NOT_RUN in sync, async, task and wait', async () => {
+  const { createServer } = require('../../../src/mcp/server.ts');
+  const { handleSession } = require('../../../src/mcp/tools/session.tool.ts');
+  const { stopActiveDelegations } = require('../../../src/execution/delegation.ts');
+  const { readTask } = require('../../../src/sessions/tasks.ts');
+  const { runWaitCli } = require('../../../src/sessions/wait-cli.ts');
+  const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
+  const { ListRootsRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
+  const { pathToFileURL } = require('node:url');
+  const { setTimeout: delay } = require('node:timers/promises');
+
+  const repo = path.join(tempDir, 'repo-review-not-run-cases');
+  fs.mkdirSync(repo);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 1;\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 2;\n');
+  git('add', 'a.ts');
+  git('commit', '-qm', 'head');
+  // Uncommitted drift causes POLICY_DENIED before any turn when reviewing HEAD~1.
+
+  let turnOutcome = null;
+  const original = adapterRegistry.agy;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ id: 'agy', installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async () => turnOutcome,
+  };
+
+  const server = createServer();
+  const client = new Client({ name: 'claude-code', version: '1' }, { capabilities: { roots: {} } });
+  client.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: [{ uri: pathToFileURL(repo).href }] }));
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+  const waitTask = async taskHandle => {
+    const deadline = Date.now() + 15_000;
+    for (;;) {
+      const task = readTask(taskHandle);
+      if (task && task.state !== 'running') return task;
+      assert.ok(Date.now() < deadline, 'async review finished in time');
+      await delay(25);
+    }
+  };
+
+  const previousHostConsentEnv = process.env.COAGENT8_HOST_EXECUTION;
+  process.env.COAGENT8_HOST_EXECUTION = 'accepted';
+
+  try {
+    await saveConfig({
+      hostExecution: 'accepted',
+      defaultBackend: 'agy',
+      routing: { strategy: 'fixed', allowedBackends: ['agy'] },
+      governance: { models: { allow: ['fixture-model'] } },
+    });
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+
+    // 1. POLICY_DENIED refusal before any turn (via MCP tools/call, sync and async) reports Verdict: NOT_RUN (policy denied).
+    for (const mode of ['sync', 'async']) {
+      const refused = await client.callTool({
+        name: 'review',
+        arguments: { scope: 'HEAD~1', checks: ['node -e 0'], mode, workspace_path: repo },
+      });
+      assert.equal(refused.isError, true, mode);
+      const parsed = readResult(refused);
+      assert.equal(parsed.error?.code, 'POLICY_DENIED', mode);
+      assert.equal(parsed.verdict, 'NOT_RUN', mode);
+      assert.equal(parsed.reason, 'policy denied', mode);
+    }
+
+    // 2. Failed, timed-out, cancelled and rate-limited turns report NOT_RUN in sync and async (task record, session task, wait).
+    const cases = [
+      [
+        'failed',
+        {
+          status: 'failed',
+          isError: true,
+          output: '',
+          truncated: false,
+          continuationAvailable: false,
+          error: { code: 'PROCESS_ERROR', message: 'boom', retryable: false },
+        },
+        'failed',
+        'process error',
+      ],
+      [
+        'timed_out',
+        {
+          status: 'timed_out',
+          isError: true,
+          output: '',
+          truncated: false,
+          continuationAvailable: false,
+          error: { code: 'TIMEOUT', message: 'deadline', retryable: false },
+        },
+        'timed_out',
+        'timed out',
+      ],
+      [
+        'cancelled',
+        {
+          status: 'cancelled',
+          isError: true,
+          output: '',
+          truncated: false,
+          continuationAvailable: false,
+          error: { code: 'ABORTED', message: 'stopped', retryable: false },
+        },
+        'cancelled',
+        'cancelled',
+      ],
+      [
+        'rate_limited',
+        {
+          status: 'failed',
+          isError: true,
+          output: '',
+          truncated: false,
+          continuationAvailable: false,
+          error: { code: 'RATE_LIMITED', message: 'quota exhausted', retryable: true },
+        },
+        'rate_limited',
+        'rate limited',
+      ],
+    ];
+
+    for (const [idx, [label, res, expectedState, expectedReason]] of cases.entries()) {
+      turnOutcome = res;
+      const sync = readResult(await handleReview('review', { scope: 'HEAD', instructions: `sync-${label}-${idx}` }, repo));
+      assert.equal(sync.verdict, 'NOT_RUN', `sync ${label}`);
+      assert.equal(sync.reason, expectedReason, `sync ${label}`);
+
+      const started = await handleReview('review', { mode: 'async', scope: 'HEAD', instructions: `async-${label}-${idx}` }, repo);
+      const taskHandle = started.structuredContent.taskHandle;
+      const finished = await waitTask(taskHandle);
+      assert.equal(finished.state, expectedState, `async ${label}`);
+      assert.equal(finished.review?.verdict, 'NOT_RUN', `async task review ${label}`);
+      assert.equal(finished.review?.reason, expectedReason, `async task reason ${label}`);
+      assert.match(finished.result.text, new RegExp(`Verdict: NOT_RUN \\(${expectedReason}\\)`), `async result ${label}`);
+
+      const taskRead = await handleSession({ action: 'task', task_handle: taskHandle }, repo);
+      assert.equal(taskRead.structuredContent.review?.verdict, 'NOT_RUN', `session task ${label}`);
+      assert.match(taskRead.content[0].text, new RegExp(`Verdict: NOT_RUN \\(${expectedReason}\\)`), `session text ${label}`);
+
+      const chunks = [];
+      const exitCode = await runWaitCli([taskHandle], { write: c => chunks.push(String(c)) }, { write: () => {} });
+      assert.equal(exitCode, 1, `wait exit ${label}`);
+      assert.match(chunks.join(''), new RegExp(`Verdict: NOT_RUN \\(${expectedReason}\\)`), `wait output ${label}`);
+    }
+  } finally {
     await stopActiveDelegations();
     await client.close().catch(() => {});
     await server.close().catch(() => {});

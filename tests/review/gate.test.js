@@ -6,18 +6,22 @@ const { evaluateStateEnvelopeGate } = require('../../src/review/gate.ts');
 const verdictOf = (output, truncated, requireEnvelope = false) => evaluateStateEnvelopeGate(output, truncated, requireEnvelope).verdict;
 const { readResult } = require('../helpers/result.cjs');
 
-test('CUR-001 rejects incomplete input, mismatched snapshots, invalid and failed checks', () => {
+test('CUR-001 rejects incomplete input, invalid and failed checks, while ignoring model SNAPSHOT (#285)', () => {
   const context = { expectedSnapshot: 'fixture#digest', inputComplete: true, requiredChecks: ['typecheck', 'tests'] };
   const envelope = (snapshot, checks) =>
     `REVIEW: 1\nSNAPSHOT: ${snapshot}\nCOVERAGE: COMPLETE\nVERDICT: READY\nCHECKS: ${checks}\nEND_REVIEW`;
   for (const [snapshot, checks, binding] of [
-    ['wrong', 'typecheck=PASS; tests=PASS', context],
     ['fixture#digest', 'typecheck=PASS; tests=PASS', { ...context, inputComplete: false }],
     ['fixture#digest', 'typecheck=FAIL; tests=PASS', context],
     ['fixture#digest', 'typecheck=PASS; tests=FAIL', context],
     ['fixture#digest', 'all good', context],
   ])
     assert.equal(evaluateStateEnvelopeGate(envelope(snapshot, checks), false, true, binding).verdict, 'BLOCKED');
+  assert.equal(
+    evaluateStateEnvelopeGate(envelope('wrong', 'typecheck=PASS; tests=PASS'), false, true, context).verdict,
+    'READY',
+    'a miscopied model SNAPSHOT does not block when the review is otherwise clean (#285)',
+  );
   assert.equal(
     evaluateStateEnvelopeGate(envelope('fixture#digest', 'typecheck=NOT_RUN; tests=NOT_RUN'), false, true, {
       ...context,
@@ -514,4 +518,103 @@ test('ENVELOPE-001: the returned envelope ends with the server terminator; a fai
   const limited = format({ status: 'completed', output: answer, lengthLimited: true });
   assert.ok(!limited.includes('END_REVIEW'), 'a length-limited answer is not terminated by the server');
   assert.match(limited, /^Verdict: BLOCKED \(.*stopped at its output length limit/m);
+});
+
+test('#285: server owns SNAPSHOT in the gate and formatted envelope', () => {
+  const { alignEnvelopeSnapshot, notRunReason } = require('../../src/review/gate.ts');
+  const { formatExecutionResult } = require('../../src/mcp/result.ts');
+  const context = { expectedSnapshot: 'head123+uncommitted#abc', inputComplete: true, requiredChecks: [] };
+  const completed = { completed: true };
+
+  // Envelope without SNAPSHOT is complete and READY when clean.
+  const withoutSnapshot = [
+    'REVIEW: 1',
+    'COVERAGE: COMPLETE',
+    'VERDICT: READY',
+    'Reviewed: a.ts.',
+    'CHECKS: typecheck=NOT_RUN; tests=NOT_RUN',
+  ].join('\n');
+  const evalMissing = evaluateStateEnvelopeGate(withoutSnapshot, false, true, context, completed);
+  assert.deepEqual(evalMissing, {
+    verdict: 'READY',
+    judged: true,
+    coverage: 'COMPLETE',
+    appendTerminator: true,
+  });
+
+  // Envelope with a miscopied or empty SNAPSHOT is also complete and READY when clean.
+  const wrongSnapshot = [
+    'REVIEW: 1',
+    'SNAPSHOT: wrong-hash',
+    'COVERAGE: COMPLETE',
+    'VERDICT: READY',
+    'Reviewed: a.ts.',
+    'CHECKS: typecheck=NOT_RUN; tests=NOT_RUN',
+    'END_REVIEW',
+  ].join('\n');
+  const evalWrong = evaluateStateEnvelopeGate(wrongSnapshot, false, true, context, completed);
+  assert.deepEqual(evalWrong, {
+    verdict: 'READY',
+    judged: true,
+    coverage: 'COMPLETE',
+  });
+
+  // Server invalidation / partial / findings still block even without SNAPSHOT.
+  assert.equal(
+    evaluateStateEnvelopeGate(withoutSnapshot, false, true, { ...context, invalidatedReason: 'Review workspace changed' }, completed)
+      .verdict,
+    'BLOCKED',
+  );
+
+  // alignEnvelopeSnapshot unit behavior: inserts after REVIEW or replaces existing SNAPSHOT.
+  assert.equal(alignEnvelopeSnapshot('REVIEW: 1\nCOVERAGE: COMPLETE', 'srv#1'), 'REVIEW: 1\nSNAPSHOT: srv#1\nCOVERAGE: COMPLETE');
+  assert.equal(alignEnvelopeSnapshot('REVIEW: 1\r\nCOVERAGE: COMPLETE', 'srv#1'), 'REVIEW: 1\r\nSNAPSHOT: srv#1\r\nCOVERAGE: COMPLETE');
+  assert.equal(
+    alignEnvelopeSnapshot('REVIEW: 1\n  snapshot: stale-$&\nCOVERAGE: COMPLETE', 'srv#$1'),
+    'REVIEW: 1\n  SNAPSHOT: srv#$1\nCOVERAGE: COMPLETE',
+  );
+  assert.equal(alignEnvelopeSnapshot('plain text', 'srv#1'), 'plain text');
+  assert.equal(alignEnvelopeSnapshot(withoutSnapshot, undefined), withoutSnapshot);
+
+  // formatExecutionResult inserts SNAPSHOT when missing and replaces when wrong.
+  const formattedMissing = formatExecutionResult(
+    'codex',
+    { status: 'completed', isError: false, output: withoutSnapshot, truncated: false, continuationAvailable: false },
+    '',
+    null,
+    { turn: 2, toolCount: 0, durationMs: 10, historyAvailable: false },
+    { requireEnvelope: true, reviewContext: context },
+  );
+  const parsedMissing = readResult(formattedMissing);
+  assert.equal(parsedMissing.verdict, 'READY');
+  assert.equal(
+    parsedMissing.answer,
+    [
+      'REVIEW: 2',
+      'SNAPSHOT: head123+uncommitted#abc',
+      'COVERAGE: COMPLETE',
+      'VERDICT: READY',
+      'Reviewed: a.ts.',
+      'CHECKS: typecheck=NOT_RUN; tests=NOT_RUN',
+      'END_REVIEW',
+    ].join('\n'),
+  );
+
+  const formattedWrong = formatExecutionResult(
+    'codex',
+    { status: 'completed', isError: false, output: wrongSnapshot, truncated: false, continuationAvailable: false },
+    '',
+    null,
+    { turn: 1, toolCount: 0, durationMs: 10, historyAvailable: false },
+    { requireEnvelope: true, reviewContext: context },
+  );
+  const parsedWrong = readResult(formattedWrong);
+  assert.equal(parsedWrong.verdict, 'READY');
+  assert.match(parsedWrong.answer, /^SNAPSHOT: head123\+uncommitted#abc$/m);
+  assert.doesNotMatch(parsedWrong.answer, /wrong-hash/);
+
+  assert.equal(notRunReason('cancelled'), 'cancelled');
+  assert.equal(notRunReason('timed_out'), 'timed out');
+  assert.equal(notRunReason('failed', { code: 'RATE_LIMITED' }), 'rate limited');
+  assert.equal(notRunReason('failed', { code: 'POLICY_DENIED' }), 'policy denied');
 });

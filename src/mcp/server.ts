@@ -569,7 +569,7 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
           '',
           sanitizeHandle(typeof raw?.session_handle === 'string' ? raw.session_handle : null),
           { turn: 0, toolCount: 0, durationMs: elapsedMs, totalMs: elapsedMs, historyAvailable: false },
-          { requireEnvelope: name === CANONICAL_TOOL_NAMES.REVIEW },
+          { requireEnvelope: name === CANONICAL_TOOL_NAMES.REVIEW || (name === CANONICAL_TOOL_NAMES.RUN && raw?.action === 'review') },
         );
       }
       return { isError: true, content: [{ type: 'text', text: `${BRAND.NAME}: ${message}` }] };

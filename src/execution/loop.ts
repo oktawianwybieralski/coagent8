@@ -135,7 +135,7 @@ export async function superviseChange(first: TaskExecutionResult, steps: LoopSte
       }
       const reviewText = reviewed.result.output ?? '';
       report.review = {
-        verdict: reviewed.review?.verdict ?? 'NOT_APPLICABLE',
+        verdict: reviewed.review?.verdict ?? (reviewed.isError ? 'NOT_RUN' : 'NOT_APPLICABLE'),
         ...(reviewed.review?.reason ? { reason: redactDiagnostic(reviewed.review.reason, 512) } : {}),
         backend: reviewed.provider,
         model: reviewed.result.model ?? null,
@@ -147,6 +147,9 @@ export async function superviseChange(first: TaskExecutionResult, steps: LoopSte
         return reviewed.result.status === 'cancelled' || reviewed.result.status === 'timed_out'
           ? interrupted(last, report, reviewed.result.status)
           : ended(last, report, 'review_failed', reviewed.result.error?.message);
+      }
+      if (reviewed.review?.verdict === 'NOT_RUN') {
+        return ended(last, report, 'review_failed', reviewed.review.reason);
       }
       if (reviewed.review?.verdict === 'READY') return ended(last, report, 'passed');
       findings = findingsOf(reviewText);

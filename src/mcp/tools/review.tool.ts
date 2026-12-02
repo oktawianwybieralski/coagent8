@@ -24,7 +24,7 @@ export function getCanonicalReviewToolDefinition() {
   return {
     name: CANONICAL_TOOL_NAMES.REVIEW,
     description:
-      'Independent review of Git changes with server Verdict: READY or BLOCKED. Sync by default; mode async returns a task_handle (wait_argv or session task).',
+      'Independent review of Git changes; server Verdict: READY, BLOCKED or NOT_RUN. Sync by default; mode async returns task_handle (wait_argv or session task).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -261,10 +261,9 @@ export async function executeReview(
               .join(', ')}${scopeInfo.binaryFiles.length > 20 ? `, and ${scopeInfo.binaryFiles.length - 20} more` : ''}.`,
           ]
         : []),
-      // The envelope ends with CHECKS; the server owns END_REVIEW (ENVELOPE-001).
+      // The envelope ends with CHECKS; the server owns SNAPSHOT (#285) and END_REVIEW (ENVELOPE-001).
       'Answer with exactly this envelope and nothing before or after it. Put every finding and any Blocked line before CHECKS; CHECKS is the last line:',
       'REVIEW: <turn>',
-      `SNAPSHOT: ${snapshot}`,
       'COVERAGE: COMPLETE | PARTIAL',
       'VERDICT: READY | BLOCKED',
       'Reviewed: <one sentence naming the files and behavior you checked>',

@@ -98,11 +98,9 @@ const send = message => process.stdout.write(JSON.stringify(message) + '\n');
 const acceptance = mode === 'acceptance' || mode === 'acceptance-slow';
 /** The answer of an acceptance turn: every prompt of the thread so far, or a review envelope. */
 function acceptanceAnswer(prompt) {
-  const snapshot = /^SNAPSHOT: (\S+)$/m.exec(prompt || '');
-  if (prompt && prompt.includes('CHECKS: typecheck=<PASS|FAIL|NOT_RUN>') && snapshot) {
+  if (prompt && prompt.includes('CHECKS: typecheck=<PASS|FAIL|NOT_RUN>')) {
     return [
       'REVIEW: 1',
-      `SNAPSHOT: ${snapshot[1]}`,
       'COVERAGE: COMPLETE',
       'VERDICT: READY',
       'Reviewed: fixture review of the diff.',

@@ -173,8 +173,8 @@ supports stdio MCP in Agent mode through the same definition, following
   or microVMs are planned (#215). CoAgent8 still verifies each CLI's tools and
   refuses a turn it cannot confirm.
 - **Second opinion and independent review.** `consult` answers a question;
-  `review` checks Git changes and derives a `READY` or `BLOCKED` verdict itself
-  instead of trusting the model's word.
+  `review` checks Git changes and derives a `READY`, `BLOCKED` or `NOT_RUN` verdict
+  itself instead of trusting the model's word.
 - **You decide on expensive models.** A model priced high or unknown runs only
   after you approve it in a form; the calling agent cannot approve it for you.
   A call can also set a strict price limit.
@@ -253,12 +253,15 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   before the turn, and a check that does not pass blocks the verdict. The
   checks run with your account and execute the code under review. A check runs only with
   your approval: list it in `allowedChecks` of the configuration, or approve it on the form.
-- The reviewing agent answers in a fixed format: snapshot, coverage, verdict,
-  findings as `[P1|P2|P3] file:line`, and the checks it ran.
+- The reviewing agent answers in a fixed format: coverage, verdict,
+  findings as `[P1|P2|P3] file:line`, and the checks it ran; CoAgent8 adds
+  the snapshot and terminator.
 - CoAgent8 derives the verdict: an incomplete answer, partial coverage,
-  truncated input, another snapshot, a `[P1]` or `[P2]` finding, or a failed
-  check makes it `BLOCKED (reason)`; a workspace change during the turn is
-  reported only when the snapshot or its completeness changed.
+  truncated input, a `[P1]` or `[P2]` finding, a failed check, or a workspace
+  or snapshot change during the turn makes it `BLOCKED (reason)`. When no
+  judgement was reached (a refusal before the turn, timeout, cancellation,
+  rate limit or execution error), it reports `NOT_RUN (reason)` instead of
+  `BLOCKED`.
 - A review of unchanged code with the same scope, backend and model starts no
   new turn and returns the earlier verdict.
 - Staged, commit and range scopes are reviewed only when their files match the
