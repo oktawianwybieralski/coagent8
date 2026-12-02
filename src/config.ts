@@ -996,16 +996,32 @@ export async function setDefaultEffort(
  * @param model - The model about to be set as a default.
  * @param file - The configuration file whose lease and deny list apply.
  * @param write - The write to run while the lease is held.
+ * @remarks When the lock file cannot be created (`EACCES`, `EPERM`, `EROFS`: a read-only
+ * configuration directory), `write` runs without the lease, as before it, relying on the
+ * caller's deny check.
  * @throws `ToolError` (`POLICY_DENIED`) for a denied model; otherwise what `write` throws, or
- * when the configuration cannot be locked or read.
+ * when the configuration cannot be locked (other than an uncreatable lock file) or read.
  */
 export async function withDefaultModelLease(model: string, file: string, write: () => Promise<void>): Promise<void> {
-  ensureConfigDir(file);
-  await withFileLock(file, async () => {
-    assertModelAllowed(loadFileConfig(file), model);
+  let entered = false;
+  try {
+    ensureConfigDir(file);
+    await withFileLock(file, async () => {
+      entered = true;
+      assertModelAllowed(loadFileConfig(file), model);
+      await write();
+    });
+  } catch (error) {
+    // A lock file that cannot be created (read-only config directory) must not block a setting
+    // that lives in VS Code: write it as before the lease, after the caller's deny check.
+    // Other failures, such as another window holding the lease past the timeout, still fail.
+    if (entered || !UNWRITABLE_LOCK_CODES.includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
     await write();
-  });
+  }
 }
+
+/** File system errors of a lock file that cannot be created. */
+const UNWRITABLE_LOCK_CODES = ['EACCES', 'EPERM', 'EROFS'];
 
 /**
  * Reads `backends.<id>.defaultEffort` from one configuration file.

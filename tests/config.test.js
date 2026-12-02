@@ -733,5 +733,29 @@ test('Set as Default rechecks the model deny rule under the lease, also for CLI 
   await withDefaultModelLease('gpt-6-luna', isolated, write);
   assert.equal(wrote, true);
   assert.equal(fs.existsSync(`${isolated}.lease`), false, 'the lease is released');
+  // A lock file that cannot be created (read-only directory) falls back to the write without the
+  // lease; another lock failure, such as a lease held past the timeout, still fails.
+  const fsp = require('node:fs/promises');
+  const writeFile = fsp.writeFile;
+  try {
+    fsp.writeFile = (file, ...rest) =>
+      String(file).includes('.lease.tmp.')
+        ? Promise.reject(Object.assign(new Error('EROFS: read-only'), { code: 'EROFS' }))
+        : writeFile.call(fsp, file, ...rest);
+    wrote = false;
+    await withDefaultModelLease('gpt-6-luna', isolated, write);
+    assert.equal(wrote, true, 'written without the lease');
+  } finally {
+    fsp.writeFile = writeFile;
+  }
+  const { withFileLock, LockTimeoutError } = require('../src/storage/lock.ts');
+  let release;
+  const held = withFileLock(isolated, () => new Promise(resolve => (release = resolve)));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  wrote = false;
+  await assert.rejects(() => withDefaultModelLease('gpt-6-luna', isolated, write), LockTimeoutError);
+  release();
+  await held;
+  assert.equal(wrote, false);
   assert.deepEqual(JSON.parse(fs.readFileSync(isolated, 'utf8')).backends.codex, { defaultModel: 'gpt-6-luna', defaultEffort: 'low' });
 });

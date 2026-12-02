@@ -2078,6 +2078,52 @@ test('Manage Model Approvals lists price rules and backends, then models by pric
   assert.deepEqual(variant.statusMessages, ['CoAgent8: gemini-3.8-flash-low - price rules']);
 });
 
+test('a model-only default for the VS Code setting is still written when the config lock file cannot be created', async t => {
+  const fsp = require('node:fs/promises');
+  const writeFile = fsp.writeFile;
+  t.after(() => {
+    fsp.writeFile = writeFile;
+  });
+  const extraAgyModels = [{ model: 'gemini-4-hydrogen', output: 10, efforts: ['high', 'xhigh', 'medium', 'low'], effortRequired: true }];
+  const steps = [{ label: /Antigravity CLI$/ }, { label: /gemini-4-hydrogen$/ }, { label: '$(star) Set as Default' }, { label: 'high' }];
+  // One run with creating config.json's lock file refused with `code`, as in a read-only config directory.
+  const runWithLockDenied = async code => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-default-readonly-'));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const configFile = path.join(home, '.coagent8/config.json');
+    fs.mkdirSync(path.dirname(configFile), { recursive: true });
+    fs.writeFileSync(configFile, JSON.stringify({ governance: { models: { allow: [], ask: [], deny: [] } } }));
+    const before = fs.readFileSync(configFile, 'utf8');
+    fsp.writeFile = (file, ...rest) =>
+      String(file).includes('config.json.lease.tmp.')
+        ? Promise.reject(Object.assign(new Error(`${code}: lock file not writable`), { code }))
+        : writeFile.call(fsp, file, ...rest);
+    try {
+      const run = await runExtension({
+        home,
+        command: 'coagent8.manageModelApprovals',
+        extraAgyModels,
+        editorSettings: { 'agy.defaultModel': 'gemini-3.8-flash-low' },
+        steps: [...steps], // the harness consumes its steps
+      });
+      assert.equal(fs.readFileSync(configFile, 'utf8'), before, `${code}: config.json is not touched`);
+      return run;
+    } finally {
+      fsp.writeFile = writeFile;
+    }
+  };
+  for (const code of ['EACCES', 'EPERM', 'EROFS']) {
+    const written = await runWithLockDenied(code);
+    assert.deepEqual(written.errors, [], code);
+    assert.deepEqual(written.settingUpdates, [{ key: 'agy.defaultModel', value: 'gemini-4-hydrogen-high', target: 1 }], code);
+  }
+  // Another lock failure still fails the command, and the setting is not written.
+  const failed = await runWithLockDenied('EIO');
+  assert.equal(failed.errors.length, 1);
+  assert.match(failed.errors[0], /Setting default model failed/);
+  assert.deepEqual(failed.settingUpdates, []);
+});
+
 test('Manage Model Approvals sets default models in config.json or VS Code settings, picks required efforts, and blocks denied models', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-default-models-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
