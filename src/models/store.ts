@@ -119,14 +119,11 @@ function parseCatalogModel(value: unknown): CatalogModel | null {
     return null;
   const aliases = entry.aliases;
   if (aliases !== undefined && !(Array.isArray(aliases) && aliases.every(isValidModelIdentifier))) return null;
-  const defaultEffort =
-    typeof entry.defaultEffort === 'string' && (entry.efforts as string[]).includes(entry.defaultEffort) ? entry.defaultEffort : undefined;
   return {
     id: entry.id,
     efforts: entry.efforts as string[],
     ...(entry.effortRequired === true ? { effortRequired: true } : {}),
     ...(entry.isDefault === true ? { isDefault: true } : {}),
-    ...(defaultEffort ? { defaultEffort } : {}),
     ...(aliases?.length ? { aliases: aliases as string[] } : {}),
   };
 }

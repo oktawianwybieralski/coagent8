@@ -114,11 +114,7 @@ export interface CodexAppSessionOptions {
   /** Thread to resume; a new thread is started when absent. */
   threadId?: string | null;
   model: string;
-  /**
-   * Effort of the turn; absent, `turn/start` names none and Codex applies its own effective
-   * default (its configuration, else the model's default), also on a resumed thread.
-   */
-  effort?: string;
+  effort: string;
   cwd: string;
   onEvent?: (event: AdapterEvent) => void;
 }
@@ -283,7 +279,7 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
       params: {
         threadId,
         input: [{ type: 'text', text: prompt, text_elements: [] }],
-        ...(options.effort ? { effort: options.effort } : {}),
+        effort: options.effort,
       },
     });
   }

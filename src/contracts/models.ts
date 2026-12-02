@@ -18,11 +18,6 @@ export interface CatalogModel {
   /** The CLI's default model. */
   isDefault?: boolean;
   /**
-   * The effort the CLI runs this model with when it is given none (Codex `defaultReasoningEffort`
-   * of `model/list`); one of `efforts`. Absent when the CLI does not say.
-   */
-  defaultEffort?: string;
-  /**
    * Other names the CLI accepts for this model, such as Claude Code's `sonnet` alias for the
    * concrete model it currently resolves to; `id` is always the concrete model.
    */

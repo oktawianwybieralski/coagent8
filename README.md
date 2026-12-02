@@ -219,12 +219,9 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
 - `reasoning_effort`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or
   `max`, checked against the model's accepted efforts where the CLI lists them.
   Without one, a turn uses the session's effort, then
-  `backends.<id>.defaultEffort`, then the CLI's own default. For Codex that is
-  a valid `model_reasoning_effort` in `~/.codex/config.toml` the model accepts,
-  else the model's default effort from Codex's model list; CoAgent8 passes it
-  and your rules apply to it like an explicit effort (a denied
-  `<model>-<effort>` does not run as a default either). Only when neither is
-  known is no effort sent. `defaultEffort` is used
+  `backends.<id>.defaultEffort`, then the CLI's own default (unchanged; for
+  Codex, `model_reasoning_effort` in `~/.codex/config.toml`, else `low`).
+  `defaultEffort` is used
   only when the CLI's model list shows that the model accepts it; otherwise the
   turn runs with the CLI's default and a warning. Your rules in
   `governance.models` apply to it as to an explicit effort, also when
@@ -550,12 +547,11 @@ one (a stored effort the model does not take is shown as not taken, with
 **CLI default** current), and writes `backends.<id>.defaultEffort` in
 `config.json` (**CLI default** removes it) in the same write as the model.
 Efforts whose variant you deny (`<model>-<effort>` in `governance.models.deny`)
-are not offered, and a pair denied meanwhile is refused before anything is
-written. The default effort has no VS Code setting: when the model goes to the
-VS Code setting, the deny checks, the effort in `config.json` and the setting
-are one commit under the `config.json` lock, so commits from other windows wait;
-if the setting cannot be written the effort is restored (unless `config.json`
-was edited by hand meanwhile, which the error says).
+are not offered, and a model or pair denied meanwhile is refused before anything
+is written. The default effort has no VS Code setting: when the model goes to
+the VS Code setting, the effort is written to `config.json` and then the model
+to the setting; if the setting cannot be written, the error says so and the
+effort stays as written.
 
 Uninstalling the extension removes what it added: its chat entries, skills,
 runtime copies and storage, including its sessions and history. Your shared

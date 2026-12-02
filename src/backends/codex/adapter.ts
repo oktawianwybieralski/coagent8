@@ -7,12 +7,10 @@ import {
   type ExecutionOptions,
   type BackendReadContext,
   type CliAdapter,
-  type ModelCatalog,
   type TerminalExecutionResult,
 } from '../types.js';
 import { ToolError, validEventIdentifier, type ExecutionError } from '../../contracts/index.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
-import { findCatalogEntry } from '../../models/catalog.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { createCodexStreamCollector } from './collector.js';
 import { codexAppServerArgs, codexLaunchEnvironment, createCodexAppSession } from './app-server.js';
@@ -55,8 +53,6 @@ export interface CodexConfig {
   /** Top-level `model` of `config.toml`; absent when the file names none. */
   defaultModel?: string;
   defaultReasoningEffort: string;
-  /** `model_reasoning_effort` of `config.toml` when it names an accepted effort; absent otherwise. */
-  configuredReasoningEffort?: string;
   sandboxMode: string;
   /** Why the configuration file could not be used; the defaults apply. */
   configError?: string;
@@ -84,10 +80,7 @@ export function readCodexConfig(customPath?: string): CodexConfig {
   }
   if (typeof parsed.model === 'string' && parsed.model.trim()) result.defaultModel = parsed.model.trim();
   const effort = parsed.model_reasoning_effort;
-  if (typeof effort === 'string' && VALID_REASONING_EFFORTS.includes(effort)) {
-    result.defaultReasoningEffort = effort;
-    result.configuredReasoningEffort = effort;
-  }
+  if (typeof effort === 'string' && VALID_REASONING_EFFORTS.includes(effort)) result.defaultReasoningEffort = effort;
   return result;
 }
 
@@ -101,34 +94,6 @@ export function normalizeReasoningEffort(effort?: string | null, defaultEffort =
     return effort.toLowerCase();
   }
   return defaultEffort;
-}
-
-/**
- * The effort CoAgent8 sends with a Codex turn: a valid explicit effort, else a valid configured
- * default (`backends.codex.defaultEffort`), else undefined so that Codex uses its own default.
- */
-export function codexTurnEffort(explicit?: string | null, configured?: string | null): string | undefined {
-  for (const effort of [explicit, configured]) {
-    if (typeof effort === 'string' && VALID_REASONING_EFFORTS.includes(effort.toLowerCase())) return effort.toLowerCase();
-  }
-  return undefined;
-}
-
-/**
- * The effort Codex itself runs `model` with when a turn names none (#294): `model_reasoning_effort`
- * of `config.toml` when it is valid and the catalog does not show that the model refuses it, else the
- * catalog's default effort for the model. CoAgent8 governs and passes it like an explicit effort, so
- * the user's rules for an effort variant also cover the CLI default.
- * @param model - The model the turn runs.
- * @param catalog - Codex's model catalog, if read.
- * @param configPath - `config.toml`; defaults to `CODEX_CONFIG_PATH`.
- * @returns The effort, or undefined when neither source establishes one.
- */
-export function codexNativeEffort(model: string, catalog: ModelCatalog | undefined, configPath?: string): string | undefined {
-  const entry = catalog ? findCatalogEntry(catalog, model)?.entry : undefined;
-  const configured = readCodexConfig(configPath).configuredReasoningEffort;
-  if (configured && (!entry || entry.efforts.includes(configured))) return configured;
-  return entry?.defaultEffort;
 }
 
 export async function probe(context?: BackendReadContext): Promise<AdapterProbeResult> {
@@ -196,11 +161,14 @@ export async function probe(context?: BackendReadContext): Promise<AdapterProbeR
 }
 
 export async function execute(prompt: string, options: ExecutionOptions = {}): Promise<TerminalExecutionResult> {
+  const config = readCodexConfig();
   const model = options.model;
-  // Explicit effort, then the CoAgent8 configured default; without either no override is sent,
-  // so Codex applies its own effective default (config.toml, else the model's own), including
-  // values this parser does not know.
-  const effort = codexTurnEffort(options.reasoningEffort, options.defaultReasoningEffort);
+  // Explicit effort, then the CoAgent8 configured default (#294); without either exactly as before:
+  // config.toml's `model_reasoning_effort`, else 'low'.
+  const effort = normalizeReasoningEffort(
+    options.reasoningEffort,
+    normalizeReasoningEffort(options.defaultReasoningEffort, config.defaultReasoningEffort),
+  );
   const requestedThread = options.nativeSessionId || options.threadId || null;
   const rejected = (code: ExecutionError['code'], message: string): TerminalExecutionResult => ({
     status: 'failed',
@@ -293,7 +261,6 @@ export const codexAdapter: CliAdapter = {
   execute,
   listModels: (_probe?: AdapterProbeResult, context?: BackendReadContext) =>
     listCodexModels(configuredBackendCommand('codex'), VALID_REASONING_EFFORTS, context),
-  nativeEffort: (model: string, catalog?: ModelCatalog) => codexNativeEffort(model, catalog),
   // ChatGPT sign-in limits from app-server; an API-key account has none and stays unmeasured.
   inspectQuota: (_probe?: AdapterProbeResult, context?: BackendReadContext) =>
     readCodexRateLimits(configuredBackendCommand('codex'), context),

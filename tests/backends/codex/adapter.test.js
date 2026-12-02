@@ -365,27 +365,21 @@ test('readCodexConfig and normalizeReasoningEffort default safe reasoning depth 
   assert.equal(normalizeReasoningEffort('max'), 'max');
 });
 
-test('Codex runs an explicit effort, else the configured defaultEffort, else no override so Codex applies its own default (#294)', async () => {
+test('Codex runs an explicit effort, else the configured defaultEffort, else config.toml or low as before (#294)', async () => {
   const turnStart = () =>
     JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8')).records.find(r => r.method === 'turn/start').params;
   const turnEffort = () => turnStart().effort;
-  // A native value this parser does not know (`ultra`) must reach Codex untouched, not become 'low'.
-  fs.writeFileSync(process.env.CODEX_CONFIG_PATH, 'model_reasoning_effort = "ultra"\n');
+  fs.writeFileSync(process.env.CODEX_CONFIG_PATH, 'model_reasoning_effort = "medium"\n');
   try {
-    // Adapter: explicit > defaultReasoningEffort > no effort in turn/start.
+    // Adapter: explicit > defaultReasoningEffort > config.toml.
     assert.equal((await execute('x', { ...options, reasoningEffort: 'high', defaultReasoningEffort: 'xhigh' })).status, 'completed');
     assert.equal(turnEffort(), 'high');
     await execute('x', { ...options, defaultReasoningEffort: 'xhigh' });
     assert.equal(turnEffort(), 'xhigh');
     await execute('x', { ...options });
-    assert.ok(!('effort' in turnStart()), 'without either, turn/start names no effort');
+    assert.equal(turnEffort(), 'medium', 'config.toml without either');
     await execute('x', { ...options, defaultReasoningEffort: 'bogus' });
-    assert.ok(!('effort' in turnStart()), 'an invalid configured effort sends none either');
-    // A resumed thread names none either.
-    await execute('x', { ...options, threadId: '11111111-aaaa-bbbb-cccc-123456789012' });
-    const capture = JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8'));
-    assert.ok(capture.records.some(r => r.method === 'thread/resume'));
-    assert.ok(!('effort' in turnStart()), 'a resumed thread keeps Codex default');
+    assert.equal(turnEffort(), 'medium', 'an invalid configured effort falls back to config.toml');
 
     // Controller: backends.codex.defaultEffort reaches a turn without reasoning_effort; an explicit one wins.
     const routing = { strategy: 'fixed', allowedBackends: ['codex'] };
@@ -401,7 +395,7 @@ test('Codex runs an explicit effort, else the configured defaultEffort, else no 
     await saveConfig({ defaultBackend: 'codex', routing, backends: { codex: { defaultEffort: 'minimal' } } });
     const unaccepted = await executeTask('q', 'q', { backend: 'codex', model: options.model }, directory);
     assert.equal(unaccepted.isError, false);
-    assert.equal(turnEffort(), 'low', "Codex's own default for the model (its catalog default), passed explicitly and governed");
+    assert.equal(turnEffort(), 'medium', 'the CLI default as before: config.toml');
     assert.ok(
       unaccepted.warnings.some(w => /backends\.codex\.defaultEffort 'minimal' is not accepted by gpt-6\.1-sol/.test(w)),
       JSON.stringify(unaccepted.warnings),
@@ -479,38 +473,35 @@ test('a session keeps only an explicit effort, also when resumed under another s
   }
 });
 
-test('without an explicit or configured effort, Codex native default effort is governed like an explicit one (#294)', async () => {
+test('CLI default (no explicit and no configured effort) sends exactly what origin/develop sent (#294)', async () => {
   const routing = { strategy: 'fixed', allowedBackends: ['codex'] };
   const turnStart = () =>
-    JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8')).records.find(r => r.method === 'turn/start')?.params;
-  fs.rmSync(process.env.CODEX_CONFIG_PATH, { force: true });
+    JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8')).records.find(r => r.method === 'turn/start').params;
+  // origin/develop (c9821ce): effort = normalizeReasoningEffort(options.reasoningEffort, readCodexConfig().defaultReasoningEffort).
+  const develop = () => normalizeReasoningEffort(undefined, readCodexConfig().defaultReasoningEffort);
   try {
-    // gpt-5.6-luna runs at its catalog default `medium` when no effort is named.
     await saveConfig({
       defaultBackend: 'codex',
       routing,
       backends: { codex: {} },
-      governance: { models: { allow: [], ask: [], deny: ['gpt-5.6-luna-medium'] } },
+      governance: { models: { allow: [], ask: [], deny: [] } },
     });
-    await assert.rejects(executeTask('q', 'q', { backend: 'codex', model: 'gpt-5.6-luna', reasoning_effort: 'medium' }, directory), {
-      code: 'POLICY_DENIED',
-    });
-    fs.rmSync(process.env.CODEX_FIXTURE_CAPTURE, { force: true });
-    await assert.rejects(
-      executeTask('q', 'q', { backend: 'codex', model: 'gpt-5.6-luna' }, directory),
-      { code: 'POLICY_DENIED', message: /'gpt-5\.6-luna' with reasoning effort 'medium'/ },
-      'the omitted effort is the denied CLI default',
-    );
-    assert.equal(fs.existsSync(process.env.CODEX_FIXTURE_CAPTURE) ? turnStart() : undefined, undefined, 'no turn started');
-    // An ask rule for the native variant asks too (refused here: no client can ask).
-    await saveConfig({ defaultBackend: 'codex', routing, governance: { models: { allow: [], ask: ['gpt-5.6-luna-medium'], deny: [] } } });
-    await assert.rejects(executeTask('q', 'q', { backend: 'codex', model: 'gpt-5.6-luna' }, directory), { code: 'POLICY_DENIED' });
-
-    // config.toml's valid effort is the native one, passed explicitly; another effort is not covered.
-    fs.writeFileSync(process.env.CODEX_CONFIG_PATH, 'model_reasoning_effort = "high"\n');
-    const toml = await executeTask('q', 'q', { backend: 'codex', model: 'gpt-5.6-luna' }, directory);
-    assert.equal(toml.isError, false);
-    assert.equal(turnStart().effort, 'high');
+    for (const toml of [undefined, 'model_reasoning_effort = "high"\n', 'model_reasoning_effort = "ultra"\n']) {
+      if (toml === undefined) fs.rmSync(process.env.CODEX_CONFIG_PATH, { force: true });
+      else fs.writeFileSync(process.env.CODEX_CONFIG_PATH, toml);
+      await execute('x', { ...options });
+      assert.equal(turnStart().effort, develop(), `adapter, ${toml ?? 'no config.toml'}`);
+      const turn = await executeTask('q', 'q', { backend: 'codex', model: 'gpt-5.6-luna' }, directory);
+      assert.equal(turn.isError, false);
+      assert.equal(turnStart().effort, develop(), `controller, ${toml ?? 'no config.toml'}`);
+    }
+    assert.equal(develop(), 'low', 'an unknown config.toml value falls back to low, as before');
+    // Governance is unchanged too: a rule for an effort variant does not apply to the CLI default.
+    fs.rmSync(process.env.CODEX_CONFIG_PATH, { force: true });
+    await saveConfig({ defaultBackend: 'codex', routing, governance: { models: { allow: [], ask: [], deny: ['gpt-5.6-luna-medium'] } } });
+    const unchanged = await executeTask('q', 'q', { backend: 'codex', model: 'gpt-5.6-luna' }, directory);
+    assert.equal(unchanged.isError, false);
+    assert.equal(turnStart().effort, 'low');
   } finally {
     fs.rmSync(process.env.CODEX_CONFIG_PATH, { force: true });
     await saveConfig({
@@ -520,47 +511,6 @@ test('without an explicit or configured effort, Codex native default effort is g
       governance: { models: { allow: [], ask: [], deny: [] } },
     });
   }
-});
-
-test('codexNativeEffort: a valid config.toml effort the model takes, else the catalog default, else none; the catalog keeps defaultEffort (#294)', () => {
-  const { codexNativeEffort } = require('../../../src/backends/codex/adapter.ts');
-  const { parseCodexModelPage } = require('../../../src/backends/codex/models.ts');
-  const page = parseCodexModelPage(
-    {
-      data: [
-        {
-          id: 'a',
-          defaultReasoningEffort: 'medium',
-          supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }],
-        },
-        { id: 'b', defaultReasoningEffort: 'ultra', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
-        { id: 'c', supportedReasoningEfforts: [] },
-      ],
-    },
-    ['low', 'medium', 'high'],
-  );
-  assert.deepEqual(page.models, [
-    { id: 'a', efforts: ['low', 'medium'], defaultEffort: 'medium' },
-    { id: 'b', efforts: ['low'] },
-    { id: 'c', efforts: [] },
-  ]);
-  const catalog = { source: 'fixture', models: page.models };
-  const file = path.join(directory, 'native-effort.toml');
-  fs.writeFileSync(file, '');
-  assert.equal(codexNativeEffort('a', catalog, file), 'medium', 'the catalog default');
-  assert.equal(codexNativeEffort('b', catalog, file), undefined, 'none can be established: no override');
-  assert.equal(codexNativeEffort('a', undefined, file), undefined);
-  fs.writeFileSync(file, 'model_reasoning_effort = "low"\n');
-  assert.equal(codexNativeEffort('a', catalog, file), 'low', 'config.toml first');
-  assert.equal(codexNativeEffort('unlisted', catalog, file), 'low');
-  fs.writeFileSync(file, 'model_reasoning_effort = "high"\n');
-  assert.equal(
-    codexNativeEffort('a', catalog, file),
-    'medium',
-    'a config.toml effort the model does not take yields to the catalog default',
-  );
-  fs.writeFileSync(file, 'model_reasoning_effort = "ultra"\n');
-  assert.equal(codexNativeEffort('a', catalog, file), 'medium', 'an invalid config.toml effort too');
 });
 
 test('readCodexConfig reads only the top-level model keys, never comments, other keys or tables (AUD-P1-11)', () => {

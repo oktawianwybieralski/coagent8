@@ -24,7 +24,6 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { withFileLock } from '../../../src/storage/lock.js';
 import {
-  DefaultSelectionError,
   readDefaultEffort,
   readGovernance,
   setBackendExecutable,
@@ -1720,7 +1719,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
    * config.json under its lock. Refuses any model on `governance.models.deny`.
    * @param effort - When given, `backends.<id>.defaultEffort` is set (null removes it) in config.json,
    * which has no VS Code setting (#294): in the same write as the model when the model goes to the
-   * file, else first, so a failure leaves at most the effort changed, and the message says so.
+   * file, else before the setting; if the setting then fails, the effort stays and the error says so.
    */
   async function writeDefaultModel(id: ProviderId, model: string, effort?: string | null): Promise<void> {
     if (!isValidModelIdentifier(model)) {
@@ -1740,23 +1739,17 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       if (readGovernance(file).models.deny.some(listed => namesModelOrVariant(listed, model))) {
         throw new Error(`Model '${redactDiagnostic(model, 64)}' is denied by the user and cannot be set as the default.`);
       }
-      // One commit under the config.json lease, which other windows' commits wait for: the deny
-      // checks (also for CLI default), the effort (no VS Code setting) in config.json, then the
-      // setting; a failed setting write puts the effort back under the same lease.
+      // The model goes to the VS Code setting as before (#238); the effort, which has no setting,
+      // goes to config.json (deny checks for the model and the pair under its lease). A failed
+      // setting write is reported; the effort stays as written.
       const chosen = effort as ReasoningEffort | null | undefined;
+      if (chosen !== undefined) await startTracked(() => setDefaultEffort(id, chosen, file, { model }));
       try {
-        await startTracked(() =>
-          setDefaultModel(id, model, file, {
-            ...(chosen === undefined ? {} : { effort: chosen }),
-            editorWrite: () => Promise.resolve(configuration.update(settingKey, model, vscode.ConfigurationTarget.Global)),
-          }),
-        );
+        await startTracked(() => Promise.resolve(configuration.update(settingKey, model, vscode.ConfigurationTarget.Global)));
       } catch (error) {
-        if (!(error instanceof DefaultSelectionError)) throw error;
+        if (chosen === undefined) throw error;
         throw new Error(
-          error.effortRestored
-            ? `The VS Code setting coagent8.${settingKey} could not be written, so neither the default model nor the default effort changed: ${error.message}`
-            : `The VS Code setting coagent8.${settingKey} could not be written, so the default model stays as it was, but the default effort ${chosen ?? 'CLI default'} in ${where} could not be restored (config.json was edited meanwhile or could not be written): ${error.message}`,
+          `The default effort ${chosen ?? 'CLI default'} was saved in ${where}, but the VS Code setting coagent8.${settingKey} could not be written, so the default model stays as it was: ${error instanceof Error ? error.message : String(error)}`,
           { cause: error },
         );
       }

@@ -873,43 +873,24 @@ export async function recordDefaultModel(id: ProviderId, model: string): Promise
 }
 
 /**
- * A default model commit whose VS Code setting could not be written (#294). `effortRestored` tells
- * whether the effort written to the file first was put back; when false, the file keeps it.
- */
-export class DefaultSelectionError extends Error {
-  constructor(
-    message: string,
-    readonly effortRestored: boolean,
-    options?: { cause?: unknown },
-  ) {
-    super(message, options);
-    this.name = 'DefaultSelectionError';
-  }
-}
-
-/**
- * Sets a backend's default model, and optionally its default effort, as one commit under the
+ * Sets a backend's default model, and optionally its default effort, in one write under the
  * configuration file's lease, replacing any earlier choice unless the user denies the model or
  * the model-effort pair.
  * @param id - Backend.
  * @param model - The model identifier (with its effort suffix when required).
  * @param file - The configuration file; the VS Code extension passes the one it gives the runtime.
- * @param options - `effort`, when present, sets (or with null removes) `backends.<id>.defaultEffort`,
- * applied to the file as it is under the lease (#294). `editorWrite`, when given, writes the model
- * elsewhere (the VS Code setting that wins over the file) instead of `backends.<id>.defaultModel`:
- * it runs under the same lease after the deny checks and the effort write, so concurrent commits
- * from other windows wait for it; when it fails, the effort is put back under the lease and a
- * {@link DefaultSelectionError} reports whether that worked.
+ * @param options - `effort`, when present, sets (or with null removes) `backends.<id>.defaultEffort`
+ * in the same write, applied to the file as it is under the lease (#294).
  * @throws `ToolError` (`INPUT_LIMIT`) on an unknown backend, invalid model identifier or effort.
  * @throws `ToolError` (`POLICY_DENIED`) when `model`, or `model` with `effort`, is on `governance.models.deny`,
- * checked under the lease also when the effort is cleared.
+ * checked under the lease.
  * @throws When the configuration cannot be locked, read, validated or written; nothing is written then.
  */
 export async function setDefaultModel(
   id: ProviderId,
   model: string,
   file = getConfigFile(),
-  options: { effort?: ReasoningEffort | null; editorWrite?: () => Promise<void> } = {},
+  options: { effort?: ReasoningEffort | null } = {},
 ): Promise<void> {
   if (!(PROVIDERS as readonly string[]).includes(id)) {
     throw new ToolError('INPUT_LIMIT', `Invalid backend '${redactDiagnostic(String(id), 32)}'. Supported: ${PROVIDERS.join(', ')}.`);
@@ -917,46 +898,20 @@ export async function setDefaultModel(
   if (!isValidModelIdentifier(model)) {
     throw new ToolError('INPUT_LIMIT', `Invalid model identifier: '${redactDiagnostic(model, 64)}'`);
   }
-  const setsEffort = 'effort' in options;
-  if (setsEffort) assertEffortChoice(options.effort);
+  if ('effort' in options) assertEffortChoice(options.effort);
   ensureConfigDir(file);
   await withFileLock(file, async () => {
     const current = loadFileConfig(file);
     assertModelAllowed(current, model);
     if (options.effort) assertPairAllowed(current, model, options.effort);
-    const before = current.backends[id] ?? {};
-    const effortApplied = (settings: BackendSettings) => (setsEffort ? withDefaultEffort(settings, options.effort ?? null) : settings);
-    if (!options.editorWrite) {
-      await writeConfig(
-        validateConfig({ ...current, backends: { ...current.backends, [id]: effortApplied({ ...before, defaultModel: model }) } }),
-        file,
-      );
-      return;
-    }
-    if (setsEffort) {
-      await writeConfig(validateConfig({ ...current, backends: { ...current.backends, [id]: effortApplied(before) } }), file);
-    }
-    try {
-      await options.editorWrite();
-    } catch (error) {
-      if (!setsEffort) throw error;
-      // Only lease holders write the file, so it still holds this commit's effort unless it was
-      // edited by hand meanwhile, which is kept.
-      let restored = false;
-      try {
-        const now = loadFileConfig(file);
-        if ((now.backends[id]?.defaultEffort ?? null) === (options.effort ?? null)) {
-          const settings = withDefaultEffort(now.backends[id] ?? {}, before.defaultEffort ?? null);
-          await writeConfig(validateConfig({ ...now, backends: { ...now.backends, [id]: settings } }), file);
-          restored = true;
-        }
-      } catch {
-        restored = false;
-      }
-      throw new DefaultSelectionError(redactDiagnostic(error instanceof Error ? error.message : String(error), 512), restored, {
-        cause: error,
-      });
-    }
+    const settings = { ...current.backends[id], defaultModel: model };
+    await writeConfig(
+      validateConfig({
+        ...current,
+        backends: { ...current.backends, [id]: 'effort' in options ? withDefaultEffort(settings, options.effort ?? null) : settings },
+      }),
+      file,
+    );
   });
 }
 

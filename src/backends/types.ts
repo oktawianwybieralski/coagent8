@@ -127,12 +127,6 @@ export interface CliAdapter {
    */
   execute(prompt: string, options?: ExecutionOptions): Promise<TerminalExecutionResult>;
   /**
-   * The effort the CLI itself runs `model` with when a turn names none, from its own configuration
-   * or catalog (#294); undefined when it cannot be established. Preparation governs it like an
-   * explicit effort and passes it to the turn, so a denied effort variant cannot run as the CLI default.
-   */
-  nativeEffort?(model: string, catalog?: ModelCatalog): string | undefined;
-  /**
    * Reads measured native quota without a model call, for adapters whose probe does not include it.
    * Called by native quota diagnostics; ordinary routing reuses cached measurements.
    * Never called by `execute`.

@@ -35,22 +35,13 @@ export function parseCodexModelPage(
   const models = data
     .map(record)
     .filter((entry): entry is Record<string, unknown> => entry !== null && entry.hidden !== true && typeof entry.id === 'string')
-    .map(entry => {
-      const efforts = (Array.isArray(entry.supportedReasoningEfforts) ? entry.supportedReasoningEfforts : [])
+    .map(entry => ({
+      id: entry.id as string,
+      efforts: (Array.isArray(entry.supportedReasoningEfforts) ? entry.supportedReasoningEfforts : [])
         .map(option => record(option)?.reasoningEffort)
-        .filter((effort): effort is string => typeof effort === 'string' && acceptedEfforts.includes(effort));
-      // The effort Codex runs the model with when a turn names none, if it is one it offers.
-      const defaultEffort =
-        typeof entry.defaultReasoningEffort === 'string' && efforts.includes(entry.defaultReasoningEffort)
-          ? entry.defaultReasoningEffort
-          : undefined;
-      return {
-        id: entry.id as string,
-        efforts,
-        ...(entry.isDefault === true ? { isDefault: true } : {}),
-        ...(defaultEffort ? { defaultEffort } : {}),
-      };
-    });
+        .filter((effort): effort is string => typeof effort === 'string' && acceptedEfforts.includes(effort)),
+      ...(entry.isDefault === true ? { isDefault: true } : {}),
+    }));
   return { models, nextCursor: typeof page?.nextCursor === 'string' && page.nextCursor ? page.nextCursor : null };
 }
 

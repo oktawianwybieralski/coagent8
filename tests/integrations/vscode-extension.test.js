@@ -250,10 +250,7 @@ async function runExtension({
             return Object.hasOwn(editorValues, key) ? { globalValue: editorValues[key] } : {};
           },
           async update(key, value, target) {
-            if (failSettingUpdate) {
-              if (typeof failSettingUpdate === 'function') failSettingUpdate();
-              throw new Error('fixture: settings are read-only');
-            }
+            if (failSettingUpdate) throw new Error('fixture: settings are read-only');
             settingUpdates.push({ key, value, target });
             if (value === undefined) delete editorValues[key];
             else editorValues[key] = value;
@@ -2381,7 +2378,7 @@ test('Manage Model Approvals offers a default effort for Codex models that take 
   assert.equal(defaultNotices(editor).length, 1);
   assert.match(defaultNotices(editor)[0].message, /coagent8\.codex\.defaultModel, default effort medium in .*config\.json/);
 
-  // 3b. When the VS Code setting cannot be written, the effort written first is restored and no success is reported.
+  // 3b. When the VS Code setting cannot be written, it is reported plainly; the effort stays as written.
   const failed = await runExtension({
     home,
     command,
@@ -2393,27 +2390,10 @@ test('Manage Model Approvals offers a default effort for Codex models that take 
   assert.equal(failed.errors.length, 1);
   assert.match(
     failed.errors[0],
-    /coagent8\.codex\.defaultModel could not be written, so neither the default model nor the default effort changed/,
+    /The default effort low was saved in .*config\.json, but the VS Code setting coagent8\.codex\.defaultModel could not be written, so the default model stays as it was/,
   );
   assert.equal(defaultNotices(failed).length, 0);
-  assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'medium', 'the previous effort is restored');
-
-  // 3c. An effort another window wrote in between is kept, and the error says the effort was not restored.
-  const concurrent = await runExtension({
-    home,
-    command,
-    codexEfforts,
-    failSettingUpdate: () => {
-      const current = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-      current.backends.codex.defaultEffort = 'xhigh';
-      fs.writeFileSync(configFile, JSON.stringify(current));
-    },
-    editorSettings: { 'codex.defaultModel': 'gpt-6-luna' },
-    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: 'low' }],
-  });
-  assert.equal(concurrent.errors.length, 1);
-  assert.match(concurrent.errors[0], /the default effort low in .*config\.json could not be restored \(config\.json was edited meanwhile/);
-  assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'xhigh', 'the concurrent edit is kept');
+  assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'low', 'no rollback');
   const reset = JSON.parse(fs.readFileSync(configFile, 'utf8'));
   reset.backends.codex.defaultEffort = 'medium';
   fs.writeFileSync(configFile, JSON.stringify(reset));
