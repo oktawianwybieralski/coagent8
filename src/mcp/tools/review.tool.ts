@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { ToolArguments, ToolProgress } from '../arguments.js';
 import { EXECUTION_PARAMETERS } from '../schema.js';
 import type { TaskOptions } from '../../execution/controller.js';
@@ -16,7 +17,7 @@ import { startBackgroundTask } from '../../execution/delegation.js';
 import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode } from './async-task.js';
 import { snapshotChanged, withReviewSnapshot, type ReviewSnapshot } from '../../review/snapshot.js';
 import { redactDiagnostic } from '../../security/redaction.js';
-import { hashReviewInstructions } from '../../sessions/session.js';
+import { getSession, hashReviewInstructions, updateSession } from '../../sessions/session.js';
 import type { StateEnvelopeEvaluation } from '../../review/gate.js';
 import type { TaskExecutionResult } from '../../contracts/execution.js';
 
@@ -311,11 +312,31 @@ export async function executeReview(
     }
   };
 
+  const requestedHandle = typeof args.session_handle === 'string' && args.session_handle.trim() ? args.session_handle.trim() : undefined;
+  const requestedSession = requestedHandle ? getSession(requestedHandle, { workspace: workspaceCwd }) : null;
+
   // The reviewer runs in a copy of exactly the reviewed state (#213); without one, in the workspace.
   let startedTurn = false;
   const reviewIn = async (workTree: ReviewSnapshot | undefined, skipped?: string): Promise<TaskExecutionResult> => {
     const workTreeNote = skipped ? `The reviewer ran in the workspace: ${redactDiagnostic(skipped, 256)}.` : undefined;
     activeSnapshot = workTree;
+    let recordedHandle = requestedSession?.sessionHandle;
+    let recordedSnapshotName = requestedSession?.snapshotName;
+    let sessionUpdateWarning: string | undefined;
+    const recordSnapshotName = async (sessionHandle: string | null) => {
+      if (!workTree || !sessionHandle) return;
+      const dirName = path.basename(workTree.path);
+      if (sessionHandle === recordedHandle && dirName === recordedSnapshotName) return;
+      try {
+        const updated = await updateSession(sessionHandle, { snapshotName: dirName });
+        if (updated) {
+          recordedHandle = updated.sessionHandle;
+          recordedSnapshotName = updated.snapshotName;
+        }
+      } catch (err) {
+        sessionUpdateWarning = `Session snapshot directory not recorded: ${redactDiagnostic(err instanceof Error ? err.message : 'Unknown error.', 200)}.`;
+      }
+    };
     // The only bound on what a reviewer reads is one the user set (#282), counted where the
     // reviewer runs: in a snapshot exactly what its command shows.
     const maxDiffLines = config.review?.maxDiffLines;
@@ -365,6 +386,7 @@ export async function executeReview(
       ...(workTree ? { executionCwd: workTree.cwd } : {}),
     };
     let outcome = await turn(null);
+    if (outcome.meta.turn > 0) await recordSnapshotName(outcome.sessionHandle);
     // A reviewer that stopped before reading every file finishes in the same session, as a person
     // would ask it to; it stops at COMPLETE, after review.maxContinuations turns, or when the call ends (#282).
     const maxContinuations = config.review?.maxContinuations ?? DEFAULT_REVIEW_CONTINUATIONS;
@@ -393,7 +415,10 @@ export async function executeReview(
             status: 'completed',
             error: { code: 'PROTOCOL_ERROR', message: 'the continuation gave no usable review envelope', retryable: true },
           };
-        } else outcome = next;
+        } else {
+          outcome = next;
+          if (outcome.meta.turn > 0) await recordSnapshotName(outcome.sessionHandle);
+        }
       } catch (err) {
         const code = err instanceof ToolError ? err.code : 'PROCESS_ERROR';
         failed = {
@@ -421,6 +446,8 @@ export async function executeReview(
     }
     const notes = [
       ...(workTreeNote ? [workTreeNote] : []),
+      ...(workTree?.fallbackWarning && outcome.meta.turn > 0 ? [workTree.fallbackWarning] : []),
+      ...(sessionUpdateWarning ? [sessionUpdateWarning] : []),
       ...(continuationFailure ? [continuationFailure] : []),
       ...(continued
         ? [`The review continued ${continued} ${continued === 1 ? 'time' : 'times'} in its session after COVERAGE: PARTIAL.`]
@@ -429,7 +456,9 @@ export async function executeReview(
     return notes.length ? { ...outcome, warnings: [...(outcome.warnings ?? []), ...notes] } : outcome;
   };
   try {
-    return await withReviewSnapshot(scopeInfo, workspaceCwd, reviewReadContext, reviewIn);
+    return await withReviewSnapshot(scopeInfo, workspaceCwd, reviewReadContext, reviewIn, {
+      preferredName: requestedSession?.snapshotName,
+    });
   } catch (err) {
     // A snapshot cancelled, out of time, or refused before the turn reports the trace, as an early end does.
     if (

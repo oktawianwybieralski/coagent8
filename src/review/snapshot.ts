@@ -26,7 +26,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { boundGitTimeout, reviewGitTimeout, runGit, type GitScopeInfo } from '../workspace/git.js';
+import { reviewGitTimeout, runGit, type GitScopeInfo } from '../workspace/git.js';
 import { canonicalPath } from '../workspace/identity.js';
 import type { BackendReadContext } from '../contracts/execution.js';
 import { ToolError } from '../contracts/error.js';
@@ -48,6 +48,14 @@ export interface ReviewSnapshot {
   cwd: string;
   /** The commit it shows. */
   commit: string;
+  /** Warning when a preferred session snapshot directory was busy and a fresh one was used instead. */
+  fallbackWarning?: string;
+}
+
+/** Options controlling snapshot allocation for a review call. */
+export interface ReviewSnapshotOptions {
+  /** Preferred snapshot directory name (`<key>-<id>`) from an earlier turn of the same session. */
+  preferredName?: string;
 }
 
 /**
@@ -180,6 +188,7 @@ function canFallbackToWorkspace(info: Pick<GitScopeInfo, 'type'>): boolean {
  * @param workspace - The user's work tree.
  * @param context - The call's read context; its budget bounds the Git commands that build the snapshot.
  * @param fn - Gets the snapshot, or undefined and why there is none.
+ * @param options - Optional snapshot allocation options (such as reusing a session's snapshot directory).
  * @returns What `fn` returns.
  */
 export async function withReviewSnapshot<T>(
@@ -187,6 +196,7 @@ export async function withReviewSnapshot<T>(
   workspace: string,
   context: BackendReadContext | undefined,
   fn: (snapshot: ReviewSnapshot | undefined, skipped?: string) => Promise<T>,
+  options?: ReviewSnapshotOptions,
 ): Promise<T> {
   // A snapshot, or its lock, inside the reviewed work tree would add itself to the change it copies.
   if (insideWorkspace(snapshotRoot(), workspace)) {
@@ -205,11 +215,13 @@ export async function withReviewSnapshot<T>(
     }
     return fn(undefined, reason);
   }
-  return runInSnapshot(info, workspace, context, fn);
+  return runInSnapshot(info, workspace, context, fn, options);
 }
 
 interface WorktreeState {
   lockPath: string;
+  target: string;
+  ref: string;
   created: boolean;
 }
 
@@ -218,6 +230,7 @@ async function runInSnapshot<T>(
   workspace: string,
   context: BackendReadContext | undefined,
   fn: (snapshot: ReviewSnapshot | undefined, skipped?: string) => Promise<T>,
+  options?: ReviewSnapshotOptions,
 ): Promise<T> {
   const git = (args: string[], env?: NodeJS.ProcessEnv) =>
     runGit(args, workspace, context, reviewGitTimeout(context), undefined, undefined, env);
@@ -229,20 +242,39 @@ async function runInSnapshot<T>(
         cut = true;
       }).then(out => (cut ? reject(new Error('a Git listing exceeded its output bound')) : resolve(out)), reject);
     });
+  const tryList = (args: string[]) =>
+    new Promise<string | null>((resolve, reject) => {
+      let cut = false;
+      runGit(args, workspace, context, reviewGitTimeout(context), () => {
+        cut = true;
+      }).then(out => resolve(cut ? null : out), reject);
+    });
   // Cleanup runs without the call's signal: a cancelled or expired call still removes what it made.
   const cleanupGit = (args: string[]) => runGit(args, workspace, null);
   const key = workspaceKey(workspace);
-  const target = snapshotPath(workspace);
-  const ref = snapshotRef(path.basename(target));
-  const state: WorktreeState = { lockPath: path.join(snapshotRoot(), `${key}.lock`), created: false };
+  const preferredName = options?.preferredName;
+  const preferredTarget =
+    preferredName &&
+    preferredName !== key &&
+    isWorkspaceSnapshotName(preferredName, key) &&
+    /^[a-f0-9]{12}-[a-zA-Z0-9_-]{1,32}$/.test(preferredName)
+      ? path.join(snapshotRoot(), preferredName)
+      : undefined;
+  const initialTarget = preferredTarget ?? snapshotPath(workspace);
+  const state: WorktreeState = {
+    lockPath: path.join(snapshotRoot(), `${key}.lock`),
+    target: initialTarget,
+    ref: snapshotRef(path.basename(initialTarget)),
+    created: false,
+  };
   let snapshot: ReviewSnapshot | undefined;
   let skipped: string | undefined;
   try {
-    const made = await materialize(info, workspace, git, list, target, ref, key, context, state);
+    const made = await materialize(info, workspace, git, list, tryList, key, context, state, preferredTarget);
     if (typeof made === 'string') skipped = made;
     else snapshot = made;
   } catch (err) {
-    if (state.created) await cleanUp(cleanupGit, state.lockPath, target, ref);
+    if (state.created) await cleanUp(cleanupGit, state.lockPath, state.target, state.ref);
     if (err instanceof ToolError && (err.code === 'TIMEOUT' || err.code === 'ABORTED')) throw err;
     skipped = `the snapshot could not be prepared: ${(err as Error).message.slice(0, 200)}`;
   }
@@ -255,7 +287,7 @@ async function runInSnapshot<T>(
   try {
     return await fn(snapshot, skipped);
   } finally {
-    if (snapshot) await cleanUp(cleanupGit, state.lockPath, target, ref);
+    if (snapshot) await cleanUp(cleanupGit, state.lockPath, state.target, state.ref);
   }
 }
 
@@ -265,11 +297,11 @@ async function materialize(
   workspace: string,
   git: (args: string[], env?: NodeJS.ProcessEnv) => Promise<string>,
   list: (args: string[]) => Promise<string>,
-  target: string,
-  ref: string,
+  tryList: (args: string[]) => Promise<string | null>,
   key: string,
   context: BackendReadContext | undefined,
   state: WorktreeState,
+  preferredTarget: string | undefined,
 ): Promise<ReviewSnapshot | string> {
   const revision = targetRevision(info);
   const none = Promise.resolve('');
@@ -293,7 +325,7 @@ async function materialize(
   const gitCommonDir = path.resolve(workspace, gitCommonDirLine.trim() || gitDirLine.trim());
   state.lockPath = path.join(snapshotRoot(), `${pathKey(gitCommonDir)}.lock`);
   // Remove crashed-server leftovers for this workspace before checking filters or creating a new worktree.
-  await cleanLeftovers(git, state.lockPath, key, context);
+  await cleanLeftovers(git, tryList, state.lockPath, key, context);
   // Exactly as Git prints it, without its trailing slash: a directory name may start with a space.
   const prefix = prefixLine.replace(/\/+$/, '');
   // Any filter in any attribute source keeps the review in the workspace, before a filter could run.
@@ -330,17 +362,40 @@ async function materialize(
   if (/^commit$/m.test(types)) return 'the repository has submodules or nested repositories, which a snapshot would leave empty';
   const hooks = path.join(snapshotRoot(), 'no-hooks');
   fs.mkdirSync(hooks, { recursive: true });
+  let fallbackWarning: string | undefined;
   await withWorktreeLock(state.lockPath, context, async () => {
+    if (preferredTarget && (fs.existsSync(preferredTarget) || (await isRegisteredWorktree(tryList, preferredTarget)))) {
+      state.target = snapshotPath(workspace);
+      state.ref = snapshotRef(path.basename(state.target));
+      fallbackWarning =
+        'The previous session snapshot directory is in use by another review; ran in a fresh snapshot directory, so native session resume may start fresh.';
+    }
     state.created = true;
-    await git(['update-ref', ref, commit]);
-    await git(['-c', `core.hooksPath=${hooks}`, '-c', 'core.longpaths=true', 'worktree', 'add', '--detach', '--force', target, commit]);
-    await git(['worktree', 'lock', '--reason', snapshotLockReason(), target]);
+    await git(['update-ref', state.ref, commit]);
+    await git([
+      '-c',
+      `core.hooksPath=${hooks}`,
+      '-c',
+      'core.longpaths=true',
+      'worktree',
+      'add',
+      '--detach',
+      '--force',
+      state.target,
+      commit,
+    ]);
+    await git(['worktree', 'lock', '--reason', snapshotLockReason(), state.target]);
   });
   // A revision without the workspace's subdirectory has no place to run in.
-  if (prefix && !fs.statSync(path.join(target, prefix), { throwIfNoEntry: false })?.isDirectory()) {
+  if (prefix && !fs.statSync(path.join(state.target, prefix), { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error('the reviewed revision has no such subdirectory');
   }
-  return { path: target, cwd: prefix ? path.join(target, prefix) : target, commit };
+  return {
+    path: state.target,
+    cwd: prefix ? path.join(state.target, prefix) : state.target,
+    commit,
+    ...(fallbackWarning ? { fallbackWarning } : {}),
+  };
 }
 
 /** Whether any attribute source of the reviewed state names a filter. */
@@ -433,16 +488,26 @@ async function withWorktreeLock<T>(lockPath: string, context: BackendReadContext
   return withFileLock(
     lockPath,
     fn,
-    context ? { timeoutMs: boundGitTimeout(context), abortSignal: context.abortSignal, budget: context.budget, context } : 15000,
+    context ? { timeoutMs: reviewGitTimeout(context), abortSignal: context.abortSignal, budget: context.budget, context } : 15000,
   );
+}
+
+/** Whether `target` appears in Git's registered worktree list; returns true if the listing is truncated. */
+async function isRegisteredWorktree(tryList: (args: string[]) => Promise<string | null>, target: string): Promise<boolean> {
+  const listOut = await tryList(['worktree', 'list', '--porcelain', '-z']);
+  if (listOut === null) return true;
+  const targetCanonical = canonicalPath(target);
+  return parseWorktreeList(listOut).some(entry => canonicalPath(entry.path) === targetCanonical);
 }
 
 /**
  * Removes snapshots and refs left behind for this workspace by crashed servers (dead PID in lock
  * reason, unlocked worktrees, or orphaned directories/refs), keeping live reviews untouched.
+ * Skips cleanup when the worktree listing exceeds Git's output bound so live snapshots are not missed.
  */
 async function cleanLeftovers(
   git: (args: string[]) => Promise<string>,
+  tryList: (args: string[]) => Promise<string | null>,
   lockPath: string,
   key: string,
   context: BackendReadContext | undefined,
@@ -451,7 +516,8 @@ async function cleanLeftovers(
     const root = snapshotRoot();
     const rootCanonical = canonicalPath(root);
     const liveBases = new Set<string>();
-    const listOut = await git(['worktree', 'list', '--porcelain', '-z']);
+    const listOut = await tryList(['worktree', 'list', '--porcelain', '-z']);
+    if (listOut === null) return;
     for (const entry of parseWorktreeList(listOut)) {
       const rel = path.relative(rootCanonical, canonicalPath(entry.path));
       if (!rel || rel === '.' || rel === '..' || rel.includes(path.sep) || rel.includes('/') || path.isAbsolute(rel)) continue;

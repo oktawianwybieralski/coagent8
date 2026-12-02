@@ -101,6 +101,8 @@ function parseSession(raw: unknown, handle: string): SessionRecord | null {
   if (s.turnCount != null && (!Number.isSafeInteger(s.turnCount) || s.turnCount < 0)) return null;
   for (const value of [s.model, s.reasoningEffort, s.cliVersion, s.safetyProfile, s.lastErrorCode, s.callerSession])
     if (value != null && (typeof value !== 'string' || value.length > 256)) return null;
+  if (s.snapshotName != null && (typeof s.snapshotName !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(s.snapshotName)))
+    return null;
   if (s.profile != null && s.profile !== 'workspace-write') return null;
   // A coordinator session (#164, removed in #212) stays readable as a read-only session without a role.
   if ((s.role as string | undefined) === 'coordinate' && s.profile == null) delete s.role;
@@ -400,6 +402,7 @@ export async function updateSession(
       'lastErrorCode',
       'state',
       'lastReview',
+      'snapshotName',
     ] as const;
     for (const key of Object.keys(updates))
       if (!allowed.includes(key as (typeof allowed)[number])) throw new Error(`Immutable session field: ${key}`);

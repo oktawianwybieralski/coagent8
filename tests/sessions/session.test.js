@@ -785,3 +785,14 @@ test('lastReview instructionsHash validation and matching in session records (#2
   assert.ok(loaded, 'session stays valid');
   assert.equal(loaded.lastReview, undefined, 'malformed instructionsHash drops only lastReview');
 });
+
+test('snapshotName persists on session records and rejects invalid path characters', async () => {
+  const ws = path.join(tempDir, 'snapshot-name-ws');
+  const sess = createSession('claude', ws);
+  const updated = await updateSession(sess.sessionHandle, { snapshotName: 'a1b2c3d4e5f6-deadbeef' });
+  assert.equal(updated.snapshotName, 'a1b2c3d4e5f6-deadbeef');
+  assert.equal(getSession(sess.sessionHandle).snapshotName, 'a1b2c3d4e5f6-deadbeef');
+
+  await assert.rejects(updateSession(sess.sessionHandle, { snapshotName: '../escape' }), /Invalid session update/);
+  await assert.rejects(updateSession(sess.sessionHandle, { snapshotName: 'a/b' }), /Invalid session update/);
+});

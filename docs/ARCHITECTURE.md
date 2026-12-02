@@ -390,13 +390,18 @@ index plus untracked files within the review bounds, staged changes a commit of 
 commit, branch or range scope its target revision. Each review gets its own ref
 (`refs/coagent8/review/<key>-<id>`) and its own directory (`<key>-<id>`) under the temporary
 snapshot root (`c8wt`), so concurrent reviews of the same workspace run independently in their
-own snapshots (#290). A short file lock per Git repository serializes only worktree/ref creation,
-leftover cleanup and removal, never the review turn itself. After `git worktree add`, the
+own snapshots (#290). A follow-up review continuing a session (`session_handle`) records and
+reuses that session's snapshot directory name so per-directory native sessions (such as Claude)
+resume in the same path, falling back to a fresh directory with a warning if another live review
+is using it. A short file lock per Git repository serializes only worktree/ref creation,
+leftover cleanup and removal, never the review turn itself, bounded by `reviewGitTimeout`. After
+`git worktree add`, the
 snapshot is locked with `git worktree lock --reason "CoAgent8 review snapshot, pid <pid>"`
 (#287), so repository cleanup hooks and `git worktree prune` skip active snapshots. At the
 start of a review, snapshots of that workspace whose lock names a process that is no longer
 running (checked with `process.kill(pid, 0)`) or that are unlocked are removed along with their
-refs; live reviews' snapshots are untouched. The checkout is detached and runs no hooks; a
+refs (skipping cleanup if the worktree listing exceeds Git's output bound); live reviews'
+snapshots are untouched. The checkout is detached and runs no hooks; a
 workspace in a subdirectory runs in the same subdirectory of the snapshot. A repository whose
 attributes name any filter (Git LFS and the like, in any attribute file the snapshot has,
 `info/attributes`, or the system or global file Git reports), submodules, untracked files over
@@ -407,7 +412,7 @@ hold the reviewed state and comparing it could run a filter. Line endings follow
 repository's attributes, as in any checkout. The snapshot is unlocked and removed after the
 turn, also after a cancellation; server checks still run in the workspace. Review Git commands
 (collection, snapshot materialization, line counting and post-turn verification) are bounded by
-the call's execution budget or teardown budget during teardown (`boundGitTimeout`), keeping
+the call's execution budget or teardown budget during teardown (`reviewGitTimeout`), keeping
 15 s only when no budget exists (#286). The snapshot is a working directory, not a boundary: the
 reviewer is told to leave the workspace alone, and nothing stops a change until #215, but after
 every turn the server checks (`snapshotChanged`) that the snapshot still shows the reviewed

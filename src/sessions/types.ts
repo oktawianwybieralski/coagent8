@@ -46,6 +46,8 @@ export interface SessionRecord {
   lastUsedAt: string;
   /** Identity and server verdict of this session's last completed review turn (`AX-007c`). */
   lastReview?: CompletedReview;
+  /** Snapshot worktree directory name (`<key>-<id>`) used by review turns in this session, so follow-ups reuse the same path (#290). */
+  snapshotName?: string;
 }
 
 /**
