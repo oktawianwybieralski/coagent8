@@ -697,6 +697,26 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
   );
   let lastExtensionPaths = extensionPathsSnapshot();
   let runtimeSwitch = Promise.resolve();
+  async function applyClientExtensionRefresh(): Promise<void> {
+    if (isDeactivating) return;
+    let waitNotified = false;
+    const notifyWait = () => {
+      if (waitNotified || isDeactivating) return;
+      waitNotified = true;
+      void vscode.window.showInformationMessage(
+        'A supported client extension changed; CoAgent8 restarts when the running CoAgent8 tasks finish.',
+      );
+    };
+    const { switched } = await syncProfileForSwitch(servingBundle, notifyWait, true);
+    if (!switched || isDeactivating) return;
+    if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+    changed.fire();
+  }
+  function scheduleClientExtensionRefresh(): Promise<void> {
+    runtimeSwitch = runtimeSwitch.then(() => applyClientExtensionRefresh());
+    trackTask(runtimeSwitch);
+    return runtimeSwitch;
+  }
   function handleExtensionsChanged(): Promise<void> {
     if (isDeactivating) return Promise.resolve();
     clearCliResolverCache();
@@ -708,9 +728,8 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       const diskDigest = readBundleDigest(bundlePath);
       const bundleChanged = Boolean(diskDigest && diskDigest !== servingBundle.digest);
       if (!bundleChanged) {
-        const synced = syncProfile().then(() => undefined);
-        if (extensionPathsChanged) changed.fire();
-        return synced;
+        if (extensionPathsChanged) return scheduleClientExtensionRefresh();
+        return syncProfile().then(() => undefined);
       }
       runtimeSwitch = runtimeSwitch.then(async () => {
         if (isDeactivating) return;
@@ -740,9 +759,8 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     const { bundlePath, bundleVersion } = installedExtensionBundle();
     const diskDigest = readBundleDigest(bundlePath);
     if (!diskDigest || diskDigest === servingBundle.digest || isRefusedDigest(diskDigest, bundleVersion)) {
-      const synced = syncProfile().then(() => undefined);
-      if (extensionPathsChanged) changed.fire();
-      return synced;
+      if (extensionPathsChanged) return scheduleClientExtensionRefresh();
+      return syncProfile().then(() => undefined);
     }
     runtimeSwitch = runtimeSwitch.then(async () => {
       if (isDeactivating) return;
@@ -751,10 +769,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       const beforeWait = installedExtensionBundle();
       const beforeWaitDigest = readBundleDigest(beforeWait.bundlePath);
       if (!beforeWaitDigest || beforeWaitDigest === servingBundle.digest || isRefusedDigest(beforeWaitDigest, beforeWait.bundleVersion)) {
-        if (extensionPathsChanged) {
-          await syncProfile();
-          changed.fire();
-        }
+        if (extensionPathsChanged) await applyClientExtensionRefresh();
         return;
       }
       let waitNotified = false;

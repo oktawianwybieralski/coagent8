@@ -730,6 +730,9 @@ async function runExtension({
         setInstalledExtension(next) {
           selfExtension = next;
         },
+        setVendorExtensions(next) {
+          vendorExtensions = next;
+        },
       });
     }
     if (!activationOnly) await handlers[command]();
@@ -4818,6 +4821,55 @@ test('failed syncProfile during runtime switch keeps previous bundle, fires no c
   assert.ok(
     result.notifications.some(
       item => item.message === `CoAgent8 switched to the newly installed build ${pkgVersion} (${digestV2.slice(0, 8)}).`,
+    ),
+  );
+});
+
+test('client extension path change during a running task defers syncProfile and definition fire until task ends (#295)', async () => {
+  let defChangesWhileRunning;
+  let mcpPathsWhileRunning;
+  let mcpPathsAfterFinish;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, getDefinitionChanges, setVendorExtensions }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_88888888888888888888888888888888.json');
+      const taskRecord = {
+        schemaVersion: 1,
+        taskHandle: 'task_88888888888888888888888888888888',
+        state: 'running',
+        workspace: homeDir,
+        sessionHandle: 'syn_sess_client_path_1',
+        backend: 'agy',
+        model: null,
+        serverPid: process.pid,
+        startedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+
+      setVendorExtensions(['openai.chatgpt']);
+      const pending = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 90));
+
+      defChangesWhileRunning = getDefinitionChanges();
+      mcpPathsWhileRunning = JSON.parse(JSON.parse(fs.readFileSync(mcpFile, 'utf8')).servers.CoAgent8.env.coagent8_EXTENSION_PATHS);
+
+      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      await pending;
+      mcpPathsAfterFinish = JSON.parse(JSON.parse(fs.readFileSync(mcpFile, 'utf8')).servers.CoAgent8.env.coagent8_EXTENSION_PATHS);
+    },
+  });
+
+  assert.equal(defChangesWhileRunning, 0, 'definition change deferred while task ran');
+  assert.equal(mcpPathsWhileRunning.codex, undefined, 'mcp.json not updated with new client path while task ran');
+  assert.equal(result.definitionChanges, 1, 'definition change fired once task finished');
+  assert.ok(mcpPathsAfterFinish.codex, 'mcp.json updated with new client path after task finished');
+  assert.ok(
+    result.notifications.some(
+      item => item.message === 'A supported client extension changed; CoAgent8 restarts when the running CoAgent8 tasks finish.',
     ),
   );
 });
