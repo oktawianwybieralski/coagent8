@@ -17,7 +17,7 @@ import { getDataDir } from '../paths.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { atomicWrite, withFileLock } from '../storage/lock.js';
 import { readBoundedFileSync } from '../storage/read.js';
-import { isRecordedProcessAlive, ownProcessIdentity } from './activity.js';
+import { hasActiveSessionTurns, isRecordedProcessAlive, ownProcessIdentity } from './activity.js';
 
 /**
  * State of a task. `rate_limited` is final like `failed`: the turn stopped at the provider's limit
@@ -198,7 +198,7 @@ const END_NOTE_FILE = /^task_[a-f0-9]{32}-[a-f0-9]{16}\.json(\.\d+\.tmp)?$/;
 
 /** One data directory's note: another's task can have the same handle. */
 function endNoteName(handle: string, dataDir = getDataDir()): string {
-  const store = crypto.createHash('sha256').update(dataDir).digest('hex').slice(0, 16);
+  const store = crypto.createHash('sha256').update(path.resolve(dataDir)).digest('hex').slice(0, 16);
   return `${handle}-${store}.json`;
 }
 
@@ -386,13 +386,16 @@ export function rateLimitedNotice(task: DelegationTask): string {
 }
 
 /**
- * Checks whether any delegation task in `dataDir` is currently running or starting under a live server process.
+ * Checks whether any delegation task or active session turn in `dataDir` is currently running
+ * or starting under a live server process.
  *
  * @param dataDir - CoAgent8 data directory to inspect; defaults to {@link getDataDir}.
- * @returns True when at least one live task record or start claim is present.
+ * @returns True when at least one live task record, start claim, or active session turn is present.
  */
 export function hasRunningTasks(dataDir = getDataDir()): boolean {
-  const dir = path.join(dataDir, 'delegations');
+  const resolvedDir = path.resolve(dataDir);
+  if (hasActiveSessionTurns(resolvedDir)) return true;
+  const dir = path.join(resolvedDir, 'delegations');
   let names: string[];
   try {
     names = fs.readdirSync(dir);

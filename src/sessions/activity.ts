@@ -178,3 +178,38 @@ export function isSessionActive(handle: string): boolean {
     return false;
   }
 }
+
+/**
+ * Checks whether any session record in `dataDir` has an active turn (`activeTurnAt` set)
+ * whose owner process is still alive (covering sync `review`/`consult` turns as well as async tasks).
+ *
+ * @param dataDir - CoAgent8 data directory to inspect; defaults to {@link getDataDir}.
+ * @returns True when at least one session has an active turn with a live owner process.
+ */
+export function hasActiveSessionTurns(dataDir = getDataDir()): boolean {
+  const dir = path.join(path.resolve(dataDir), 'sessions');
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return false;
+  }
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const handle = name.slice(0, -'.json'.length);
+    if (!sanitizeHandle(handle)) continue;
+    try {
+      const raw = readBoundedFileSync(path.join(dir, name));
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const s = parsed as { activeTurnAt?: unknown; activePid?: unknown; activePidIdentity?: unknown };
+      if (typeof s.activeTurnAt !== 'number' || !Number.isFinite(s.activeTurnAt)) continue;
+      const pid = typeof s.activePid === 'number' ? s.activePid : null;
+      const identity = typeof s.activePidIdentity === 'string' ? s.activePidIdentity : null;
+      if (pid !== null && isRecordedProcessAlive(pid, identity)) return true;
+    } catch {
+      // Ignore unreadable or vanished session files.
+    }
+  }
+  return false;
+}

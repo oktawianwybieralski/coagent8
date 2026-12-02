@@ -1203,4 +1203,9 @@ test('#295: doctor reports running runtime build (version and 8-char bundle dige
   assert.ok(mcpSummary.content[0].text.includes(`v${expectedBuild}`), mcpSummary.content[0].text);
   const mcpFull = await handleDoctor({ scope: 'health', detail: 'full' });
   assert.equal(mcpFull.structuredContent.runtime_build, expectedBuild);
+
+  // Overwriting the bundle file on disk must not alter the startup-cached build digest.
+  fs.writeFileSync(fakeBundle, '// replaced bundle content after startup\n');
+  const reportAfterReplace = await runDoctor({ quota: false });
+  assert.equal(reportAfterReplace.runtime_build, expectedBuild);
 });

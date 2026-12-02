@@ -65,13 +65,7 @@ export function getRuntimePath(): string {
 
 const MAX_RUNTIME_HASH_BYTES = 16 * 1024 * 1024;
 
-/**
- * Returns the short SHA-256 digest (first 8 hex characters) of the running runtime file,
- * or `undefined` when the file is unavailable or exceeds the read bound.
- *
- * @param runtimePath - Path to the runtime entrypoint; defaults to {@link getRuntimePath}.
- */
-export function getRuntimeBuildDigest(runtimePath = getRuntimePath()): string | undefined {
+function computeRuntimeBuildDigest(runtimePath: string): string | undefined {
   try {
     const stat = fs.statSync(runtimePath);
     if (!stat.isFile() || stat.size > MAX_RUNTIME_HASH_BYTES) return undefined;
@@ -79,6 +73,25 @@ export function getRuntimeBuildDigest(runtimePath = getRuntimePath()): string | 
   } catch {
     return undefined;
   }
+}
+
+const runtimeBuildDigestCache = new Map<string, string | undefined>();
+const startupRuntimePath = getRuntimePath();
+runtimeBuildDigestCache.set(startupRuntimePath, computeRuntimeBuildDigest(startupRuntimePath));
+
+/**
+ * Returns the short SHA-256 digest (first 8 hex characters) of the running runtime file,
+ * cached at module load / server start so later on-disk replacements do not alter what the
+ * running process reports (#295).
+ *
+ * @param runtimePath - Path to the runtime entrypoint; defaults to {@link getRuntimePath}.
+ */
+export function getRuntimeBuildDigest(runtimePath?: string): string | undefined {
+  const target = runtimePath ? path.resolve(runtimePath) : getRuntimePath();
+  if (runtimeBuildDigestCache.has(target)) return runtimeBuildDigestCache.get(target);
+  const digest = computeRuntimeBuildDigest(target);
+  runtimeBuildDigestCache.set(target, digest);
+  return digest;
 }
 
 // Compatibility re-exports for workspace functions and types

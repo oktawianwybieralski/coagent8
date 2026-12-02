@@ -1075,15 +1075,20 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
    - Full SemVer 2.0.0 precedence including prereleases (`newerVersion`) governs pointer
      updates: higher wins; equal version and digest is a no-op; equal version with another
      digest keeps the incumbent and reports it (except when the VS Code extension explicitly
-     installs a newly replaced on-disk build via `extensions.onDidChange`, `#295`); lower
-     versions never overwrite the pointer (downgrade guard) unless an explicit persisted pin
-     (`coagent8 runtime rollback|pin`) overrides it until `coagent8 runtime unpin`.
-   - When `vscode.extensions.onDidChange` detects a changed extension bundle digest on disk,
-     the extension defers switching while any live CoAgent8 task record exists under
-     `<dataDir>/delegations/` (bounded poll), then verifies and selects the new runtime,
-     syncs the profile entry, fires the MCP definition change, and notifies the user with
-     the build version and 8-hex digest (`#295`). Unchanged bundles fire no runtime definition
-     change. `doctor` (`scope: "health"`) reports the running build as `<version> (<8-hex>)`.
+     replaces an unpinned equal-version pointer on `extensions.onDidChange` or activation,
+     `#295`); lower versions never overwrite the pointer (downgrade guard) unless an explicit
+     persisted pin (`coagent8 runtime rollback|pin`) overrides it until `coagent8 runtime unpin`.
+   - Each VS Code window tracks its own serving bundle and digest (used by `syncProfile` and
+     `provideMcpServerDefinitions` so config refreshes during a wait never restart the server
+     early). When `vscode.extensions.onDidChange` sees an on-disk digest differing from the
+     window's serving digest (and not previously refused for the current pin state), it polls
+     until all live delegation tasks and active session turns (`activeTurnAt` with live owner
+     process) finish across both data dirs (showing one notice when the wait starts), adopts
+     the shared pointer if another window already switched or otherwise verifies and selects
+     the new runtime, re-checks for tasks right before firing the MCP definition change, and
+     notifies the user with the build version and 8-hex digest (`#295`). Unchanged bundles
+     fire no runtime definition change. `doctor` (`scope: "health"`) reports the startup-cached
+     running build as `<version> (<8-hex>)`.
 3. **One-time migration and update behavior**:
    - Owned legacy `<sha256>` CLI registrations and shims migrate once to the stable launcher
      after installation and verification, preserving manual/edited entries. The migration of
