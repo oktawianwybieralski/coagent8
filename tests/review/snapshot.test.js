@@ -22,7 +22,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync, spawnSync } = require('node:child_process');
+const { execFileSync, spawn, spawnSync } = require('node:child_process');
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-snapshot-'));
 process.env.coagent8_DIR = path.join(tempDir, 'data');
@@ -404,26 +404,71 @@ test('two concurrent reviews of one workspace with committed scopes run in their
   assert.equal(git('for-each-ref', 'refs/coagent8'), '');
 });
 
-test('crashed server leftover with dead pid is cleaned while a live pid snapshot is untouched (#290)', async () => {
+function spawnLiveSibling() {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true });
+  return {
+    pid: child.pid,
+    stop: () => {
+      try {
+        child.kill();
+      } catch {
+        /* already exited */
+      }
+    },
+  };
+}
+
+test('crashed server leftover with dead pid or inactive own-pid token is cleaned while another live pid or foreign lock is untouched (#290)', async () => {
   const { dir, git } = repo();
-  // Obtain a guaranteed dead PID by spawning a short-lived child process that has exited.
   const dead = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { windowsHide: true });
   const deadPid = dead.pid;
   assert.ok(Number.isSafeInteger(deadPid) && deadPid > 0);
+  const sibling = spawnLiveSibling();
 
   const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
   const deadTarget = path.join(snapshotRoot(), `${key}-dead0001`);
-  const liveTarget = path.join(snapshotRoot(), `${key}-live0002`);
+  const staleOwnTarget = path.join(snapshotRoot(), `${key}-own00002`);
+  const liveTarget = path.join(snapshotRoot(), `${key}-live0003`);
+  const foreignTarget = path.join(snapshotRoot(), `${key}-user0004`);
   const deadRef = `refs/coagent8/review/${key}-dead0001`;
-  const liveRef = `refs/coagent8/review/${key}-live0002`;
+  const staleOwnRef = `refs/coagent8/review/${key}-own00002`;
+  const liveRef = `refs/coagent8/review/${key}-live0003`;
+  const foreignRef = `refs/coagent8/review/${key}-user0004`;
 
   git('update-ref', deadRef, 'HEAD');
   git('worktree', 'add', '--detach', deadTarget, 'HEAD');
-  git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${deadPid}`, deadTarget);
+  git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${deadPid}, token dead1111`, deadTarget);
+
+  git('update-ref', staleOwnRef, 'HEAD');
+  git('worktree', 'add', '--detach', staleOwnTarget, 'HEAD');
+  git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${process.pid}, token stale2222`, staleOwnTarget);
 
   git('update-ref', liveRef, 'HEAD');
   git('worktree', 'add', '--detach', liveTarget, 'HEAD');
-  git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${process.pid}`, liveTarget);
+  git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${sibling.pid}, token other3333`, liveTarget);
+
+  git('update-ref', foreignRef, 'HEAD');
+  git('worktree', 'add', '--detach', foreignTarget, 'HEAD');
+  git('worktree', 'lock', '--reason', 'manual user lock', foreignTarget);
+
+  const removeTempWorktree = (target, ref) => {
+    try {
+      git('worktree', 'unlock', target);
+    } catch {
+      /* already unlocked */
+    }
+    try {
+      git('worktree', 'remove', '--force', target);
+    } catch {
+      fs.rmSync(target, { recursive: true, force: true });
+      git('worktree', 'prune');
+    }
+    try {
+      git('update-ref', '-d', ref);
+    } catch {
+      /* already deleted */
+    }
+  };
 
   try {
     fs.writeFileSync(path.join(dir, 'a.txt'), 'current\n');
@@ -431,26 +476,17 @@ test('crashed server leftover with dead pid is cleaned while a live pid snapshot
       assert.ok(snapshot);
       assert.equal(fs.existsSync(deadTarget), false, 'dead-pid leftover worktree removed');
       assert.equal(git('for-each-ref', deadRef), '', 'dead-pid leftover ref removed');
-      assert.equal(fs.existsSync(liveTarget), true, 'live-pid snapshot untouched');
-      assert.ok(git('for-each-ref', liveRef).includes(liveRef), 'live-pid ref untouched');
+      assert.equal(fs.existsSync(staleOwnTarget), false, 'inactive same-pid token leftover worktree removed');
+      assert.equal(git('for-each-ref', staleOwnRef), '', 'inactive same-pid token leftover ref removed');
+      assert.equal(fs.existsSync(liveTarget), true, 'another live process snapshot untouched');
+      assert.ok(git('for-each-ref', liveRef).includes(liveRef), 'another live process ref untouched');
+      assert.equal(fs.existsSync(foreignTarget), true, 'unrecognized lock reason snapshot untouched');
+      assert.ok(git('for-each-ref', foreignRef).includes(foreignRef), 'unrecognized lock reason ref untouched');
     });
   } finally {
-    try {
-      git('worktree', 'unlock', liveTarget);
-    } catch {
-      /* already unlocked */
-    }
-    try {
-      git('worktree', 'remove', '--force', liveTarget);
-    } catch {
-      fs.rmSync(liveTarget, { recursive: true, force: true });
-      git('worktree', 'prune');
-    }
-    try {
-      git('update-ref', '-d', liveRef);
-    } catch {
-      /* already deleted */
-    }
+    sibling.stop();
+    removeTempWorktree(liveTarget, liveRef);
+    removeTempWorktree(foreignTarget, foreignRef);
   }
 });
 
@@ -559,10 +595,11 @@ test('follow-up review via session_handle reuses the same snapshot directory, an
 
     // If the session's snapshot directory is currently held by another live review, fall back to a fresh one with a warning.
     fs.writeFileSync(path.join(dir, 'a.txt'), 'fourth\n');
+    const sibling = spawnLiveSibling();
     const liveRef = `refs/coagent8/review/${path.basename(firstCwd)}`;
     git('update-ref', liveRef, 'HEAD');
     git('worktree', 'add', '--detach', firstCwd, 'HEAD');
-    git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${process.pid}`, firstCwd);
+    git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${sibling.pid}, token busy0001`, firstCwd);
     try {
       const busy = await executeReview({ backend: 'agy', session_handle: first.sessionHandle, instructions: 'while busy' }, dir);
       const fallbackCwd = seenCwds[3];
@@ -574,6 +611,7 @@ test('follow-up review via session_handle reuses the same snapshot directory, an
         'warns that native resume may start fresh',
       );
     } finally {
+      sibling.stop();
       try {
         git('worktree', 'unlock', firstCwd);
       } catch {
@@ -723,11 +761,20 @@ test('truncated git worktree list skips leftover cleanup instead of deleting uns
   try {
     process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
     fs.writeFileSync(path.join(dir, 'a.txt'), 'truncation check\n');
-    await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshot => {
+    const ownPath = await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshot => {
       assert.ok(snapshot);
       assert.equal(fs.existsSync(unseenDir), true, 'unseen snapshot directory was not deleted when worktree list was truncated');
       assert.ok(git('for-each-ref', unseenRef).includes(unseenRef), 'unseen ref was not deleted when worktree list was truncated');
+      return snapshot.path;
     });
+    // Per-snapshot cleanup verifies <gitdir>/locked directly, so the review's own snapshot and ref
+    // are still removed even though git worktree list exceeded the output bound.
+    assert.equal(fs.existsSync(ownPath), false, 'review own snapshot directory removed despite truncated worktree list');
+    assert.equal(
+      git('for-each-ref', `refs/coagent8/review/${path.basename(ownPath)}`),
+      '',
+      'review own ref removed despite truncated worktree list',
+    );
   } finally {
     process.env[pathKey] = savedPath;
     fs.rmSync(unseenDir, { recursive: true, force: true });
@@ -787,15 +834,17 @@ test('legacy review session without snapshotName reuses bare workspace key and f
 
     // If a legacy session without snapshotName finds the bare workspace key directory busy, it falls back with warning.
     const busyLegacy = createSession('agy', dir, '11111111-2222-3333-4444-555555555599');
+    const sibling = spawnLiveSibling();
     fs.writeFileSync(path.join(dir, 'a.txt'), 'legacy-busy\n');
     git('update-ref', legacyRef, 'HEAD');
     git('worktree', 'add', '--detach', legacyDir, 'HEAD');
-    git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${process.pid}`, legacyDir);
+    git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${sibling.pid}, token busy0002`, legacyDir);
     try {
       const busy = await executeReview({ backend: 'agy', session_handle: busyLegacy.sessionHandle, instructions: 'busy legacy' }, dir);
       assert.notEqual(seenCwds[1], legacyDir);
       assert.ok((busy.warnings ?? []).some(w => /native session resume may start fresh/i.test(w)));
     } finally {
+      sibling.stop();
       try {
         git('worktree', 'unlock', legacyDir);
       } catch {
@@ -872,10 +921,11 @@ test('failed follow-up review does not overwrite recorded snapshotName with fall
     assert.equal(getSession(first.sessionHandle).snapshotName, originalName);
 
     // Hold original snapshot path busy and fail the follow-up turn.
+    const sibling = spawnLiveSibling();
     const liveRef = `refs/coagent8/review/${originalName}`;
     git('update-ref', liveRef, 'HEAD');
     git('worktree', 'add', '--detach', seenCwds[0], 'HEAD');
-    git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${process.pid}`, seenCwds[0]);
+    git('worktree', 'lock', '--reason', `CoAgent8 review snapshot, pid ${sibling.pid}, token busy0003`, seenCwds[0]);
     failTurn = true;
     fs.writeFileSync(path.join(dir, 'a.txt'), 'changed-before-fail\n');
     try {
@@ -884,6 +934,7 @@ test('failed follow-up review does not overwrite recorded snapshotName with fall
       assert.equal(failed.isError, true);
       assert.equal(getSession(first.sessionHandle).snapshotName, originalName, 'failed follow-up kept original snapshotName');
     } finally {
+      sibling.stop();
       try {
         git('worktree', 'unlock', seenCwds[0]);
       } catch {
@@ -981,26 +1032,114 @@ test('cleanup lock wait is bounded by teardown allowance and leaves contested sn
     const cleanupElapsed = cleanupDoneAt - startCleanupTimer;
     assert.ok(cleanupElapsed < 2_500, `expected teardown-bounded cleanup wait < 2500ms, got ${cleanupElapsed}ms`);
     assert.equal(fs.existsSync(snapshotPathCreated), true, 'contested snapshot left locked for later leftover cleanup');
+
+    // Release the lock and verify a later review in the same server process reclaims it and can reuse its preferred name.
+    releaseHolder();
+    releaseHolder = undefined;
+    await holderPromise;
+    holderPromise = undefined;
+    const preferredName = path.basename(snapshotPathCreated);
+    const reusedPath = await withReviewSnapshot(
+      scope,
+      dir,
+      undefined,
+      async snapshot => {
+        assert.ok(snapshot);
+        assert.equal(snapshot.fallbackWarning, undefined, 'inactive own-pid leftover reclaimed so preferred path is reused');
+        return snapshot.path;
+      },
+      { preferredName },
+    );
+    assert.equal(reusedPath, snapshotPathCreated);
+    assert.equal(fs.existsSync(snapshotPathCreated), false, 'reclaimed snapshot cleaned up after later review');
   } finally {
     budget.dispose();
     releaseHolder?.();
     await holderPromise;
-    // Later review leftover cleanup removes the locked snapshot if its owner PID were dead, or we clean up our own test snapshot.
-    try {
-      git('worktree', 'unlock', snapshotPathCreated);
-    } catch {
-      /* ignore */
-    }
-    try {
-      git('worktree', 'remove', '--force', snapshotPathCreated);
-    } catch {
-      fs.rmSync(snapshotPathCreated, { recursive: true, force: true });
-      git('worktree', 'prune');
-    }
-    try {
-      git('update-ref', '-d', `refs/coagent8/review/${path.basename(snapshotPathCreated)}`);
-    } catch {
-      /* ignore */
-    }
   }
+});
+
+test('cleanup Git commands are bounded by remaining teardown allowance and stop when no time is left', async () => {
+  const { dir, git } = repo();
+  const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
+  const scope = await collectGitScope('uncommitted', dir);
+
+  // 1. When teardown allowance is exhausted before cleanup begins, no Git cleanup runs and a later review reclaims it.
+  let now = 0;
+  const expiredTeardown = createExecutionBudget({ totalBudgetMs: 60_000, teardownAllowanceMs: 200, clock: () => now });
+  let leftPath;
+  try {
+    leftPath = await withReviewSnapshot(scope, dir, { budget: expiredTeardown }, async snapshot => {
+      assert.ok(snapshot);
+      now = 60_100; // Past total deadline: 0 ms teardown remaining.
+      return snapshot.path;
+    });
+    assert.equal(fs.existsSync(leftPath), true, 'snapshot left locked when 0 ms teardown time remained');
+  } finally {
+    expiredTeardown.dispose();
+  }
+  await inSnapshot(dir, 'uncommitted', async snapshot => {
+    assert.ok(snapshot);
+    assert.equal(fs.existsSync(leftPath), false, 'later review reclaimed inactive snapshot left after expired teardown');
+  });
+
+  // 2. A slow cleanup Git command (worktree unlock) is cut at the remaining teardown allowance instead of hanging past it.
+  const binDir = path.join(tempDir, 'slow-cleanup-bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const findRealGit = () => {
+    const extensions = process.platform === 'win32' ? ['.exe'] : [''];
+    for (const d of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      for (const ext of extensions) {
+        const candidate = path.join(d, `git${ext}`);
+        if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      }
+    }
+    throw new Error('git executable not found on PATH');
+  };
+  const realGit = findRealGit();
+  const wrapperJs = path.join(binDir, 'git-wrapper.cjs');
+  fs.writeFileSync(
+    wrapperJs,
+    [
+      "const { spawn } = require('node:child_process');",
+      `const realGit = ${JSON.stringify(realGit)};`,
+      'const args = process.argv.slice(2);',
+      'const run = () => {',
+      "  const child = spawn(realGit, args, { stdio: 'inherit', windowsHide: true });",
+      "  child.on('exit', (code, signal) => { if (signal) process.kill(process.pid, signal); else process.exit(code ?? 1); });",
+      '};',
+      "if (args[0] === 'worktree' && args[1] === 'unlock') setTimeout(run, 5000); else run();",
+    ].join('\n'),
+  );
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, 'git.cmd'), '@echo off\r\nnode "%~dp0git-wrapper.cjs" %*\r\n');
+  } else {
+    const sh = path.join(binDir, 'git');
+    fs.writeFileSync(sh, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(wrapperJs)} "$@"\n`);
+    fs.chmodSync(sh, 0o755);
+  }
+
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const savedPath = process.env[pathKey];
+  const shortTeardown = createExecutionBudget({ totalBudgetMs: 15_000, teardownAllowanceMs: 400 });
+  let slowLeftPath;
+  try {
+    process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
+    const cleanupStart = await withReviewSnapshot(scope, dir, { budget: shortTeardown }, async snapshot => {
+      assert.ok(snapshot);
+      slowLeftPath = snapshot.path;
+      return Date.now();
+    });
+    const cleanupElapsed = Date.now() - cleanupStart;
+    assert.ok(cleanupElapsed < 2_500, `expected cleanup Git command cut at ~400ms teardown, took ${cleanupElapsed}ms`);
+    assert.equal(fs.existsSync(slowLeftPath), true, 'snapshot left locked when unlock exceeded teardown allowance');
+  } finally {
+    process.env[pathKey] = savedPath;
+    shortTeardown.dispose();
+  }
+  await inSnapshot(dir, 'uncommitted', async snapshot => {
+    assert.ok(snapshot);
+    assert.equal(fs.existsSync(slowLeftPath), false, 'later review reclaimed snapshot after slow teardown cutoff');
+  });
+  assert.equal((git('worktree', 'list', '--porcelain').match(/^worktree /gm) ?? []).length, 1);
 });
