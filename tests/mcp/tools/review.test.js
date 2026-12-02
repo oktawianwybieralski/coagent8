@@ -1495,7 +1495,7 @@ test('reviewer_checks parameter and review.reviewerChecks config control reviewe
     assert.match(lastPrompt, /Do not run typecheck, tests, builds or other project commands/);
     assert.match(lastPrompt, /rely on the server checks when given/);
     assert.ok(!lastPrompt.includes('run commands (git, tests, builds)'), 'none prompt omits HOST_TOOL_GUIDANCE tests/builds wording');
-    assert.match(lastPrompt, /You can read files and run git and search commands/);
+    assert.match(lastPrompt, /You can read files, run git and search commands, and use the network to check what you need\./);
     assert.match(lastPrompt, /Leave the workspace as you found it/);
     assert.ok(lastPrompt.endsWith('CHECKS: not run by the reviewer'));
 

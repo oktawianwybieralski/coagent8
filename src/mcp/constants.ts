@@ -59,7 +59,9 @@ export const LEAVE_WORKSPACE_GUIDANCE =
   'Leave the workspace as you found it: do not edit, stage, commit, stash, reset or delete anything in it.';
 
 /**
- * Tool guidance for a read-only `review` (`reviewer_checks: "none"`, #296): reading files and
- * running git or search commands is allowed, while project checks are not.
+ * Tool guidance for a read-only `review` (`reviewer_checks: "none"`, #296): reading files,
+ * running git or search commands, and using the network (for example to read documentation or
+ * sources online) stay allowed; only project checks such as typecheck, tests and builds are
+ * excluded.
  */
-export const READ_ONLY_REVIEW_TOOL_GUIDANCE = `You can read files and run git and search commands to check what you need. ${LEAVE_WORKSPACE_GUIDANCE}`;
+export const READ_ONLY_REVIEW_TOOL_GUIDANCE = `You can read files, run git and search commands, and use the network to check what you need. ${LEAVE_WORKSPACE_GUIDANCE}`;
