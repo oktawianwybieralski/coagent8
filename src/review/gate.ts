@@ -85,6 +85,8 @@ export interface ReviewGateContext {
    * as it does for checks that did not run (`FEEDBACK-070d`).
    */
   unreviewedBinaryFiles?: number;
+  /** The change's file listing was cut at Git's output bound, so binary files may not all be counted. */
+  binaryListCut?: boolean;
   invalidatedReason?: string;
   requiredFiles?: readonly string[];
   observedDenials?: readonly { path?: string; operation?: string; reason?: string }[];
@@ -341,6 +343,7 @@ export function evaluateStateEnvelopeGate(
       ...(notRunChecks.length ? [`${notRunChecks.join(' and ')} not run`] : []),
       ...(serverChecks?.length ? [`${serverChecks.length} ${serverChecks.length === 1 ? 'check' : 'checks'} passed on the server`] : []),
       ...(binaries ? [`${binaries} binary ${binaries === 1 ? 'file' : 'files'} not reviewed`] : []),
+      ...(context?.binaryListCut ? ['binary files of this change may not all be listed'] : []),
     ];
     return {
       verdict: 'READY',

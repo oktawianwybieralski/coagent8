@@ -823,3 +823,36 @@ test('a staged rename with an unstaged edit counts as the staged command shows i
   fs.appendFileSync(path.join(dir, 'new.txt'), 'one more\n');
   assert.equal(await countStagedDrift(dir), 0, 'a pure rename shows no changed lines');
 });
+
+test('a staged rename whose source is recreated untracked counts its staged lines', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'src.txt'), 'line\n'.repeat(50));
+  git('add', 'src.txt');
+  git('commit', '-qm', 'src');
+  git('mv', 'src.txt', 'dst.txt');
+  fs.appendFileSync(path.join(dir, 'dst.txt'), 'edited\n');
+  git('add', 'dst.txt');
+  fs.writeFileSync(path.join(dir, 'src.txt'), 'line\n'.repeat(50));
+  assert.ok((await countStagedDrift(dir)) > 0, 'the staged rename with its edit is counted');
+});
+
+test('READY says binary files may not all be listed when the file listing was cut', () => {
+  const { evaluateStateEnvelopeGate } = require('../../src/review/gate.ts');
+  const envelope = [
+    'REVIEW: 1',
+    'SNAPSHOT: s',
+    'COVERAGE: COMPLETE',
+    'VERDICT: READY',
+    'Reviewed: all',
+    'CHECKS: typecheck=PASS; tests=PASS',
+  ].join('\n');
+  const result = evaluateStateEnvelopeGate(
+    envelope,
+    false,
+    true,
+    { expectedSnapshot: 's', inputComplete: true, binaryListCut: true },
+    { completed: true },
+  );
+  assert.equal(result.verdict, 'READY');
+  assert.match(result.reason, /binary files of this change may not all be listed/);
+});

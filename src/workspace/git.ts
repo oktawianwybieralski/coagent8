@@ -960,9 +960,8 @@ export async function countStagedDrift(
   const staged = new Set((await git(['diff', '--cached', '--name-only', '-z', '--', '.'])).split('\0').filter(Boolean));
   const drifted = new Set((await git(['diff', '--name-only', '-z', '--', '.'])).split('\0').filter(file => staged.has(file)));
   const deleted = (await git(['diff', '--cached', '--name-only', '-z', '--diff-filter=D', '--', '.'])).split('\0').filter(Boolean);
-  const top = deleted.length ? (await git(['rev-parse', '--show-toplevel'])).trim() : '';
+  let top = deleted.length ? (await git(['rev-parse', '--show-toplevel'])).trim() : '';
   for (const file of deleted) if ((await fs.lstat(path.join(top, file)).catch(() => undefined))?.isFile()) drifted.add(file);
-  if (!drifted.size) return 0;
   // The whole staged comparison, as the staged command shows it (renames detected), then only its
   // drifted entries: with `-z`, an entry is `added\tdeleted\tpath`, or `added\tdeleted\t` then the
   // source and destination of a rename.
@@ -976,7 +975,15 @@ export async function countStagedDrift(
       paths = [fields[i + 1] ?? '', fields[i + 2] ?? ''];
       i += 2;
     }
-    if (paths.some(file => drifted.has(file)) && match[1] !== '-') total += Number(match[1]) + Number(match[2]);
+    // A rename whose source is back as an untracked file also differs from the final state.
+    const recreatedSource =
+      paths.length === 2 &&
+      Boolean(
+        (
+          await fs.lstat(path.join(top || (top = (await git(['rev-parse', '--show-toplevel'])).trim()), paths[0]!)).catch(() => undefined)
+        )?.isFile(),
+      );
+    if ((recreatedSource || paths.some(file => drifted.has(file))) && match[1] !== '-') total += Number(match[1]) + Number(match[2]);
   }
   return total;
 }
