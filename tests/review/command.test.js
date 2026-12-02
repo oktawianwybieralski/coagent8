@@ -813,3 +813,13 @@ test('the executable bit of an untracked file binds the identity', { skip: proce
   fs.chmodSync(path.join(dir, 'tool.sh'), 0o755);
   assert.notEqual((await collectReviewInput('uncommitted', dir, null)).context.expectedSnapshot, before);
 });
+
+test('a staged rename with an unstaged edit counts as the staged command shows it', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'old.txt'), 'line\n'.repeat(100));
+  git('add', 'old.txt');
+  git('commit', '-qm', 'old');
+  git('mv', 'old.txt', 'new.txt');
+  fs.appendFileSync(path.join(dir, 'new.txt'), 'one more\n');
+  assert.equal(await countStagedDrift(dir), 0, 'a pure rename shows no changed lines');
+});

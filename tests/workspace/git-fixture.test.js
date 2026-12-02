@@ -42,7 +42,7 @@ test('F21: isolated Git fixture covers staged/uncommitted/SHA/branch/range, untr
     );
     assert.equal(
       work.binaryFiles[0].id,
-      `worktree:${git('hash-object', '--no-filters', '--', 'nested/binary.bin').trim()}`,
+      `worktree:-:${git('hash-object', '--no-filters', '--', 'nested/binary.bin').trim()}`,
       'Git hashes the working file',
     );
     assert.ok(work.omissions.some(reason => reason.includes('oversized')));
@@ -198,7 +198,7 @@ test('FEEDBACK-070d: binaries come from Git metadata, also for quoted names, sub
     assert.equal(work.inputComplete, true);
     assert.equal(
       work.binaryFiles.find(file => file.path === 'logo.png').id,
-      `worktree:${git('hash-object', '--no-filters', '--', 'app/logo.png')}`,
+      `worktree:-:${git('hash-object', '--no-filters', '--', 'app/logo.png')}`,
     );
     git('add', '-A');
     git('commit', '-qm', 'changed');
@@ -232,7 +232,7 @@ test('FEEDBACK-070d: uncommitted binaries bind index and working content, unfilt
     let info = await collectGitScope('uncommitted', root);
     const staged = info.binaryFiles.find(file => file.path === 'staged.png');
     assert.ok(staged, 'an index-only binary change is named');
-    assert.equal(staged.id, `${git('rev-parse', ':staged.png')}+worktree:${git('hash-object', '--no-filters', '--', 'staged.png')}`);
+    assert.equal(staged.id, `${git('rev-parse', ':staged.png')}+worktree:-:${git('hash-object', '--no-filters', '--', 'staged.png')}`);
     assert.equal(info.inputComplete, true);
     // A clean conversion must not make different bytes look alike: with `text`, CRLF and LF
     // payloads clean to one blob, and the working identity must still tell them apart.

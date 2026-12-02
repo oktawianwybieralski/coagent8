@@ -325,7 +325,8 @@ export async function executeReview(
           ? await countSnapshotLines(scopeInfo.base, workTree.cwd, abortSignal, reviewReadContext)
           : await countChangedLines(scopeInfo, workspaceCwd, abortSignal, reviewReadContext)) +
         // The staged diff the prompt also asks the reviewer to read.
-        (scopeInfo.type === 'uncommitted' && scopeInfo.hasStaged
+        // Without HEAD the fallback count already holds the staged command.
+        (scopeInfo.type === 'uncommitted' && scopeInfo.hasStaged && (workTree || scopeInfo.base)
           ? await countStagedDrift(workspaceCwd, abortSignal, reviewReadContext)
           : 0);
       if (lines > maxDiffLines) {

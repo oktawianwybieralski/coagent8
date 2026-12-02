@@ -435,8 +435,12 @@ export async function collectGitScope(
     for (let start = 0; start < unhashed.length; start += 100) {
       const batch = unhashed.slice(start, start + 100);
       const ids = (await git(['hash-object', '--no-filters', '--', ...batch])).split(/\r?\n/).filter(Boolean);
+      const modes = await Promise.all(
+        batch.map(async file => (((await fs.stat(path.resolve(root, file)).catch(() => undefined))?.mode ?? 0) & 0o111 ? 'x' : '-')),
+      );
       batch.forEach((file, index) => {
-        if (/^[0-9a-f]{40,64}$/.test(ids[index] ?? '')) found.get(file)!.ids.push(`worktree:${ids[index]}`);
+        // The executable bit is part of what the diff shows, so a working file binds it too.
+        if (/^[0-9a-f]{40,64}$/.test(ids[index] ?? '')) found.get(file)!.ids.push(`worktree:${modes[index]}:${ids[index]}`);
         else found.get(file)!.regular = false;
       });
     }
@@ -958,16 +962,21 @@ export async function countStagedDrift(
   const deleted = (await git(['diff', '--cached', '--name-only', '-z', '--diff-filter=D', '--', '.'])).split('\0').filter(Boolean);
   const top = deleted.length ? (await git(['rev-parse', '--show-toplevel'])).trim() : '';
   for (const file of deleted) if ((await fs.lstat(path.join(top, file)).catch(() => undefined))?.isFile()) drifted.add(file);
-  const recreated = [...drifted];
+  if (!drifted.size) return 0;
+  // The whole staged comparison, as the staged command shows it (renames detected), then only its
+  // drifted entries: with `-z`, an entry is `added\tdeleted\tpath`, or `added\tdeleted\t` then the
+  // source and destination of a rename.
+  const fields = (await git(['diff', '--cached', '--numstat', '-z', '--no-ext-diff', '--no-textconv', '--', '.'])).split('\0');
   let total = 0;
-  for (let start = 0; start < recreated.length; start += 100) {
-    const batch = recreated.slice(start, start + 100).map(file => `:(top,literal)${file}`);
-    for (const entry of (await git(['diff', '--cached', '--numstat', '-z', '--no-ext-diff', '--no-textconv', '--', ...batch])).split(
-      '\0',
-    )) {
-      const match = /^(\d+)\t(\d+)\t/.exec(entry.replace(/^\n/, ''));
-      if (match) total += Number(match[1]) + Number(match[2]);
+  for (let i = 0; i < fields.length; i++) {
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(fields[i]!.replace(/^\n/, ''));
+    if (!match) continue;
+    let paths = [match[3]!];
+    if (!match[3]) {
+      paths = [fields[i + 1] ?? '', fields[i + 2] ?? ''];
+      i += 2;
     }
+    if (paths.some(file => drifted.has(file)) && match[1] !== '-') total += Number(match[1]) + Number(match[2]);
   }
   return total;
 }
