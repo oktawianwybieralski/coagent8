@@ -39,6 +39,14 @@ export interface ModelCatalog {
 /** Bridge schema union; catalog checks or adapter warnings determine per-model/provider support. */
 export const REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 
+/** One accepted effort name of {@link REASONING_EFFORTS}. */
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+
+/** Returns whether `value` is one of the accepted effort names, written in lower case as listed. */
+export function isReasoningEffort(value: unknown): value is ReasoningEffort {
+  return typeof value === 'string' && (REASONING_EFFORTS as readonly string[]).includes(value);
+}
+
 /**
  * Returns whether `model` is `listed` itself or one of its effort variants (`<id>-<effort>`),
  * the name agy runs for a model doctor lists by its id.

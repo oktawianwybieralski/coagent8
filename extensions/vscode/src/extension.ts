@@ -23,8 +23,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { withFileLock } from '../../../src/storage/lock.js';
-import { readGovernance, setBackendExecutable, setDefaultModel, setModelRule, setPriceRules, validateConfig } from '../../../src/config.js';
-import { effortVariant, isValidModelIdentifier, namesModelOrVariant } from '../../../src/contracts/models.js';
+import {
+  readDefaultEffort,
+  readGovernance,
+  setBackendExecutable,
+  setDefaultEffort,
+  withDefaultModelLease,
+  isUnwritableConfigError,
+  setDefaultModel,
+  setModelRule,
+  setPriceRules,
+  validateConfig,
+} from '../../../src/config.js';
+import {
+  effortVariant,
+  isReasoningEffort,
+  isValidModelIdentifier,
+  namesModelOrVariant,
+  namesModelRun,
+  type ReasoningEffort,
+} from '../../../src/contracts/models.js';
 import { runCommand } from '../../../src/execution/process.js';
 import type { ModelReport } from '../../../src/diagnostics/doctor.js';
 import type { ModelCandidate } from '../../../src/models/selection.js';
@@ -40,6 +58,7 @@ import {
 import { clearCliResolverCache } from '../../../src/execution/cli-resolver.js';
 import { EDITOR_SETTINGS, EDITOR_SETTINGS_ENV } from '../../../src/config-overrides.js';
 import { VSCODE_EXTENSION_EXECUTABLE } from '../../../src/backends/executable.js';
+import { resolveConfiguredEffort } from '../../../src/backends/effort.js';
 import { GITHUB_BUG_REPORT_TEMPLATE_URL } from '../../../src/diagnostics/issue.js';
 import {
   readInstallRecord,
@@ -2022,11 +2041,13 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
   }
   /** A model's icon and what decides it: the user's rule, or the price rules. */
   function approvalOf(row: ModelCandidate): { icon: string; text: string } {
+    // The report evaluates a model with the configured default effort a turn runs it with (#294).
+    const at = row.approval.effort ? ` at effort ${row.approval.effort}` : '';
     const rule = ruleOf(row);
-    if (rule) return { icon: RULE_ITEMS.find(item => item.rule === rule)!.label.split(' ')[0]!, text: RULE_TEXT[rule] };
+    if (rule) return { icon: RULE_ITEMS.find(item => item.rule === rule)!.label.split(' ')[0]!, text: `${RULE_TEXT[rule]}${at}` };
     return row.approval.required
-      ? { icon: '$(question)', text: `asks: ${PRICE_REASONS[row.approval.basis] ?? row.approval.basis}` }
-      : { icon: '$(circle-large-outline)', text: 'runs without asking' };
+      ? { icon: '$(question)', text: `asks${at}: ${PRICE_REASONS[row.approval.basis] ?? row.approval.basis}` }
+      : { icon: '$(circle-large-outline)', text: `runs without asking${at}` };
   }
   /** One backend's models in one line, such as `8 models - 2 ask - 1 deny`. */
   function modelSummary(rows: ModelCandidate[]): string {
@@ -2070,12 +2091,21 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
    * Writes a backend's default model: updates a non-empty `coagent8.<id>.defaultModel` user
    * setting (which wins over config.json), otherwise writes `backends.<id>.defaultModel` in
    * config.json under its lock. Refuses any model on `governance.models.deny`.
+   * @param effort - When given, `backends.<id>.defaultEffort` is set (null removes it) in config.json,
+   * which has no VS Code setting (#294): in the same write as the model when the model goes to the
+   * file, else before the setting under the same config lease; if the setting then fails, the effort
+   * stays and the error says so.
    */
-  async function writeDefaultModel(id: ProviderId, model: string): Promise<void> {
+  async function writeDefaultModel(id: ProviderId, model: string, effort?: string | null, efforts: string[] = []): Promise<void> {
     if (!isValidModelIdentifier(model)) {
       throw new Error(`Invalid model identifier: '${redactDiagnostic(model, 64)}'`);
     }
+    if (effort !== undefined && effort !== null && !isReasoningEffort(effort)) {
+      throw new Error(`Invalid reasoning effort: '${redactDiagnostic(effort, 32)}'`);
+    }
     const file = configurationFile();
+    const where = shownPath(file, os.homedir());
+    const effortText = effort === undefined ? '' : ` with default effort ${effort ?? 'CLI default'}`;
     const configuration = vscode.workspace.getConfiguration('coagent8');
     const settingKey = `${id}.defaultModel`;
     const editorValue = configuration.inspect<string>(settingKey)?.globalValue;
@@ -2084,18 +2114,94 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       if (readGovernance(file).models.deny.some(listed => namesModelOrVariant(listed, model))) {
         throw new Error(`Model '${redactDiagnostic(model, 64)}' is denied by the user and cannot be set as the default.`);
       }
-      await startTracked(() => Promise.resolve(configuration.update(settingKey, model, vscode.ConfigurationTarget.Global)));
+      // The model goes to the VS Code setting as before (#238); the effort, which has no setting,
+      // goes to config.json (deny checks for the model and the pair under its lease). The setting
+      // is written while that lease is held (also without an effort choice, after the deny recheck),
+      // so Set as Default in another window waits for both writes. A failed setting write is
+      // reported; any written effort stays. Whether the effort changes is decided under the lease
+      // so a concurrent writer cannot cause a stale skip; an unchanged effort is no config.json write.
+      const chosen = effort as ReasoningEffort | null | undefined;
+      const updateSetting = async () => {
+        await configuration.update(settingKey, model, vscode.ConfigurationTarget.Global);
+      };
+      let effortWritten = false;
+      let settingStarted = false;
+      let effortNotSaved: unknown;
+      // Without the lease (read-only config directory) config.json keeps its effort, so the new
+      // default runs with the effort execution would apply to it: the configured one when the
+      // model accepts it (as resolveConfiguredEffort decides for a turn), else none. A denied
+      // (model, effort) pair is refused; otherwise the setting is written, with a warning only
+      // when the chosen effort was not saved.
+      const writeUnlocked = async (cause: unknown) => {
+        const retained = configuredEffort(id);
+        const catalog = { source: 'model report', models: [{ id: model, efforts }] };
+        const applied = resolveConfiguredEffort(id, retained, undefined, model, catalog, id === 'agy').effort;
+        const run = applied ? { effort: applied } : {};
+        if (readGovernance(file).models.deny.some(listed => namesModelRun(listed, model, run))) {
+          const what = applied
+            ? `Model '${redactDiagnostic(model, 64)}' with the configured reasoning effort '${applied}'`
+            : `Model '${redactDiagnostic(model, 64)}'`;
+          throw new Error(
+            `${what} is denied by the user, and ${where} cannot be written${chosen !== undefined && chosen !== (retained ?? null) ? ` to save the chosen effort ${chosen ?? 'CLI default'}` : ''}, so the default model stays as it was.`,
+            { cause },
+          );
+        }
+        if (chosen !== undefined && chosen !== (retained ?? null)) effortNotSaved = cause;
+        await updateSetting();
+      };
+      try {
+        await startTracked(async () => {
+          if (chosen === undefined) return withDefaultModelLease(model, file, updateSetting, writeUnlocked);
+          try {
+            await setDefaultEffort(id, chosen, file, {
+              model,
+              skipIfUnchanged: true,
+              afterWrite: ({ wrote }) => {
+                effortWritten = wrote;
+                settingStarted = true;
+                return updateSetting();
+              },
+            });
+          } catch (error) {
+            // A read-only config directory: the setting is written as before #294, after the deny
+            // check above; only a changed effort warns that it was not saved.
+            if (settingStarted || !isUnwritableConfigError(error)) throw error;
+            await writeUnlocked(error);
+          }
+        });
+      } catch (error) {
+        if (!effortWritten) throw error;
+        throw new Error(
+          `The default effort ${chosen ?? 'CLI default'} was saved in ${where}, but the VS Code setting coagent8.${settingKey} could not be written, so the default model stays as it was: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+      if (effortNotSaved !== undefined) {
+        void vscode.window.showWarningMessage(
+          `${backendLabel(id)} default model set to ${model} in VS Code setting coagent8.${settingKey}, but the default effort ${chosen ?? 'CLI default'} was not saved, because ${where} cannot be written: ${effortNotSaved instanceof Error ? effortNotSaved.message : String(effortNotSaved)}`,
+        );
+        return;
+      }
       void vscode.window.showInformationMessage(
-        `${backendLabel(id)} default model set to ${model} in VS Code setting coagent8.${settingKey}. New requests use it; running sessions keep theirs.`,
+        `${backendLabel(id)} default model set to ${model} in VS Code setting coagent8.${settingKey}${effort === undefined ? '' : `, default effort ${effort ?? 'CLI default'} in ${where}`}. New requests use it; running sessions keep theirs.`,
       );
       return;
     }
-    await startTracked(() => setDefaultModel(id, model, file));
+    await startTracked(() => setDefaultModel(id, model, file, effort === undefined ? {} : { effort: effort as ReasoningEffort | null }));
     void vscode.window.showInformationMessage(
-      `${backendLabel(id)} default model set to ${model} in ${shownPath(file, os.homedir())}. New requests use it; running sessions keep theirs.`,
+      `${backendLabel(id)} default model set to ${model}${effortText} in ${where}. New requests use it; running sessions keep theirs.`,
     );
   }
+  /** The configured default effort of a backend, or undefined when none is set or config.json cannot be read. */
+  function configuredEffort(id: ProviderId): string | undefined {
+    try {
+      return readDefaultEffort(id, configurationFile());
+    } catch {
+      return undefined;
+    }
+  }
   type ModelActionItem = vscode.QuickPickItem & { rule?: ApprovalRule | null; setDefault?: boolean };
+  type EffortItem = vscode.QuickPickItem & { effort: string | null };
   /**
    * Lists one backend's models, most expensive first, and sets the approval rule or default
    * model of the chosen one; the list is read again after each change.
@@ -2134,16 +2240,39 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       );
       if (chosen === 'back') return 'back';
       if (!chosen?.row) return;
+      // The actions change the model's own rule, as before #294; the configured effort is shown only
+      // as information, with the rule of its variant where that still decides a turn.
       const { row } = chosen,
-        current = ruleOf(row);
+        current: ApprovalRule | null = row.approval.modelRule ?? null;
+      const effortRule = row.approval.effortRule;
+      const RULE_ORDER: ApprovalRule[] = ['deny', 'ask', 'allow'];
+      const variantNote = (rule: ApprovalRule | null) =>
+        effortRule && (rule === null || RULE_ORDER.indexOf(effortRule.rule) < RULE_ORDER.indexOf(rule))
+          ? `; at effort ${row.approval.effort}: ${RULE_TEXT[effortRule.rule]} (${effortRule.entry})`
+          : '';
       const deniedList = readGovernance(configurationFile()).models.deny;
       const isDeniedModel = (model: string) => deniedList.some(listed => namesModelOrVariant(listed, model));
       const requiresEffort = row.effortRequired === true && row.efforts.length > 0;
+      // Codex and Claude Code take an optional effort beside the model: its default is CoAgent8's
+      // backends.<id>.defaultEffort, or the CLI's own (#294). agy carries the effort in the name.
+      const offersEffort = !requiresEffort && id !== 'agy' && row.efforts.length > 0;
+      // A stored effort this model does not take is not used (turns run the CLI default): it is
+      // shown as inactive and CLI default as current.
+      const storedEffort = offersEffort ? configuredEffort(id) : undefined;
+      const currentEffort = storedEffort && row.efforts.includes(storedEffort) ? storedEffort : undefined;
+      const inactiveEffort = storedEffort && !currentEffort ? storedEffort : undefined;
+      // An effort whose variant (`<model>-<effort>`) the user denies is not offered; a denial that
+      // decides only the configured effort keeps the other efforts and CLI default selectable.
+      const offeredEfforts = offersEffort
+        ? row.efforts.filter(effort => !deniedList.some(listed => namesModelRun(listed, row.model, { effort })))
+        : [];
       const allowedEfforts = requiresEffort ? row.efforts.filter(effort => !isDeniedModel(effortVariant(row.model, effort))) : [];
       // A denied current effort variant must not block switching to another allowed effort of the same model.
       const canSetDefault = requiresEffort
         ? !isDeniedModel(row.model) && allowedEfforts.length > 0
-        : !row.approval.denied && !isDeniedModel(row.model);
+        : offersEffort
+          ? !isDeniedModel(row.model)
+          : !row.approval.denied && !isDeniedModel(row.model);
       const backendDefault = report?.backends[id]?.defaultModel?.model;
       const defaultEffort =
         row.defaultSource && row.effortRequired && backendDefault?.startsWith(`${row.model}-`)
@@ -2153,7 +2282,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
         separator('Approval'),
         ...RULE_ITEMS.map(item => ({
           ...item,
-          description: item.rule === current ? `current - ${item.description}` : item.description,
+          description: `${item.rule === current ? 'current - ' : ''}${item.description}${variantNote(item.rule)}`,
         })),
         ...(canSetDefault
           ? [
@@ -2164,8 +2293,10 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
                 description: row.defaultSource
                   ? requiresEffort
                     ? `current${defaultEffort ? ` (${defaultEffort})` : ''} - choose effort for ${backendLabel(id)}`
-                    : `current - default for ${backendLabel(id)}`
-                  : requiresEffort
+                    : offersEffort
+                      ? `current (effort: ${currentEffort ?? 'CLI default'}${inactiveEffort ? `; configured ${inactiveEffort} not taken` : ''}) - choose effort for ${backendLabel(id)}`
+                      : `current - default for ${backendLabel(id)}`
+                  : requiresEffort || offersEffort
                     ? `choose effort and use for ${backendLabel(id)}`
                     : `use for ${backendLabel(id)}`,
               },
@@ -2185,7 +2316,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
         const picked = action[0]!;
         if (!picked.setDefault) {
           if (picked.rule === current) break;
-          // The entry that decides the model, such as the variant a default runs as, is the one changed.
+          // The model's own entry, such as the variant a default runs as, is the one changed (as before #294).
           const target = row.approval.ruleEntry ?? row.model;
           await startTracked(() => setModelRule(target, picked.rule ?? null, configurationFile()));
           vscode.window.setStatusBarMessage(`CoAgent8: ${target} - ${picked.rule ? RULE_TEXT[picked.rule] : 'price rules'}`, 5000);
@@ -2207,8 +2338,35 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           if (!effortChoice?.length) return;
           targetModel = effortVariant(row.model, effortChoice[0]!.label);
         }
+        let targetEffort: string | null | undefined;
+        if (offersEffort) {
+          const items: EffortItem[] = [
+            {
+              label: 'CLI default',
+              effort: null,
+              description:
+                currentEffort !== undefined
+                  ? "the CLI's own setting"
+                  : inactiveEffort
+                    ? `current - configured ${inactiveEffort} is not taken by ${row.model}`
+                    : 'current',
+            },
+            ...offeredEfforts.map(effort => ({ label: effort, effort, description: effort === currentEffort ? 'current' : undefined })),
+          ];
+          const effortChoice = await choose<EffortItem>({
+            title: `${row.model} - Default Effort`,
+            step: [4, 4],
+            back: true,
+            placeholder: `Choose the reasoning effort ${backendLabel(id)} uses when a request names none`,
+            items,
+          });
+          if (effortChoice === 'back') continue;
+          if (!effortChoice?.length) return;
+          targetEffort = effortChoice[0]!.effort;
+        }
         try {
-          await writeDefaultModel(id, targetModel);
+          // The chosen effort, or its removal, is applied to the file as it is under the lease.
+          await writeDefaultModel(id, targetModel, targetEffort, row.efforts);
         } catch (error) {
           if (isDeactivating) return;
           void vscode.window.showErrorMessage(

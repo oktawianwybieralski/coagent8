@@ -218,6 +218,19 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   names no model.
 - `reasoning_effort`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or
   `max`, checked against the model's accepted efforts where the CLI lists them.
+  Without one, a turn uses the session's effort, then
+  `backends.<id>.defaultEffort`, then the CLI's own default (unchanged; for
+  Codex, `model_reasoning_effort` in `~/.codex/config.toml`, else `low`).
+  `defaultEffort` is used
+  only when the CLI's model list shows that the model accepts it; otherwise the
+  turn runs with the CLI's default and a warning. Your rules in
+  `governance.models` apply to it as to an explicit effort, also when
+  `output_price_below` chooses the model, and the session keeps only an
+  explicit one. For Claude Code an applied effort also sets
+  `CLAUDE_CODE_EFFORT_LEVEL` for the turn. agy ignores it: its models carry the
+  effort in their name, chosen with the default model. `doctor` lists the
+  configured efforts and shows each model's approval at the effort a turn
+  without one runs.
 - Prices come from OpenRouter's public model list (no key, no user data) or
   from `coagent8_PRICES_URL`. They decide whether to ask; they are not a bill.
 - Your rules in `governance.models` come first: `deny` never runs a model,
@@ -513,7 +526,7 @@ choose a command:
 | Command | What it does |
 | --- | --- |
 | `CoAgent8: Manage Coding CLIs` | Shows each CLI's state and chat entry. Installs a CLI (VS Code extension or official standalone), signs in, chooses the installation CoAgent8 uses, adds, updates or removes CoAgent8 in a CLI's chat, manages its skills, and removes what CoAgent8 installed |
-| `CoAgent8: Manage Model Approvals` | Allows, asks for or denies individual models, sets each backend's default model (with effort where required), and sets the price rules for asking |
+| `CoAgent8: Manage Model Approvals` | Allows, asks for or denies individual models, sets each backend's default model and its default effort, and sets the price rules for asking |
 | `CoAgent8: Manage Skills` | Installs, updates, uninstalls, enables or disables skills per client |
 | `CoAgent8: Open Settings` | Opens CoAgent8's backend, model, configuration path and Node.js settings |
 | `CoAgent8: Open Configuration (config.json)` | Opens the configuration file (`~/.coagent8/config.json` unless `coagent8.configPath` or `coagent8_CONFIG` names another), creating it with defaults if missing, with completion and validation (a file in another location needs a `$schema` entry, which new files get) |
@@ -531,7 +544,23 @@ settings or bundle change. Settings you save in VS Code take precedence over
 `config.json`, except an empty model, which keeps the file's model; the CLIs
 and other hosts read only the file. `CoAgent8: Manage Model Approvals` updates
 a non-empty VS Code default model setting when one is set, or
-`backends.<id>.defaultModel` in `config.json` otherwise.
+`backends.<id>.defaultModel` in `config.json` otherwise. For a model that
+requires an effort (agy's `gemini-4-*`), it asks for the effort and stores it
+in the model's name. For a model that takes an optional effort (Codex, Claude
+Code), it offers the model's efforts and **CLI default**, marks the current
+one (a stored effort the model does not take is shown as not taken, with
+**CLI default** current), and writes `backends.<id>.defaultEffort` in
+`config.json` (**CLI default** removes it) in the same write as the model.
+Efforts whose variant you deny (`<model>-<effort>` in `governance.models.deny`)
+are not offered, and a model or pair denied meanwhile is refused before anything
+is written. The default effort has no VS Code setting: when the model goes to
+the VS Code setting, the effort is written to `config.json` and then the model
+to the setting, both while the `config.json` lock is held, so Set as Default in
+another window waits; if the setting cannot be written, the error says so and
+the effort stays as written. Allow, Ask Every Time, Deny and Price Rules change
+the model's own rule. When a rule for the variant of the configured effort
+(such as `<model>-high` on the deny list) would still decide its turns, the
+action says so, and the list shows the model as turns run it.
 
 Uninstalling the extension removes what it added: its chat entries, skills,
 runtime copies and storage, including its sessions and history. Your shared
@@ -552,6 +581,7 @@ stops execution with `POLICY_DENIED` while `doctor` keeps working.
     "allowedBackends": ["codex", "claude", "agy"]
   },
   "backends": {
+    "codex": { "defaultModel": "<model>", "defaultEffort": "high" },
     "agy": { "executable": "vscode-extension", "defaultModel": "<model the first doctor recorded>" }
   },
   "governance": {

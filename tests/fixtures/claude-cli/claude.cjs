@@ -126,6 +126,7 @@ function capture() {
       stdin: user ? user.message.content : '',
       records,
       nested: env.COAGENT8_NESTED_TURN ?? null,
+      effortLevel: env.CLAUDE_CODE_EFFORT_LEVEL ?? null,
       env: {
         CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS ?? null,
         BASH_DEFAULT_TIMEOUT_MS: env.BASH_DEFAULT_TIMEOUT_MS ?? null,

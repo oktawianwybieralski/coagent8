@@ -29,7 +29,8 @@ function redactStrings(value: unknown): unknown {
 /**
  * The model view by default (`scope: "models"`, cached); `scope: "health"` runs the full
  * diagnosis. Summary text by default; `detail: "full"` returns the report as compact JSON and
- * structured content.
+ * structured content. Both render the one report, whose configured default efforts
+ * (`configuredEfforts`, #294) come from the configuration snapshot that supplies its models.
  */
 export async function handleDoctor(args: { backend?: string; detail?: string; scope?: string } = {}, signal?: AbortSignal) {
   const backend = args.backend as ProviderId | undefined;
