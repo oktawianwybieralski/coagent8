@@ -786,7 +786,7 @@ Build a privacy-sanitized GitHub bug report and prefilled form link for the user
 
 - `title` (string, optional): Short problem summary for the issue title.
 - `error_message` (string, optional): Exact error message observed.
-- `context` (string, optional): What led to the problem (tool, parameters, expected vs actual behavior, impact). Secrets, diffs and code blocks are stripped.
+- `context` (string, optional): What led to the problem (tool, parameters, expected vs actual behavior, impact). Recognized credential formats, the home directory path, Git diffs and fenced code blocks are removed; other private text, such as an unrecognized secret or an indented code block, stays, so read the report before opening or submitting it.
 - `include_doctor` (boolean, default `true`): Attach detected CLI versions only (no readiness or quota).
 - `open_browser` (boolean, default `false`): Open the prefilled GitHub issue URL in the user's browser; `false` returns the report and link without opening a browser.
 
