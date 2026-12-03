@@ -21,6 +21,6 @@ description: List CoAgent8 sessions, read a session's history, close a session o
 - Close: call `session` with `action: close` when the conversation is finished.
   `delete_history: true` also deletes its history; ask the user before deleting.
 
-The handle is in the footer of every consult or review result. Pass
+The handle is in the footer of every consult, review or delegate result. Pass
 `workspace_path` only when the session belongs to a different repository than
 the current workspace. See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#session) and [cancel](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#cancel) for the full parameter reference.
