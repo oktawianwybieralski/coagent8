@@ -883,10 +883,12 @@ test('cleanup Git commands are bounded by remaining teardown allowance and stop 
   } finally {
     expiredTeardown.dispose();
   }
+  await whenStaleCleanupIdle();
   await inSnapshot(dir, 'uncommitted', async snapshot => {
     assert.ok(snapshot);
-    assert.equal(fs.existsSync(leftAllocDir), false, 'later review cleaned up inactive snapshot left after expired teardown');
   });
+  await whenStaleCleanupIdle();
+  assert.equal(fs.existsSync(leftAllocDir), false, 'later review cleaned up inactive snapshot left after expired teardown');
 
   // 2. A slow cleanup Git command (update-ref -d) is cut at the remaining teardown allowance instead of hanging past it.
   const binDir = path.join(tempDir, 'slow-cleanup-bin');
@@ -921,10 +923,12 @@ test('cleanup Git commands are bounded by remaining teardown allowance and stop 
     process.env[pathKey] = savedPath;
     shortTeardown.dispose();
   }
+  await whenStaleCleanupIdle();
   await inSnapshot(dir, 'uncommitted', async snapshot => {
     assert.ok(snapshot);
-    assert.equal(fs.existsSync(slowLeftAllocDir), false, 'later review cleaned up snapshot after slow teardown cutoff');
   });
+  await whenStaleCleanupIdle();
+  assert.equal(fs.existsSync(slowLeftAllocDir), false, 'later review cleaned up snapshot after slow teardown cutoff');
 });
 
 test('cleanup deadline uses monotonic time even when Date.now rolls back or caller cancels', async () => {
@@ -979,10 +983,12 @@ test('cleanup deadline uses monotonic time even when Date.now rolls back or call
     process.env[pathKey] = savedPath;
     rollbackBudget.dispose();
   }
+  await whenStaleCleanupIdle();
   await inSnapshot(dir, 'uncommitted', async snapshot => {
     assert.ok(snapshot);
-    assert.equal(fs.existsSync(rollbackLeftAllocDir), false, 'later review cleaned up rolled-back snapshot');
   });
+  await whenStaleCleanupIdle();
+  assert.equal(fs.existsSync(rollbackLeftAllocDir), false, 'later review cleaned up rolled-back snapshot');
 
   // 2. After caller cancellation, cleanup still honors the budget's monotonic clock.
   let fakeNow = 0;
@@ -1008,10 +1014,12 @@ test('cleanup deadline uses monotonic time even when Date.now rolls back or call
     process.env[pathKey] = savedPath;
     cancelBudget.dispose();
   }
+  await whenStaleCleanupIdle();
   await inSnapshot(dir, 'uncommitted', async snapshot => {
     assert.ok(snapshot);
-    assert.equal(fs.existsSync(cancelLeftAllocDir), false, 'later review cleaned up post-cancel snapshot');
   });
+  await whenStaleCleanupIdle();
+  assert.equal(fs.existsSync(cancelLeftAllocDir), false, 'later review cleaned up post-cancel snapshot');
 });
 
 test('slow directory removal returns at teardown deadline before removal finishes, and failed background removal is cleaned later', async () => {
