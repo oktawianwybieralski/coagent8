@@ -47,8 +47,8 @@ edits it. Every agent runs on your own installed and signed-in CLI.
 
 ## Status
 
-`0.8.1` is the current release (a preview for testers, following `0.6.0`,
-`0.7.0` and `0.8.0`); `0.9.0` will be the first release candidate (`rc.1` on `1.0.x`). Every
+`0.8.2` is the current release (a preview for testers, following `0.6.0`,
+`0.7.0`, `0.8.0` and `0.8.1`); `0.9.0` will be the first release candidate (`rc.1` on `1.0.x`). Every
 version below 1.0.0 is a **preview**, with the same version number on GitHub, npm
 and VS Code. On npm each release appears first as `coagent8@next`; `latest`
 follows once the version has proved stable.
@@ -83,6 +83,19 @@ runs again instead of returning the earlier verdict. From `0.8.1` every release
 is published automatically on npm, the VS Code Marketplace, Open VSX and the
 official MCP Registry.
 
+`0.8.2` makes reviews work as you would ask an agent in a chat: the reviewer
+reads the whole change and any other file with its own tools, however large,
+and a partial review continues in its session. Every review runs in its own
+temporary copy of the repository, so it never adds a Git worktree and reviews a
+commit or range while a delegate edits the work tree. A review that could not
+judge the change reports `NOT_RUN` instead of `BLOCKED`. By default the reviewer
+only reads (`reviewer_checks: "none"`) and relies on the checks the server runs;
+`"run"` lets it run the project's checks itself. Each backend can have a default
+reasoning effort, set in VS Code with its default model; the extension switches
+to a newly installed build without a reload once running tasks finish; delegate
+can end with a fixed `RESULT` section (`delegate.resultSection`); and the
+[reference](#reference) describes every tool parameter and configuration key.
+
 ## Quick start
 
 You need **Node.js 24 or later** and at least one of these CLIs, installed and
@@ -98,8 +111,8 @@ signed in:
 
 Install **CoAgent8** (`okidev.coagent8-mcp`) from the
 [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=okidev.coagent8-mcp),
-or download `coagent8-mcp-0.8.1.vsix` from the
-[GitHub release](https://github.com/oktawianwybieralski/coagent8/releases/tag/v0.8.1)
+or download `coagent8-mcp-0.8.2.vsix` from the
+[GitHub release](https://github.com/oktawianwybieralski/coagent8/releases/tag/v0.8.2)
 and run **Extensions: Install from VSIX...**. Then:
 
 1. The first start shows one notice with the CLIs it found, or an offer to set
@@ -156,7 +169,7 @@ On Windows, a host that starts commands without a shell may need
 `coagent8 mcp` starts the server; run in a terminal without arguments,
 `coagent8` shows help. Older entries without `mcp` keep working, because
 `coagent8` and `coagent8-mcp` still start the server when a host pipes their
-standard input. `coagent8@0.8.1` pins a version. Plain `coagent8` (npm `latest`)
+standard input. `coagent8@0.8.2` pins a version. Plain `coagent8` (npm `latest`)
 is not a supported channel before 1.0.0.
 
 A host with its own tool deadline can stop a long review early. For Codex, set

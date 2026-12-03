@@ -2,7 +2,7 @@
   "name": "coagent8",
   "mcpName": "io.github.oktawianwybieralski/coagent8",
   "displayName": "CoAgent8 - MCP bridge to coding CLIs",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Expose local coding CLIs through MCP: second opinions, Git reviews and delegated code changes, run on the host after your consent.",
   "main": "dist/index.cjs",
   "bin": {
