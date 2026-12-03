@@ -55,6 +55,7 @@ export const SNAPSHOT_OWNER_FILE = '.coagent8-owner.json';
 
 const SNAPSHOT_REF_PREFIX = 'refs/coagent8/review/';
 const CHECKOUT_CONFIG_PATTERN = '^core\\.(autocrlf|eol|symlinks|ignorecase)$';
+const DIFF_BINARY_CONFIG_PATTERN = '^diff\\..*\\.binary$';
 const MAX_ATTRIBUTE_FILE_BYTES = 1024 * 1024;
 const STALE_UNOWNED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -429,16 +430,14 @@ async function runInSnapshot<T>(
 }
 
 /** Parses `git config --get-regexp -z` into effective `key -> value` entries (last wins). */
-function parseCheckoutConfig(raw: string): Map<string, string> {
+function parseConfigEntries(raw: string, lowercaseKey: boolean): Map<string, string> {
   const settings = new Map<string, string>();
   for (const entry of raw.split('\0')) {
     if (!entry) continue;
     const nl = entry.indexOf('\n');
-    if (nl === -1) {
-      settings.set(entry.toLowerCase(), 'true');
-    } else {
-      settings.set(entry.slice(0, nl).toLowerCase(), entry.slice(nl + 1));
-    }
+    const rawKey = nl === -1 ? entry : entry.slice(0, nl);
+    const key = lowercaseKey ? rawKey.toLowerCase() : rawKey;
+    settings.set(key, nl === -1 ? 'true' : entry.slice(nl + 1));
   }
   return settings;
 }
@@ -461,7 +460,17 @@ async function materialize(
     return '';
   };
   // Independent reads at once: each Git start costs time, on Windows most of all.
-  const [where, untracked, head, targetCommit, systemAttributes, globalAttributes, checkoutConfigRaw, objectFormatRaw] = await Promise.all([
+  const [
+    where,
+    untracked,
+    head,
+    targetCommit,
+    systemAttributes,
+    globalAttributes,
+    checkoutConfigRaw,
+    diffBinaryConfigRaw,
+    objectFormatRaw,
+  ] = await Promise.all([
     git(['rev-parse', '--git-dir', '--show-prefix', '--git-path', 'info/attributes', '--git-path', 'objects', '--git-path', 'shallow']),
     info.type === 'uncommitted' ? list(['ls-files', '--others', '--exclude-standard', '-z', '--', ':(top)']) : none,
     revision ? none : git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).catch(ignoreMissing),
@@ -470,6 +479,7 @@ async function materialize(
     git(['var', 'GIT_ATTR_SYSTEM']),
     git(['var', 'GIT_ATTR_GLOBAL']),
     git(['config', '--get-regexp', '-z', CHECKOUT_CONFIG_PATTERN]).catch(ignoreMissing),
+    git(['config', '--get-regexp', '-z', DIFF_BINARY_CONFIG_PATTERN]).catch(ignoreMissing),
     git(['rev-parse', '--show-object-format']).catch(ignoreMissing),
   ]);
   const [gitDirLine = '', prefixLine = '', infoAttributesLine = '', objectsDirLine = '', shallowFileLine = ''] = where.split(/\r?\n/);
@@ -574,7 +584,11 @@ async function materialize(
     throw new Error('snapshot attributes file could not be verified');
   }
 
-  const checkoutSettings = parseCheckoutConfig(checkoutConfigRaw);
+  const checkoutSettings = parseConfigEntries(checkoutConfigRaw, true);
+  // Preserve diff.<driver>.binary (subsection case-sensitive), never textconv/command.
+  for (const [setting, value] of parseConfigEntries(diffBinaryConfigRaw, false)) {
+    checkoutSettings.set(setting, value);
+  }
   checkoutSettings.set('core.attributesfile', attrsFile);
   checkoutSettings.set('core.longpaths', 'true');
   const objectFormat = objectFormatRaw.trim();

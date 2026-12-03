@@ -1647,3 +1647,28 @@ test('[P3] follow-up review falling back to workspace after a snapshot turn star
     adapterRegistry.agy = original;
   }
 });
+
+test('snapshot copies diff.<driver>.binary (and not textconv/command) so NUL-byte text diffs match source', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, '.gitattributes'), '*.txt diff=txtnul\n');
+  fs.writeFileSync(path.join(dir, 'data.txt'), Buffer.from('before\x00one\n'));
+  git('add', '.gitattributes', 'data.txt');
+  git('commit', '-qm', 'add nul-byte file');
+  const base = git('rev-parse', 'HEAD');
+
+  git('config', 'diff.txtnul.binary', 'false');
+  git('config', 'diff.txtnul.textconv', 'echo should-not-copy');
+  git('config', 'diff.txtnul.command', 'echo should-not-copy');
+  fs.writeFileSync(path.join(dir, 'data.txt'), Buffer.from('before\x00two\n'));
+
+  await inSnapshot(dir, 'uncommitted', async snapshot => {
+    assert.ok(snapshot);
+    const patch = execFileSync('git', ['diff', base, 'HEAD', '--', 'data.txt'], { cwd: snapshot.path, encoding: 'utf8' });
+    assert.doesNotMatch(patch, /Binary files .* differ/);
+    assert.match(patch, /-before\x00one/);
+    assert.match(patch, /\+before\x00two/);
+    assert.equal(execFileSync('git', ['config', '--get', 'diff.txtnul.binary'], { cwd: snapshot.path, encoding: 'utf8' }).trim(), 'false');
+    assert.throws(() => execFileSync('git', ['config', '--get', 'diff.txtnul.textconv'], { cwd: snapshot.path, encoding: 'utf8' }));
+    assert.throws(() => execFileSync('git', ['config', '--get', 'diff.txtnul.command'], { cwd: snapshot.path, encoding: 'utf8' }));
+  });
+});
