@@ -786,6 +786,7 @@ test('follow-up review allocates a fresh snapshot directory, runs a fresh native
   adapterRegistry.agy = {
     id: 'agy',
     name: 'fixture',
+    nativeSessionBoundToCwd: true,
     probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
     execute: async (_prompt, options) => {
       seen.push({ cwd: options.cwd, nativeSessionId: options.nativeSessionId ?? null, threadId: options.threadId ?? null });
@@ -1605,6 +1606,7 @@ test('[P3] follow-up review falling back to workspace after a snapshot turn star
   adapterRegistry.agy = {
     id: 'agy',
     name: 'fixture',
+    nativeSessionBoundToCwd: true,
     probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
     execute: async (_prompt, options) => {
       seen.push({ cwd: options.cwd, nativeSessionId: options.nativeSessionId ?? null, threadId: options.threadId ?? null });
@@ -1671,4 +1673,118 @@ test('snapshot copies diff.<driver>.binary (and not textconv/command) so NUL-byt
     assert.throws(() => execFileSync('git', ['config', '--get', 'diff.txtnul.textconv'], { cwd: snapshot.path, encoding: 'utf8' }));
     assert.throws(() => execFileSync('git', ['config', '--get', 'diff.txtnul.command'], { cwd: snapshot.path, encoding: 'utf8' }));
   });
+});
+
+test('Codex follow-up in a new snapshot resumes the same thread and updates snapshotName; Claude starts fresh', async () => {
+  const { adapterRegistry } = require('../../src/backends/registry.ts');
+  const { saveConfig } = require('../../src/config.ts');
+  const { executeReview } = require('../../src/mcp/tools/review.tool.ts');
+  const { getSession } = require('../../src/sessions/session.ts');
+
+  assert.equal(adapterRegistry.codex.nativeSessionBoundToCwd, false);
+  assert.equal(adapterRegistry.claude.nativeSessionBoundToCwd, true);
+  assert.equal(adapterRegistry.agy.nativeSessionBoundToCwd, true);
+
+  const originalCodex = adapterRegistry.codex;
+  const originalClaude = adapterRegistry.claude;
+  const codexSeen = [];
+  const claudeSeen = [];
+  adapterRegistry.codex = {
+    id: 'codex',
+    name: 'fixture-codex',
+    nativeSessionBoundToCwd: originalCodex.nativeSessionBoundToCwd,
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'codex-fixture' } }),
+    execute: async (_prompt, options) => {
+      codexSeen.push({ cwd: options.cwd, nativeSessionId: options.nativeSessionId ?? null, threadId: options.threadId ?? null });
+      const id = codexSeen[0]?.nativeSessionId ?? 'codex-thread-1';
+      return {
+        status: 'completed',
+        isError: false,
+        output: ['REVIEW: 1', 'COVERAGE: COMPLETE', 'VERDICT: READY', 'Reviewed: a.txt', 'CHECKS: typecheck=PASS; tests=PASS'].join('\n'),
+        nativeSessionId: codexSeen.length === 1 ? 'codex-thread-1' : (options.threadId ?? id),
+        model: 'codex-fixture',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  adapterRegistry.claude = {
+    id: 'claude',
+    name: 'fixture-claude',
+    nativeSessionBoundToCwd: originalClaude.nativeSessionBoundToCwd,
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'claude-fixture' } }),
+    execute: async (_prompt, options) => {
+      claudeSeen.push({ cwd: options.cwd, nativeSessionId: options.nativeSessionId ?? null, threadId: options.threadId ?? null });
+      return {
+        status: 'completed',
+        isError: false,
+        output: ['REVIEW: 1', 'COVERAGE: COMPLETE', 'VERDICT: READY', 'Reviewed: a.txt', 'CHECKS: typecheck=PASS; tests=PASS'].join('\n'),
+        nativeSessionId: claudeSeen.length === 1 ? '11111111-2222-3333-4444-5555555555c1' : '22222222-2222-3333-4444-5555555555c2',
+        model: 'claude-fixture',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+
+  try {
+    // 1. Codex: follow-up in a new snapshot resumes the existing thread and updates snapshotName.
+    const { dir: codexDir } = repo();
+    fs.writeFileSync(path.join(codexDir, 'a.txt'), 'codex-1\n');
+    await saveConfig({ defaultBackend: 'codex', routing: { strategy: 'fixed', allowedBackends: ['codex'] } });
+    const codexFirst = await executeReview({ backend: 'codex' }, codexDir, null, null, {
+      askConsent: async () => ({ approved: true }),
+    });
+    assert.ok(codexFirst.sessionHandle);
+    const codexFirstAlloc = path.basename(path.dirname(codexSeen[0].cwd));
+    assert.equal(getSession(codexFirst.sessionHandle).snapshotName, codexFirstAlloc);
+
+    fs.writeFileSync(path.join(codexDir, 'a.txt'), 'codex-2\n');
+    const codexSecond = await executeReview(
+      { backend: 'codex', session_handle: codexFirst.sessionHandle, instructions: 'follow-up' },
+      codexDir,
+      null,
+      null,
+      { askConsent: async () => ({ approved: true }) },
+    );
+    assert.equal(codexSecond.isError, false);
+    assert.equal(codexSeen.length, 2);
+    assert.notEqual(codexSeen[1].cwd, codexSeen[0].cwd, 'follow-up runs in a fresh snapshot directory');
+    assert.equal(codexSeen[1].threadId, 'codex-thread-1', 'Codex follow-up resumes the earlier thread in the new snapshot');
+    assert.equal(codexSeen[1].nativeSessionId, 'codex-thread-1');
+    const codexSecondAlloc = path.basename(path.dirname(codexSeen[1].cwd));
+    assert.notEqual(codexSecondAlloc, codexFirstAlloc);
+    assert.equal(getSession(codexFirst.sessionHandle).snapshotName, codexSecondAlloc, 'new snapshotName is still persisted');
+
+    // 2. Claude: follow-up in a new snapshot starts a fresh native session.
+    const { dir: claudeDir } = repo();
+    fs.writeFileSync(path.join(claudeDir, 'a.txt'), 'claude-1\n');
+    await saveConfig({ defaultBackend: 'claude', routing: { strategy: 'fixed', allowedBackends: ['claude'] } });
+    const claudeFirst = await executeReview({ backend: 'claude' }, claudeDir, null, null, {
+      askConsent: async () => ({ approved: true }),
+    });
+    assert.ok(claudeFirst.sessionHandle);
+    const claudeFirstAlloc = path.basename(path.dirname(claudeSeen[0].cwd));
+
+    fs.writeFileSync(path.join(claudeDir, 'a.txt'), 'claude-2\n');
+    const claudeSecond = await executeReview(
+      { backend: 'claude', session_handle: claudeFirst.sessionHandle, instructions: 'follow-up' },
+      claudeDir,
+      null,
+      null,
+      { askConsent: async () => ({ approved: true }) },
+    );
+    assert.equal(claudeSecond.isError, false);
+    assert.equal(claudeSeen.length, 2);
+    assert.notEqual(claudeSeen[1].cwd, claudeSeen[0].cwd);
+    assert.equal(claudeSeen[1].nativeSessionId, null, 'Claude follow-up in a new snapshot starts fresh');
+    assert.equal(claudeSeen[1].threadId, null);
+    const claudeSecondAlloc = path.basename(path.dirname(claudeSeen[1].cwd));
+    assert.notEqual(claudeSecondAlloc, claudeFirstAlloc);
+    assert.equal(getSession(claudeFirst.sessionHandle).snapshotName, claudeSecondAlloc);
+    assert.equal(getSession(claudeFirst.sessionHandle).threadId, '22222222-2222-3333-4444-5555555555c2');
+  } finally {
+    adapterRegistry.codex = originalCodex;
+    adapterRegistry.claude = originalClaude;
+  }
 });

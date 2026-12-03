@@ -413,11 +413,13 @@ variables (`REPOSITORY_LOCAL_GIT_ENV_VARS`) and sets `GIT_NO_REPLACE_OBJECTS=1`;
 are disabled across collection, materialization, verification, the reviewer backend process, and
 reviewer prompt commands (`--no-replace-objects`) so source and copy always see identical commits
 and patches. When a session continuation runs in a different snapshot directory (or falls back to
-the workspace after a recorded snapshot turn), it runs as a fresh native session (without passing
-the earlier native thread id) and persists the new native id together with the new `snapshotName`
-(or clears `snapshotName` when falling back to the workspace) in the controller's post-turn
-session update under its turn lease; a failed fresh turn leaves the session unchanged. Short-lived
-pin refs in
+the workspace after a recorded snapshot turn), backends whose native sessions are bound to `cwd`
+(`nativeSessionBoundToCwd`, such as Claude Code and agy) start a fresh native session (without
+passing the earlier native thread id) and persist the new native id together with the new
+`snapshotName` (or clear `snapshotName` when falling back to the workspace) in the controller's
+post-turn session update under its turn lease, while a failed fresh turn leaves the session
+unchanged; backends that accept `cwd` per turn (Codex) resume their thread in the new directory
+and still persist the new `snapshotName` on success. Short-lived pin refs in
 the user's repository (`refs/coagent8/review/<rootHash8>/<name>/head` and, when a base exists,
 `refs/coagent8/review/<rootHash8>/<name>/base`) are created create-only (`update-ref --no-deref <ref> <sha> ""`)
 and deleted with their expected SHA (`update-ref --no-deref -d <ref> <sha>`) to protect the

@@ -19,6 +19,7 @@ import { redactDiagnostic } from '../../security/redaction.js';
 import { getSession, hashReviewInstructions } from '../../sessions/session.js';
 import type { StateEnvelopeEvaluation } from '../../review/gate.js';
 import type { TaskExecutionResult } from '../../contracts/execution.js';
+import { adapterRegistry } from '../../backends/registry.js';
 
 export function getCanonicalReviewToolDefinition() {
   return {
@@ -318,12 +319,19 @@ export async function executeReview(
   const reviewIn = async (workTree: ReviewSnapshot | undefined, skipped?: string): Promise<TaskExecutionResult> => {
     const workTreeNote = skipped ? `The reviewer ran in the workspace: ${redactDiagnostic(skipped, 256)}.` : undefined;
     activeSnapshot = workTree;
-    // Every review allocates a fresh snapshot directory; a continuation whose directory differs
-    // from the recorded snapshot (including falling back to the workspace) starts a fresh native
-    // session and persists the new threadId + snapshotName together on success.
-    const freshNativeOnFirstTurn = Boolean(
+    // Every review allocates a fresh snapshot directory; backends whose native sessions are bound
+    // to cwd (`nativeSessionBoundToCwd`, e.g. Claude Code, agy) start a fresh native session when
+    // the directory differs (including falling back to the workspace), while backends that accept
+    // cwd per turn (e.g. Codex) resume their thread in the new directory and still persist the new
+    // snapshotName on success.
+    const directoryChanged = Boolean(
       requestedSession && (workTree ? workTree.name !== requestedSession.snapshotName : Boolean(requestedSession.snapshotName)),
     );
+    const sessionAdapter =
+      requestedSession && requestedSession.backend in adapterRegistry
+        ? adapterRegistry[requestedSession.backend as keyof typeof adapterRegistry]
+        : undefined;
+    const freshNativeOnFirstTurn = Boolean(directoryChanged && sessionAdapter?.nativeSessionBoundToCwd);
     // The only bound on what a reviewer reads is one the user set (#282), counted where the
     // reviewer runs: in a snapshot exactly what its command shows.
     const maxDiffLines = config.review?.maxDiffLines;
