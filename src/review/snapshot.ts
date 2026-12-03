@@ -68,6 +68,16 @@ const liveAllocations = new Set<string>();
 /** In-flight background stale cleanups keyed by `<rootKey>:<workspaceKey>`. */
 const activeStaleCleanups = new Map<string, Promise<void>>();
 
+/**
+ * Waits for any in-flight background stale cleanups to settle (used by tests that assert
+ * stale pins or directories were swept).
+ */
+export async function whenStaleCleanupIdle(): Promise<void> {
+  while (activeStaleCleanups.size > 0) {
+    await Promise.allSettled([...activeStaleCleanups.values()]);
+  }
+}
+
 /** A materialized review state. */
 export interface ReviewSnapshot {
   /** Unique allocation directory name (`<key>-<id>`) under {@link snapshotRoot}. */

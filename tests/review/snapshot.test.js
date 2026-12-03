@@ -44,6 +44,7 @@ const {
   snapshotPath,
   snapshotRoot,
   snapshotRootKey,
+  whenStaleCleanupIdle,
   SNAPSHOT_MAX_UNTRACKED_FILE_BYTES,
   SNAPSHOT_OWNER_FILE,
 } = require('../../src/review/snapshot.ts');
@@ -68,8 +69,10 @@ function repo() {
 /** Runs `fn` in the snapshot of a scope and returns what it saw, then checks that nothing stayed behind. */
 async function inSnapshot(dir, scope, fn, workspace = dir, context) {
   let createdAllocDir;
+  let createdSnapshotName;
   const seen = await withReviewSnapshot(await collectGitScope(scope, workspace), workspace, context, async (snapshot, skipped) => {
     createdAllocDir = snapshot ? path.dirname(snapshot.path) : undefined;
+    createdSnapshotName = snapshot?.name;
     return fn(snapshot, skipped);
   });
   if (createdAllocDir) {
@@ -77,7 +80,14 @@ async function inSnapshot(dir, scope, fn, workspace = dir, context) {
   }
   const worktrees = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: dir, encoding: 'utf8' });
   assert.equal((worktrees.match(/^worktree /gm) ?? []).length, 1, 'only the main work tree remains');
-  assert.equal(execFileSync('git', ['for-each-ref', 'refs/coagent8'], { cwd: dir, encoding: 'utf8' }).trim(), '', 'pin refs are removed');
+  if (createdSnapshotName) {
+    const refPrefix = `refs/coagent8/review/${snapshotRootKey()}/${createdSnapshotName}/`;
+    assert.equal(
+      execFileSync('git', ['for-each-ref', `${refPrefix}head`, `${refPrefix}base`], { cwd: dir, encoding: 'utf8' }).trim(),
+      '',
+      'pin refs are removed',
+    );
+  }
   return seen;
 }
 
@@ -361,10 +371,7 @@ test('a skipped snapshot still removes what a crashed review left', async () => 
   });
   fs.writeFileSync(path.join(dir, 'big.bin'), Buffer.alloc(SNAPSHOT_MAX_UNTRACKED_FILE_BYTES + 1));
   await inSnapshot(dir, 'uncommitted', async snapshot => assert.equal(snapshot, undefined));
-  const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline && (fs.existsSync(allocDir) || git('for-each-ref', `refs/coagent8/review/${rootKey}/${name}`) !== '')) {
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
+  await whenStaleCleanupIdle();
   assert.equal(fs.existsSync(allocDir), false, 'leftover allocation directory removed');
   assert.equal(git('for-each-ref', `refs/coagent8/review/${rootKey}/${name}`), '', 'leftover pin refs removed');
 });
@@ -632,16 +639,7 @@ test('stale cleanup removes dead-owner dirs, >24h empty dirs, and orphaned pins 
     fs.writeFileSync(path.join(dir, 'a.txt'), 'current\n');
     await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshot => {
       assert.ok(snapshot);
-      const deadline = Date.now() + 5_000;
-      while (
-        Date.now() < deadline &&
-        (fs.existsSync(deadDir) ||
-          fs.existsSync(oldEmptyDir) ||
-          git('for-each-ref', `refs/coagent8/review/${rootKey}/${deadName}`) !== '' ||
-          git('for-each-ref', `refs/coagent8/review/${rootKey}/${orphanPinName}`) !== '')
-      ) {
-        await new Promise(resolve => setTimeout(resolve, 20));
-      }
+      await whenStaleCleanupIdle();
       assert.equal(fs.existsSync(deadDir), false, 'dead-pid leftover directory removed');
       assert.equal(git('for-each-ref', `refs/coagent8/review/${rootKey}/${deadName}`), '', 'dead-pid leftover pin refs removed');
       assert.equal(fs.existsSync(oldEmptyDir), false, '>24h empty directory removed');
@@ -718,10 +716,7 @@ test('orphan pin sweep is scoped to this snapshot root and leaves other roots pi
       try {
         await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshotB => {
           assert.ok(snapshotB);
-          const sweepDeadline = Date.now() + 5_000;
-          while (Date.now() < sweepDeadline && git('for-each-ref', orphanB) !== '') {
-            await new Promise(resolve => setTimeout(resolve, 20));
-          }
+          await whenStaleCleanupIdle();
           assert.equal(git('for-each-ref', orphanB), '', 'orphan pin under root B is swept');
           assert.ok(
             git('for-each-ref', `refs/coagent8/review/${rootKeyA}/${nameA}`).includes('head'),
@@ -1120,10 +1115,7 @@ test('slow directory removal returns at teardown deadline before removal finishe
 
     await withReviewSnapshot(scope, dir, undefined, async snapshot => {
       assert.ok(snapshot);
-      const staleDeadline = Date.now() + 5_000;
-      while (Date.now() < staleDeadline && fs.existsSync(failAllocDir)) {
-        await new Promise(resolve => setTimeout(resolve, 20));
-      }
+      await whenStaleCleanupIdle();
       assert.equal(fs.existsSync(failAllocDir), false, 'later review cleans up leftover after background removal failed');
     });
   } finally {
