@@ -643,7 +643,7 @@ save context budget; this section is the complete reference.
 `consult`, `review` and `delegate` share these execution parameters (with tool-specific defaults noted in each subsection):
 
 - `backend` (`"auto" | "codex" | "claude" | "agy" | "smart_quota"`, default `"auto"`): Backend CLI to run. `"auto"` uses `defaultBackend` or `routing.strategy` over `routing.allowedBackends`; when `model` is also set, `"auto"` picks a backend whose catalog lists that model (or one that accepts unlisted names). With `session_handle`, cannot switch to a different concrete provider (`SESSION_INVALID`).
-- `model` (string, optional): Model identifier or CLI alias (see `doctor`). Omit unless the user names a model; unknown names fail. Models tagged `ask` require user approval via MCP elicitation form; models tagged `deny` never run. With `session_handle`, overrides the session's model for the turn; if omitted, reuses the session's model. With `output_price_below`, an explicit model over the limit is never replaced and fails with `PRICE_LIMIT`.
+- `model` (string, optional): Model identifier or CLI alias (see `doctor`). Omit unless the user names a model; unknown names fail where the backend's catalog is checked, while `auto` routing may pick a backend whose CLI accepts unlisted names (such as Claude Code) and let the CLI decide. Models tagged `ask` require user approval via MCP elicitation form; models tagged `deny` never run. With `session_handle`, overrides the session's model for the turn; if omitted, reuses the session's model. With `output_price_below`, an explicit model over the limit is never replaced and fails with `PRICE_LIMIT`.
 - `reasoning_effort` (`"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`, optional): Reasoning effort for the turn. Omit to use `backends.<id>.defaultEffort` or the CLI's default. Accepted values per model are listed by `doctor`; required where listed (or pass as a `<model>-<effort>` suffix).
 - `output_price_below` (number >= 0, optional): Strict user price limit in USD per million output tokens (`5` excludes `5`). Only exact prices from a list younger than 7 days qualify. Without `model`, CoAgent8 picks the qualifying default or most recently released qualifying model.
 - `session_handle` (non-empty string, optional): Handle from a previous result footer to continue that conversation. Omit to start a fresh agent. Must belong to the same workspace and the same session group: `consult` and `review` sessions form one group and `delegate` sessions another, and continuing a session from the other group fails with `POLICY_DENIED`. The groups only keep the session kinds apart; every role runs on the host with full tools.
@@ -682,7 +682,7 @@ Independent review of Git changes with a server-derived `Verdict: READY | BLOCKE
 - `instructions` (string, optional): Extra review focus (acceptance criteria or risky areas). Adds to the full review and never narrows it. Default: `"Review correctness, security, edge cases and architecture."`.
 - `checks` (string[], optional): Commands the server runs on the reviewed state before the model turn (one command with arguments, no shell). Requires user approval via MCP form unless listed verbatim in `allowedChecks`. If a check modifies reviewed files, the review fails with `POLICY_DENIED` before any turn starts.
 - `reviewer_checks` (`"none" | "run"`, default from `review.reviewerChecks`, which defaults to `"none"`): Whether the reviewer may run project checks in its snapshot. `"none"`: reviewer reads Git, files and searches only (`CHECKS: not run by the reviewer`) and relies on server `checks`. `"run"`: reviewer may run project checks itself, though only server `checks` are gate evidence.
-- Execution parameters: `backend` (`"auto"` prefers a different CLI than the caller's), `model`, `reasoning_effort`, `output_price_below`, `session_handle` (re-reviews in the same session; unchanged completed reviews with full coverage reuse the earlier verdict), `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
+- Execution parameters: `backend` (`"auto"` prefers a different CLI than the caller's only when no concrete `defaultBackend` is configured), `model`, `reasoning_effort`, `output_price_below`, `session_handle` (re-reviews in the same session; unchanged completed reviews with full coverage reuse the earlier verdict), `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
 
 Example:
 
@@ -702,10 +702,10 @@ Another agent edits files in the workspace without committing.
 - `task` (string, required, non-empty): Self-contained task description and acceptance criteria; name files and symbols instead of pasting contents.
 - `scope` (string[], optional, max 50 entries): Workspace-relative paths the worker may edit (whole path segments; empty means whole workspace). Overlapping active scopes in the same work tree fail with `SESSION_BUSY`.
 - `checks` (string[], optional, max 50 entries): Commands for the worker to run, and for the server to run when `loop: true`.
-- `loop` (boolean, default `false`): When `true`, after the worker finishes, the server runs `checks` (requiring form approval or `allowedChecks`), then an independent `review` on another backend, and returns failures to the worker for up to two fix rounds. Takes an exclusive lock on the work tree.
+- `loop` (boolean, default `false`): When `true`, after the worker finishes, the server runs `checks` (requiring form approval or `allowedChecks`); checks must pass before the independent `review` runs on another backend, and either a failing check or a `BLOCKED` review with findings goes back to the worker for up to two fix rounds. Takes an exclusive lock on the work tree.
 - `request_id` (string, optional): Caller-supplied idempotency key for `mode: "async"` per workspace; reusing the same `request_id` with different arguments fails with `INPUT_LIMIT`.
 - `root_handle` (string, optional): Handle of an existing delegation root (`rootLimits`). Omit on the first async `delegate` to create a new root; pass it on subsequent calls to share limits and allow `cancel` with `root_handle`. Requires `mode: "async"`.
-- `parent_task` (string, optional): `task_handle` of a parent task in the root, recording task hierarchy against `rootLimits.maxChildren` and `rootLimits.maxDepth`. Requires `mode: "async"`. If multiple of `root_handle`, `parent_task` and `session_handle` are set, they must belong to the same root.
+- `parent_task` (string, optional): `task_handle` of a parent task in the root, recording task hierarchy against `rootLimits.maxChildren` and `rootLimits.maxDepth`. Requires `mode: "async"`. If multiple of `root_handle`, `parent_task` and `session_handle` are set, they must belong to the same root. A continued session keeps its original parent; passing a different `parent_task` fails with `INPUT_LIMIT`.
 - Execution parameters: `backend`, `model`, `reasoning_effort`, `output_price_below`, `session_handle` (continues a `delegate` session; continuing a root session requires `mode: "async"`), `mode` (default `"async"`), `timeout_ms`, `workspace_path`.
 
 Example:
@@ -748,7 +748,7 @@ List sessions, page session history, close sessions, or inspect an async task or
 - `session_handle` (string, optional): Required for `action: "history"`, `"messages"` and `"close"`.
 - `cursor` (string, optional): Opaque pagination cursor (`nextCursor`) for `"history"` or `"messages"`.
 - `limit` (integer `1..100`, default `50`): Page size for `"history"` or `"messages"`.
-- `from` (`"start" | "end"`, default `"start"`): Paging direction for `"history"` or `"messages"`; `"end"` reads latest events first.
+- `from` (`"start" | "end"`, default `"start"`): Paging direction for `"history"` or `"messages"`; `"end"` starts at the latest page and moves to older pages, while events within each page stay ordered oldest to newest.
 - `delete_history` (boolean, default `false`): Used with `action: "close"`; when `true`, permanently deletes the session's history files.
 - `workspace_path` (string, optional): Repository path for `"list"`, `"history"`, `"messages"` and `"close"`.
 
@@ -833,7 +833,7 @@ All keys of `~/.coagent8/config.json` (schema in `extensions/vscode/schemas/conf
 | `delegate.resultSection` | boolean | `false` | Ask workers to end with a fixed `RESULT` section (`Changed`, `Check`, `Undone`), place it last before the footer and warn if missing or incomplete. |
 | `routing` | object | defaults below | Automatic backend selection settings. |
 | `routing.strategy` | `"fixed" \| "smart_quota"` | `"fixed"` | `"fixed"` uses `defaultBackend`; `"smart_quota"` prefers a backend whose quota is not exhausted. |
-| `routing.allowedBackends` | `("codex" \| "claude" \| "agy")[]` | `["codex", "claude", "agy"]` | Unique list of backends CoAgent8 may run. |
+| `routing.allowedBackends` | `("codex" \| "claude" \| "agy")[]` | `["codex", "claude", "agy"]` | List of backends CoAgent8 may run. The editor schema requires unique entries; runtime validation accepts duplicates. |
 | `backends` | object | `{}` | Per-backend settings keyed by `codex`, `claude`, `agy` (`backends.codex`, `backends.claude`, `backends.agy`). |
 | `backends.<id>.defaultModel` | string | unset | Default model identifier or CLI alias when a request names none (recorded by `doctor` when missing). |
 | `backends.<id>.defaultEffort` | `"none" \| "minimal" \| "low" \| "medium" \| "high" \| "xhigh" \| "max"` | unset | Default reasoning effort ahead of the CLI default; ignored for unsupported models and for `agy`. |
@@ -848,6 +848,84 @@ All keys of `~/.coagent8/config.json` (schema in `extensions/vscode/schemas/conf
 | `governance.models.deny` | string[] (max 256, unique) | `[]` | Models that never run regardless of price. |
 | `governance.models.ask` | string[] (max 256, unique) | `[]` | Models that always require user approval via MCP form. |
 | `governance.models.allow` | string[] (max 256, unique) | `[]` | Pre-approved models that run without asking regardless of price. |
+
+Key interactions:
+
+- `defaultBackend` vs `routing.strategy`: when `routing.strategy` is `"smart_quota"`, it overrides `defaultBackend` and routes `"auto"` requests by quota headroom; `"smart_quota"` as `defaultBackend` is a compatibility alias for the same behavior.
+- `governance.models`: `deny` wins over `ask`, and `ask` wins over `allow` (including `<id>-<effort>` variants); models not listed in `governance.models` fall back to `priceMultiplier` and `askAbovePrice`.
+- `limits`: `syncDefaultMs` must be <= `syncMaxMs`, and `asyncDefaultMs` must be <= `asyncMaxMs`.
+
+Complete example `config.json`:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/oktawianwybieralski/coagent8/develop/extensions/vscode/schemas/config.schema.json",
+  "schemaVersion": 1,
+  "defaultBackend": null,
+  "answerLanguage": "English",
+  "hostExecution": "accepted",
+  "allowedChecks": ["npm run typecheck", "npm test"],
+  "review": {
+    "maxDiffLines": 2000,
+    "maxContinuations": 3,
+    "reviewerChecks": "none"
+  },
+  "rootLimits": {
+    "maxCalls": 64,
+    "maxConcurrent": 8,
+    "maxChildren": 16,
+    "maxDepth": 3,
+    "maxMinutes": 240,
+    "graceMinutes": 60
+  },
+  "limits": {
+    "syncDefaultMs": 900000,
+    "syncMaxMs": 1800000,
+    "asyncDefaultMs": 3600000,
+    "asyncMaxMs": 14400000
+  },
+  "delegate": {
+    "resultSection": false
+  },
+  "routing": {
+    "strategy": "fixed",
+    "allowedBackends": ["codex", "claude", "agy"]
+  },
+  "backends": {
+    "codex": {
+      "defaultModel": "gpt-6.1-terra",
+      "defaultEffort": "high",
+      "executable": "vscode-extension",
+      "skills": {
+        "installed": ["coagent8-consult", "coagent8-review", "coagent8-delegate"],
+        "disabled": []
+      }
+    },
+    "claude": {
+      "defaultModel": "sonnet",
+      "defaultEffort": "medium",
+      "executable": "~/.local/bin/claude",
+      "skills": {
+        "installed": ["coagent8-consult", "coagent8-review"],
+        "disabled": ["coagent8-review"]
+      }
+    },
+    "agy": {
+      "defaultModel": "gemini-4-neon-medium",
+      "executable": "vscode-extension"
+    }
+  },
+  "governance": {
+    "priceMultiplier": 2,
+    "askAbovePrice": 20,
+    "models": {
+      "deny": ["gpt-6-astra"],
+      "ask": ["gpt-6.2-astra"],
+      "allow": ["sonnet"]
+    }
+  }
+}
+```
 
 ## Known limitations
 

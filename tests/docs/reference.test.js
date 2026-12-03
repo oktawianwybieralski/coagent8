@@ -4,10 +4,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { createToolDefinitions } = require('../../src/mcp/server.ts');
+const { EXECUTION_PARAMETERS } = require('../../src/mcp/schema.ts');
 
 const rootDir = path.resolve(__dirname, '..', '..');
 const readmePath = path.join(rootDir, 'README.md');
 const configSchemaPath = path.join(rootDir, 'extensions', 'vscode', 'schemas', 'config.schema.json');
+const SHARED_PARAM_TOOLS = new Set(['consult', 'review', 'delegate']);
 
 function extractSection(markdown, heading) {
   const levelMatch = heading.match(/^(#+)\s+/);
@@ -28,30 +30,9 @@ function hasInlineCode(text, token) {
   return new RegExp(`\`${escaped}\``).test(text);
 }
 
-function collectConfigKeyPaths(schema, rootSchema, prefix = '') {
-  const paths = [];
-  const props = schema.properties || {};
-  for (const [key, rawSub] of Object.entries(props)) {
-    const keyPath = prefix ? `${prefix}.${key}` : key;
-    paths.push(keyPath);
-    let sub = rawSub;
-    if (Array.isArray(sub.allOf)) {
-      const merged = { properties: {} };
-      for (const entry of sub.allOf) {
-        const resolved = entry.$ref ? resolveRef(entry.$ref, rootSchema) : entry;
-        if (resolved && resolved.properties) {
-          Object.assign(merged.properties, resolved.properties);
-        }
-      }
-      sub = merged;
-    } else if (sub.$ref) {
-      sub = resolveRef(sub.$ref, rootSchema);
-    }
-    if (sub && sub.properties) {
-      paths.push(...collectConfigKeyPaths(sub, rootSchema, keyPath));
-    }
-  }
-  return paths;
+function hasParameterBullet(text, paramName) {
+  const escaped = paramName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^- \`${escaped}\`(?=\\s|$|[:(])`, 'm').test(text);
 }
 
 function resolveRef(ref, rootSchema) {
@@ -63,11 +44,50 @@ function resolveRef(ref, rootSchema) {
   return target;
 }
 
-test('README Reference documents every canonical MCP tool parameter', () => {
-  const readme = fs.readFileSync(readmePath, 'utf8');
+function collectNodeProperties(node, rootSchema, seen = new Set()) {
+  if (!node || typeof node !== 'object' || seen.has(node)) return {};
+  seen.add(node);
+  const merged = {};
+  if (node.$ref) {
+    Object.assign(merged, collectNodeProperties(resolveRef(node.$ref, rootSchema), rootSchema, seen));
+  }
+  for (const key of ['allOf', 'anyOf', 'oneOf']) {
+    if (Array.isArray(node[key])) {
+      for (const branch of node[key]) {
+        Object.assign(merged, collectNodeProperties(branch, rootSchema, seen));
+      }
+    }
+  }
+  if (node.properties && typeof node.properties === 'object') {
+    Object.assign(merged, node.properties);
+  }
+  return merged;
+}
+
+function collectConfigKeyPaths(schema, rootSchema, prefix = '') {
+  const paths = [];
+  const props = collectNodeProperties(schema, rootSchema);
+  for (const [key, rawSub] of Object.entries(props)) {
+    const keyPath = prefix ? `${prefix}.${key}` : key;
+    paths.push(keyPath);
+    const subProps = collectNodeProperties(rawSub, rootSchema);
+    if (Object.keys(subProps).length > 0) {
+      paths.push(...collectConfigKeyPaths({ properties: subProps }, rootSchema, keyPath));
+    }
+  }
+  return paths;
+}
+
+function assertToolReference(readme, tools) {
   const referenceSection = extractSection(readme, '## Reference');
-  const tools = createToolDefinitions();
-  assert.ok(tools.length > 0, 'Expected at least one canonical tool definition');
+  const sharedSection = extractSection(referenceSection, '### Shared execution parameters');
+
+  for (const sharedParam of Object.keys(EXECUTION_PARAMETERS)) {
+    assert.ok(
+      hasParameterBullet(sharedSection, sharedParam),
+      `Shared execution parameter \`${sharedParam}\` is missing its \`- \\\`${sharedParam}\\\`\` bullet in README.md "### Shared execution parameters"`,
+    );
+  }
 
   for (const tool of tools) {
     const toolSection = extractSection(referenceSection, `### ${tool.name}`);
@@ -77,8 +97,59 @@ test('README Reference documents every canonical MCP tool parameter', () => {
         hasInlineCode(toolSection, paramName),
         `Tool "${tool.name}" parameter \`${paramName}\` is missing from README.md "## Reference" -> "### ${tool.name}"`,
       );
+      const isShared = SHARED_PARAM_TOOLS.has(tool.name) && Object.hasOwn(EXECUTION_PARAMETERS, paramName);
+      if (!isShared) {
+        assert.ok(
+          hasParameterBullet(toolSection, paramName),
+          `Tool "${tool.name}" parameter \`${paramName}\` is missing its \`- \\\`${paramName}\\\`\` bullet in README.md "### ${tool.name}"`,
+        );
+      }
     }
   }
+}
+
+test('README Reference documents every canonical MCP tool parameter', () => {
+  const readme = fs.readFileSync(readmePath, 'utf8');
+  const tools = createToolDefinitions();
+  assert.ok(tools.length > 0, 'Expected at least one canonical tool definition');
+  assertToolReference(readme, tools);
+});
+
+test('removing a parameter bullet from README Reference fails validation', () => {
+  const readme = fs.readFileSync(readmePath, 'utf8');
+  const tools = createToolDefinitions();
+
+  const withoutSharedBullet = readme.replace(/^- `model`(?=\s|$).*$/m, '');
+  assert.throws(() => assertToolReference(withoutSharedBullet, tools), /Shared execution parameter `model`/);
+
+  const withoutToolBullet = readme.replace(/^- `reviewer_checks`(?=\s|$).*$/m, '');
+  assert.throws(() => assertToolReference(withoutToolBullet, tools), /Tool "review" parameter `reviewer_checks`/);
+});
+
+test('collectConfigKeyPaths walks properties alongside allOf, anyOf and oneOf', () => {
+  const schema = {
+    definitions: {
+      extra: {
+        type: 'object',
+        properties: {
+          fromRef: { type: 'string' },
+        },
+      },
+    },
+    properties: {
+      combined: {
+        type: 'object',
+        properties: {
+          directProp: { type: 'string' },
+        },
+        allOf: [{ $ref: '#/definitions/extra' }],
+        anyOf: [{ properties: { anyProp: { type: 'boolean' } } }],
+        oneOf: [{ properties: { oneProp: { type: 'integer' } } }],
+      },
+    },
+  };
+  const paths = collectConfigKeyPaths(schema, schema);
+  assert.deepEqual(paths.sort(), ['combined', 'combined.anyProp', 'combined.directProp', 'combined.fromRef', 'combined.oneProp']);
 });
 
 test('README Configuration reference documents every config.schema.json key path', () => {

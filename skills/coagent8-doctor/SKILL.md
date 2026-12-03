@@ -31,4 +31,4 @@ approval: the running server may read a different configuration file than the
 default path. For CLI installation, sign-in, registration or skill problems
 point the user to the VS Code commands **CoAgent8: Manage Coding CLIs** and
 **CoAgent8: Manage Skills**, or to `npx -y coagent8@next status`, `repair` and
-`skills` (`coagent8 ...` when installed globally). See [README.md](../../README.md#doctor) for the full `doctor` parameter reference.
+`skills` (`coagent8 ...` when installed globally). See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#doctor) for the full `doctor` parameter reference.

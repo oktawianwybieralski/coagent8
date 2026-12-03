@@ -96,4 +96,4 @@ meanwhile, the task reads `interrupted`. A delegation through Codex marks the wo
 tree as trusted in the user's `~/.codex/config.toml`; Codex does this itself, and
 the entry stays.
 
-See [README.md](../../README.md#delegate) for the full `delegate` parameter reference (including `parent_task` and `request_id`).
+See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#delegate) for the full `delegate` parameter reference (including `parent_task` and `request_id`).

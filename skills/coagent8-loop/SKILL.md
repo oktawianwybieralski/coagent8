@@ -39,4 +39,4 @@ authority.
 
 BLOCKED is not approval, and exhausted rounds are reported as they are, never as
 success. Leave `backend` and `model` unset unless the user named one or a price
-limit. See [README.md](../../README.md#reference) for the full tool and configuration reference.
+limit. See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#reference) for the full tool and configuration reference.

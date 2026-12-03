@@ -54,4 +54,4 @@ the user's authority.
    criteria.
 
 When a backend hits a quota or rate limit, tell the user immediately instead of
-silently switching roles or backends. See [README.md](../../README.md#reference) for the full tool and configuration reference.
+silently switching roles or backends. See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#reference) for the full tool and configuration reference.

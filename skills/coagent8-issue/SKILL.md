@@ -23,4 +23,4 @@ description: Report a CoAgent8 defect on GitHub through the CoAgent8 issue tool,
 3. Never submit the issue for the user.
 
 Report problems with a backend's answer itself (a wrong opinion from the other
-agent) to the user instead; an issue is for CoAgent8 defects. See [README.md](../../README.md#issue) for the full `issue` parameter reference.
+agent) to the user instead; an issue is for CoAgent8 defects. See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#issue) for the full `issue` parameter reference.
