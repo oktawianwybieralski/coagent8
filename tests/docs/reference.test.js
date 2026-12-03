@@ -54,7 +54,7 @@ function hasConfigTableRow(text, key) {
 
 function hasParameterBullet(text, paramName) {
   const escaped = paramName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const bulletRegex = new RegExp(`^- \`${escaped}\`(?=\\s|$|[:(])([^\\r\\n]*)$`, 'gm');
+  const bulletRegex = new RegExp(`^- \`${escaped}\`\\s+\\([^\\r\\n]*?\\): ([^\\r\\n]*)$`, 'gm');
   for (const match of text.matchAll(bulletRegex)) {
     if (nonSpaceLength(match[1]) >= 20) {
       return true;
@@ -207,6 +207,14 @@ test('emptying a parameter bullet in README Reference fails validation', () => {
 
   const emptiedToolBullet = readme.replace(/^- `reviewer_checks`(?=\s|$).*$/m, '- `reviewer_checks`');
   assert.throws(() => assertToolReference(emptiedToolBullet, tools), /Tool "review" parameter `reviewer_checks`/);
+});
+
+test('emptying a parameter bullet description in README Reference fails validation', () => {
+  const readme = fs.readFileSync(readmePath, 'utf8');
+  const tools = createToolDefinitions();
+
+  const metadataOnlyBullet = readme.replace(/^(- `reviewer_checks`\s+\([^\r\n]*?\): ).*$/m, '$1');
+  assert.throws(() => assertToolReference(metadataOnlyBullet, tools), /Tool "review" parameter `reviewer_checks`/);
 });
 
 test('collectConfigKeyPaths merges repeated properties across composition branches', () => {
