@@ -722,7 +722,7 @@ async function executeTaskInternal(
             handle,
             {
               threadId: raw.nativeSessionId || raw.threadId || null,
-              ...(options.snapshotName && turnSucceeded ? { snapshotName: options.snapshotName } : {}),
+              ...(turnSucceeded && (options.snapshotName || options.freshNativeSession) ? { snapshotName: options.snapshotName } : {}),
               model: raw.model || model,
               reasoningEffort,
               cliVersion: backend.probe.version,

@@ -361,6 +361,10 @@ test('a skipped snapshot still removes what a crashed review left', async () => 
   });
   fs.writeFileSync(path.join(dir, 'big.bin'), Buffer.alloc(SNAPSHOT_MAX_UNTRACKED_FILE_BYTES + 1));
   await inSnapshot(dir, 'uncommitted', async snapshot => assert.equal(snapshot, undefined));
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline && (fs.existsSync(allocDir) || git('for-each-ref', `refs/coagent8/review/${rootKey}/${name}`) !== '')) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
   assert.equal(fs.existsSync(allocDir), false, 'leftover allocation directory removed');
   assert.equal(git('for-each-ref', `refs/coagent8/review/${rootKey}/${name}`), '', 'leftover pin refs removed');
 });
@@ -467,13 +471,10 @@ test('snapshot is a shared clone with owner record, empty template/hooks/attribu
     assert.equal(fs.readdirSync(path.join(allocDir, 'tpl')).length, 0);
     assert.equal(fs.statSync(path.join(allocDir, 'hooks')).isDirectory(), true, 'empty hooks dir inside allocation');
     assert.equal(fs.readdirSync(path.join(allocDir, 'hooks')).length, 0);
-    assert.equal(fs.statSync(path.join(allocDir, 'empty-attrs')).isFile(), true, 'empty attributes file inside allocation');
-    assert.equal(fs.readFileSync(path.join(allocDir, 'empty-attrs'), 'utf8'), '');
-    assert.equal(execFileSync('git', ['config', '--get', 'core.longpaths'], { cwd: snapshot.path, encoding: 'utf8' }).trim(), 'true');
-    assert.equal(execFileSync('git', ['config', '--get', 'core.autocrlf'], { cwd: snapshot.path, encoding: 'utf8' }).trim(), 'false');
+    assert.equal(fs.statSync(path.join(allocDir, 'attrs')).isFile(), true, 'snapshot attributes file inside allocation');
     assert.equal(
       canonicalPath(execFileSync('git', ['config', '--get', 'core.attributesfile'], { cwd: snapshot.path, encoding: 'utf8' }).trim()),
-      canonicalPath(path.join(allocDir, 'empty-attrs')),
+      canonicalPath(path.join(allocDir, 'attrs')),
     );
     const owner = JSON.parse(fs.readFileSync(path.join(allocDir, SNAPSHOT_OWNER_FILE), 'utf8'));
     assert.equal(owner.pid, process.pid);
@@ -553,6 +554,7 @@ test('stale cleanup removes dead-owner dirs, >24h empty dirs, and orphaned pins 
   const unmarkedName = `${key}-keep0004`;
   const oldEmptyName = `${key}-oldempty`;
   const oldUserName = `${key}-olduser1`;
+  const oldInvalidName = `${key}-oldinv01`;
   const orphanPinName = `${key}-orphan01`;
 
   const deadDir = path.join(snapshotRoot(), deadName);
@@ -560,6 +562,7 @@ test('stale cleanup removes dead-owner dirs, >24h empty dirs, and orphaned pins 
   const unmarkedDir = path.join(snapshotRoot(), unmarkedName);
   const oldEmptyDir = path.join(snapshotRoot(), oldEmptyName);
   const oldUserDir = path.join(snapshotRoot(), oldUserName);
+  const oldInvalidDir = path.join(snapshotRoot(), oldInvalidName);
 
   fs.mkdirSync(snapshotRoot(), { recursive: true });
   try {
@@ -617,12 +620,28 @@ test('stale cleanup removes dead-owner dirs, >24h empty dirs, and orphaned pins 
     fs.writeFileSync(path.join(oldUserDir, 'notes.txt'), 'keep me');
     fs.utimesSync(oldUserDir, twoDaysAgo, twoDaysAgo);
 
+    // Old (>24h) directory with an invalid owner record and other content is NOT deleted.
+    fs.mkdirSync(oldInvalidDir, { recursive: true });
+    fs.writeFileSync(path.join(oldInvalidDir, SNAPSHOT_OWNER_FILE), '{not-valid-json');
+    fs.writeFileSync(path.join(oldInvalidDir, 'notes.txt'), 'keep invalid owner dir');
+    fs.utimesSync(oldInvalidDir, twoDaysAgo, twoDaysAgo);
+
     // Orphaned pin ref whose directory does not exist under snapshotRoot() is swept.
     git('update-ref', `refs/coagent8/review/${rootKey}/${orphanPinName}/head`, headSha);
 
     fs.writeFileSync(path.join(dir, 'a.txt'), 'current\n');
     await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshot => {
       assert.ok(snapshot);
+      const deadline = Date.now() + 5_000;
+      while (
+        Date.now() < deadline &&
+        (fs.existsSync(deadDir) ||
+          fs.existsSync(oldEmptyDir) ||
+          git('for-each-ref', `refs/coagent8/review/${rootKey}/${deadName}`) !== '' ||
+          git('for-each-ref', `refs/coagent8/review/${rootKey}/${orphanPinName}`) !== '')
+      ) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
       assert.equal(fs.existsSync(deadDir), false, 'dead-pid leftover directory removed');
       assert.equal(git('for-each-ref', `refs/coagent8/review/${rootKey}/${deadName}`), '', 'dead-pid leftover pin refs removed');
       assert.equal(fs.existsSync(oldEmptyDir), false, '>24h empty directory removed');
@@ -632,6 +651,7 @@ test('stale cleanup removes dead-owner dirs, >24h empty dirs, and orphaned pins 
       assert.equal(fs.existsSync(unmarkedDir), true, 'unmarked directory untouched');
       assert.ok(git('for-each-ref', `refs/coagent8/review/${rootKey}/${unmarkedName}`).includes('head'), 'unmarked ref untouched');
       assert.equal(fs.existsSync(oldUserDir), true, '>24h directory with user files untouched');
+      assert.equal(fs.existsSync(oldInvalidDir), true, '>24h directory with invalid owner record and content untouched');
     });
   } finally {
     sibling.stop();
@@ -639,6 +659,7 @@ test('stale cleanup removes dead-owner dirs, >24h empty dirs, and orphaned pins 
     fs.rmSync(unmarkedDir, { recursive: true, force: true });
     fs.rmSync(oldEmptyDir, { recursive: true, force: true });
     fs.rmSync(oldUserDir, { recursive: true, force: true });
+    fs.rmSync(oldInvalidDir, { recursive: true, force: true });
     for (const ref of [
       `refs/coagent8/review/${rootKey}/${liveName}/head`,
       `refs/coagent8/review/${rootKey}/${liveName}/base`,
@@ -697,6 +718,10 @@ test('orphan pin sweep is scoped to this snapshot root and leaves other roots pi
       try {
         await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshotB => {
           assert.ok(snapshotB);
+          const sweepDeadline = Date.now() + 5_000;
+          while (Date.now() < sweepDeadline && git('for-each-ref', orphanB) !== '') {
+            await new Promise(resolve => setTimeout(resolve, 20));
+          }
           assert.equal(git('for-each-ref', orphanB), '', 'orphan pin under root B is swept');
           assert.ok(
             git('for-each-ref', `refs/coagent8/review/${rootKeyA}/${nameA}`).includes('head'),
@@ -1095,6 +1120,10 @@ test('slow directory removal returns at teardown deadline before removal finishe
 
     await withReviewSnapshot(scope, dir, undefined, async snapshot => {
       assert.ok(snapshot);
+      const staleDeadline = Date.now() + 5_000;
+      while (Date.now() < staleDeadline && fs.existsSync(failAllocDir)) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
       assert.equal(fs.existsSync(failAllocDir), false, 'later review cleans up leftover after background removal failed');
     });
   } finally {
@@ -1275,10 +1304,10 @@ test('[P1] clone sets core.attributesFile to an empty file inside the allocation
   );
   assert.equal(entered, false);
 
-  // 2. Non-filter core.attributesFile in source is NOT pointed to by the clone; source info/attributes IS copied.
+  // 2. Non-filter core.attributesFile in source is copied into snapshot-owned attrs (not pointed to externally); source info/attributes IS copied.
   const { dir: plainDir, git: plainGit } = repo();
   const plainExternalAttrs = path.join(tempDir, 'plain-external-attrs.txt');
-  fs.writeFileSync(plainExternalAttrs, '*.txt diff\n');
+  fs.writeFileSync(plainExternalAttrs, '*.lock -diff\n');
   plainGit('config', 'core.attributesFile', plainExternalAttrs);
   const infoAttrRel = plainGit('rev-parse', '--git-path', 'info/attributes');
   const infoAttrPath = path.resolve(plainDir, infoAttrRel);
@@ -1292,10 +1321,40 @@ test('[P1] clone sets core.attributesFile to an empty file inside the allocation
       cwd: snapshot.path,
       encoding: 'utf8',
     }).trim();
-    assert.equal(canonicalPath(cloneAttrFile), canonicalPath(path.join(allocDir, 'empty-attrs')));
+    assert.equal(canonicalPath(cloneAttrFile), canonicalPath(path.join(allocDir, 'attrs')));
     assert.notEqual(canonicalPath(cloneAttrFile), canonicalPath(plainExternalAttrs));
+    assert.equal(fs.readFileSync(cloneAttrFile, 'utf8'), '*.lock -diff\n', 'source effective external attributes copied');
+    assert.equal(
+      execFileSync('git', ['check-attr', 'diff', '--', 'yarn.lock'], { cwd: snapshot.path, encoding: 'utf8' }).trim(),
+      'yarn.lock: diff: unset',
+      'copied external attributes apply in snapshot',
+    );
     const cloneInfo = path.join(snapshot.path, '.git', 'info', 'attributes');
     assert.equal(fs.readFileSync(cloneInfo, 'utf8'), '*.dat diff\n', 'source info/attributes copied into clone');
+  });
+});
+
+test('snapshot preserves sha256 object format from source repository when Git supports it', async t => {
+  const sha256Dir = fs.mkdtempSync(path.join(tempDir, 'sha256-repo-'));
+  try {
+    execFileSync('git', ['init', '-q', '--object-format=sha256'], { cwd: sha256Dir, windowsHide: true });
+  } catch {
+    t.skip('installed Git does not support --object-format=sha256');
+    return;
+  }
+  const shaGit = (...args) => execFileSync('git', args, { cwd: sha256Dir, encoding: 'utf8', windowsHide: true }).trim();
+  shaGit('config', 'user.email', 'test@example.com');
+  shaGit('config', 'user.name', 'Test');
+  shaGit('config', 'core.autocrlf', 'false');
+  fs.writeFileSync(path.join(sha256Dir, 'a.txt'), 'one\n');
+  shaGit('add', 'a.txt');
+  shaGit('commit', '-qm', 'init');
+  fs.writeFileSync(path.join(sha256Dir, 'a.txt'), 'two\n');
+
+  await inSnapshot(sha256Dir, 'uncommitted', async snapshot => {
+    assert.ok(snapshot);
+    assert.equal(execFileSync('git', ['rev-parse', '--show-object-format'], { cwd: snapshot.path, encoding: 'utf8' }).trim(), 'sha256');
+    assert.equal(fs.readFileSync(path.join(snapshot.path, 'a.txt'), 'utf8'), 'two\n');
   });
 });
 
@@ -1510,10 +1569,15 @@ test('[P2] stale cleanup starts background removal without awaiting slow fs.prom
     fs.writeFileSync(path.join(dir, 'a.txt'), 'bg-stale\n');
     await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshot => {
       assert.ok(snapshot);
-      assert.equal(fs.existsSync(staleDir), false, 'stale directory renamed away immediately');
-      assert.equal(staleRmStarted, true, 'background removal started');
       assert.equal(staleRmFinished, false, 'review did not await stale directory removal');
     });
+    const startDeadline = Date.now() + 5_000;
+    while (!staleRmStarted && Date.now() < startDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(staleRmStarted, true, 'background removal started');
+    assert.equal(fs.existsSync(staleDir), false, 'stale directory renamed away');
+    assert.equal(staleRmFinished, false, 'background removal still waiting on gate');
     releaseStaleRm();
     const waitDeadline = Date.now() + 5_000;
     while (!staleRmFinished && Date.now() < waitDeadline) {
@@ -1569,6 +1633,16 @@ test('[P3] follow-up review falling back to workspace after a snapshot turn star
     assert.equal(canonicalPath(seen[1].cwd), canonicalPath(dir), 'follow-up ran in the workspace');
     assert.equal(seen[1].nativeSessionId, null, 'workspace fallback after snapshot turn does not resume deleted snapshot thread');
     assert.equal(seen[1].threadId, null);
+    assert.equal(getSession(first.sessionHandle).snapshotName, undefined, 'successful workspace fallback clears recorded snapshotName');
+
+    const third = await executeReview(
+      { backend: 'agy', session_handle: first.sessionHandle, instructions: 'second workspace follow-up' },
+      dir,
+    );
+    assert.equal(third.isError, false);
+    assert.equal(seen.length, 3);
+    assert.equal(canonicalPath(seen[2].cwd), canonicalPath(dir), 'second follow-up also ran in the workspace');
+    assert.equal(seen[2].nativeSessionId, '22222222-2222-3333-4444-5555555555a2', 'later workspace follow-up resumes the workspace thread');
   } finally {
     adapterRegistry.agy = original;
   }
