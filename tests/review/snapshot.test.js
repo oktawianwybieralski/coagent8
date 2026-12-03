@@ -10,7 +10,7 @@
  * - `git diff <base> HEAD` in the copy shows the change for committed and uncommitted scopes;
  * - the copy is not in `git worktree list`, uses alternates, copies checkout settings, and creates
  *   empty template, hooks, and `core.attributesFile` inside its allocation directory;
- * - pin refs (`refs/coagent8/review/<name>/head` and `/base`) exist during and are gone after;
+ * - pin refs (`refs/coagent8/review/<rootHash8>/<name>/head` and `/base`) exist during and are gone after;
  * - two concurrent reviews of one workspace run in their own snapshots;
  * - stale cleanup removes dead-owner allocations, >24h unowned snapshot-like dirs, and orphaned
  *   pin refs while leaving live and unmarked dirs untouched;
@@ -43,6 +43,7 @@ const {
   snapshotChanged,
   snapshotPath,
   snapshotRoot,
+  snapshotRootKey,
   SNAPSHOT_MAX_UNTRACKED_FILE_BYTES,
   SNAPSHOT_OWNER_FILE,
 } = require('../../src/review/snapshot.ts');
@@ -336,6 +337,7 @@ test('a skipped snapshot still removes what a crashed review left', async () => 
   const headSha = git('rev-parse', 'HEAD');
   const allocDir = snapshotPath(dir);
   const name = path.basename(allocDir);
+  const rootKey = snapshotRootKey();
   const wsKey = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
   fs.mkdirSync(allocDir, { recursive: true });
   fs.writeFileSync(
@@ -345,14 +347,14 @@ test('a skipped snapshot still removes what a crashed review left', async () => 
       serverId: 'dead-server-1',
       startedAt: new Date().toISOString(),
       workspaceKey: wsKey,
-      headRef: `refs/coagent8/review/${name}/head`,
+      headRef: `refs/coagent8/review/${rootKey}/${name}/head`,
       headSha,
-      baseRef: `refs/coagent8/review/${name}/base`,
+      baseRef: `refs/coagent8/review/${rootKey}/${name}/base`,
       baseSha: headSha,
     }),
   );
-  git('update-ref', `refs/coagent8/review/${name}/head`, headSha);
-  git('update-ref', `refs/coagent8/review/${name}/base`, headSha);
+  git('update-ref', `refs/coagent8/review/${rootKey}/${name}/head`, headSha);
+  git('update-ref', `refs/coagent8/review/${rootKey}/${name}/base`, headSha);
   execFileSync('git', ['clone', '--shared', '--no-checkout', dir, path.join(allocDir, 'repo')], {
     cwd: allocDir,
     windowsHide: true,
@@ -360,7 +362,7 @@ test('a skipped snapshot still removes what a crashed review left', async () => 
   fs.writeFileSync(path.join(dir, 'big.bin'), Buffer.alloc(SNAPSHOT_MAX_UNTRACKED_FILE_BYTES + 1));
   await inSnapshot(dir, 'uncommitted', async snapshot => assert.equal(snapshot, undefined));
   assert.equal(fs.existsSync(allocDir), false, 'leftover allocation directory removed');
-  assert.equal(git('for-each-ref', `refs/coagent8/review/${name}`), '', 'leftover pin refs removed');
+  assert.equal(git('for-each-ref', `refs/coagent8/review/${rootKey}/${name}`), '', 'leftover pin refs removed');
 });
 
 test('a nested repository added without .gitmodules keeps the review in the workspace', async () => {
@@ -478,19 +480,21 @@ test('snapshot is a shared clone with owner record, empty template/hooks/attribu
     assert.equal(typeof owner.serverId, 'string');
     assert.equal(typeof owner.startedAt, 'string');
     assert.equal(typeof owner.workspaceKey, 'string');
-    assert.equal(owner.headRef, `refs/coagent8/review/${name}/head`);
+    const rootKey = snapshotRootKey();
+    assert.equal(owner.headRef, `refs/coagent8/review/${rootKey}/${name}/head`);
     assert.equal(owner.headSha, snapshot.commit);
-    assert.equal(owner.baseRef, `refs/coagent8/review/${name}/base`);
+    assert.equal(owner.baseRef, `refs/coagent8/review/${rootKey}/${name}/base`);
     assert.equal(owner.baseSha, rootCommit);
-    assert.equal(git('rev-parse', '--verify', `refs/coagent8/review/${name}/head`), snapshot.commit);
-    assert.equal(git('rev-parse', '--verify', `refs/coagent8/review/${name}/base`), rootCommit);
+    assert.equal(git('rev-parse', '--verify', `refs/coagent8/review/${rootKey}/${name}/head`), snapshot.commit);
+    assert.equal(git('rev-parse', '--verify', `refs/coagent8/review/${rootKey}/${name}/base`), rootCommit);
   });
 
   // Root commit scope has no base: only the head pin ref is created.
   await inSnapshot(dir, rootCommit, async snapshot => {
     assert.ok(snapshot);
-    assert.equal(git('rev-parse', '--verify', `refs/coagent8/review/${snapshot.name}/head`), rootCommit);
-    assert.equal(git('for-each-ref', `refs/coagent8/review/${snapshot.name}/base`), '');
+    const rootKey = snapshotRootKey();
+    assert.equal(git('rev-parse', '--verify', `refs/coagent8/review/${rootKey}/${snapshot.name}/head`), rootCommit);
+    assert.equal(git('for-each-ref', `refs/coagent8/review/${rootKey}/${snapshot.name}/base`), '');
   });
 });
 
@@ -543,6 +547,7 @@ test('stale cleanup removes dead-owner dirs, >24h empty dirs, and orphaned pins 
   const sibling = spawnLiveSibling();
 
   const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+  const rootKey = snapshotRootKey();
   const deadName = `${key}-dead0001`;
   const liveName = `${key}-live0003`;
   const unmarkedName = `${key}-keep0004`;
@@ -567,9 +572,9 @@ test('stale cleanup removes dead-owner dirs, >24h empty dirs, and orphaned pins 
           serverId: 'dead-srv',
           startedAt: new Date().toISOString(),
           workspaceKey: key,
-          headRef: `refs/coagent8/review/${deadName}/head`,
+          headRef: `refs/coagent8/review/${rootKey}/${deadName}/head`,
           headSha,
-          baseRef: `refs/coagent8/review/${deadName}/base`,
+          baseRef: `refs/coagent8/review/${rootKey}/${deadName}/base`,
           baseSha: headSha,
         },
       ],
@@ -581,17 +586,17 @@ test('stale cleanup removes dead-owner dirs, >24h empty dirs, and orphaned pins 
           serverId: 'live-srv',
           startedAt: new Date().toISOString(),
           workspaceKey: key,
-          headRef: `refs/coagent8/review/${liveName}/head`,
+          headRef: `refs/coagent8/review/${rootKey}/${liveName}/head`,
           headSha,
-          baseRef: `refs/coagent8/review/${liveName}/base`,
+          baseRef: `refs/coagent8/review/${rootKey}/${liveName}/base`,
           baseSha: headSha,
         },
       ],
     ]) {
       fs.mkdirSync(allocDir, { recursive: true });
       fs.writeFileSync(path.join(allocDir, SNAPSHOT_OWNER_FILE), JSON.stringify(owner));
-      git('update-ref', `refs/coagent8/review/${name}/head`, headSha);
-      git('update-ref', `refs/coagent8/review/${name}/base`, headSha);
+      git('update-ref', `refs/coagent8/review/${rootKey}/${name}/head`, headSha);
+      git('update-ref', `refs/coagent8/review/${rootKey}/${name}/base`, headSha);
       execFileSync('git', ['clone', '--shared', '--no-checkout', dir, path.join(allocDir, 'repo')], {
         cwd: allocDir,
         windowsHide: true,
@@ -600,7 +605,7 @@ test('stale cleanup removes dead-owner dirs, >24h empty dirs, and orphaned pins 
 
     fs.mkdirSync(unmarkedDir, { recursive: true });
     fs.writeFileSync(path.join(unmarkedDir, 'keep.txt'), 'unmarked');
-    git('update-ref', `refs/coagent8/review/${unmarkedName}/head`, headSha);
+    git('update-ref', `refs/coagent8/review/${rootKey}/${unmarkedName}/head`, headSha);
 
     // Old (>24h) empty directory looks like an interrupted allocation and is cleaned up.
     fs.mkdirSync(oldEmptyDir, { recursive: true });
@@ -613,19 +618,19 @@ test('stale cleanup removes dead-owner dirs, >24h empty dirs, and orphaned pins 
     fs.utimesSync(oldUserDir, twoDaysAgo, twoDaysAgo);
 
     // Orphaned pin ref whose directory does not exist under snapshotRoot() is swept.
-    git('update-ref', `refs/coagent8/review/${orphanPinName}/head`, headSha);
+    git('update-ref', `refs/coagent8/review/${rootKey}/${orphanPinName}/head`, headSha);
 
     fs.writeFileSync(path.join(dir, 'a.txt'), 'current\n');
     await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshot => {
       assert.ok(snapshot);
       assert.equal(fs.existsSync(deadDir), false, 'dead-pid leftover directory removed');
-      assert.equal(git('for-each-ref', `refs/coagent8/review/${deadName}`), '', 'dead-pid leftover pin refs removed');
+      assert.equal(git('for-each-ref', `refs/coagent8/review/${rootKey}/${deadName}`), '', 'dead-pid leftover pin refs removed');
       assert.equal(fs.existsSync(oldEmptyDir), false, '>24h empty directory removed');
-      assert.equal(git('for-each-ref', `refs/coagent8/review/${orphanPinName}`), '', 'orphaned pin ref swept');
+      assert.equal(git('for-each-ref', `refs/coagent8/review/${rootKey}/${orphanPinName}`), '', 'orphaned pin ref swept');
       assert.equal(fs.existsSync(liveDir), true, 'another live process snapshot untouched');
-      assert.ok(git('for-each-ref', `refs/coagent8/review/${liveName}`).includes('head'), 'another live process ref untouched');
+      assert.ok(git('for-each-ref', `refs/coagent8/review/${rootKey}/${liveName}`).includes('head'), 'another live process ref untouched');
       assert.equal(fs.existsSync(unmarkedDir), true, 'unmarked directory untouched');
-      assert.ok(git('for-each-ref', `refs/coagent8/review/${unmarkedName}`).includes('head'), 'unmarked ref untouched');
+      assert.ok(git('for-each-ref', `refs/coagent8/review/${rootKey}/${unmarkedName}`).includes('head'), 'unmarked ref untouched');
       assert.equal(fs.existsSync(oldUserDir), true, '>24h directory with user files untouched');
     });
   } finally {
@@ -635,10 +640,10 @@ test('stale cleanup removes dead-owner dirs, >24h empty dirs, and orphaned pins 
     fs.rmSync(oldEmptyDir, { recursive: true, force: true });
     fs.rmSync(oldUserDir, { recursive: true, force: true });
     for (const ref of [
-      `refs/coagent8/review/${liveName}/head`,
-      `refs/coagent8/review/${liveName}/base`,
-      `refs/coagent8/review/${unmarkedName}/head`,
-      `refs/coagent8/review/${orphanPinName}/head`,
+      `refs/coagent8/review/${rootKey}/${liveName}/head`,
+      `refs/coagent8/review/${rootKey}/${liveName}/base`,
+      `refs/coagent8/review/${rootKey}/${unmarkedName}/head`,
+      `refs/coagent8/review/${rootKey}/${orphanPinName}/head`,
     ]) {
       try {
         git('update-ref', '-d', ref);
@@ -646,6 +651,65 @@ test('stale cleanup removes dead-owner dirs, >24h empty dirs, and orphaned pins 
         /* ignore */
       }
     }
+  }
+});
+
+test('orphan pin sweep is scoped to this snapshot root and leaves other roots pins alone', async () => {
+  const { dir, git } = repo();
+  const headSha = git('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'two-roots\n');
+
+  const tmpA = path.join(tempDir, 'root-a');
+  const tmpB = path.join(tempDir, 'root-b');
+  fs.mkdirSync(tmpA, { recursive: true });
+  fs.mkdirSync(tmpB, { recursive: true });
+
+  const savedEnv = { TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR };
+  const setTmp = value => {
+    for (const key of ['TEMP', 'TMP', 'TMPDIR']) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+  const restoreTmp = () => {
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+
+  let nameA = '';
+  let rootKeyA = '';
+  try {
+    setTmp(tmpA);
+    rootKeyA = snapshotRootKey();
+    await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshotA => {
+      assert.ok(snapshotA);
+      nameA = snapshotA.name;
+      assert.ok(git('for-each-ref', `refs/coagent8/review/${rootKeyA}/${nameA}`).includes('head'), 'root A pin ref exists');
+
+      setTmp(tmpB);
+      const rootKeyB = snapshotRootKey();
+      assert.notEqual(rootKeyB, rootKeyA);
+      const orphanB = `refs/coagent8/review/${rootKeyB}/orphan-root-b/head`;
+      git('update-ref', orphanB, headSha);
+
+      try {
+        await withReviewSnapshot(await collectGitScope('uncommitted', dir), dir, undefined, async snapshotB => {
+          assert.ok(snapshotB);
+          assert.equal(git('for-each-ref', orphanB), '', 'orphan pin under root B is swept');
+          assert.ok(
+            git('for-each-ref', `refs/coagent8/review/${rootKeyA}/${nameA}`).includes('head'),
+            'live pin under root A is untouched by root B sweep',
+          );
+        });
+      } finally {
+        setTmp(tmpA);
+      }
+    });
+    assert.equal(git('for-each-ref', `refs/coagent8/review/${rootKeyA}/${nameA}`), '', 'root A pin ref deleted on cleanup');
+  } finally {
+    restoreTmp();
   }
 });
 
@@ -977,7 +1041,11 @@ test('slow directory removal returns at teardown deadline before removal finishe
     assert.equal(slowRmFinished, false, 'cleanup returned before mocked directory removal finished');
     assert.ok(cleanupElapsed < 4_000, `cleanup returned near teardown deadline (took ${Math.round(cleanupElapsed)}ms)`);
     assert.equal(slowRmCalls, 1);
-    assert.equal(git('for-each-ref', `refs/coagent8/review/${path.basename(slowAllocDir)}`), '', 'pin refs already deleted');
+    assert.equal(
+      git('for-each-ref', `refs/coagent8/review/${snapshotRootKey()}/${path.basename(slowAllocDir)}`),
+      '',
+      'pin refs already deleted',
+    );
 
     // Concurrent review gets a brand new directory and does not double-remove while background deletion runs.
     const secondAllocDir = await withReviewSnapshot(scope, dir, undefined, async second => {
@@ -1152,7 +1220,7 @@ test('[P1] pin cleanup deletes only expected SHA and leaves a ref moved by anoth
   const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
   const movedName = `${key}-moved001`;
   const movedDir = path.join(snapshotRoot(), movedName);
-  const movedRef = `refs/coagent8/review/${movedName}/head`;
+  const movedRef = `refs/coagent8/review/${snapshotRootKey()}/${movedName}/head`;
   fs.mkdirSync(movedDir, { recursive: true });
   fs.writeFileSync(
     path.join(movedDir, SNAPSHOT_OWNER_FILE),
@@ -1296,13 +1364,21 @@ test('[P2] snapshotChanged blocks on new/modified .gitattributes, oversized or u
     fs.writeFileSync(path.join(snapshot.path, 'build.log'), 'ok\n');
     assert.equal(await snapshotChanged(snapshot), undefined);
 
-    // Ignored untracked `.gitattributes` in a subdirectory blocks.
-    fs.writeFileSync(path.join(snapshot.path, '.gitignore'), '.gitattributes\n');
+    // Non-ignored untracked `.gitattributes` in a subdirectory blocks.
     fs.mkdirSync(path.join(snapshot.path, 'sub'), { recursive: true });
     const subAttr = path.join(snapshot.path, 'sub', '.gitattributes');
     fs.writeFileSync(subAttr, '* -diff\n');
     assert.match(await snapshotChanged(snapshot), /changed attributes/);
     fs.rmSync(subAttr);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    // Ignored `.gitattributes` inside an ignored directory (e.g. node_modules) neither blocks nor is hashed.
+    fs.writeFileSync(path.join(snapshot.path, '.gitignore'), 'node_modules/\n');
+    const ignoredAttr = path.join(snapshot.path, 'node_modules', 'pkg', '.gitattributes');
+    fs.mkdirSync(path.dirname(ignoredAttr), { recursive: true });
+    fs.writeFileSync(ignoredAttr, '* -diff\n');
+    assert.equal(await snapshotChanged(snapshot), undefined);
+    fs.rmSync(path.join(snapshot.path, 'node_modules'), { recursive: true, force: true });
     fs.rmSync(path.join(snapshot.path, '.gitignore'));
     assert.equal(await snapshotChanged(snapshot), undefined);
 
@@ -1403,11 +1479,11 @@ test('[P2] stale cleanup starts background removal without awaiting slow fs.prom
       serverId: 'dead-bg-srv',
       startedAt: new Date().toISOString(),
       workspaceKey: key,
-      headRef: `refs/coagent8/review/${staleName}/head`,
+      headRef: `refs/coagent8/review/${snapshotRootKey()}/${staleName}/head`,
       headSha,
     }),
   );
-  git('update-ref', `refs/coagent8/review/${staleName}/head`, headSha);
+  git('update-ref', `refs/coagent8/review/${snapshotRootKey()}/${staleName}/head`, headSha);
 
   let releaseStaleRm;
   const staleRmGate = new Promise(resolve => {

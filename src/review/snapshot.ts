@@ -19,17 +19,17 @@
  * configured with the workspace's checkout settings and empty `core.attributesFile`, given a copy
  * of the source's `info/attributes`, checked for checkout filters, and checked out detached with
  * `git -c core.hooksPath=<hooks> checkout --detach <commit>`.
- * Replace objects (`GIT_NO_REPLACE_OBJECTS=1` / `--no-replace-objects`) are disabled across
- * collection, materialization, verification, and reviewer commands so source and copy always see
- * identical commits and patches. Short-lived pin refs in the user's repository
- * (`refs/coagent8/review/<name>/head` and, when a base exists, `refs/coagent8/review/<name>/base`)
- * are created create-only (`update-ref --no-deref <ref> <sha> ""`) and deleted with their expected
- * SHA (`update-ref --no-deref -d <ref> <sha>`). Cleanup deletes pin refs then the allocation
- * directory within one monotonic teardown deadline (continuing slow removals in the background);
- * failures are logged, not thrown. Best-effort stale cleanup at the start of a review removes
- * allocations of dead owners (or unowned directories older than 24 h that look like ours) and
- * sweeps orphaned `refs/coagent8/review/` pin refs. Registered worktrees from older versions are
- * never touched.
+ * replace objects are disabled across collection, materialization, verification, and reviewer
+ * commands so source and copy always see identical commits and patches. Short-lived pin refs in
+ * the user's repository (`refs/coagent8/review/<rootHash8>/<name>/head` and, when a base exists,
+ * `refs/coagent8/review/<rootHash8>/<name>/base`) are created create-only
+ * (`update-ref --no-deref <ref> <sha> ""`) and deleted with their expected SHA
+ * (`update-ref --no-deref -d <ref> <sha>`). Cleanup deletes pin refs then the allocation directory
+ * within one monotonic teardown deadline (continuing slow removals in the background); failures are
+ * logged, not thrown. Best-effort stale cleanup at the start of a review removes allocations of
+ * dead owners (or unowned directories older than 24 h that look like ours) and sweeps orphaned
+ * `refs/coagent8/review/<rootHash8>/` pin refs belonging to this snapshot root. Registered
+ * worktrees from older versions are never touched.
  *
  * @packageDocumentation
  */
@@ -123,10 +123,10 @@ export async function snapshotChanged(snapshot: ReviewSnapshot, context?: Backen
   if (flags.split('\0').some(entry => /^[a-zS] /.test(entry))) return 'The reviewer set index flags in the snapshot of the reviewed state';
   const status = await git(['status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=none']);
   if (status.length > 0) return 'The reviewer changed files in the snapshot of the reviewed state';
-  // An untracked or ignored `.gitattributes`, or a modified `info/attributes`, alters how Git reads the patch.
+  // A non-ignored untracked `.gitattributes`, or a modified `info/attributes`, alters how Git reads the patch.
   const attrPathspec =
     process.platform === 'win32' || process.platform === 'darwin' ? ':(top,glob,icase)**/.gitattributes' : ':(top,glob)**/.gitattributes';
-  const untrackedAttrs = await git(['ls-files', '--others', '-z', '--', attrPathspec]);
+  const untrackedAttrs = await git(['ls-files', '--others', '--exclude-standard', '-z', '--', attrPathspec]);
   if (untrackedAttrs.length > 0) return 'The reviewer changed attributes in the snapshot of the reviewed state';
   const gitDir = (await git(['rev-parse', '--git-dir'])).trim();
   const currentInfo = readAttributeDigest(path.resolve(snapshot.path, gitDir, 'info', 'attributes'));
@@ -175,6 +175,11 @@ function workspaceKey(workspace: string): string {
   return crypto.createHash('sha256').update(canonicalPath(workspace)).digest('hex').slice(0, 12);
 }
 
+/** Short 8-hex identifier for a canonical snapshot root path. */
+export function snapshotRootKey(root = snapshotRoot()): string {
+  return crypto.createHash('sha256').update(canonicalPath(root)).digest('hex').slice(0, 8);
+}
+
 /**
  * Allocates a unique allocation directory path under {@link snapshotRoot} for one review's snapshot.
  * @param workspace - The reviewed workspace path.
@@ -185,12 +190,12 @@ export function snapshotPath(workspace: string, id = crypto.randomBytes(6).toStr
   return path.join(snapshotRoot(), `${workspaceKey(workspace)}-${id}`);
 }
 
-function snapshotHeadRef(name: string): string {
-  return `${SNAPSHOT_REF_PREFIX}${name}/head`;
+function snapshotHeadRef(name: string, rootKey = snapshotRootKey()): string {
+  return `${SNAPSHOT_REF_PREFIX}${rootKey}/${name}/head`;
 }
 
-function snapshotBaseRef(name: string): string {
-  return `${SNAPSHOT_REF_PREFIX}${name}/base`;
+function snapshotBaseRef(name: string, rootKey = snapshotRootKey()): string {
+  return `${SNAPSHOT_REF_PREFIX}${rootKey}/${name}/base`;
 }
 
 interface OwnerRecord {
@@ -512,8 +517,9 @@ async function materialize(
       if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
       throw err;
     }
-    const headRef = snapshotHeadRef(candidateName);
-    const baseRef = info.base ? snapshotBaseRef(candidateName) : undefined;
+    const rootKey = snapshotRootKey();
+    const headRef = snapshotHeadRef(candidateName, rootKey);
+    const baseRef = info.base ? snapshotBaseRef(candidateName, rootKey) : undefined;
     state.name = candidateName;
     state.allocDir = allocDir;
     state.headRef = headRef;
@@ -756,7 +762,8 @@ function startBackgroundRemoval(allocDir: string, name: string): void {
  * Best-effort stale cleanup at the start of a review; never fails the review.
  * Deletes pin refs of dead-owner snapshots with expected SHAs, starts background removal of stale
  * directories (dead owners or unowned snapshot-like directories older than 24 h) without awaiting
- * them, and sweeps orphaned `refs/coagent8/review/<name>/head|base` pins in the source repository.
+ * them, and sweeps orphaned `refs/coagent8/review/<rootHash8>/<name>/head|base` pins for this
+ * snapshot root in the source repository.
  */
 async function cleanStaleSnapshots(
   git: (args: string[]) => Promise<string>,
@@ -767,6 +774,7 @@ async function cleanStaleSnapshots(
   const effectiveSignal = combineSignals(context?.abortSignal, budgetSignal);
   const stopped = () => Boolean(effectiveSignal?.aborted || (context?.budget && reviewGitTimeout(context) <= 0));
   const root = snapshotRoot();
+  const rootKey = snapshotRootKey(root);
   const handledNames = new Set<string>();
 
   try {
@@ -789,11 +797,11 @@ async function cleanStaleSnapshots(
         if (!isOwnerDead(item.name, owner)) continue;
         handledNames.add(item.name);
         if (owner.headSha) {
-          await deletePinnedRef(git, owner.headRef ?? snapshotHeadRef(item.name), owner.headSha).catch(() => undefined);
+          await deletePinnedRef(git, owner.headRef ?? snapshotHeadRef(item.name, rootKey), owner.headSha).catch(() => undefined);
         }
         if (stopped()) return;
         if (owner.baseSha) {
-          await deletePinnedRef(git, owner.baseRef ?? snapshotBaseRef(item.name), owner.baseSha).catch(() => undefined);
+          await deletePinnedRef(git, owner.baseRef ?? snapshotBaseRef(item.name, rootKey), owner.baseSha).catch(() => undefined);
         }
         if (stopped()) return;
         startBackgroundRemoval(allocDir, item.name);
@@ -820,8 +828,9 @@ async function cleanStaleSnapshots(
     }
 
     if (stopped()) return;
-    // Sweep orphaned pin refs whose directory is missing or whose owner process is dead.
-    const refListing = await git(['for-each-ref', '--format=%(refname) %(objectname)', SNAPSHOT_REF_PREFIX]).catch(() => '');
+    // Sweep orphaned pin refs under this snapshot root whose directory is missing or whose owner process is dead.
+    const rootRefPrefix = `${SNAPSHOT_REF_PREFIX}${rootKey}/`;
+    const refListing = await git(['for-each-ref', '--format=%(refname) %(objectname)', rootRefPrefix]).catch(() => '');
     for (const line of refListing.split(/\r?\n/)) {
       if (stopped()) return;
       if (!line) continue;
@@ -829,7 +838,8 @@ async function cleanStaleSnapshots(
       if (space === -1) continue;
       const refName = line.slice(0, space);
       const sha = line.slice(space + 1).trim();
-      const match = /^refs\/coagent8\/review\/([^/]+)\/(head|base)$/.exec(refName);
+      if (!refName.startsWith(rootRefPrefix)) continue;
+      const match = /^([^/]+)\/(head|base)$/.exec(refName.slice(rootRefPrefix.length));
       if (!match || !sha) continue;
       const name = match[1]!;
       const kind = match[2] as 'head' | 'base';

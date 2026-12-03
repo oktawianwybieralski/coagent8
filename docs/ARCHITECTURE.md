@@ -415,8 +415,8 @@ the workspace after a recorded snapshot turn), it runs as a fresh native session
 the earlier native thread id) and persists the new native id together with the new `snapshotName`
 in the controller's post-turn session update under its turn lease; a failed fresh turn leaves the
 session unchanged. Short-lived pin refs in
-the user's repository (`refs/coagent8/review/<name>/head` and, when a base exists,
-`refs/coagent8/review/<name>/base`) are created create-only (`update-ref --no-deref <ref> <sha> ""`)
+the user's repository (`refs/coagent8/review/<rootHash8>/<name>/head` and, when a base exists,
+`refs/coagent8/review/<rootHash8>/<name>/base`) are created create-only (`update-ref --no-deref <ref> <sha> ""`)
 and deleted with their expected SHA (`update-ref --no-deref -d <ref> <sha>`) to protect the
 borrowed commits from garbage collection for the review's duration; nothing is registered in
 `git worktree list`, and no repository worktree lock, per-repository lock, or `git worktree prune`
@@ -427,8 +427,8 @@ directory whose owner record shows a dead process (or that has no owner record, 
 24 h, and is empty or contains `.coagent8-owner.json`) has its pin refs deleted with expected SHAs,
 is renamed out of the way, and has its recursive removal started in the background (tracked in
 `liveAllocations` and never awaited in the review path, ignoring `ENOENT`); stale cleanup also
-sweeps `git for-each-ref refs/coagent8/review/` in the source repository and deletes (with
-expected SHA) any pin whose directory is absent or whose owner is dead. Unmarked directories and snapshots of live owners are never touched. A repository whose
+sweeps `git for-each-ref refs/coagent8/review/<rootHash8>/` in the source repository and deletes (with
+expected SHA) any pin of this snapshot root whose directory is absent or whose owner is dead. Unmarked directories and snapshots of live owners are never touched. A repository whose
 attributes name any filter (Git LFS and the like, in any attribute file the snapshot has,
 `info/attributes`, `core.attributesFile`, or the system or global file Git reports), submodules,
 untracked files over the bounds, a revision without the workspace's subdirectory or a failed step
