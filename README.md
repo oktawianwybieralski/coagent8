@@ -632,6 +632,223 @@ continuations.
 The [architecture](docs/ARCHITECTURE.md) states every contract, bound and
 error.
 
+## Reference
+
+Every parameter of the seven canonical MCP tools and every key of
+`config.json` is listed below. Tool definitions sent to models stay short to
+save context budget; this section is the complete reference.
+
+### Shared execution parameters
+
+`consult`, `review` and `delegate` share these execution parameters (with tool-specific defaults noted in each subsection):
+
+- `backend` (`"auto" | "codex" | "claude" | "agy" | "smart_quota"`, default `"auto"`): Backend CLI to run. `"auto"` uses `defaultBackend` or `routing.strategy` over `routing.allowedBackends`; when `model` is also set, `"auto"` picks a backend whose catalog lists that model (or one that accepts unlisted names). With `session_handle`, cannot switch to a different concrete provider (`SESSION_INVALID`).
+- `model` (string, optional): Model identifier or CLI alias (see `doctor`). Omit unless the user names a model; unknown names fail. Models tagged `ask` require user approval via MCP elicitation form; models tagged `deny` never run. With `session_handle`, overrides the session's model for the turn; if omitted, reuses the session's model. With `output_price_below`, an explicit model over the limit is never replaced and fails with `PRICE_LIMIT`.
+- `reasoning_effort` (`"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`, optional): Reasoning effort for the turn. Omit to use `backends.<id>.defaultEffort` or the CLI's default. Accepted values per model are listed by `doctor`; required where listed (or pass as a `<model>-<effort>` suffix).
+- `output_price_below` (number >= 0, optional): Strict user price limit in USD per million output tokens (`5` excludes `5`). Only exact prices from a list younger than 7 days qualify. Without `model`, CoAgent8 picks the qualifying default or most recently released qualifying model.
+- `session_handle` (non-empty string, optional): Handle from a previous result footer to continue that conversation. Omit to start a fresh agent. Must belong to the same workspace and the same session group: `consult` and `review` sessions form one group and `delegate` sessions another, and continuing a session from the other group fails with `POLICY_DENIED`. The groups only keep the session kinds apart; every role runs on the host with full tools.
+- `mode` (`"sync" | "async"`, optional): `"sync"` waits for completion and returns the formatted result; `"async"` starts a background task and returns `task_handle`, `session_handle`, `budget`, `wakeup` and `wait_argv` once the turn starts. Default is `"sync"` for `consult` and `review`, and `"async"` for `delegate`.
+- `timeout_ms` (integer >= 100, optional): Monotonic call budget in milliseconds. Interacts with `mode` and `limits` in `config.json`: sync defaults to `900000` (15m, cap `1800000` / 30m); async defaults to `3600000` (60m, cap `14400000` / 4h).
+- `workspace_path` (string, optional): Repository path; if omitted, uses the client root or the server working directory.
+
+### consult
+
+Second opinion on a question, design, bug or plan. Does not edit files.
+
+- `proposal` (string, required): Self-contained question, design or plan; name files and symbols instead of pasting them.
+- `task_type` (`"architecture" | "debug" | "implementation"`, optional): Analysis focus. Omit for a plain question.
+- `context_files` (string[], optional): Workspace paths the agent reads itself; only the paths are sent (not file contents). Empty entries are ignored.
+- `file_paths` (string[], optional): Accepted alias of `context_files`; used when `context_files` is omitted.
+- `specific_questions` (string, optional): Extra questions or criteria. Overrides the default focus questions of `task_type` when both are set.
+- Execution parameters: `backend`, `model`, `reasoning_effort`, `output_price_below`, `session_handle`, `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
+
+Example:
+
+```json
+{
+  "proposal": "Is the retry loop in src/storage/lock.ts safe under concurrent writers?",
+  "task_type": "debug",
+  "context_files": ["src/storage/lock.ts"],
+  "specific_questions": "Check stale lock cleanup on Windows."
+}
+```
+
+### review
+
+Independent review of Git changes with a server-derived `Verdict: READY | BLOCKED | NOT_RUN`.
+
+- `scope` (string, default `"uncommitted"`): Git scope to review: `"uncommitted"`, `"staged"`, a commit, a branch or a range `a...b`.
+- `target` (string, optional): Accepted alias of `scope`; used when `scope` is omitted.
+- `instructions` (string, optional): Extra review focus (acceptance criteria or risky areas). Adds to the full review and never narrows it. Default: `"Review correctness, security, edge cases and architecture."`.
+- `checks` (string[], optional): Commands the server runs on the reviewed state before the model turn (one command with arguments, no shell). Requires user approval via MCP form unless listed verbatim in `allowedChecks`. If a check modifies reviewed files, the review fails with `POLICY_DENIED` before any turn starts.
+- `reviewer_checks` (`"none" | "run"`, default from `review.reviewerChecks`, which defaults to `"none"`): Whether the reviewer may run project checks in its snapshot. `"none"`: reviewer reads Git, files and searches only (`CHECKS: not run by the reviewer`) and relies on server `checks`. `"run"`: reviewer may run project checks itself, though only server `checks` are gate evidence.
+- Execution parameters: `backend` (`"auto"` prefers a different CLI than the caller's), `model`, `reasoning_effort`, `output_price_below`, `session_handle` (re-reviews in the same session; unchanged completed reviews with full coverage reuse the earlier verdict), `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
+
+Example:
+
+```json
+{
+  "scope": "staged",
+  "instructions": "Verify error handling and input validation.",
+  "checks": ["npm run typecheck", "npm test"],
+  "reviewer_checks": "none"
+}
+```
+
+### delegate
+
+Another agent edits files in the workspace without committing.
+
+- `task` (string, required, non-empty): Self-contained task description and acceptance criteria; name files and symbols instead of pasting contents.
+- `scope` (string[], optional, max 50 entries): Workspace-relative paths the worker may edit (whole path segments; empty means whole workspace). Overlapping active scopes in the same work tree fail with `SESSION_BUSY`.
+- `checks` (string[], optional, max 50 entries): Commands for the worker to run, and for the server to run when `loop: true`.
+- `loop` (boolean, default `false`): When `true`, after the worker finishes, the server runs `checks` (requiring form approval or `allowedChecks`), then an independent `review` on another backend, and returns failures to the worker for up to two fix rounds. Takes an exclusive lock on the work tree.
+- `request_id` (string, optional): Caller-supplied idempotency key for `mode: "async"` per workspace; reusing the same `request_id` with different arguments fails with `INPUT_LIMIT`.
+- `root_handle` (string, optional): Handle of an existing delegation root (`rootLimits`). Omit on the first async `delegate` to create a new root; pass it on subsequent calls to share limits and allow `cancel` with `root_handle`. Requires `mode: "async"`.
+- `parent_task` (string, optional): `task_handle` of a parent task in the root, recording task hierarchy against `rootLimits.maxChildren` and `rootLimits.maxDepth`. Requires `mode: "async"`. If multiple of `root_handle`, `parent_task` and `session_handle` are set, they must belong to the same root.
+- Execution parameters: `backend`, `model`, `reasoning_effort`, `output_price_below`, `session_handle` (continues a `delegate` session; continuing a root session requires `mode: "async"`), `mode` (default `"async"`), `timeout_ms`, `workspace_path`.
+
+Example:
+
+```json
+{
+  "task": "Add unit tests for parseCheckCommand in tests/execution/checks.test.js.",
+  "scope": ["tests/execution/checks.test.js"],
+  "checks": ["node tests/run.cjs tests/execution/checks.test.js"],
+  "loop": true
+}
+```
+
+### doctor
+
+Inspect available models, efforts, prices and approval rules, or check backend health.
+
+- `backend` (`"codex" | "claude" | "agy"`, optional): Filter the report to one backend; omit for all backends.
+- `scope` (`"models" | "health"`, default `"models"`): `"models"` reads cached catalogs and lists models, accepted efforts, output prices, date added, price freshness and approval tags (`ask`, `deny`, `allow`). `"health"` checks CLI installation, versions, sign-in and quota.
+- `detail` (`"summary" | "full"`, default `"summary"`): `"summary"` returns bounded human-readable text; `"full"` returns the redacted report as compact JSON and `structuredContent`.
+
+Example:
+
+```json
+{
+  "backend": "codex",
+  "scope": "models",
+  "detail": "summary"
+}
+```
+
+### session
+
+List sessions, page session history, close sessions, or inspect an async task or root.
+
+- `action` (`"list" | "history" | "messages" | "close" | "task" | "root"`, required): Operation to perform.
+- `task_handle` (string, optional): Required for `action: "task"`.
+- `root_handle` (string, optional): Required for `action: "root"`.
+- `mine` (boolean, default `false`): Used with `action: "list"`; filters to sessions started by the current caller session (`CLAUDE_CODE_SESSION_ID`; fails with `INPUT_LIMIT` if unavailable).
+- `session_handle` (string, optional): Required for `action: "history"`, `"messages"` and `"close"`.
+- `cursor` (string, optional): Opaque pagination cursor (`nextCursor`) for `"history"` or `"messages"`.
+- `limit` (integer `1..100`, default `50`): Page size for `"history"` or `"messages"`.
+- `from` (`"start" | "end"`, default `"start"`): Paging direction for `"history"` or `"messages"`; `"end"` reads latest events first.
+- `delete_history` (boolean, default `false`): Used with `action: "close"`; when `true`, permanently deletes the session's history files.
+- `workspace_path` (string, optional): Repository path for `"list"`, `"history"`, `"messages"` and `"close"`.
+
+Example:
+
+```json
+{
+  "action": "history",
+  "session_handle": "<handle>",
+  "from": "end",
+  "limit": 20
+}
+```
+
+### cancel
+
+Stop a running turn, task or delegation root. Pass exactly one of `session_handle`, `task_handle` or `root_handle`.
+
+- `session_handle` (string, optional): Interrupt and terminate the active turn of this session (session remains open).
+- `task_handle` (string, optional): Cancel a single async task by handle.
+- `root_handle` (string, optional): Cancel every running task of a delegation root and prevent new tasks from starting in that root.
+- `workspace_path` (string, optional): When set with `session_handle` or `task_handle`, verifies the session or task belongs to that workspace before cancelling. Ignored for `root_handle`.
+
+Example:
+
+```json
+{
+  "task_handle": "<task_handle>"
+}
+```
+
+### issue
+
+Build a privacy-sanitized GitHub bug report and prefilled form link for the user to review and submit.
+
+- `title` (string, optional): Short problem summary for the issue title.
+- `error_message` (string, optional): Exact error message observed.
+- `context` (string, optional): What led to the problem (tool, parameters, expected vs actual behavior, impact). Secrets, diffs and code blocks are stripped.
+- `include_doctor` (boolean, default `true`): Attach detected CLI versions only (no readiness or quota).
+- `open_browser` (boolean, default `false`): Open the prefilled GitHub issue URL in the user's browser; `false` returns the report and link without opening a browser.
+
+Example:
+
+```json
+{
+  "title": "review fails with POLICY_DENIED on clean tree",
+  "error_message": "POLICY_DENIED: ...",
+  "context": "Called review with scope staged after committing.",
+  "open_browser": false
+}
+```
+
+### Configuration reference
+
+All keys of `~/.coagent8/config.json` (schema in `extensions/vscode/schemas/config.schema.json`):
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `$schema` | string (max 2048) | unset | Optional JSON Schema location for editor tooling. |
+| `schemaVersion` | `1` | `1` | Configuration format version; must be `1`. |
+| `defaultBackend` | `null \| "codex" \| "claude" \| "agy" \| "smart_quota"` | `null` | Backend used when a request omits `backend`. `null` chooses among `routing.allowedBackends` by `routing.strategy`. `"smart_quota"` is a compatibility alias for `routing.strategy: "smart_quota"`. |
+| `answerLanguage` | string \| `null` | `"English"` | Language backends answer the calling agent in (pattern `^\p{L}[\p{L} -]{0,39}$`); `null` adds no language instruction. |
+| `hostExecution` | `"accepted"` | unset | Set to `"accepted"` when the user consents to agents running on the host without a sandbox. Until then each call asks via MCP form. |
+| `allowedChecks` | string[] | unset | Commands the server may run in `review` or `delegate` (`loop: true`) without asking, matched verbatim. |
+| `review` | object | unset | Review settings object. |
+| `review.maxDiffLines` | integer >= 1 | unset | Added plus removed lines above which `review` refuses before any model turn; unset means no limit. |
+| `review.maxContinuations` | integer >= 0 | `3` | Automatic continuation turns in the same session when a review answers `COVERAGE: PARTIAL`; `0` disables continuations. |
+| `review.reviewerChecks` | `"none" \| "run"` | `"none"` | Default for `review`'s `reviewer_checks` parameter when omitted. |
+| `rootLimits` | object | defaults below | Shared budget for all delegated tasks under one `root_handle`; a calling agent cannot raise these. |
+| `rootLimits.maxCalls` | integer `1..1000` | `64` | Total backend turns (first turns, fix rounds and loop reviews) in one root. |
+| `rootLimits.maxConcurrent` | integer `1..64` | `8` | Tasks running simultaneously in one root. |
+| `rootLimits.maxChildren` | integer `1..256` | `16` | Tasks that may name one task as `parent_task`. |
+| `rootLimits.maxDepth` | integer `1..16` | `3` | Maximum parent-child chain depth in a root. |
+| `rootLimits.maxMinutes` | integer `1..1440` | `240` | Active running minutes while at least one task of the root runs; idle time does not count. |
+| `rootLimits.graceMinutes` | integer `0..240` | `60` | Extra minutes a continued session may run past `maxMinutes` to finish; `0` allows none. |
+| `limits` | object | defaults below | Turn timeout defaults and caps in milliseconds. |
+| `limits.syncDefaultMs` | integer `100..3600000` | `900000` | Default `timeout_ms` for synchronous calls (15 minutes). |
+| `limits.syncMaxMs` | integer `100..3600000` | `1800000` | Maximum `timeout_ms` for synchronous calls (30 minutes, >= `syncDefaultMs`). |
+| `limits.asyncDefaultMs` | integer `100..86400000` | `3600000` | Default `timeout_ms` for asynchronous tasks (60 minutes). |
+| `limits.asyncMaxMs` | integer `100..86400000` | `14400000` | Maximum `timeout_ms` for asynchronous tasks (4 hours, >= `asyncDefaultMs`). |
+| `delegate` | object | unset | Settings for `delegate`. |
+| `delegate.resultSection` | boolean | `false` | Ask workers to end with a fixed `RESULT` section (`Changed`, `Check`, `Undone`), place it last before the footer and warn if missing or incomplete. |
+| `routing` | object | defaults below | Automatic backend selection settings. |
+| `routing.strategy` | `"fixed" \| "smart_quota"` | `"fixed"` | `"fixed"` uses `defaultBackend`; `"smart_quota"` prefers a backend whose quota is not exhausted. |
+| `routing.allowedBackends` | `("codex" \| "claude" \| "agy")[]` | `["codex", "claude", "agy"]` | Unique list of backends CoAgent8 may run. |
+| `backends` | object | `{}` | Per-backend settings keyed by `codex`, `claude`, `agy` (`backends.codex`, `backends.claude`, `backends.agy`). |
+| `backends.<id>.defaultModel` | string | unset | Default model identifier or CLI alias when a request names none (recorded by `doctor` when missing). |
+| `backends.<id>.defaultEffort` | `"none" \| "minimal" \| "low" \| "medium" \| "high" \| "xhigh" \| "max"` | unset | Default reasoning effort ahead of the CLI default; ignored for unsupported models and for `agy`. |
+| `backends.<id>.executable` | string (`1..1024`) | unset | CLI path: `"vscode-extension"`, `~/...`, or an absolute path. Overridden by `CODEX_PATH`, `CLAUDE_PATH`, `AGY_PATH`. |
+| `backends.<id>.skills` | object (requires `installed`, `disabled`) | unset | Explicit skill selection for that backend. Omitted installs all catalog skills. |
+| `backends.<id>.skills.installed` | string[] (max 64, unique, `coagent8-*`) | unset | Installed skill package names; `[]` installs none. |
+| `backends.<id>.skills.disabled` | string[] (max 64, unique, `coagent8-*`) | unset | Subset of `installed` kept outside client discovery. |
+| `governance` | object | defaults below | Model cost approval rules; a calling agent cannot grant approval. |
+| `governance.priceMultiplier` | number > 1 | `2` | Ask before running a model that costs at least this multiple of the backend's default model. |
+| `governance.askAbovePrice` | number >= 0 \| `null` | `20` | Ask before running a model whose output price is at least this USD per million tokens; `null` disables. |
+| `governance.models` | object | `{ allow: [], ask: [], deny: [] }` | Explicit per-model overrides (`deny` > `ask` > `allow`); entries also cover `<id>-<effort>` variants. |
+| `governance.models.deny` | string[] (max 256, unique) | `[]` | Models that never run regardless of price. |
+| `governance.models.ask` | string[] (max 256, unique) | `[]` | Models that always require user approval via MCP form. |
+| `governance.models.allow` | string[] (max 256, unique) | `[]` | Pre-approved models that run without asking regardless of price. |
+
 ## Known limitations
 
 - **Antigravity's own tools.** On Windows agy runs with CoAgent8's own profile

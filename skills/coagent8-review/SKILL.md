@@ -68,3 +68,5 @@ and you may continue it with its `session_handle`.
 
 Report the server verdict, each finding with its location and your disposition
 (fixed, rejected with the reason, or deferred), and the checks you ran.
+
+See [README.md](../../README.md#review) for the full `review` parameter reference (including `target`, `reasoning_effort` and `workspace_path`).
