@@ -51,7 +51,10 @@ Text the user typed with this command names the scope or the review focus.
    you cannot approve them. Without `checks`, run them yourself and report their
    results separately. Repeating the same review does not change the verdict.
 7. Fix the findings you accept, then review again. Pass the `session_handle`
-   from the footer so the reviewer compares with its previous round. Any code
+   from the footer: a Codex reviewer then compares with its previous round. A
+   Claude Code or agy reviewer starts a fresh session in each review's new copy
+   and does not remember earlier findings, so list the earlier findings and
+   your dispositions in a few lines of `instructions` (not the transcript). Any code
    change invalidates the previous verdict; do not repeat a review of unchanged
    code that completed with full coverage: the server then starts no turn and
    returns the earlier verdict (an incomplete or failed review can be retried).
