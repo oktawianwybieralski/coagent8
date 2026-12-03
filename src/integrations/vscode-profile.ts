@@ -21,7 +21,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { copyJobHelperBeside } from './runtime-files.js';
-import { cleanupUnreferencedRuntimes, markRuntimeLeaseCapable } from './runtime-manager.js';
+import {
+  cleanupUnreferencedRuntimes,
+  coagentRootForHome,
+  markRuntimeLeaseCapable,
+  readRuntimePointer,
+  resolveRuntimeNamespace,
+} from './runtime-manager.js';
 import { parse, applyEdits, modify, type ParseError } from 'jsonc-parser';
 import { readBoundedFileSync } from '../storage/read.js';
 import { withFileLock } from '../storage/lock.js';
@@ -41,7 +47,7 @@ export interface VscodeServer {
  * (`current`), another CoAgent8 entry in the profile is the user's (`manual`), or the user
  * removed the extension's entry (`declined`).
  */
-export type VscodeRegistration = 'registered' | 'current' | 'manual' | 'declined';
+export type VscodeRegistration = 'registered' | 'current' | 'manual' | 'declined' | 'deferred';
 /**
  * Ownership per profile `mcp.json`: the digest of the entry written, or the user's removal;
  * `pending` is the digest of an entry being written, until the write completes.
@@ -143,6 +149,19 @@ function owned(entry: unknown, recorded: RegistrationRecord[string] | undefined)
   const digest = hash(JSON.stringify(entry));
   return ('entry' in recorded && recorded.entry === digest) || recorded.pending === digest;
 }
+/** Extracts the 64-hex runtime digest from an extension-shaped `mcp.json` entry's bundle path. */
+function entryBundleDigest(entry: unknown): string | undefined {
+  const args = object(entry).args;
+  if (!Array.isArray(args) || typeof args[0] !== 'string' || !RUNTIME_SHAPE.test(args[0])) return undefined;
+  return path.basename(path.dirname(args[0])).toLowerCase();
+}
+function readSelectedDigest(home: string, version: string): string | undefined {
+  try {
+    return readRuntimePointer(coagentRootForHome(home), resolveRuntimeNamespace(version))?.digest;
+  } catch {
+    return undefined;
+  }
+}
 function profileServers(text: string | null): Record<string, unknown> {
   if (text === null) return {};
   const servers = json(text).servers;
@@ -184,8 +203,7 @@ function fileProvidesCoagent(file: string): boolean {
 }
 
 /** Copies the bundle to `<storage>/runtime/<sha256>/index.cjs` once and returns the copy. */
-function runtimeCopy(storagePath: string, bundle: string): string {
-  const content = fs.readFileSync(bundle);
+function runtimeCopy(storagePath: string, bundle: string, content = fs.readFileSync(bundle)): string {
   const directory = path.join(storagePath, 'runtime', hash(content)),
     target = path.join(directory, 'index.cjs');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -274,6 +292,11 @@ export interface VscodeSyncOptions {
   /** The running extension's version; an older one never replaces a newer one's entry. */
   version: string;
   /**
+   * Selected runtime digest in `~/.coagent8/runtime`; when an existing entry of the same version
+   * already serves this digest, a stale window serving another digest never replaces it.
+   */
+  selectedDigest?: string;
+  /**
    * Another window may have written the profile file (its watcher fired): a complete entry it
    * recorded is kept, so windows whose environments differ never rewrite it in turn.
    */
@@ -284,6 +307,8 @@ export interface VscodeSyncOptions {
   onCleanupWarning?: (warning: string) => void;
   /** Optional lock wait bound (ms) for post-registration runtime pruning. */
   cleanupTimeoutMs?: number;
+  /** Optional precondition evaluated under the profile lock immediately before writing `mcp.json`. */
+  beforeWrite?: () => boolean | Promise<boolean>;
 }
 async function syncOnce({
   storagePath,
@@ -292,11 +317,13 @@ async function syncOnce({
   home,
   installation,
   version,
+  selectedDigest,
   adopt = false,
   folders = [],
   restore = false,
   onCleanupWarning,
   cleanupTimeoutMs,
+  beforeWrite,
 }: VscodeSyncOptions): Promise<VscodeRegistration> {
   const file = profileMcpFile(storagePath);
   const { text: recordText, record } = readRecord(home);
@@ -332,7 +359,12 @@ async function syncOnce({
   // it: this window neither replaces it nor deletes the runtime copy it starts.
   const writer = ours && recorded !== undefined ? recordedWriter(recorded, hash(JSON.stringify(current))) : undefined;
   if (writer && (adopt || newerVersion(writer.version, version))) return 'current';
-  const runtime = runtimeCopy(storagePath, bundle);
+  const bundleContent = fs.readFileSync(bundle);
+  const bundleDigest = hash(bundleContent);
+  const activeDigest = selectedDigest ?? readSelectedDigest(home, version);
+  const writerDigest = writer ? entryBundleDigest(current) : undefined;
+  if (writer && activeDigest && writerDigest === activeDigest && bundleDigest !== activeDigest) return 'current';
+  const runtime = runtimeCopy(storagePath, bundle, bundleContent);
   const desired = { type: 'stdio', command: server.command, args: [runtime, 'mcp'], env: server.env };
   if (ours && JSON.stringify(current) === JSON.stringify(desired)) {
     if (
@@ -348,6 +380,7 @@ async function syncOnce({
     await pruneRuntimes(storagePath, home, runtime, { cleanupTimeoutMs, onCleanupWarning });
     return 'current';
   }
+  if (beforeWrite && !(await beforeWrite())) return 'deferred';
   const base = text ?? '{}\n';
   const after = applyEdits(
     base,

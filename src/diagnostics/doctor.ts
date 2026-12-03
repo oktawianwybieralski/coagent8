@@ -31,7 +31,7 @@ import { createExecutionBudget } from '../execution/runtime/budget.js';
 import { truncateToByteLength } from '../execution/runtime/stream.js';
 import { combineSignals } from '../storage/lock.js';
 import { BRAND } from '../brand.js';
-import { getAgyProfileDir, getRuntimePath } from '../paths.js';
+import { getAgyProfileDir, getRuntimeBuildDigest, getRuntimePath } from '../paths.js';
 import { agyProfileExists, describeAgyProfileContents, usesAgyProfile } from '../backends/agy/adapter.js';
 import {
   DEFAULT_DIAGNOSTIC_TIMEOUT_MS,
@@ -173,6 +173,8 @@ export interface DoctorReport {
   readiness: Partial<Record<ProviderId, BackendReadiness>>;
   /** Running server version (`FEEDBACK-061a1`). */
   server_version: string;
+  /** Running runtime build identifier: version plus short SHA-256 digest of the running bundle (#295), e.g. `0.8.1 (742070fa)`. */
+  runtime_build?: string;
   /** Active runtime path executing CoAgent8 (`FEEDBACK-061a1`). */
   runtime_path: string;
   /** Why the configuration file is unusable; the report then shows the defaults and execution is refused. */
@@ -562,6 +564,10 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       }
     }
 
+    const runtimePath = getRuntimePath();
+    const runtimeDigest = getRuntimeBuildDigest(runtimePath);
+    const runtimeBuild = runtimeDigest ? `${BRAND.SERVER_VERSION} (${runtimeDigest})` : BRAND.SERVER_VERSION;
+
     return {
       status: configError
         ? 'configuration_error'
@@ -575,7 +581,8 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       ready_backends: ready,
       readiness,
       server_version: BRAND.SERVER_VERSION,
-      runtime_path: redactDiagnostic(getRuntimePath()),
+      runtime_build: runtimeBuild,
+      runtime_path: redactDiagnostic(runtimePath),
       configuredDefault: config.defaultBackend,
       effectiveDefault: effective,
       default_backend: effective || 'auto',
@@ -789,7 +796,8 @@ export const DOCTOR_RUNTIME_PATH_MAX_BYTES = 256;
  */
 export function formatDoctorSummary(report: DoctorReport): string {
   const ids = Object.keys(report.backends) as ProviderId[];
-  const versionPart = report.server_version ? ` - v${report.server_version}` : '';
+  const buildLabel = report.runtime_build || report.server_version;
+  const versionPart = buildLabel ? ` - v${buildLabel}` : '';
   const boundedRuntime = report.runtime_path
     ? truncateToByteLength(report.runtime_path, DOCTOR_RUNTIME_PATH_MAX_BYTES, '...[truncated]')
     : '';

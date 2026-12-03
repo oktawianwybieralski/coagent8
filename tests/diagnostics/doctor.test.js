@@ -1161,3 +1161,66 @@ test('#254/#263: runDoctor reports not_responding within budget when fixture CLI
     budget.dispose();
   }
 });
+
+test('#295: doctor reports running runtime build (version and 8-char bundle digest) in report, summary, and MCP tool', async t => {
+  const { createHash } = require('node:crypto');
+  const { formatDoctorSummary } = require('../../src/diagnostics/doctor.ts');
+  const { handleDoctor } = require('../../src/mcp/tools/doctor.tool.ts');
+  const { resetRuntimeBuildTrackingForTest, RUNTIME_BUILD_REPLACED_LABEL } = require('../../src/paths.ts');
+  const runtimePathSymbol = Symbol.for('coagent8.runtimePath');
+  const prevRuntimePath = globalThis[runtimePathSymbol];
+  const fakeBundle = path.join(tempDir, 'fake-runtime-index.cjs');
+  const bundleContent = '// fixture runtime bundle for #295\n';
+  fs.writeFileSync(fakeBundle, bundleContent);
+  const expectedDigest = createHash('sha256').update(bundleContent).digest('hex').slice(0, 8);
+  globalThis[runtimePathSymbol] = fakeBundle;
+  resetRuntimeBuildTrackingForTest(fakeBundle);
+  const original = { ...adapterRegistry };
+  t.after(() => {
+    Object.assign(adapterRegistry, original);
+    if (prevRuntimePath === undefined) delete globalThis[runtimePathSymbol];
+    else globalThis[runtimePathSymbol] = prevRuntimePath;
+    resetRuntimeBuildTrackingForTest();
+  });
+
+  for (const id of ['codex', 'claude', 'agy']) {
+    adapterRegistry[id] = {
+      ...original[id],
+      inspectQuota: async () => undefined,
+      probe: async () => ({
+        id,
+        installed: false,
+        executionSupported: false,
+        authStatus: 'unauthenticated',
+        capabilities: { readOnlyVerified: true, resume: false, streaming: false, reasoningEffort: false },
+      }),
+    };
+  }
+
+  const report = await runDoctor({ quota: false });
+  const expectedBuild = `${report.server_version} (${expectedDigest})`;
+  assert.equal(report.runtime_build, expectedBuild);
+  assert.ok(formatDoctorSummary(report).includes(`v${expectedBuild}`), formatDoctorSummary(report));
+
+  const mcpSummary = await handleDoctor({ scope: 'health' });
+  assert.ok(mcpSummary.content[0].text.includes(`v${expectedBuild}`), mcpSummary.content[0].text);
+  const mcpFull = await handleDoctor({ scope: 'health', detail: 'full' });
+  assert.equal(mcpFull.structuredContent.runtime_build, expectedBuild);
+
+  // Once lazily computed, overwriting the bundle on disk keeps the cached startup digest.
+  fs.writeFileSync(fakeBundle, '// replaced bundle content after first doctor call\n');
+  const reportAfterReplace = await runDoctor({ quota: false });
+  assert.equal(reportAfterReplace.runtime_build, expectedBuild);
+
+  // If the startup bundle is replaced on disk BEFORE doctor ever hashes it, doctor reports
+  // the replacement sentinel rather than hashing the new file.
+  const fakeBundle2 = path.join(tempDir, 'fake-runtime-replaced-before-doctor.cjs');
+  fs.writeFileSync(fakeBundle2, '// startup build v1\n');
+  globalThis[runtimePathSymbol] = fakeBundle2;
+  resetRuntimeBuildTrackingForTest(fakeBundle2);
+  fs.writeFileSync(fakeBundle2, '// replaced build v2 with different size before first doctor call\n');
+  const reportReplacedBeforeDoctor = await runDoctor({ quota: false });
+  const expectedReplacedBuild = `${reportReplacedBeforeDoctor.server_version} (${RUNTIME_BUILD_REPLACED_LABEL})`;
+  assert.equal(reportReplacedBeforeDoctor.runtime_build, expectedReplacedBuild);
+  assert.ok(formatDoctorSummary(reportReplacedBeforeDoctor).includes(`v${expectedReplacedBuild}`));
+});

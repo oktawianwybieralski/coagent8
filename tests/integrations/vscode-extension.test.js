@@ -130,6 +130,8 @@ async function runExtension({
   envOverrides = {},
   nodePath = 'node',
   awaitTimeoutMs,
+  runtimeSwitchTimings,
+  onAfterActivate,
 } = {}) {
   const handlers = {},
     registrationsWritten = [],
@@ -160,8 +162,9 @@ async function runExtension({
     removed = new Set(),
     extensionListeners = [],
     removedVendors = new Set();
-  let savedListener, configurationListener;
+  let savedListener, configurationListener, mcpProvider;
   let definitionChanges = 0;
+  let selfExtension;
   const dispose = () => {};
   const vscode = {
     RelativePattern: class {
@@ -204,6 +207,7 @@ async function runExtension({
     },
     extensions: {
       getExtension(id) {
+        if (id === 'okidev.coagent8-mcp') return selfExtension;
         return vendorExtensions.includes(id) ? { extensionPath: path.resolve('vendor', id), extensionUri: { scheme: 'file' } } : undefined;
       },
       onDidChange(listener) {
@@ -218,6 +222,11 @@ async function runExtension({
         definitionChanges++;
       }
       dispose() {}
+    },
+    McpStdioServerDefinition: class {
+      constructor(label, command, args, env, version) {
+        Object.assign(this, { label, command, args, env, version });
+      }
     },
     workspace: {
       async openTextDocument(uri) {
@@ -264,7 +273,8 @@ async function runExtension({
       textDocuments: dirtyFiles.map(file => ({ uri: { scheme: 'file', fsPath: file }, isDirty: true })),
     },
     lm: {
-      registerMcpServerDefinitionProvider() {
+      registerMcpServerDefinitionProvider(_id, provider) {
+        mcpProvider = provider;
         return { dispose };
       },
     },
@@ -619,7 +629,15 @@ async function runExtension({
   if (typeof module.exports.setPathAdapterForTest === 'function') {
     module.exports.setPathAdapterForTest(pathAdapter);
   }
+  if (typeof module.exports.setRuntimeSwitchTimingsForTest === 'function') {
+    module.exports.setRuntimeSwitchTimingsForTest(runtimeSwitchTimings);
+  }
   const extensionRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-extension-'));
+  selfExtension = {
+    extensionPath: extensionRoot,
+    extensionUri: { scheme: 'file' },
+    packageJSON: { version: extensionVersion ?? require('../../package.json').version },
+  };
   // os.homedir() follows these; the real profile's ~/.coagent8 must never be touched.
   const homeDir = home ?? path.join(extensionRoot, 'home');
   const savedHome = {
@@ -704,6 +722,26 @@ async function runExtension({
   try {
     // VS Code awaits activation, which includes the first synchronization of the profile entry.
     await module.exports.activate(context);
+    if (onAfterActivate) {
+      await onAfterActivate({
+        extensionRoot,
+        homeDir,
+        storage,
+        fireExtensionsChange: () => Promise.all(extensionListeners.map(listener => listener())),
+        fireConfigurationChange: (section = 'coagent8.configPath') => configurationListener(affects(section)),
+        provideMcpServerDefinitions: () => mcpProvider?.provideMcpServerDefinitions() ?? [],
+        whenIdle: () => module.exports.whenIdle(),
+        getDefinitionChanges: () => definitionChanges,
+        notifications,
+        reports,
+        setInstalledExtension(next) {
+          selfExtension = next;
+        },
+        setVendorExtensions(next) {
+          vendorExtensions = next;
+        },
+      });
+    }
     if (!activationOnly) await handlers[command]();
     if (nativeRemoval.length) {
       for (const id of nativeRemoval) removedVendors.add(id);
@@ -787,6 +825,9 @@ async function runExtension({
   } finally {
     if (typeof module.exports.setPathAdapterForTest === 'function') {
       module.exports.setPathAdapterForTest(undefined);
+    }
+    if (typeof module.exports.setRuntimeSwitchTimingsForTest === 'function') {
+      module.exports.setRuntimeSwitchTimingsForTest(undefined);
     }
     for (const [key, value] of Object.entries(savedHome)) {
       if (value === undefined) delete process.env[key];
@@ -3355,11 +3396,18 @@ test('the profile mcp.json entry starts the bundled server, follows configuratio
   assert.match(errors.at(-1), /Malformed/);
   const [fallback] = provider.provideMcpServerDefinitions();
   assert.equal(fallback.args.length, 2);
-  assert.equal(fallback.args[0], path.join(root, 'dist/index.cjs'));
+  assert.ok(
+    fallback.args[0].startsWith(path.join(storage, 'runtime') + path.sep) && fallback.args[0].endsWith(path.sep + 'index.cjs'),
+    'remote provider uses immutable storage runtime copy',
+  );
   assert.equal(fallback.args[1], 'mcp');
   assert.ok(fallback.version.startsWith(require('../../package.json').version + '#'));
   fs.writeFileSync(path.join(root, 'dist/index.cjs'), 'another bundle');
-  assert.notEqual(provider.provideMcpServerDefinitions()[0].version, fallback.version, 'tool metadata follows the build identity');
+  await extensionListener();
+  assert.equal(provider.provideMcpServerDefinitions()[0].version, fallback.version, 'failed sync keeps previous serving build');
+  fs.rmSync(path.join(root, 'home/.coagent8/vscode-mcp.json'));
+  await extensionListener();
+  assert.notEqual(entry().args[0], firstCopy, 'retry after fixing vscode-mcp.json switches to new build');
   context.subscriptions.forEach(subscription => subscription.dispose());
   assert.equal(disposed, 19);
 });
@@ -4431,4 +4479,1028 @@ test('bulk skill Update all and Reinstall all handle concurrent updates between 
     reinstallSecondMismatch.warnings.at(-1),
     /Failed for Codex CLI \(Skill preview changed; inspect a fresh preview before applying\.\)/,
   );
+});
+
+test('extensions.onDidChange installs and selects a changed bundle, fires definition change, and notifies (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('build-1');
+  const bundleV2 = makeFixtureBundle('build-2');
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let pointerBefore;
+  let pointerAfter;
+  let newRuntimeExists = false;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange }) => {
+      const pointerFile = path.join(homeDir, '.coagent8', 'runtime', 'current', 'pointer.json');
+      pointerBefore = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+      await fireExtensionsChange();
+      pointerAfter = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      newRuntimeExists = fs.existsSync(path.join(homeDir, '.coagent8', 'runtime', digestV2, 'index.cjs'));
+    },
+  });
+
+  assert.equal(pointerBefore.digest, digestV1);
+  assert.equal(pointerAfter.digest, digestV2);
+  assert.equal(newRuntimeExists, true);
+  assert.equal(result.definitionChanges, 1);
+  const switchedNotice = result.notifications.find(item => item.message.startsWith('CoAgent8 switched to the newly installed build'));
+  assert.deepEqual(switchedNotice, {
+    message: `CoAgent8 switched to the newly installed build ${pkgVersion} (${digestV2.slice(0, 8)}).`,
+    actions: [],
+  });
+});
+
+test('extensions.onDidChange with an unchanged bundle fires no definition change for the runtime (#295)', async () => {
+  const result = await runExtension({
+    activationOnly: true,
+    onAfterActivate: async ({ fireExtensionsChange }) => {
+      await fireExtensionsChange();
+    },
+  });
+
+  assert.equal(result.definitionChanges, 0);
+  assert.equal(
+    result.notifications.some(item => item.message.includes('switched to the newly installed build')),
+    false,
+  );
+});
+
+test('extensions.onDidChange defers runtime switch while a CoAgent8 task is running and switches once it finishes (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('defer-build-1');
+  const bundleV2 = makeFixtureBundle('defer-build-2');
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let pointerWhileRunning;
+  let definitionChangesWhileRunning;
+  let notificationsWhileRunning;
+  let pointerAfterFinish;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, getDefinitionChanges, notifications }) => {
+      const pointerFile = path.join(homeDir, '.coagent8', 'runtime', 'current', 'pointer.json');
+      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_0123456789abcdef0123456789abcdef.json');
+      const taskRecord = {
+        schemaVersion: 1,
+        taskHandle: 'task_0123456789abcdef0123456789abcdef',
+        state: 'running',
+        workspace: homeDir,
+        sessionHandle: 'sess_test',
+        backend: 'agy',
+        model: null,
+        serverPid: process.pid,
+        startedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+
+      const pending = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 90));
+      pointerWhileRunning = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      definitionChangesWhileRunning = getDefinitionChanges();
+      notificationsWhileRunning = notifications.filter(item => item.message.includes('switched to the newly installed build')).length;
+
+      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      await pending;
+      pointerAfterFinish = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+    },
+  });
+
+  assert.equal(pointerWhileRunning.digest, digestV1, 'pointer stays on old runtime while task runs');
+  assert.equal(definitionChangesWhileRunning, 0, 'server restart is deferred while task runs');
+  assert.equal(notificationsWhileRunning, 0, 'no switched notice while task runs');
+  assert.equal(
+    result.notifications.filter(
+      item => item.message === 'A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.',
+    ).length,
+    1,
+    'wait notice shown once when waiting starts',
+  );
+  assert.equal(pointerAfterFinish.digest, digestV2, 'pointer switches after running task finishes');
+  assert.equal(result.definitionChanges, 1, 'definition change fires once after task finishes');
+  const switchedNotice = result.notifications.find(item => item.message.startsWith('CoAgent8 switched to the newly installed build'));
+  assert.deepEqual(switchedNotice, {
+    message: `CoAgent8 switched to the newly installed build ${pkgVersion} (${digestV2.slice(0, 8)}).`,
+    actions: [],
+  });
+});
+
+test('multi-window: second window adopts shared pointer without reinstalling (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const { installAndSelectVerifiedRuntime } = require('../../src/integrations/runtime-manager.ts');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('mw-1');
+  const bundleV2 = makeFixtureBundle('mw-2');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange }) => {
+      const bundleFile = path.join(extensionRoot, 'dist', 'index.cjs');
+      fs.writeFileSync(bundleFile, bundleV2);
+      // Simulate window 1 already installing & selecting bundleV2 in the shared pointer.
+      await installAndSelectVerifiedRuntime({
+        home: homeDir,
+        runtimeSource: bundleFile,
+        version: pkgVersion,
+        replaceEqualVersion: true,
+      });
+      // Window 2 reacts to extensions.onDidChange and should adopt without reinstalling.
+      await fireExtensionsChange();
+    },
+  });
+
+  assert.equal(result.definitionChanges, 1);
+  assert.ok(
+    result.reports.some(line => line.includes('"action": "adopted"') && line.includes(digestV2)),
+    `expected adopted switch report: ${JSON.stringify(result.reports)}`,
+  );
+  const switchedNotice = result.notifications.find(item => item.message.startsWith('CoAgent8 switched to the newly installed build'));
+  assert.deepEqual(switchedNotice, {
+    message: `CoAgent8 switched to the newly installed build ${pkgVersion} (${digestV2.slice(0, 8)}).`,
+    actions: [],
+  });
+});
+
+test('config refresh during deferred runtime switch keeps serving old bundle until tasks finish (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('cfg-wait-1');
+  const bundleV2 = makeFixtureBundle('cfg-wait-2');
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let mcpDuringWait;
+  let defDuringWait;
+  let mcpAfterSwitch;
+  await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, fireConfigurationChange, provideMcpServerDefinitions }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_11111111111111111111111111111111.json');
+      const taskRecord = {
+        schemaVersion: 1,
+        taskHandle: 'task_11111111111111111111111111111111',
+        state: 'running',
+        workspace: homeDir,
+        sessionHandle: 'sess_cfg',
+        backend: 'agy',
+        model: null,
+        serverPid: process.pid,
+        startedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+
+      const pending = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 60));
+
+      // Config refresh during the wait must keep serving bundleV1 in both mcp.json and provider definitions.
+      await fireConfigurationChange('coagent8.configPath');
+      mcpDuringWait = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
+      // Temporarily remove mcp.json to read provideMcpServerDefinitions directly, then restore.
+      const savedMcpText = fs.readFileSync(mcpFile, 'utf8');
+      fs.rmSync(mcpFile);
+      defDuringWait = provideMcpServerDefinitions();
+      fs.writeFileSync(mcpFile, savedMcpText);
+
+      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      await pending;
+      mcpAfterSwitch = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
+    },
+  });
+
+  assert.ok(mcpDuringWait.servers.CoAgent8.args[0].includes(digestV1), 'mcp.json keeps old runtime during wait');
+  assert.equal(defDuringWait.length, 1);
+  assert.ok(defDuringWait[0].args[0].includes(digestV1), 'provider definition args[0] points to immutable old runtime copy during wait');
+  assert.ok(defDuringWait[0].version.endsWith(`#${digestV1}`), 'provider definition keeps old digest during wait');
+  assert.ok(mcpAfterSwitch.servers.CoAgent8.args[0].includes(digestV2), 'mcp.json switches to new runtime after task finishes');
+});
+
+test('refused pinned digest is cached and not retried until pin changes (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const { rollbackOrPinRuntime, unpinRuntime } = require('../../src/integrations/runtime-manager.ts');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('pin-1');
+  const bundleV2 = makeFixtureBundle('pin-2');
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let blockedReportsAfterFirst = 0;
+  let blockedReportsAfterSecond = 0;
+  let pointerAfterUnpin;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, reports }) => {
+      await rollbackOrPinRuntime({ home: homeDir, digest: digestV1, reason: 'test pin' });
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+      await fireExtensionsChange();
+      blockedReportsAfterFirst = reports.filter(line => line.includes('pinned-blocked')).length;
+
+      // Start a running task and fire onDidChange again: refused digest must be skipped immediately without waiting.
+      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_22222222222222222222222222222222.json');
+      fs.writeFileSync(
+        taskFile,
+        JSON.stringify({
+          schemaVersion: 1,
+          taskHandle: 'task_22222222222222222222222222222222',
+          state: 'running',
+          workspace: homeDir,
+          sessionHandle: 'sess_pin',
+          backend: 'agy',
+          model: null,
+          serverPid: process.pid,
+          startedAt: new Date().toISOString(),
+        }),
+      );
+      await fireExtensionsChange();
+      blockedReportsAfterSecond = reports.filter(line => line.includes('pinned-blocked')).length;
+
+      // Once task finishes and pin is removed, a subsequent onDidChange switches to digestV2.
+      fs.rmSync(taskFile);
+      await unpinRuntime(homeDir, 'current');
+      await fireExtensionsChange();
+      const pointerFile = path.join(homeDir, '.coagent8', 'runtime', 'current', 'pointer.json');
+      pointerAfterUnpin = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+    },
+  });
+
+  assert.equal(blockedReportsAfterFirst, 1);
+  assert.equal(blockedReportsAfterSecond, 1, 'second onDidChange did not retry refused pinned digest');
+  assert.equal(
+    result.notifications.some(item => item.message.includes('starts when the running CoAgent8 tasks finish')),
+    false,
+    'refused digest did not enter task wait',
+  );
+  assert.equal(pointerAfterUnpin.digest, digestV2, 'unpinning invalidates refusal cache and switches');
+  assert.equal(result.definitionChanges, 1);
+});
+
+test('running session turn (review/consult) defers runtime switch until activeTurnAt clears (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('sess-turn-1');
+  const bundleV2 = makeFixtureBundle('sess-turn-2');
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let pointerWhileActive;
+  let defChangesWhileActive;
+  let pointerAfterClear;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, homeDir, storage, fireExtensionsChange, getDefinitionChanges }) => {
+      const pointerFile = path.join(homeDir, '.coagent8', 'runtime', 'current', 'pointer.json');
+      const sessionsDir = path.join(storage, 'sessions');
+      fs.mkdirSync(sessionsDir, { recursive: true });
+      const sessionFile = path.join(sessionsDir, 'syn_sess_review_1.json');
+      const record = {
+        handle: 'syn_sess_review_1',
+        activePid: process.pid,
+        activeTurnAt: Date.now(),
+        state: 'running',
+      };
+      fs.writeFileSync(sessionFile, JSON.stringify(record));
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+
+      const pending = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 90));
+      pointerWhileActive = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      defChangesWhileActive = getDefinitionChanges();
+
+      fs.writeFileSync(sessionFile, JSON.stringify({ ...record, activePid: null, activeTurnAt: null, state: 'idle' }));
+      await pending;
+      pointerAfterClear = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+    },
+  });
+
+  assert.equal(pointerWhileActive.digest, digestV1);
+  assert.equal(defChangesWhileActive, 0);
+  assert.equal(pointerAfterClear.digest, digestV2);
+  assert.equal(result.definitionChanges, 1);
+  assert.ok(
+    result.notifications.some(
+      item => item.message === 'A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.',
+    ),
+  );
+});
+
+test('recheck before changed.fire() defers restart if a task starts during runtime verification (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const bundleV1 = [
+    '// recheck-1',
+    "const rl = require('node:readline').createInterface({ input: process.stdin });",
+    "rl.on('line', line => {",
+    '  if (!line.trim()) return;',
+    '  const msg = JSON.parse(line);',
+    "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+    "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+    '});',
+  ].join('\n');
+
+  let defChangesWhileLateTaskRuns;
+  let result;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-recheck-home-'));
+  const taskFile = path.join(home, '.coagent8', 'delegations', 'task_33333333333333333333333333333333.json');
+  const taskPayload = JSON.stringify({
+    schemaVersion: 1,
+    taskHandle: 'task_33333333333333333333333333333333',
+    state: 'running',
+    workspace: home,
+    sessionHandle: 'sess_late',
+    backend: 'agy',
+    model: null,
+    serverPid: process.pid,
+    startedAt: new Date().toISOString(),
+  });
+  // This bundle writes a running task file during the MCP verification probe, simulating a task starting mid-switch.
+  const bundleV2 = [
+    '// recheck-2',
+    "const fs = require('node:fs');",
+    "const path = require('node:path');",
+    `const taskFile = ${JSON.stringify(taskFile)};`,
+    `const taskPayload = ${JSON.stringify(taskPayload)};`,
+    "const rl = require('node:readline').createInterface({ input: process.stdin });",
+    "rl.on('line', line => {",
+    '  if (!line.trim()) return;',
+    '  const msg = JSON.parse(line);',
+    "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+    "  else if (msg.method === 'tools/list') {",
+    '    if (!fs.existsSync(taskFile)) { fs.mkdirSync(path.dirname(taskFile), { recursive: true }); fs.writeFileSync(taskFile, taskPayload); }',
+    "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+    '  }',
+    '});',
+  ].join('\n');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  try {
+    result = await runExtension({
+      home,
+      activationOnly: true,
+      runtimeBundle: bundleV1,
+      runtimeSwitchTimings: { pollMs: 25 },
+      onAfterActivate: async ({ extensionRoot, fireExtensionsChange, getDefinitionChanges }) => {
+        fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+        const pending = fireExtensionsChange();
+        // Wait until the probe has created the late task file, then confirm changed.fire() is still held back.
+        for (let i = 0; i < 100 && !fs.existsSync(taskFile); i++) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        assert.ok(fs.existsSync(taskFile), 'probe created the late running task');
+        await new Promise(resolve => setTimeout(resolve, 90));
+        defChangesWhileLateTaskRuns = getDefinitionChanges();
+        fs.writeFileSync(
+          taskFile,
+          JSON.stringify({ ...JSON.parse(taskPayload), state: 'completed', finishedAt: new Date().toISOString() }),
+        );
+        await pending;
+      },
+    });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+
+  assert.equal(defChangesWhileLateTaskRuns, 0, 'recheck held back changed.fire() while late task ran');
+  assert.equal(result.definitionChanges, 1, 'changed.fire() fired after late task finished');
+  assert.ok(result.notifications.some(item => item.message.includes(digestV2.slice(0, 8))));
+});
+
+test('remote window defers changed.fire() on changed bundle while a CoAgent8 task is running (#295)', async () => {
+  const bundleV1 = '// remote-build-1\n';
+  const bundleV2 = '// remote-build-2\n';
+
+  let defChangesWhileRunning;
+  const result = await runExtension({
+    activationOnly: true,
+    remoteName: 'ssh-remote',
+    runtimeBundle: bundleV1,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, storage, fireExtensionsChange, getDefinitionChanges }) => {
+      const tasksDir = path.join(storage, 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_55555555555555555555555555555555.json');
+      const taskRecord = {
+        schemaVersion: 1,
+        taskHandle: 'task_55555555555555555555555555555555',
+        state: 'running',
+        workspace: storage,
+        sessionHandle: 'syn_sess_remote_1',
+        backend: 'agy',
+        model: null,
+        serverPid: process.pid,
+        startedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+
+      const pending = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 90));
+      defChangesWhileRunning = getDefinitionChanges();
+
+      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      await pending;
+    },
+  });
+
+  assert.equal(defChangesWhileRunning, 0, 'remote window deferred changed.fire() while task ran');
+  assert.equal(result.definitionChanges, 1, 'remote window fired changed.fire() after task finished');
+  assert.ok(
+    result.notifications.some(
+      item => item.message === 'A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.',
+    ),
+  );
+});
+
+test('activation replaces an unpinned equal-version pointer without waiting for running tasks (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const { installAndSelectVerifiedRuntime } = require('../../src/integrations/runtime-manager.ts');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('act-eq-1');
+  const bundleV2 = makeFixtureBundle('act-eq-2');
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-act-eq-'));
+  const seedBundle = path.join(home, 'seed-index.cjs');
+  fs.writeFileSync(seedBundle, bundleV1);
+  try {
+    await installAndSelectVerifiedRuntime({ home, runtimeSource: seedBundle, version: pkgVersion });
+    const pointerFile = path.join(home, '.coagent8', 'runtime', 'current', 'pointer.json');
+    assert.equal(JSON.parse(fs.readFileSync(pointerFile, 'utf8')).digest, digestV1);
+
+    const tasksDir = path.join(home, '.coagent8', 'delegations');
+    fs.mkdirSync(tasksDir, { recursive: true });
+    const taskFile = path.join(tasksDir, 'task_44444444444444444444444444444444.json');
+    const taskRecord = {
+      schemaVersion: 1,
+      taskHandle: 'task_44444444444444444444444444444444',
+      state: 'running',
+      workspace: home,
+      sessionHandle: 'syn_sess_act_1',
+      backend: 'agy',
+      model: null,
+      serverPid: process.pid,
+      startedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+
+    let pointerAtActivate;
+    const result = await runExtension({
+      home,
+      activationOnly: true,
+      runtimeBundle: bundleV2,
+      runtimeSwitchTimings: { pollMs: 25 },
+      onAfterActivate: async () => {
+        pointerAtActivate = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      },
+    });
+
+    assert.equal(
+      pointerAtActivate.digest,
+      digestV2,
+      'activation replaced equal-version unpinned pointer without blocking on running tasks',
+    );
+    assert.equal(
+      result.notifications.some(
+        item => item.message === 'A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.',
+      ),
+      false,
+      'activation pointer update shows no task-wait notice',
+    );
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('stale window config refresh never overwrites mcp.json after another window switched (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const { installAndSelectVerifiedRuntime } = require('../../src/integrations/runtime-manager.ts');
+  const { syncVscodeRegistration } = require('../../src/integrations/vscode-profile.ts');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('stale-win-1');
+  const bundleV2 = makeFixtureBundle('stale-win-2');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let mcpAfterStaleSync;
+  await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ extensionRoot, homeDir, storage, fireConfigurationChange }) => {
+      const bundleFile = path.join(extensionRoot, 'dist', 'index.cjs');
+      fs.writeFileSync(bundleFile, bundleV2);
+      await installAndSelectVerifiedRuntime({
+        home: homeDir,
+        runtimeSource: bundleFile,
+        version: pkgVersion,
+        replaceEqualVersion: true,
+      });
+      await syncVscodeRegistration({
+        storagePath: storage,
+        bundle: bundleFile,
+        server: { command: process.execPath, env: {} },
+        home: homeDir,
+        installation: path.dirname(extensionRoot),
+        version: pkgVersion,
+        selectedDigest: digestV2,
+      });
+      // Stale window still serves bundleV1 and reacts to a config change: must not overwrite mcp.json back to V1.
+      await fireConfigurationChange('coagent8.configPath');
+      mcpAfterStaleSync = JSON.parse(fs.readFileSync(path.join(extensionRoot, 'User', 'mcp.json'), 'utf8'));
+    },
+  });
+
+  assert.ok(mcpAfterStaleSync.servers.CoAgent8.args[0].includes(digestV2), 'mcp.json remains on switched build V2');
+});
+
+test('remote window provider serves cached servingBundle digest while task defers switch (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const bundleV1 = '// remote-provider-1\n';
+  const bundleV2 = '// remote-provider-2\n';
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let defDuringWait;
+  let defAfterSwitch;
+  await runExtension({
+    activationOnly: true,
+    remoteName: 'ssh-remote',
+    runtimeBundle: bundleV1,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, storage, fireExtensionsChange, provideMcpServerDefinitions }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const tasksDir = path.join(storage, 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_66666666666666666666666666666666.json');
+      const taskRecord = {
+        schemaVersion: 1,
+        taskHandle: 'task_66666666666666666666666666666666',
+        state: 'running',
+        workspace: storage,
+        sessionHandle: 'syn_sess_remote_def',
+        backend: 'agy',
+        model: null,
+        serverPid: process.pid,
+        startedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+
+      const pending = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 90));
+
+      const savedMcpText = fs.readFileSync(mcpFile, 'utf8');
+      fs.rmSync(mcpFile);
+      defDuringWait = provideMcpServerDefinitions();
+      fs.writeFileSync(mcpFile, savedMcpText);
+
+      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      await pending;
+
+      fs.rmSync(mcpFile);
+      defAfterSwitch = provideMcpServerDefinitions();
+    },
+  });
+
+  assert.equal(defDuringWait.length, 1);
+  assert.ok(defDuringWait[0].version.endsWith(`#${digestV1}`), 'remote provider keeps cached V1 digest during wait');
+  assert.equal(defAfterSwitch.length, 1);
+  assert.ok(defAfterSwitch[0].version.endsWith(`#${digestV2}`), 'remote provider switches to V2 digest after task finishes');
+});
+
+test('activation installs shared runtime from complete extension dist including skills (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('act-skills-1');
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+
+  let sharedSkillsExist = false;
+  await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ homeDir }) => {
+      sharedSkillsExist = fs.existsSync(path.join(homeDir, '.coagent8', 'runtime', digestV1, 'skills'));
+    },
+  });
+
+  assert.equal(sharedSkillsExist, true, 'activation installs skills from extension dist, not partial storage copy');
+});
+
+test('activation updates mcp.json after runtimeInstall selects a new equal-version pointer (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const { installAndSelectVerifiedRuntime } = require('../../src/integrations/runtime-manager.ts');
+  const { syncVscodeRegistration } = require('../../src/integrations/vscode-profile.ts');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('act-sync-1');
+  const bundleV2 = makeFixtureBundle('act-sync-2');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-act-sync-home-'));
+  const seedBundle = path.join(home, 'seed-v1.cjs');
+  fs.writeFileSync(seedBundle, bundleV1);
+  try {
+    await installAndSelectVerifiedRuntime({ home, runtimeSource: seedBundle, version: pkgVersion });
+    let mcpAfter;
+    await runExtension({
+      home,
+      activationOnly: true,
+      runtimeBundle: bundleV2,
+      onAfterActivate: async ({ extensionRoot, storage }) => {
+        // Seed mcp.json with V1 before activation's runtimeInstall finishes? Wait: onAfterActivate runs after activate().
+        // Here mcp.json was written by activated() or updated after runtimeInstall selected V2.
+        mcpAfter = JSON.parse(fs.readFileSync(path.join(extensionRoot, 'User', 'mcp.json'), 'utf8'));
+        assert.ok(fs.existsSync(path.join(storage, 'runtime', digestV2, 'index.cjs')));
+      },
+    });
+    assert.ok(mcpAfter.servers.CoAgent8.args[0].includes(digestV2), 'mcp.json reflects V2 after activation runtimeInstall');
+
+    // Also verify when mcp.json already existed with V1 before activation:
+    const storagePre = path.join(home, 'pre-storage');
+    fs.mkdirSync(storagePre, { recursive: true });
+    await syncVscodeRegistration({
+      storagePath: storagePre,
+      bundle: seedBundle,
+      server: { command: process.execPath, env: {} },
+      home,
+      installation: home,
+      version: pkgVersion,
+    });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('remote window provider starts from immutable storage copy, not mutable dist/index.cjs (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const bundleV1 = '// remote-immutable-1\n';
+  const bundleV2 = '// remote-immutable-2\n';
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+
+  let defWhileV1;
+  await runExtension({
+    activationOnly: true,
+    remoteName: 'ssh-remote',
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ extensionRoot, storage, provideMcpServerDefinitions }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      fs.rmSync(mcpFile, { force: true });
+      // Overwrite dist/index.cjs without firing onDidChange; remote provider must serve immutable V1 copy.
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+      defWhileV1 = provideMcpServerDefinitions();
+      assert.equal(defWhileV1.length, 1);
+      assert.ok(
+        defWhileV1[0].args[0].startsWith(path.join(storage, 'runtime', digestV1)),
+        'remote provider args[0] points to immutable storage copy',
+      );
+      assert.equal(fs.readFileSync(defWhileV1[0].args[0], 'utf8'), bundleV1);
+    },
+  });
+});
+
+test('remote window copies and verifies job helper beside immutable storage runtime copy (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const bundleV1 = '// remote-helper-1\n';
+  const bundleV2 = '// remote-helper-2\n';
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+  const helperBytes = Buffer.from('fixture-job-helper-binary');
+
+  let copiedHelperBytes;
+  await runExtension({
+    activationOnly: true,
+    remoteName: 'ssh-remote',
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ extensionRoot, storage, fireExtensionsChange, provideMcpServerDefinitions }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const helperDir = path.join(extensionRoot, 'dist', `win32-${process.arch}`);
+      fs.mkdirSync(helperDir, { recursive: true });
+      fs.writeFileSync(path.join(helperDir, 'coagent8-job.exe'), helperBytes);
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+      await fireExtensionsChange();
+      fs.rmSync(mcpFile, { force: true });
+      const [def] = provideMcpServerDefinitions();
+      assert.ok(def.args[0].startsWith(path.join(storage, 'runtime', digestV2)));
+      const copiedHelper = path.join(path.dirname(def.args[0]), `win32-${process.arch}`, 'coagent8-job.exe');
+      copiedHelperBytes = fs.readFileSync(copiedHelper);
+    },
+  });
+
+  assert.deepEqual(copiedHelperBytes, helperBytes);
+});
+
+test('activation initial syncProfile defers writing mcp.json while a task runs and retries after it finishes (#295)', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-act-defer-'));
+  const tasksDir = path.join(home, '.coagent8', 'delegations');
+  fs.mkdirSync(tasksDir, { recursive: true });
+  const taskFile = path.join(tasksDir, 'task_77777777777777777777777777777777.json');
+  const taskRecord = {
+    schemaVersion: 1,
+    taskHandle: 'task_77777777777777777777777777777777',
+    state: 'running',
+    workspace: home,
+    sessionHandle: 'syn_sess_act_defer',
+    backend: 'agy',
+    model: null,
+    serverPid: process.pid,
+    startedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+
+  let mcpExistedWhileRunning;
+  let mcpExistsAfterFinish = false;
+  try {
+    await runExtension({
+      home,
+      activationOnly: true,
+      runtimeSwitchTimings: { pollMs: 25 },
+      onAfterActivate: async ({ extensionRoot }) => {
+        const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+        mcpExistedWhileRunning = fs.existsSync(mcpFile);
+        fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+        for (let i = 0; i < 40 && !fs.existsSync(mcpFile); i++) {
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        mcpExistsAfterFinish = fs.existsSync(mcpFile);
+      },
+    });
+    assert.equal(mcpExistedWhileRunning, false, 'mcp.json was not written while task ran at activation');
+    assert.equal(mcpExistsAfterFinish, true, 'mcp.json was written once running task finished');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('failed syncProfile during runtime switch keeps previous bundle, fires no change, and retries (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('sync-err-1');
+  const bundleV2 = makeFixtureBundle('sync-err-2');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let defsAfterFail = 0;
+  let switchedNoticesAfterFail = 0;
+  let mcpAfterRetry;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ extensionRoot, fireExtensionsChange, getDefinitionChanges, notifications }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const savedMcp = fs.readFileSync(mcpFile, 'utf8');
+      // Corrupt mcp.json so syncProfile fails during switch.
+      fs.writeFileSync(mcpFile, '{');
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+      await fireExtensionsChange();
+      defsAfterFail = getDefinitionChanges();
+      switchedNoticesAfterFail = notifications.filter(item => item.message.includes('switched to the newly installed build')).length;
+
+      // Repair mcp.json and fire onDidChange again: must retry and succeed.
+      fs.writeFileSync(mcpFile, savedMcp);
+      await fireExtensionsChange();
+      mcpAfterRetry = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
+    },
+  });
+
+  assert.equal(defsAfterFail, 0, 'failed syncProfile must not fire definition change');
+  assert.equal(switchedNoticesAfterFail, 0, 'failed syncProfile must not announce switch');
+  assert.ok(result.errors.length >= 1, 'syncProfile failure reported once');
+  assert.equal(result.definitionChanges, 1, 'retry after fixing mcp.json fires definition change');
+  assert.ok(mcpAfterRetry.servers.CoAgent8.args[0].includes(digestV2), 'retry updates mcp.json to V2');
+  assert.ok(
+    result.notifications.some(
+      item => item.message === `CoAgent8 switched to the newly installed build ${pkgVersion} (${digestV2.slice(0, 8)}).`,
+    ),
+  );
+});
+
+test('client extension path change during a running task defers syncProfile and definition fire until task ends (#295)', async () => {
+  let defChangesWhileRunning;
+  let mcpPathsWhileRunning;
+  let mcpPathsAfterFinish;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, getDefinitionChanges, setVendorExtensions }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_88888888888888888888888888888888.json');
+      const taskRecord = {
+        schemaVersion: 1,
+        taskHandle: 'task_88888888888888888888888888888888',
+        state: 'running',
+        workspace: homeDir,
+        sessionHandle: 'syn_sess_client_path_1',
+        backend: 'agy',
+        model: null,
+        serverPid: process.pid,
+        startedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+
+      setVendorExtensions(['openai.chatgpt']);
+      const pending = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 90));
+
+      defChangesWhileRunning = getDefinitionChanges();
+      mcpPathsWhileRunning = JSON.parse(JSON.parse(fs.readFileSync(mcpFile, 'utf8')).servers.CoAgent8.env.coagent8_EXTENSION_PATHS);
+
+      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      await pending;
+      mcpPathsAfterFinish = JSON.parse(JSON.parse(fs.readFileSync(mcpFile, 'utf8')).servers.CoAgent8.env.coagent8_EXTENSION_PATHS);
+    },
+  });
+
+  assert.equal(defChangesWhileRunning, 0, 'definition change deferred while task ran');
+  assert.equal(mcpPathsWhileRunning.codex, undefined, 'mcp.json not updated with new client path while task ran');
+  assert.equal(result.definitionChanges, 1, 'definition change fired once task finished');
+  assert.ok(mcpPathsAfterFinish.codex, 'mcp.json updated with new client path after task finished');
+  assert.ok(
+    result.notifications.some(
+      item => item.message === 'A supported client extension changed; CoAgent8 restarts when the running CoAgent8 tasks finish.',
+    ),
+  );
+});
+
+test('two extensions-change events in a row during a running task write nothing until the task ends (#295)', async () => {
+  let defChangesWhileRunning;
+  let mcpPathsWhileRunning;
+  let mcpPathsAfterFinish;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, getDefinitionChanges, setVendorExtensions }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_99999999999999999999999999999999.json');
+      const taskRecord = {
+        schemaVersion: 1,
+        taskHandle: 'task_99999999999999999999999999999999',
+        state: 'running',
+        workspace: homeDir,
+        sessionHandle: 'syn_sess_client_path_2',
+        backend: 'agy',
+        model: null,
+        serverPid: process.pid,
+        startedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+
+      setVendorExtensions(['openai.chatgpt']);
+      const pending1 = fireExtensionsChange();
+      // Second event with unchanged paths must still be gated and write nothing while task runs.
+      const pending2 = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 90));
+
+      defChangesWhileRunning = getDefinitionChanges();
+      mcpPathsWhileRunning = JSON.parse(JSON.parse(fs.readFileSync(mcpFile, 'utf8')).servers.CoAgent8.env.coagent8_EXTENSION_PATHS);
+
+      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      await Promise.all([pending1, pending2]);
+      mcpPathsAfterFinish = JSON.parse(JSON.parse(fs.readFileSync(mcpFile, 'utf8')).servers.CoAgent8.env.coagent8_EXTENSION_PATHS);
+    },
+  });
+
+  assert.equal(defChangesWhileRunning, 0, 'no definition change while task runs');
+  assert.equal(mcpPathsWhileRunning.codex, undefined, 'second event did not write new client path to mcp.json while task ran');
+  assert.ok(result.definitionChanges >= 1, 'definition change fired after task finished');
+  assert.ok(mcpPathsAfterFinish.codex, 'mcp.json updated with new client path after task finished');
 });

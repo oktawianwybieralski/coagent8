@@ -47,6 +47,7 @@ import { runCommand } from '../../../src/execution/process.js';
 import type { ModelReport } from '../../../src/diagnostics/doctor.js';
 import type { ModelCandidate } from '../../../src/models/selection.js';
 import type { ConsentBasis, ProviderId } from '../../../src/contracts/index.js';
+import { copyJobHelperBeside } from '../../../src/integrations/runtime-files.js';
 import {
   hasManualVscodeRegistration,
   hasWorkspaceVscodeRegistration,
@@ -87,13 +88,26 @@ import {
 import {
   cleanupUnreferencedRuntimes,
   coagentRootForHome,
+  markRuntimeLeaseCapable,
   installAndSelectVerifiedRuntime,
+  readRuntimePointer,
+  resolveRuntimeNamespace,
+  type RuntimePointer,
 } from '../../../src/integrations/runtime-manager.js';
+import { compareSemver } from '../../../src/integrations/runtime-version.js';
+import { hasRunningTasks } from '../../../src/sessions/tasks.js';
 
 let customPathAdapter: PathSystemAdapter | undefined;
 
 export function setPathAdapterForTest(adapter: PathSystemAdapter | undefined): void {
   customPathAdapter = adapter;
+}
+
+const DEFAULT_RUNTIME_SWITCH_POLL_MS = 2_000;
+let runtimeSwitchPollMs = DEFAULT_RUNTIME_SWITCH_POLL_MS;
+
+export function setRuntimeSwitchTimingsForTest(options?: { pollMs?: number }): void {
+  runtimeSwitchPollMs = options?.pollMs ?? DEFAULT_RUNTIME_SWITCH_POLL_MS;
 }
 
 function activePathAdapter(): PathSystemAdapter {
@@ -149,20 +163,24 @@ const ANTIGRAVITY_DOWNLOAD = `~/.gemini/bin/${process.platform === 'win32' ? 'ag
 const CLI_WAIT_MS = 180_000;
 const CLI_POLL_MS = 2_000;
 
+function extensionPathsSnapshot(): string {
+  const locations: Record<string, string> = {};
+  for (const [client, id] of Object.entries(EXTENSIONS)) {
+    const extension = vscode.extensions.getExtension(id);
+    if (extension?.extensionUri.scheme === 'file') locations[client] = extension.extensionPath;
+  }
+  return JSON.stringify(locations);
+}
+
 /**
  * Supplies actual installed paths to the independent runtime, never durable overrides.
  * @param storage - The extension's global storage, which VS Code deletes on uninstall; the
  * runtime keeps its sessions, history and caches there.
  */
 function discoveryEnvironment(storage: string): NodeJS.ProcessEnv {
-  const locations: Record<string, string> = {};
-  for (const [client, id] of Object.entries(EXTENSIONS)) {
-    const extension = vscode.extensions.getExtension(id);
-    if (extension?.extensionUri.scheme === 'file') locations[client] = extension.extensionPath;
-  }
   return {
     ...process.env,
-    coagent8_EXTENSION_PATHS: JSON.stringify(locations),
+    coagent8_EXTENSION_PATHS: extensionPathsSnapshot(),
     coagent8_DIR: storage,
     coagent8_CONFIG: configurationFile(),
     [EDITOR_SETTINGS_ENV]: editorSettings(),
@@ -383,7 +401,25 @@ const DUPLICATE_NOTED = 'coagent8.workspaceDuplicateNoted';
 
 /** Set of in-flight asynchronous lifecycle tasks. */
 const inFlightTasks = new Set<Promise<unknown>>();
+const deferredActivationTasks = new Set<Promise<unknown>>();
+const runtimeSwitchCancellers = new Set<() => void>();
 let isDeactivating = false;
+
+function sleepCancellable(ms: number): Promise<void> {
+  if (isDeactivating) return Promise.resolve();
+  return new Promise<void>(resolve => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      runtimeSwitchCancellers.delete(finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    runtimeSwitchCancellers.add(finish);
+  });
+}
 
 function trackTask<T>(promise: Promise<T>): Promise<T> {
   inFlightTasks.add(promise);
@@ -403,6 +439,15 @@ function startTracked<T>(work: () => Promise<T>): Promise<T> {
   return trackTask(work());
 }
 
+function trackDeferredActivation<T>(promise: Promise<T>): Promise<T> {
+  deferredActivationTasks.add(promise);
+  const cleanup = () => {
+    deferredActivationTasks.delete(promise);
+  };
+  promise.then(cleanup, cleanup);
+  return promise;
+}
+
 /**
  * Awaits all in-flight asynchronous tasks until none remain.
  */
@@ -417,7 +462,12 @@ export async function whenIdle(): Promise<void> {
  */
 export async function deactivate(): Promise<void> {
   isDeactivating = true;
+  for (const cancel of runtimeSwitchCancellers) cancel();
+  runtimeSwitchCancellers.clear();
   await whenIdle();
+  while (deferredActivationTasks.size > 0) {
+    await Promise.allSettled(Array.from(deferredActivationTasks));
+  }
 }
 
 /**
@@ -445,38 +495,190 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     };
   }
   const folders = () => vscode.workspace.workspaceFolders?.map(folder => folder.uri.fsPath) ?? [];
+  function installedExtensionBundle(): { bundlePath: string; bundleVersion: string } {
+    const ext = vscode.extensions.getExtension(EXTENSION_ID);
+    const extPath = ext && (!ext.extensionUri || ext.extensionUri.scheme === 'file') ? ext.extensionPath : context.extensionPath;
+    const bundlePath = path.join(extPath, 'dist', 'index.cjs');
+    const pkgVersion = (ext?.packageJSON as { version?: unknown } | undefined)?.version;
+    const bundleVersion = typeof pkgVersion === 'string' && pkgVersion.trim() ? pkgVersion.trim() : version;
+    return { bundlePath, bundleVersion };
+  }
+  function readBundleDigest(bundlePath: string): string | null {
+    try {
+      return createHash('sha256').update(fs.readFileSync(bundlePath)).digest('hex');
+    } catch {
+      return null;
+    }
+  }
+  function readSelectedPointer(bundleVersion: string): RuntimePointer | null {
+    try {
+      const namespace = resolveRuntimeNamespace(bundleVersion);
+      return readRuntimePointer(coagentRootForHome(os.homedir()), namespace);
+    } catch {
+      return null;
+    }
+  }
+  function pointerPinKey(bundleVersion: string): string {
+    const pointer = readSelectedPointer(bundleVersion);
+    return pointer?.pinned ? `${pointer.pinned.digest}:${pointer.pinned.version}:${pointer.pinned.pinnedAt}` : '';
+  }
+  const initialBundle = installedExtensionBundle();
+  let servingBundle: { bundlePath: string; bundleVersion: string; digest: string | null } = {
+    bundlePath: initialBundle.bundlePath,
+    bundleVersion: initialBundle.bundleVersion,
+    digest: readBundleDigest(initialBundle.bundlePath),
+  };
+  function ensureStorageRuntimeCopy(bundlePath: string, digest: string | null): string | undefined {
+    if (!digest) return undefined;
+    const dir = path.join(storage, 'runtime', digest);
+    const target = path.join(dir, 'index.cjs');
+    const arch = process.arch;
+    const sourceHelper = path.join(path.dirname(bundlePath), `win32-${arch}`, 'coagent8-job.exe');
+    const targetHelper = path.join(dir, `win32-${arch}`, 'coagent8-job.exe');
+    const verifyHelper = (): boolean => {
+      if (!fs.existsSync(sourceHelper)) return true;
+      const expectedHelperDigest = createHash('sha256').update(fs.readFileSync(sourceHelper)).digest('hex');
+      copyJobHelperBeside(bundlePath, dir, arch);
+      return (
+        fs.existsSync(targetHelper) && createHash('sha256').update(fs.readFileSync(targetHelper)).digest('hex') === expectedHelperDigest
+      );
+    };
+    try {
+      if (fs.existsSync(target) && readBundleDigest(target) === digest) {
+        return verifyHelper() ? target : undefined;
+      }
+      const content = fs.readFileSync(bundlePath);
+      if (createHash('sha256').update(content).digest('hex') !== digest) return undefined;
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const temp = `${target}.${randomUUID()}.tmp`;
+      try {
+        fs.writeFileSync(temp, content, { flag: 'wx', mode: 0o600 });
+        fs.renameSync(temp, target);
+      } finally {
+        try {
+          fs.rmSync(temp, { force: true });
+        } catch {
+          // Ignore temp cleanup failure.
+        }
+      }
+      if (!verifyHelper()) return undefined;
+      markRuntimeLeaseCapable(dir);
+      return target;
+    } catch {
+      if (!fs.existsSync(target) || readBundleDigest(target) !== digest) return undefined;
+      try {
+        return verifyHelper() ? target : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  function immutableRuntimePath(digest: string | null, fallback: string): string {
+    if (digest) {
+      const storageCopy = path.join(storage, 'runtime', digest, 'index.cjs');
+      if (fs.existsSync(storageCopy)) return storageCopy;
+      const sharedCopy = path.join(coagentRootForHome(os.homedir()), 'runtime', digest, 'index.cjs');
+      if (fs.existsSync(sharedCopy)) return sharedCopy;
+      if (vscode.env.remoteName) {
+        const copied = ensureStorageRuntimeCopy(fallback, digest);
+        if (copied) return copied;
+      }
+    }
+    return fallback;
+  }
+  function servingBundlePath(): string {
+    return immutableRuntimePath(servingBundle.digest, servingBundle.bundlePath);
+  }
+  let refusedSwitch: { digest: string; pinKey: string; outcome: 'pinned-blocked' | 'downgrade-blocked' } | undefined;
+  function isRefusedDigest(digest: string, bundleVersion: string): boolean {
+    if (!refusedSwitch || refusedSwitch.digest !== digest) return false;
+    return refusedSwitch.pinKey === pointerPinKey(bundleVersion);
+  }
+  function hasActiveCoagentTasks(): boolean {
+    for (const root of new Set([storage, coagentRootForHome(os.homedir())])) {
+      if (hasRunningTasks(root)) return true;
+    }
+    return false;
+  }
+  async function waitForRunningTasksToFinish(notifyWait: () => void): Promise<boolean> {
+    while (!isDeactivating && hasActiveCoagentTasks()) {
+      notifyWait();
+      await sleepCancellable(runtimeSwitchPollMs);
+    }
+    return !isDeactivating;
+  }
   let profileRegistration: VscodeRegistration | undefined;
+  let runtimeInstall: Promise<boolean> = Promise.resolve(true);
   /**
    * Keeps CoAgent8 in the profile `mcp.json`, where VS Code lists installed MCP servers. When
    * that fails, the definition provider below still offers the server.
    */
   // Synchronizations run in order, each under the lease every window shares.
-  let profileSync = Promise.resolve();
-  function syncProfile(restore = false, adopt = false): Promise<void> {
-    if (isDeactivating) return Promise.resolve();
-    profileSync = profileSync.then(async () => {
-      if (isDeactivating) return;
+  type ProfileSyncOutcome = VscodeRegistration | 'error';
+  let profileSync: Promise<ProfileSyncOutcome | undefined> = Promise.resolve(undefined);
+  function syncProfile(
+    restore = false,
+    adopt = false,
+    beforeWrite?: () => boolean | Promise<boolean>,
+  ): Promise<ProfileSyncOutcome | undefined> {
+    if (isDeactivating) return Promise.resolve(undefined);
+    profileSync = profileSync.then(async (): Promise<ProfileSyncOutcome | undefined> => {
+      if (isDeactivating) return undefined;
       try {
-        profileRegistration = await syncVscodeRegistration({
+        const reg = await syncVscodeRegistration({
           storagePath: storage,
-          bundle: context.asAbsolutePath('dist/index.cjs'),
+          bundle: servingBundlePath(),
           server: server(),
           home: os.homedir(),
           installation: path.dirname(context.extensionPath),
-          version,
+          version: servingBundle.bundleVersion,
           adopt,
           folders: folders(),
           restore,
+          beforeWrite,
           onCleanupWarning: warning => report({ profileCleanupWarning: warning }),
         });
-        noteWorkspaceDuplicate();
+        if (reg !== 'deferred') {
+          profileRegistration = reg;
+          noteWorkspaceDuplicate();
+        }
+        return reg;
       } catch (error) {
         profileRegistration = undefined;
         showLifecycleError(error);
+        return 'error';
       }
     });
     trackTask(profileSync);
     return profileSync;
+  }
+  async function syncProfileForSwitch(
+    nextBundle: { bundlePath: string; bundleVersion: string; digest: string | null },
+    notifyWait: () => void,
+    waitFirst = false,
+  ): Promise<{ switched: boolean; wrote: boolean }> {
+    if (waitFirst && !(await waitForRunningTasksToFinish(notifyWait))) return { switched: false, wrote: false };
+    for (;;) {
+      if (isDeactivating) return { switched: false, wrote: false };
+      const prevBundle = servingBundle;
+      servingBundle = nextBundle;
+      const reg = await syncProfile(false, false, () => {
+        if (isDeactivating) return false;
+        if (hasActiveCoagentTasks()) {
+          notifyWait();
+          return false;
+        }
+        return true;
+      });
+      if (isDeactivating) return { switched: false, wrote: false };
+      if (reg === undefined || reg === 'error') {
+        servingBundle = prevBundle;
+        return { switched: false, wrote: false };
+      }
+      if (reg !== 'deferred') return { switched: true, wrote: reg === 'registered' };
+      servingBundle = prevBundle;
+      if (!(await waitForRunningTasksToFinish(notifyWait))) return { switched: false, wrote: false };
+    }
   }
   /**
    * The profile entry serves every window, so a workspace that also registers CoAgent8 lists it
@@ -490,40 +692,209 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       "CoAgent8 is registered in this workspace's .vscode/mcp.json and in your user MCP servers, so VS Code lists it twice. Remove one of them.",
     );
   }
-  const activated = syncProfile();
+  const activated = syncProfile(false, false, () => !isDeactivating && !hasActiveCoagentTasks()).then(reg => {
+    if (reg === 'deferred' && !isDeactivating) {
+      const noWaitNotice = () => {};
+      trackDeferredActivation(
+        syncProfileForSwitch(servingBundle, noWaitNotice, true).then(async ({ switched, wrote }) => {
+          if (!switched || !wrote || isDeactivating) return;
+          if (!(await waitForRunningTasksToFinish(noWaitNotice)) || isDeactivating) return;
+          changed.fire();
+        }),
+      );
+    }
+  });
   // Each listener returns its synchronization, so a caller can await the entry it writes.
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(event => {
       if (!event.affectsConfiguration('coagent8')) return undefined;
       clearCliResolverCache();
-      const synced = syncProfile();
-      changed.fire();
+      const synced = syncProfile(false, false, () => !isDeactivating && !hasActiveCoagentTasks()).then(reg => {
+        if (reg === 'deferred' && !isDeactivating) {
+          void scheduleClientExtensionRefresh();
+          return reg;
+        }
+        if (!isDeactivating && reg !== 'error') changed.fire();
+        return reg;
+      });
+      trackTask(synced);
       return synced;
     }),
   );
-  context.subscriptions.push(
-    vscode.extensions.onDidChange(() => {
-      clearCliResolverCache();
-      const synced = syncProfile();
+  let lastExtensionPaths = extensionPathsSnapshot();
+  let runtimeSwitch = Promise.resolve();
+  async function applyClientExtensionRefresh(): Promise<void> {
+    if (isDeactivating) return;
+    let waitNotified = false;
+    const notifyWait = () => {
+      if (waitNotified || isDeactivating) return;
+      waitNotified = true;
+      void vscode.window.showInformationMessage(
+        'A supported client extension changed; CoAgent8 restarts when the running CoAgent8 tasks finish.',
+      );
+    };
+    const { switched } = await syncProfileForSwitch(servingBundle, notifyWait, true);
+    if (!switched || isDeactivating) return;
+    if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+    changed.fire();
+  }
+  function scheduleClientExtensionRefresh(): Promise<void> {
+    runtimeSwitch = runtimeSwitch.then(() => applyClientExtensionRefresh());
+    trackTask(runtimeSwitch);
+    return runtimeSwitch;
+  }
+  function syncProfileGated(): Promise<void> {
+    return syncProfile(false, false, () => !isDeactivating && !hasActiveCoagentTasks()).then(reg => {
+      if (reg === 'deferred' && !isDeactivating) {
+        return scheduleClientExtensionRefresh();
+      }
+      return undefined;
+    });
+  }
+  function handleExtensionsChanged(): Promise<void> {
+    if (isDeactivating) return Promise.resolve();
+    clearCliResolverCache();
+    const currentExtensionPaths = extensionPathsSnapshot();
+    const extensionPathsChanged = currentExtensionPaths !== lastExtensionPaths;
+    lastExtensionPaths = currentExtensionPaths;
+    if (vscode.env.remoteName) {
+      const { bundlePath, bundleVersion } = installedExtensionBundle();
+      const diskDigest = readBundleDigest(bundlePath);
+      const bundleChanged = Boolean(diskDigest && diskDigest !== servingBundle.digest);
+      if (!bundleChanged) {
+        if (extensionPathsChanged) return scheduleClientExtensionRefresh();
+        return syncProfileGated();
+      }
+      runtimeSwitch = runtimeSwitch.then(async () => {
+        if (isDeactivating) return;
+        let waitNotified = false;
+        const notifyWait = () => {
+          if (waitNotified || isDeactivating) return;
+          waitNotified = true;
+          void vscode.window.showInformationMessage('A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.');
+        };
+        if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+        const latest = installedExtensionBundle();
+        const latestDigest = readBundleDigest(latest.bundlePath);
+        if (!latestDigest || latestDigest === servingBundle.digest) return;
+        const immutableCopy = ensureStorageRuntimeCopy(latest.bundlePath, latestDigest) ?? latest.bundlePath;
+        const { switched } = await syncProfileForSwitch(
+          { bundlePath: immutableCopy, bundleVersion: latest.bundleVersion, digest: latestDigest },
+          notifyWait,
+          true,
+        );
+        if (!switched || isDeactivating) return;
+        if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+        changed.fire();
+      });
+      trackTask(runtimeSwitch);
+      return runtimeSwitch;
+    }
+    const { bundlePath, bundleVersion } = installedExtensionBundle();
+    const diskDigest = readBundleDigest(bundlePath);
+    if (!diskDigest || diskDigest === servingBundle.digest || isRefusedDigest(diskDigest, bundleVersion)) {
+      if (extensionPathsChanged) return scheduleClientExtensionRefresh();
+      return syncProfileGated();
+    }
+    runtimeSwitch = runtimeSwitch.then(async () => {
+      if (isDeactivating) return;
+      await runtimeInstall;
+      if (isDeactivating) return;
+      const beforeWait = installedExtensionBundle();
+      const beforeWaitDigest = readBundleDigest(beforeWait.bundlePath);
+      if (!beforeWaitDigest || beforeWaitDigest === servingBundle.digest || isRefusedDigest(beforeWaitDigest, beforeWait.bundleVersion)) {
+        if (extensionPathsChanged) await applyClientExtensionRefresh();
+        return;
+      }
+      let waitNotified = false;
+      const notifyWait = () => {
+        if (waitNotified || isDeactivating) return;
+        waitNotified = true;
+        void vscode.window.showInformationMessage('A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.');
+      };
+      if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+      const latest = installedExtensionBundle();
+      const latestDigest = readBundleDigest(latest.bundlePath);
+      if (!latestDigest || latestDigest === servingBundle.digest || isRefusedDigest(latestDigest, latest.bundleVersion)) return;
+
+      let switchedVersion: string;
+      let switchedDigest: string;
+      let switchedPath: string;
+      const sharedPointer = readSelectedPointer(latest.bundleVersion);
+      if (sharedPointer && sharedPointer.digest === latestDigest) {
+        // Another window already installed and selected this digest; switch this window without reinstalling.
+        switchedVersion = sharedPointer.version;
+        switchedDigest = sharedPointer.digest;
+        switchedPath = immutableRuntimePath(sharedPointer.digest, latest.bundlePath);
+        report({ runtimeSwitch: { version: switchedVersion, digest: switchedDigest, action: 'adopted' } });
+      } else {
+        const nodePath = vscode.workspace.getConfiguration('coagent8').get<string>('nodePath', 'node').trim();
+        if (!nodePath) {
+          report({ runtimeSwitchError: 'Configure coagent8.nodePath with a Node.js 24+ executable.' });
+          return;
+        }
+        try {
+          const res = await installAndSelectVerifiedRuntime({
+            home: os.homedir(),
+            runtimeSource: latest.bundlePath,
+            version: latest.bundleVersion,
+            replaceEqualVersion: true,
+            nodePath,
+            env: setupEnvironment(),
+            cwd: os.homedir(),
+          });
+          if (res.cleanupWarning) report({ runtimeCleanupWarning: res.cleanupWarning });
+          if (res.action === 'downgrade-blocked' || res.action === 'pinned-blocked') {
+            refusedSwitch = { digest: latestDigest, pinKey: pointerPinKey(latest.bundleVersion), outcome: res.action };
+            report({ runtimeSelection: res });
+            return;
+          }
+          if (res.action === 'kept-incumbent' || (res.action === 'noop' && res.digest !== latestDigest)) {
+            report({ runtimeSelection: res });
+            return;
+          }
+          switchedVersion = res.version;
+          switchedDigest = res.digest;
+          switchedPath = res.runtimePath;
+          report({ runtimeSwitch: { version: res.version, digest: res.digest, action: res.action } });
+        } catch (error) {
+          report({ runtimeSwitchError: redactDiagnostic(error instanceof Error ? error.message : 'Runtime switch failed.') });
+          return;
+        }
+      }
+
+      refusedSwitch = undefined;
+      const { switched } = await syncProfileForSwitch(
+        { bundlePath: switchedPath, bundleVersion: switchedVersion, digest: switchedDigest },
+        notifyWait,
+        true,
+      );
+      if (!switched || isDeactivating) return;
+      // Re-check once more right before firing changed so a task started during syncProfile is not interrupted.
+      if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
       changed.fire();
-      return synced;
-    }),
-  );
+      void vscode.window.showInformationMessage(
+        `CoAgent8 switched to the newly installed build ${switchedVersion} (${switchedDigest.slice(0, 8)}).`,
+      );
+    });
+    trackTask(runtimeSwitch);
+    return runtimeSwitch;
+  }
+  context.subscriptions.push(vscode.extensions.onDidChange(() => handleExtensionsChanged()));
   context.subscriptions.push(
     vscode.lm.registerMcpServerDefinitionProvider('coagent8', {
       onDidChangeMcpServerDefinitions: changed.event,
       provideMcpServerDefinitions() {
         if (profileRegistration === 'declined' || hasManualVscodeRegistration(storage, folders())) return [];
         const { command, env } = server();
+        const bundlePath = servingBundlePath();
         return [
           new vscode.McpStdioServerDefinition(
             'CoAgent8',
             command,
-            [context.asAbsolutePath('dist/index.cjs'), 'mcp'],
+            [bundlePath, 'mcp'],
             env,
-            `${version}#${createHash('sha256')
-              .update(fs.readFileSync(context.asAbsolutePath('dist/index.cjs')))
-              .digest('hex')}`,
+            `${servingBundle.bundleVersion}#${servingBundle.digest ?? readBundleDigest(bundlePath) ?? ''}`,
           ),
         ];
       },
@@ -2532,7 +2903,17 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     }),
   );
   trackTask(finishRemovals(true).catch(removalFailed));
-  const runtimeInstall: Promise<boolean> = vscode.env.remoteName
+  const activationPointer = vscode.env.remoteName ? null : readSelectedPointer(servingBundle.bundleVersion);
+  const activationEqualVersionReplace = Boolean(
+    !vscode.env.remoteName &&
+    servingBundle.digest &&
+    activationPointer &&
+    !activationPointer.pinned &&
+    activationPointer.digest !== servingBundle.digest &&
+    compareSemver(servingBundle.bundleVersion, activationPointer.version) === 0,
+  );
+  let activationSelectedPointer: { bundlePath: string; bundleVersion: string; digest: string } | undefined;
+  runtimeInstall = vscode.env.remoteName
     ? Promise.resolve(true)
     : trackTask(
         (async () => {
@@ -2540,14 +2921,26 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           if (!nodePath) throw new Error('Configure coagent8.nodePath with a Node.js 24+ executable.');
           const res = await installAndSelectVerifiedRuntime({
             home: os.homedir(),
-            runtimeSource: context.asAbsolutePath('dist/index.cjs'),
-            version,
+            runtimeSource: servingBundle.bundlePath,
+            version: servingBundle.bundleVersion,
+            ...(activationEqualVersionReplace ? { replaceEqualVersion: true } : {}),
             nodePath,
             env: setupEnvironment(),
             cwd: os.homedir(),
           });
-          if (res.action === 'kept-incumbent' || res.action === 'downgrade-blocked' || res.action === 'pinned-blocked') {
+          if (res.action === 'downgrade-blocked' || res.action === 'pinned-blocked') {
+            if (servingBundle.digest) {
+              refusedSwitch = {
+                digest: servingBundle.digest,
+                pinKey: pointerPinKey(servingBundle.bundleVersion),
+                outcome: res.action,
+              };
+            }
             report({ runtimeSelection: res });
+          } else if (res.action === 'kept-incumbent') {
+            report({ runtimeSelection: res });
+          } else if (res.action === 'installed' || res.action === 'updated') {
+            activationSelectedPointer = { bundlePath: res.runtimePath, bundleVersion: res.version, digest: res.digest };
           }
           if (res.cleanupWarning) {
             report({ runtimeCleanupWarning: res.cleanupWarning });
@@ -2558,6 +2951,18 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           return false;
         }),
       );
+  if (!vscode.env.remoteName) {
+    trackDeferredActivation(
+      runtimeInstall.then(async runtimeReady => {
+        if (!runtimeReady || isDeactivating || !activationSelectedPointer) return;
+        const noWaitNotice = () => {};
+        const { switched, wrote } = await syncProfileForSwitch(activationSelectedPointer, noWaitNotice);
+        if (!switched || !wrote || isDeactivating) return;
+        if (!(await waitForRunningTasksToFinish(noWaitNotice)) || isDeactivating) return;
+        changed.fire();
+      }),
+    );
+  }
   /**
    * Migrates owned CLI chat registrations once from legacy `<sha256>` paths to the stable launcher.
    * Subsequent updates switch the pointer only and show no Update CLI Chats or Restart Extensions prompt.
