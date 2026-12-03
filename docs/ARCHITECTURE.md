@@ -417,37 +417,91 @@ resolved commit ids (commit, branch and range scopes) or of the collected diff a
 input (uncommitted and staged), with the omissions. The requested envelope ends with `CHECKS`;
 the server owns the terminator (owner decision 2026-10-18, `ENVELOPE-001`).
 
-**Snapshot work tree (#213).** A reviewer runs in a separate work tree of exactly the reviewed
+**Snapshot copy (#213).** A reviewer runs in a separate repository copy of exactly the reviewed
 state (`src/review/snapshot.ts`): uncommitted changes become a commit of a temporary copy of the
 index plus untracked files within the review bounds, staged changes a commit of the index, and a
-commit, branch or range scope its target revision. One file lock, one ref
-(`refs/coagent8/review/<key>`) and one directory under the temporary directory (`c8wt`) belong
-to each workspace; the lock holds them for the whole review, so a second review of the workspace
-runs in the workspace, and the next review replaces what a crashed server left. The checkout is
-detached and runs no hooks; a workspace in a subdirectory runs in the same subdirectory of the
-snapshot, so a follow-up resumes in the same place. A repository whose attributes name any filter
-(Git LFS and the like, in any attribute file the snapshot has, `info/attributes`, or the system
-or global file Git reports), submodules, untracked files over the bounds, a revision without the workspace's subdirectory or a failed
-step keep an uncommitted or staged review in the workspace with a warning; no filter runs. A
-commit, branch or range review is refused in those cases (`POLICY_DENIED`, no model turn),
-because the workspace may not hold the reviewed state and comparing it could run a filter; this
-includes a second concurrent review of such a scope in the same workspace. Line endings follow the
-repository's attributes, as in any checkout. The snapshot is removed after the turn, also after a
-cancellation; server checks still run in the workspace. It is a working directory, not a boundary:
-the reviewer is told to leave the workspace alone, and nothing stops a change until #215, but after
-every turn the server checks that the snapshot still shows the reviewed commit with no tracked or
-untracked file changed (ignored files apart), and a turn that changed it cannot end READY.
+commit, branch or range scope its target revision. Each review allocates a new unique directory
+(`<key>-<id>`) under the temporary snapshot root (`c8wt`) via exclusive non-recursive
+`fs.mkdirSync` (failing if it exists; never reused), so concurrent reviews of the same workspace
+run independently in their own snapshots (#290). An owner record (`.coagent8-owner.json` with
+`pid`, `serverId`, `startedAt`, `workspaceKey`, and pin ref names and expected SHAs) is written
+inside that freshly created directory, proving CoAgent8 created it; there are no sibling `.owner`
+markers, claim files, or rename-based reclamation (#287). Empty Git template (`tpl/`), empty hooks
+(`hooks/`), and a snapshot-owned `core.attributesFile` (`attrs`, copying the source's effective
+`GIT_ATTR_GLOBAL` / `core.attributesFile` content when present) are created inside the allocation
+directory, and the copy is initialized into `<allocation>/repo` with
+`git init --object-format=<fmt> --template=<tpl> <repo>` (stripping repository-local Git routing
+environment variables such as `GIT_DIR` and `GIT_INDEX_FILE` from every command targeting the copy),
+verified with `git rev-parse --absolute-git-dir --show-toplevel` to resolve inside the allocation,
+linked to the source repository's object store (and any source `objects/info/alternates` resolved
+absolute) via `objects/info/alternates` plus a copy of `shallow` when present so shallow
+repositories work, configured locally with the workspace's effective checkout settings
+(`core.autocrlf`, `core.eol`, `core.symlinks`, `core.ignorecase`, `core.longpaths=true`, and
+`core.attributesFile` pointed at the snapshot-owned file inside the allocation, never at the
+source's external attributes file), given a copy of the source's `info/attributes` (if present),
+checked for checkout filters, and checked out detached with
+`git -c core.hooksPath=<hooks> checkout --detach <commit>`. When the reviewer backend
+runs inside a snapshot copy, its process environment also strips repository-local Git routing
+variables (`REPOSITORY_LOCAL_GIT_ENV_VARS`) and sets `GIT_NO_REPLACE_OBJECTS=1`; replace objects
+are disabled across collection, materialization, verification, the reviewer backend process, and
+reviewer prompt commands (`--no-replace-objects`) so source and copy always see identical commits
+and patches. When a session continuation runs in a different snapshot directory (or falls back to
+the workspace after a recorded snapshot turn), backends whose native sessions are bound to `cwd`
+(`nativeSessionBoundToCwd`, such as Claude Code and agy) start a fresh native session (without
+passing the earlier native thread id) and persist the new native id together with the new
+`snapshotName` (or clear `snapshotName` when falling back to the workspace) in the controller's
+post-turn session update under its turn lease, while a failed fresh turn leaves the session
+unchanged; backends that accept `cwd` per turn (Codex) resume their thread in the new directory
+and still persist the new `snapshotName` on success. Short-lived pin refs in
+the user's repository (`refs/coagent8/review/<rootHash8>/<name>/head` and, when a base exists,
+`refs/coagent8/review/<rootHash8>/<name>/base`) are created create-only (`update-ref --no-deref <ref> <sha> ""`)
+and deleted with their expected SHA (`update-ref --no-deref -d <ref> <sha>`) to protect the
+borrowed commits from garbage collection for the review's duration; nothing is registered in
+`git worktree list`, and no repository worktree lock, per-repository lock, or `git worktree prune`
+is used. Registered worktrees from earlier versions (`0.8.x`) are never touched by the new code
+and are left for `git worktree prune` / the user. At the start of a review, best-effort stale
+cleanup starts in the background (not awaited on the review path, tracked in `activeStaleCleanups`,
+errors logged; never fails the review) and scans directories of this workspace under `c8wt`: any
+directory whose owner record shows a dead process (or an empty directory with no valid owner record
+that is older than 24 h; non-empty directories with missing or invalid owner records are left alone)
+has its pin refs deleted with expected SHAs, is renamed out of the way, and has its recursive
+removal started in the background (tracked in `liveAllocations` and never awaited in the review
+path, ignoring `ENOENT`); stale cleanup also sweeps `git for-each-ref refs/coagent8/review/<rootHash8>/`
+in the source repository and deletes (with expected SHA) any pin of this snapshot root whose
+directory is absent or whose owner is dead. Unmarked directories and snapshots of live owners are
+never touched. A repository whose
+attributes name any filter (Git LFS and the like, in any attribute file the snapshot has,
+`info/attributes`, `core.attributesFile`, or the system or global file Git reports), submodules,
+untracked files over the bounds, a revision without the workspace's subdirectory or a failed step
+keep an uncommitted or staged review in the workspace with a warning; no filter runs. A commit,
+branch or range review is refused in those cases (`POLICY_DENIED`, no model turn), because the
+workspace may not hold the reviewed state and comparing it could run a filter. Line endings follow
+the repository's attributes, as in any checkout. After the turn (also after a cancellation),
+cleanup deletes the pin refs, then the allocation directory (racing `fs.promises.rm` against one
+monotonic deadline from `performance.now()` bounded by the call budget's remaining teardown
+allowance and letting slow removals finish in the background); failures are logged, not thrown,
+and server checks still run in the workspace. Review Git commands (collection, snapshot
+materialization, line counting and post-turn verification) are bounded by the call's execution
+budget or teardown budget during teardown (`reviewGitTimeout`), keeping 15 s only when no budget
+exists (#286). The snapshot is a working directory, not a boundary: the reviewer is told to leave
+the workspace alone, and nothing stops a change until #215, but after every turn the server checks
+(`snapshotChanged`) that the snapshot still shows the reviewed commit with no index flags, no
+tracked file changed, and no new or modified `.gitattributes` (matched case-insensitively on
+`win32` and `darwin`) or `info/attributes` (read with a 1 MiB cap, failing closed on any error
+other than `ENOENT`); ordinary new untracked files (such as test or build outputs) and ignored
+non-attribute files do not count (#292), and a turn that changed tracked state, attributes, set
+index flags or moved HEAD cannot end READY.
 
 **The change as in a chat (`REVIEW-002`, owner decision 2026-12-01, #282).** The reviewer is asked
 for the change the way a person would ask an agent in a chat. The prompt holds no diff text and
 no diff file: it names the scope, the Git command that shows the change where the reviewer runs
 (`reviewCommands`), the changed files (all of them up to 300, otherwise the command that lists
 them) and the focus, the server checks and the envelope. In a snapshot, HEAD is the reviewed
-state, so every scope is `git diff <base> HEAD`, where the base is the first parent of a reviewed
+state, so every scope is `git --no-replace-objects diff <base> HEAD`, where the base is the first parent of a reviewed
 commit, the start or merge base of a range or branch, or HEAD of the workspace for uncommitted and
-staged changes; a root commit is `git show --format= HEAD`. Without a snapshot, which only
-working changes allow, the prompt names the workspace's commands (`git diff HEAD` and the
-untracked files, or `git diff --cached`). The commands show every changed file;
+staged changes; a root commit is `git --no-replace-objects show --format= HEAD`. Without a snapshot, which only
+working changes allow, the prompt names the workspace's commands (`git --no-replace-objects diff HEAD` and the
+untracked files, or `git --no-replace-objects diff --cached`). The commands show every changed file;
 generated ones (lockfiles, source maps, `dist/`) are named as generated, for the reviewer to check
 that they agree with the rest of the change, and their contents bind working changes. The prompt always asks for a full, neutral review of every changed file; the caller's
 `instructions` add a focus to it and never narrow it, so a coordinator asking whether a fix closes a
@@ -461,7 +515,7 @@ read and answer for the whole change. It stops at COMPLETE, when the call's budg
 `review.maxContinuations` turns (any whole number, default 3, 0 turns it off); each turn is charged like any other. A
 continuation that fails keeps the earlier turn's findings, and one cancelled or out of time ends the
 call that way with them as its partial answer. For uncommitted changes with staged parts the prompt also
-names `git diff --cached` to run in the workspace, whose path it gives as a JSON string, since the snapshot holds each file's final state and a
+names `git --no-replace-objects diff --cached` to run in the workspace, whose path it gives as a JSON string, since the snapshot holds each file's final state and a
 commit records the staged one. The only bound on the
 size of a change is `review.maxDiffLines` in the configuration, unset by default: when the user
 sets it, a change with more added and removed lines (Git numstat of what the commands show, every
@@ -1924,6 +1978,7 @@ only with a new owner decision; details and evidence remain in Git history.
 | 2026-12-01 | Owner decision (#282, #281): a review runs the way a person asks an agent in a chat. The prompt names the scope, the Git command that shows it and the changed files; the reviewer reads the change itself in one turn; no parts, synthesis, diff file or end mark. The only size bound is the user's optional `review.maxDiffLines`. Commit, branch and range scopes bind by their resolved commit ids and, without `checks`, no longer require the work tree to hold the reviewed commit. Replaces the 2026-11-03 review in parts (REVIEW-002) and #214/#247's diff file. |
 | 2026-11-27 | Owner decision (#224): every agy turn on Windows, with its recovery, resume and the check before it, runs with a CoAgent8-owned profile that only the turn path creates (setup's checks, `--version`, `agy models` and `/usage` keep the user's own; doctor never creates it) (`USERPROFILE`), verified to configure no MCP server or plugin before every turn; commands in agy turns see that profile as their user profile, sessions of the user's own profile are not resumed, and macOS and Linux keep the inherited tools for now. |
 | 2026-12-01 | Owner decision (#288): `delegate` supports an opt-in fixed trailing `RESULT` section (`Changed`, `Check`, `Undone`), off by default, configured via `delegate.resultSection` in `config.json` to preserve the 7,700 B model-visible tool-definition budget; when enabled, the prompt asks for it, the formatted result places it last before the footer (after observed changes and any loop report), and a missing or incomplete section adds a warning. |
+| 2026-12-02 | Owner decision (#286, #287, #290, #292): review Git commands run under the call's own execution or teardown budget instead of a fixed 15 s per-command timeout; review copies are no longer registered worktrees of the user's repository (avoiding worktree registry locks and prune races; registered worktrees from earlier versions are left for `git worktree prune` / the user), and instead each review allocates a new unique lightweight `git clone --shared` directory (`<key>-<id>`, never reused) under `c8wt` via exclusive `mkdir` with an owner record (`.coagent8-owner.json`), empty template, empty hooks, and empty `core.attributesFile` created inside the allocation, verified with `git rev-parse --absolute-git-dir --show-toplevel` before copying source `info/attributes` and checking out, isolated copy Git environment (stripping `REPOSITORY_LOCAL_GIT_ENV_VARS` and setting `GIT_NO_REPLACE_OBJECTS=1` for both snapshot Git commands and the reviewer backend process, plus `--no-replace-objects` in reviewer prompt commands), create-only/expected-SHA pin refs (`refs/coagent8/review/<name>/head` and optional `/base`) with best-effort stale cleanup and `for-each-ref` sweeping, fresh native session on continuation in a new snapshot directory with atomic `threadId`+`snapshotName` persistence in the controller's post-turn update, and post-turn `snapshotChanged` blocking on moved HEAD, index flags, tracked changes, or added/modified `.gitattributes` (case-insensitive on `win32`/`darwin`) / `info/attributes` (1 MiB cap, fail closed on non-`ENOENT` errors) while ignoring ordinary untracked outputs. |
 | 2026-12-02 | Owner request (#284, #285): reviews that never ran or finished without judgement (errors, refusals before the turn, timeouts, cancellations, rate limits) report `Verdict: NOT_RUN (<short reason>)` instead of `BLOCKED`, while keeping the judged `BLOCKED` verdict when a continuation fails after an earlier judged turn; and the server owns the `SNAPSHOT:` envelope line (prompt omits it, gate ignores any model-written value, formatter writes `SNAPSHOT: <server snapshot>` while post-turn `verifyReviewSnapshot` / `snapshotChanged` still block). |
 | 2026-12-02 | Owner request (#294): a backend's default reasoning effort is a CoAgent8 setting, `backends.<id>.defaultEffort` (`none` to `max`) in config.json. A turn without an explicit or session `reasoning_effort` uses it ahead of the CLI's own default, governed by the user's model rules like an explicit effort (also in price-limited selection and in doctor's approval view); without either, the CLI default runs exactly as before; an effort the CLI's catalog does not list for the model is left out with a warning instead of failing the turn; agy, whose models carry the effort in their name, ignores it. Manage Model Approvals' "Set as Default" offers it for models with an optional effort, with "CLI default" to remove it. |
 

@@ -11,10 +11,12 @@
  *
  * @packageDocumentation
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ToolError } from '../contracts/index.js';
+import { REPOSITORY_LOCAL_GIT_ENV_VARS } from '../workspace/git.js';
 
 /** Set in the environment of every backend turn this server starts. */
 export const NESTED_TURN_ENV = 'COAGENT8_NESTED_TURN';
@@ -119,22 +121,52 @@ function getOrCreateTurnDir(): string {
   return dir;
 }
 
+/** Per-turn environment overrides applied when building a backend child process environment. */
+export interface TurnEnvironmentOptions {
+  /**
+   * Strips repository-routing Git variables (`GIT_DIR`, `GIT_INDEX_FILE`, etc.) and sets
+   * `GIT_NO_REPLACE_OBJECTS=1` so a reviewer running inside a snapshot copy targets the copy
+   * and never sees replaced commits.
+   */
+  isolateGitCopy?: boolean;
+}
+
+const turnEnvOptionsStorage = new AsyncLocalStorage<TurnEnvironmentOptions>();
+
+/**
+ * Runs `fn` with per-turn environment options visible to {@link turnEnvironment} calls in this
+ * async execution context.
+ * @param options - Options applied to child environments built within `fn`.
+ * @param fn - Callback to run under the options.
+ * @returns What `fn` returns.
+ */
+export function withTurnEnvironmentOptions<T>(options: TurnEnvironmentOptions, fn: () => T): T {
+  return turnEnvOptionsStorage.run(options, fn);
+}
+
 /**
  * Environment for a backend turn: the given one with {@link NESTED_TURN_ENV} set and
  * every CoAgent8 path variable pointed at a shared per-process disposable directory under
  * `os.tmpdir()` (created lazily on the first turn and removed best-effort on process exit).
  * Backend profile variables (`USERPROFILE`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`) stay untouched.
+ * When `options.isolateGitCopy` (or the surrounding {@link withTurnEnvironmentOptions} context) is
+ * true, repository-routing Git variables are stripped and `GIT_NO_REPLACE_OBJECTS=1` is set.
  * @param base - Environment to extend; defaults to this process's.
+ * @param options - Optional per-turn environment overrides.
  * @returns A fresh environment object isolated from the user's CoAgent8 paths.
  */
-export function turnEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function turnEnvironment(base: NodeJS.ProcessEnv = process.env, options?: TurnEnvironmentOptions): NodeJS.ProcessEnv {
   const turnDir = getOrCreateTurnDir();
+  const isolateGitCopy = options?.isolateGitCopy ?? turnEnvOptionsStorage.getStore()?.isolateGitCopy ?? false;
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(base)) {
     // Strip case-insensitive matches so Windows child processes never inherit an alternate-case user path.
-    if (!TURN_ENV_KEYS_TO_STRIP.has(key.toLowerCase())) {
-      env[key] = value;
+    if (TURN_ENV_KEYS_TO_STRIP.has(key.toLowerCase())) continue;
+    if (isolateGitCopy) {
+      const canonical = process.platform === 'win32' ? key.toUpperCase() : key;
+      if (REPOSITORY_LOCAL_GIT_ENV_VARS.has(canonical)) continue;
     }
+    env[key] = value;
   }
   env[NESTED_TURN_ENV] = '1';
   env.coagent8_DIR = turnDir;
@@ -143,6 +175,9 @@ export function turnEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.P
   env.coagent8_SESSIONS_DIR = path.join(turnDir, 'sessions');
   env.coagent8_SESSIONS = path.join(turnDir, 'sessions.json');
   env.coagent8_END_NOTES_DIR = path.join(turnDir, 'end-notes');
+  if (isolateGitCopy) {
+    env.GIT_NO_REPLACE_OBJECTS = '1';
+  }
   return env;
 }
 

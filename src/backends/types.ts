@@ -112,6 +112,12 @@ export interface CliAdapter {
    * effort (agy), so the user's model rules see that variant (`EffortRun` in contracts/models.ts).
    */
   effortReplacesModelSuffix?: boolean;
+  /**
+   * The CLI binds native session IDs to the working directory (for example Claude Code `--resume`),
+   * so continuing a review session in a different snapshot directory requires starting a fresh
+   * native session rather than passing the earlier `threadId`.
+   */
+  nativeSessionBoundToCwd?: boolean;
   /** Probes the environment to verify CLI presence, version, and auth status. */
   probe(context?: BackendReadContext): Promise<AdapterProbeResult>;
   /**

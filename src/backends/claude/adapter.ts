@@ -614,5 +614,14 @@ export async function executeClaude(prompt: string, options: ExecutionOptions = 
   };
 }
 export const execute = executeClaude;
-export const claudeAdapter: CliAdapter = { id, name, probe, observeModel, listModels, execute, inspectQuota };
+export const claudeAdapter: CliAdapter = {
+  id,
+  name,
+  nativeSessionBoundToCwd: true,
+  probe,
+  observeModel,
+  listModels,
+  execute,
+  inspectQuota,
+};
 export default claudeAdapter;

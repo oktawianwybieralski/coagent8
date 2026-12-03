@@ -126,6 +126,10 @@ export function combineSignals(signal1?: AbortSignal | null, signal2?: AbortSign
   return controller.signal;
 }
 
+/**
+ * Bounds a Git command timeout by the call's execution or teardown budget when present, falling
+ * back to `defaultMs` when no budget exists.
+ */
 export function boundGitTimeout(context: BackendReadContext | undefined, defaultMs = 15000): number {
   let bounded = defaultMs;
   if (context?.timeoutMs !== undefined && Number.isFinite(context.timeoutMs)) {
@@ -136,6 +140,16 @@ export function boundGitTimeout(context: BackendReadContext | undefined, default
     bounded = Math.min(bounded, remaining);
   }
   return Math.max(0, bounded);
+}
+
+/**
+ * The timeout of one Git command of a review (#286): the call's remaining budget (teardown time in
+ * the teardown phase), not a fixed per-command limit; 15 s only when the call has no budget. Other
+ * callers keep their own bounds, such as the short deadline of a progress view.
+ */
+export function reviewGitTimeout(context: BackendReadContext | undefined): number {
+  if (!context?.budget) return 15000;
+  return Math.max(0, context.phase === 'teardown' ? context.budget.remainingTeardownMs() : context.budget.remainingExecutionMs());
 }
 
 export function normalizeSignalAndContext(
@@ -181,6 +195,84 @@ export function assertNotExpired(
   }
 }
 
+/** Repository-routing Git environment variables (`git rev-parse --local-env-vars` plus namespace/ceiling) stripped when targeting a snapshot copy. */
+export const REPOSITORY_LOCAL_GIT_ENV_VARS: ReadonlySet<string> = new Set([
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_CEILING_DIRECTORIES',
+  'GIT_COMMON_DIR',
+  'GIT_CONFIG',
+  'GIT_CONFIG_COUNT',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_DIR',
+  'GIT_GRAFT_FILE',
+  'GIT_IMPLICIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_NAMESPACE',
+  'GIT_NO_REPLACE_OBJECTS',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_PREFIX',
+  'GIT_REPLACE_REF_BASE',
+  'GIT_SHALLOW_FILE',
+  'GIT_WORK_TREE',
+]);
+
+/**
+ * Environment overrides for review Git commands on the source repository: disables replace
+ * objects so source collection and the snapshot copy always see the same commits and patches.
+ */
+export function reviewGitEnv(overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { GIT_NO_REPLACE_OBJECTS: '1', ...overrides };
+}
+
+const completeGitEnvs = new WeakSet<NodeJS.ProcessEnv>();
+
+/**
+ * Complete child environment for Git commands targeting a separate snapshot copy: strips
+ * repository-local Git routing variables from `process.env` so `GIT_DIR` or `GIT_INDEX_FILE`
+ * cannot redirect commands back to the source repository, and disables replace objects.
+ */
+export function isolatedCopyGitEnv(overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    const canonical = process.platform === 'win32' ? key.toUpperCase() : key;
+    if (REPOSITORY_LOCAL_GIT_ENV_VARS.has(canonical)) continue;
+    env[key] = value;
+  }
+  env.GIT_NO_REPLACE_OBJECTS = '1';
+  if (overrides) {
+    for (const [key, value] of Object.entries(overrides)) {
+      if (process.platform === 'win32') {
+        const upper = key.toUpperCase();
+        for (const existing of Object.keys(env)) {
+          if (existing.toUpperCase() === upper) delete env[existing];
+        }
+      }
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
+  }
+  completeGitEnvs.add(env);
+  return env;
+}
+
+function buildGitEnv(overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv | undefined {
+  if (!overrides) return undefined;
+  if (completeGitEnvs.has(overrides)) return overrides;
+  const merged: NodeJS.ProcessEnv = { ...process.env };
+  for (const [key, value] of Object.entries(overrides)) {
+    if (process.platform === 'win32') {
+      const upper = key.toUpperCase();
+      for (const existing of Object.keys(merged)) {
+        if (existing.toUpperCase() === upper) delete merged[existing];
+      }
+    }
+    if (value === undefined) delete merged[key];
+    else merged[key] = value;
+  }
+  return merged;
+}
+
 export async function runGit(
   args: string[],
   cwd = process.cwd(),
@@ -188,15 +280,12 @@ export async function runGit(
   timeoutMs = 15000,
   onTruncated?: () => void,
   explicitContext?: BackendReadContext,
-  /** Variables added to the environment, such as a temporary index. */
+  /** Variables added to the environment, such as a temporary index (`undefined` removes a variable). */
   env?: NodeJS.ProcessEnv,
 ): Promise<string> {
   const { abortSignal, context } = normalizeSignalAndContext(abortSignalOrContext, explicitContext);
-  const contextSignal =
-    context?.phase === 'teardown'
-      ? (context.abortSignal ?? context.budget?.teardownSignal)
-      : (context?.budget?.executionSignal ?? context?.abortSignal);
-  const effectiveSignal = combineSignals(abortSignal, contextSignal);
+  const budgetSignal = context?.phase === 'teardown' ? context.budget?.teardownSignal : context?.budget?.executionSignal;
+  const effectiveSignal = combineSignals(abortSignal, combineSignals(context?.abortSignal, budgetSignal));
   const effectiveTimeout = boundGitTimeout(context, timeoutMs);
 
   // Pre-flight validation
@@ -205,9 +294,10 @@ export async function runGit(
     throw new ToolError('TIMEOUT', 'Git operation deadline expired.');
   }
 
+  const resolvedEnv = buildGitEnv(env);
   const result = await runCommand('git', args, {
     cwd,
-    ...(env ? { env: { ...process.env, ...env } } : {}),
+    ...(resolvedEnv ? { env: resolvedEnv } : {}),
     abortSignal: effectiveSignal,
     timeoutMs: effectiveTimeout,
     maxBufferBytes: 4 * 1024 * 1024,
@@ -280,11 +370,12 @@ export async function collectGitScope(
       args,
       workspaceCwd,
       abortSignal,
-      15000,
+      reviewGitTimeout(context),
       () => {
         omissions.push('Git command output exceeded its byte budget.');
       },
       context,
+      reviewGitEnv(),
     );
   // Listings of a committed scope: commits bind it, so a listing cut at the bound only shortens
   // the orientation the prompt gives; it does not make the reviewed input incomplete.
@@ -294,11 +385,12 @@ export async function collectGitScope(
       args,
       workspaceCwd,
       abortSignal,
-      15000,
+      reviewGitTimeout(context),
       () => {
         listingCut = true;
       },
       context,
+      reviewGitEnv(),
     );
   const describe = async (
     info: Omit<
@@ -341,11 +433,12 @@ export async function collectGitScope(
             ['ls-tree', '-r', '-z', '--format=%(objectmode)', tree, '--', '.'],
             workspaceCwd,
             abortSignal,
-            15000,
+            reviewGitTimeout(context),
             () => {
               treeCut = true;
             },
             context,
+            reviewGitEnv(),
           );
           if (treeCut || /(?:^|\0)160000(?:\0|$)/.test(modes)) {
             omissions.push('Submodule contents were omitted.');
@@ -590,11 +683,8 @@ export async function collectGitScope(
       untrackedLayout = { section: diff.length + 2, files: [] };
       diff += '\n\n--- UNTRACKED FILE SNAPSHOT (workspace scope) ---\n';
       const root = await fs.realpath(workspaceCwd);
-      const contextSignal =
-        context?.phase === 'teardown'
-          ? (context.abortSignal ?? context.budget?.teardownSignal)
-          : (context?.budget?.executionSignal ?? context?.abortSignal);
-      const effectiveSignal = combineSignals(abortSignal, contextSignal);
+      const budgetSignal = context?.phase === 'teardown' ? context.budget?.teardownSignal : context?.budget?.executionSignal;
+      const effectiveSignal = combineSignals(abortSignal, combineSignals(context?.abortSignal, budgetSignal));
       const untrackedModes = await attributeTextModes(git, untracked);
       for (const filename of untracked) {
         assertNotExpired(effectiveSignal, context, 'Untracked file collection');
@@ -784,7 +874,9 @@ export async function snapshotId(
   const { abortSignal, context } = normalizeSignalAndContext(abortSignalOrContext, explicitContext);
   if (scope.type === 'range') return scope.revision as string;
   const short = async (rev: string) =>
-    (await runGit(['rev-parse', '--short', rev], workspaceCwd, abortSignal, 15000, undefined, context)).trim();
+    (
+      await runGit(['rev-parse', '--short', rev], workspaceCwd, abortSignal, reviewGitTimeout(context), undefined, context, reviewGitEnv())
+    ).trim();
   // The commits resolved at collection name it, so a ref that moves since cannot change the name.
   if (scope.type === 'commit') return short(scope.head ?? (scope.revision as string));
   if (scope.type === 'branch' && scope.head) return `${scope.revision}...${await short(scope.head)}`;
@@ -798,7 +890,7 @@ export async function snapshotId(
     }
     // A repository without commits has no HEAD; any other failure is real.
     try {
-      await runGit(['rev-parse', '--git-dir'], workspaceCwd, abortSignal, 15000, undefined, context);
+      await runGit(['rev-parse', '--git-dir'], workspaceCwd, abortSignal, reviewGitTimeout(context), undefined, context, reviewGitEnv());
       return 'no-commit';
     } catch (gitDirErr) {
       if (gitDirErr instanceof ToolError) throw gitDirErr;
@@ -828,11 +920,12 @@ export async function countChangedLines(
       args,
       cwd,
       abortSignal,
-      15000,
+      reviewGitTimeout(context),
       () => {
         throw new ToolError('INPUT_LIMIT', 'The change is too large to count against review.maxDiffLines. No model turn started.');
       },
       context,
+      reviewGitEnv(),
     );
   const comparison =
     scope.type === 'uncommitted'
@@ -960,11 +1053,12 @@ export async function countSnapshotLines(
     [...comparison, '--numstat', '-z', '--no-ext-diff', '--no-textconv', '--', '.'],
     snapshotCwd,
     abortSignal,
-    15000,
+    reviewGitTimeout(context),
     () => {
       throw new ToolError('INPUT_LIMIT', 'The change is too large to count against review.maxDiffLines. No model turn started.');
     },
     context,
+    isolatedCopyGitEnv(),
   );
   let total = 0;
   for (const entry of numstat.split('\0')) {
@@ -990,11 +1084,12 @@ export async function countStagedDrift(
       args,
       cwd,
       abortSignal,
-      15000,
+      reviewGitTimeout(context),
       () => {
         throw new ToolError('INPUT_LIMIT', 'The change is too large to count against review.maxDiffLines. No model turn started.');
       },
       context,
+      reviewGitEnv(),
     );
   // The staged files whose final state differs from what is staged: the staged command shows a
   // change the final one does not, and its lines count. A staged deletion whose path is back as an
@@ -1047,7 +1142,15 @@ export async function assertReviewWorkspace(
   explicitContext?: BackendReadContext,
 ): Promise<void> {
   const { abortSignal, context } = normalizeSignalAndContext(signalOrContext, explicitContext);
-  const flags = await runGit(['ls-files', '-v', '-z', '--', '.'], cwd, abortSignal, 15000, undefined, context);
+  const flags = await runGit(
+    ['ls-files', '-v', '-z', '--', '.'],
+    cwd,
+    abortSignal,
+    reviewGitTimeout(context),
+    undefined,
+    context,
+    reviewGitEnv(),
+  );
   if (flags.split('\0').some(entry => /^[a-zS] /.test(entry)))
     throw new ToolError(
       'POLICY_DENIED',
@@ -1063,17 +1166,19 @@ export async function assertReviewWorkspace(
     ['diff', '--name-only', '--no-ext-diff', '--no-textconv', ...args, '--', '.'],
     cwd,
     abortSignal,
-    15000,
+    reviewGitTimeout(context),
     undefined,
     context,
+    reviewGitEnv(),
   );
   const untracked = await runGit(
     ['ls-files', '-z', '--others', '--exclude-standard', '--', '.'],
     cwd,
     abortSignal,
-    15000,
+    reviewGitTimeout(context),
     undefined,
     context,
+    reviewGitEnv(),
   );
   if (changed.trim() || untracked)
     throw new ToolError(

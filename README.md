@@ -258,10 +258,21 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   stop it (#281).
 - From 0.8.0 the reviewing agent works in a temporary copy of exactly the reviewed state and
   is told to leave your work tree alone; nothing enforces that until containers come (#215).
-  The copy is removed afterwards. When no copy can be made (Git filters such as LFS,
-  submodules, or another review of the same work tree running), an uncommitted or staged
-  review runs in your work tree with a warning, and a commit, branch or range review is
-  refused.
+  Each review runs in its own temporary copy under the snapshot root: a new directory that is
+  never reused, with an owner record inside, a fresh repository that borrows objects from yours
+  (shallow clones included), and short-lived pin refs (`refs/coagent8/review/...`) that keep
+  the reviewed commits from garbage collection (#287, #290). Nothing is registered in
+  `git worktree list`, so concurrent reviews of one work tree each get their own copy.
+  Repository-routing Git variables are not passed on and replace objects are disabled, so the
+  reviewer sees exactly the reviewed state. The copy and its pin refs are removed afterwards (also
+  after cancellation), and leftovers of a crashed server are swept in the background by a later
+  review. Review Git commands run under the call's own budget rather than a fixed 15 s limit
+  (#286), and ordinary untracked test or build outputs left in the copy do not block readiness
+  (#292), while a moved HEAD, index flags, tracked changes or changed attributes still block.
+  Worktrees that earlier versions registered under the temporary `c8wt` directory are left
+  alone; remove them with `git worktree remove`. When no copy can be made (Git filters such as
+  LFS, or submodules), an uncommitted or staged review runs in your work tree with a warning,
+  and a commit, branch or range review is refused.
 - From 0.8.2, `reviewer_checks` sets whether the reviewer may run project commands
   (typecheck, tests, builds) in its snapshot: `none` (default, configurable under
   `review.reviewerChecks` in `config.json`) tells the reviewer to read the change with

@@ -46,6 +46,8 @@ export interface SessionRecord {
   lastUsedAt: string;
   /** Identity and server verdict of this session's last completed review turn (`AX-007c`). */
   lastReview?: CompletedReview;
+  /** Snapshot allocation directory name (`<key>-<id>`) of the last snapshot review turn; snapshot directories are never reused, so a differing or workspace directory forces a fresh native session (#290). */
+  snapshotName?: string;
 }
 
 /**

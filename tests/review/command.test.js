@@ -170,7 +170,7 @@ test('a merge commit shows what it brought onto its first parent, and a root com
   assert.ok(!merged.shown.includes('main-change'), 'only what the merge brought onto its first parent');
 
   const first = await reviewOnce(dir, root);
-  assert.match(first.prompt, /^ {2}git show --no-ext-diff --no-textconv --format= HEAD -- \./m);
+  assert.match(first.prompt, /^ {2}git --no-replace-objects show --no-ext-diff --no-textconv --format= HEAD -- \./m);
   assert.ok(first.shown.includes('+one'), first.shown);
 });
 
@@ -202,11 +202,13 @@ test('without a snapshot, working changes name the workspace commands, which sho
   fs.writeFileSync(path.join(dir, 'c.txt'), 'untracked\n');
   const { prompt, cwd, outcome } = await reviewOnce(dir);
   assert.equal(path.resolve(cwd), path.resolve(dir));
-  assert.match(prompt, /^ {2}git diff --no-ext-diff --no-textconv HEAD -- \./m);
+  assert.match(prompt, /^ {2}git --no-replace-objects diff --no-ext-diff --no-textconv HEAD -- \./m);
   assert.match(prompt, /^ {2}git ls-files --others --exclude-standard -- \./m);
   assert.ok(shownBy(prompt, cwd).includes('+workspace-change'));
   assert.ok((outcome.warnings ?? []).some(warning => /ran in the workspace/.test(warning)));
-  assert.deepEqual(reviewCommands({ type: 'staged', base: 'abc' }, false), ['git diff --no-ext-diff --no-textconv --cached -- .']);
+  assert.deepEqual(reviewCommands({ type: 'staged', base: 'abc' }, false), [
+    'git --no-replace-objects diff --no-ext-diff --no-textconv --cached -- .',
+  ]);
 });
 
 test('countChangedLines counts added and removed lines of committed and working changes', async () => {
@@ -482,7 +484,7 @@ test('an uncommitted review with staged changes tells the reviewer how to see wh
   assert.ok(prompt.includes('Some changes are staged.'), prompt.slice(0, 800));
   assert.ok(
     prompt.includes(
-      'run `git diff --no-ext-diff --no-textconv --cached -- .` in the workspace, whose path is this JSON string: ' +
+      'run `git --no-replace-objects diff --no-ext-diff --no-textconv --cached -- .` in the workspace, whose path is this JSON string: ' +
         JSON.stringify(dir) +
         '.',
     ),
@@ -925,4 +927,37 @@ test('whitespace at the end of a staged part binds the identity too', async () =
   fs.writeFileSync(path.join(dir, 'a.txt'), 'value  \n');
   git('add', 'a.txt');
   assert.notEqual(await identity(), one);
+});
+
+test('snapshotChanged allows new untracked files and blocks tracked changes or moved HEAD (#292)', async () => {
+  const { snapshotChanged } = require('../../src/review/snapshot.ts');
+  const { dir, git } = repo();
+  const commit = git('rev-parse', 'HEAD');
+  const snapshot = { path: dir, cwd: dir, commit };
+
+  // Untracked output left by a test or build command does not block.
+  fs.writeFileSync(path.join(dir, 'test-output.log'), 'passed\n');
+  assert.equal(await snapshotChanged(snapshot), undefined);
+
+  // Staged new file blocks.
+  git('add', 'test-output.log');
+  assert.match(await snapshotChanged(snapshot), /changed files in the snapshot/);
+  git('reset', '-q', 'HEAD', '--', 'test-output.log');
+  fs.rmSync(path.join(dir, 'test-output.log'));
+  assert.equal(await snapshotChanged(snapshot), undefined);
+
+  // Modified tracked file blocks.
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'edited\n');
+  assert.match(await snapshotChanged(snapshot), /changed files in the snapshot/);
+  git('checkout', '--', 'a.txt');
+
+  // Deleted tracked file blocks.
+  fs.rmSync(path.join(dir, 'a.txt'));
+  assert.match(await snapshotChanged(snapshot), /changed files in the snapshot/);
+  git('checkout', '--', 'a.txt');
+
+  // Moved HEAD blocks.
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'committed\n');
+  git('commit', '-qam', 'moved');
+  assert.match(await snapshotChanged(snapshot), /moved the snapshot/);
 });

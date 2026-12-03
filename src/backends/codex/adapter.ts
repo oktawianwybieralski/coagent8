@@ -257,6 +257,7 @@ export async function execute(prompt: string, options: ExecutionOptions = {}): P
 export const codexAdapter: CliAdapter = {
   id,
   name,
+  nativeSessionBoundToCwd: false,
   probe,
   execute,
   listModels: (_probe?: AdapterProbeResult, context?: BackendReadContext) =>
