@@ -12,7 +12,7 @@ import type { ProviderId } from '../contracts/provider.js';
 import { namesModelRun, type CatalogModel, type ModelCatalog } from '../contracts/models.js';
 import { findCatalogEntry } from './catalog.js';
 import { checkPriceLimit, priceEvidence, type PriceEvidence, type PriceList } from './prices.js';
-import { decideConsent, findModelRuleEntry, type ConsentBasis, type GovernanceSettings } from './governance.js';
+import { decideConsent, findModelRuleEntry, type ConsentBasis, type GovernanceSettings, type ModelRules } from './governance.js';
 
 /**
  * Where a selected model came from: the call, its session, `config.json`, a VS Code editor
@@ -48,6 +48,31 @@ export interface PriceConstraint {
   below: number;
   /** The call's `reasoning_effort`; a catalog model that does not accept it is not chosen. */
   effort?: string;
+  /**
+   * The backend's `backends.<id>.defaultEffort` when the call names no effort (#294): a model
+   * that accepts it runs with it, so the user's rules for that effort variant decide whether it
+   * may be chosen. A model that does not accept it still qualifies and runs the CLI's default.
+   */
+  configuredEffort?: string;
+}
+
+/**
+ * The effort a turn of a catalog model runs with besides its name: the call's effort, else the
+ * configured default effort when the catalog lists the model with it (#294), else none.
+ * @param entry - The model's catalog entry, if the catalog lists it.
+ * @param explicit - The call's or session's `reasoning_effort`.
+ * @param configured - `backends.<id>.defaultEffort`; ignored when the CLI replaces effort suffixes (agy).
+ * @param replacesSuffix - The CLI replaces a model's effort suffix (agy).
+ */
+export function effectiveEffort(
+  entry: CatalogModel | undefined,
+  explicit: string | undefined,
+  configured: string | undefined,
+  replacesSuffix = false,
+): string | undefined {
+  if (explicit) return explicit.toLowerCase();
+  const effort = configured?.toLowerCase();
+  return effort && !replacesSuffix && entry?.efforts.includes(effort) ? effort : undefined;
 }
 
 /** Names a catalog's models as a turn may run them: each id and agy's `<id>-<effort>` forms. */
@@ -102,19 +127,22 @@ export function choosePricedModel(
   const { below } = constraint;
   const effort = constraint.effort?.toLowerCase();
   const accepts = (entry: CatalogModel | undefined) => !effort || !entry || entry.efforts.includes(effort);
-  // The turn passes the call's effort separately, so a denied variant of that effort is denied too.
-  const isDenied = (model: string) => denied.some(listed => namesModelRun(listed, model, { effort, replacesSuffix }));
+  // The turn passes the call's effort, or the configured default effort the model accepts,
+  // separately, so a denied variant of that effort is denied too.
+  const runEffort = (entry: CatalogModel | undefined) => effectiveEffort(entry, effort, constraint.configuredEffort, replacesSuffix);
+  const isDenied = (model: string, entry?: CatalogModel) =>
+    denied.some(listed => namesModelRun(listed, model, { effort: runEffort(entry), replacesSuffix }));
   const defaultReason = fallback ? checkPriceLimit(fallback.model, priceEvidence(prices, fallback.model), below) : undefined;
   const defaultEntry = fallback && catalog ? findCatalogEntry(catalog, fallback.model)?.entry : undefined;
-  if (fallback && !defaultReason && accepts(defaultEntry) && !isDenied(fallback.model)) return fallback;
+  if (fallback && !defaultReason && accepts(defaultEntry) && !isDenied(fallback.model, defaultEntry)) return fallback;
   let best: CandidateQuality | undefined;
   for (const entry of catalog?.models ?? []) {
     // The name the turn would run: agy's first permitted `<id>-<effort>` when an effort is required
     // and none is passed.
     const names =
       entry.effortRequired && !effort && entry.efforts.length ? entry.efforts.map(variant => `${entry.id}-${variant}`) : [entry.id];
-    const model = names.find(name => !isDenied(name));
-    if (!accepts(entry) || isDenied(entry.id) || model === undefined) continue;
+    const model = names.find(name => !isDenied(name, entry));
+    if (!accepts(entry) || isDenied(entry.id, entry) || model === undefined) continue;
     const evidence = priceEvidence(prices, entry.id);
     if (checkPriceLimit(entry.id, evidence, below) === undefined) {
       const candidate: CandidateQuality = {
@@ -130,7 +158,7 @@ export function choosePricedModel(
   if (best) return { model: best.model, source: 'price-limit' };
   const reasons = [
     fallback
-      ? `Default: ${defaultReason ?? (isDenied(fallback.model) ? `'${fallback.model}' is denied by the user.` : `'${fallback.model}' does not accept reasoning_effort '${effort}'.`)}`
+      ? `Default: ${defaultReason ?? (isDenied(fallback.model, defaultEntry) ? `'${fallback.model}' is denied by the user.` : `'${fallback.model}' does not accept reasoning_effort '${effort}'.`)}`
       : 'No default model is known.',
     catalog?.models.length
       ? `None of its ${catalog.models.length} listed models${effort ? ` accepting reasoning_effort '${effort}'` : ''}${denied.length ? ' and not denied by the user' : ''} has a verified price below the limit; doctor lists their prices.`
@@ -154,11 +182,25 @@ export interface ModelCandidate {
   defaultSource?: ModelSource;
   price: PriceEvidence;
   /**
-   * Whether governance asks the user before a turn of this model or never runs it, and why;
-   * `ruleEntry` is the user's `governance.models` entry that decides it, which may name the
-   * effort variant a default model runs as rather than `model`.
+   * Whether governance asks the user before a turn of this model or never runs it, and why.
+   * `ruleEntry` and `modelRule` are the user's `governance.models` entry for the model itself
+   * and its list, as before #294: the entry Manage Model Approvals changes, which may name the
+   * effort variant a default model runs as rather than `model`. `effortRule` is a rule that names
+   * only the variant of the configured effort (`<model>-<effort>`): it still decides a turn
+   * when it comes before the model's own rule in deny, ask, allow order.
    */
-  approval: { required: boolean; denied: boolean; basis: ConsentBasis; reason: string; rememberable: boolean; ruleEntry?: string };
+  approval: {
+    required: boolean;
+    denied: boolean;
+    basis: ConsentBasis;
+    reason: string;
+    rememberable: boolean;
+    ruleEntry?: string;
+    modelRule?: keyof ModelRules;
+    effortRule?: { rule: keyof ModelRules; entry: string };
+    /** The configured default effort the approval was evaluated with (#294); absent without one. */
+    effort?: string;
+  };
 }
 
 /**
@@ -169,9 +211,13 @@ export interface ModelCandidate {
  * @param fallback - Its default model, if known.
  * @param prices - The price list, or undefined.
  * @param settings - The user's governance settings.
- * @remarks Approval is evaluated for the listed name (for the default, the name it runs as);
- * an entry naming the id covers its effort variants, and one naming a single variant
- * (`<id>-<effort>`) applies when that variant runs.
+ * @param configuredEffort - `backends.<id>.defaultEffort` (#294): a turn that names no effort runs a
+ * model that accepts it with it, so its approval is evaluated for that effort, as execution does.
+ * @param replacesSuffix - The CLI replaces effort suffixes (agy), which ignores the configured effort.
+ * @remarks Approval is evaluated for the listed name (for the default, the name it runs as) and
+ * the effort a turn without one runs; an entry naming the id covers its effort variants, and one
+ * naming a single variant (`<id>-<effort>`) applies when that variant runs. `approval.effort`
+ * names the effort evaluated; other efforts the user permits stay selectable.
  */
 export function listModelCandidates(
   id: ProviderId,
@@ -179,13 +225,26 @@ export function listModelCandidates(
   fallback: ModelSelection | undefined,
   prices: PriceList | undefined,
   settings: GovernanceSettings,
+  configuredEffort?: string,
+  replacesSuffix = false,
 ): ModelCandidate[] {
   const now = Date.now();
   const defaultEntry = fallback && catalog ? findCatalogEntry(catalog, fallback.model)?.entry : undefined;
-  const row = (model: string, efforts: string[], effortRequired: boolean, isDefault: boolean): ModelCandidate => {
+  const row = (model: string, entry: CatalogModel | undefined, isDefault: boolean): ModelCandidate => {
+    const efforts = entry?.efforts ?? [];
+    const effortRequired = entry?.effortRequired === true;
     const governed = isDefault && fallback ? fallback.model : model;
-    const consent = decideConsent(governed, fallback?.model, prices, settings);
-    const ruleEntry = findModelRuleEntry(governed, settings.models)?.entry;
+    const effort = effectiveEffort(entry, undefined, configuredEffort, replacesSuffix);
+    const run = effort ? { effort, replacesSuffix } : undefined;
+    const consent = decideConsent(governed, fallback?.model, prices, settings, run);
+    const own = findModelRuleEntry(governed, settings.models);
+    const variantOnly = Object.fromEntries(
+      Object.entries(settings.models).map(([rule, listed]) => [
+        rule,
+        (listed as string[]).filter(entry => !namesModelRun(entry, governed)),
+      ]),
+    ) as unknown as ModelRules;
+    const effortRule = run ? findModelRuleEntry(governed, variantOnly, run) : undefined;
     return {
       backend: id,
       model,
@@ -199,11 +258,13 @@ export function listModelCandidates(
         basis: consent.basis,
         reason: consent.reason,
         rememberable: consent.offerRemember,
-        ...(ruleEntry ? { ruleEntry } : {}),
+        ...(own ? { ruleEntry: own.entry, modelRule: own.rule } : {}),
+        ...(effortRule ? { effortRule } : {}),
+        ...(effort ? { effort } : {}),
       },
     };
   };
-  const rows = (catalog?.models ?? []).map(entry => row(entry.id, entry.efforts, entry.effortRequired === true, entry === defaultEntry));
-  if (fallback && !defaultEntry) rows.unshift(row(fallback.model, [], false, true));
+  const rows = (catalog?.models ?? []).map(entry => row(entry.id, entry, entry === defaultEntry));
+  if (fallback && !defaultEntry) rows.unshift(row(fallback.model, undefined, true));
   return rows;
 }

@@ -434,6 +434,10 @@ async function executeTaskInternal(
       throw new ToolError('INPUT_LIMIT', 'Invalid model identifier.');
     }
 
+    // The configured default effort (#294) was resolved in preparation, before the rules and
+    // consent; the session keeps only an explicit effort, so a later change applies to its next turn.
+    const defaultReasoningEffort = prepared.defaultReasoningEffort;
+
     const sessionContext: BackendReadContext = {
       ...executionContext,
       abortSignal: combineSignals(executionContext.abortSignal, abortSignal, budget.executionSignal) ?? undefined,
@@ -613,6 +617,7 @@ async function executeTaskInternal(
           cwd: options.executionCwd ?? cwd,
           model,
           reasoningEffort,
+          ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
           nativeSessionId: session.threadId,
           threadId: session.threadId,
           timeoutMs: remainingExecutionMs,
@@ -689,6 +694,7 @@ async function executeTaskInternal(
         ...(backend.warnings || []),
         ...repeatWarnings,
         ...consentWarnings,
+        ...prepared.effortWarnings,
         ...adapterWarnings,
       ];
       const rawExecutionError = result.error;

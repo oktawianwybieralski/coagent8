@@ -257,6 +257,11 @@
           "allOf": [{ "$ref": "#/definitions/model" }],
           "description": "Model used when a request names none. Recorded by doctor when missing."
         },
+        "defaultEffort": {
+          "type": "string",
+          "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+          "description": "Reasoning effort used when a request names none, ahead of the CLI's own default. Ignored for a model that does not accept it, and for agy, whose models carry the effort in their name. Omit it to keep the CLI's default."
+        },
         "skills": {
           "type": "object",
           "additionalProperties": false,

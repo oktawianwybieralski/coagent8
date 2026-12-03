@@ -179,14 +179,47 @@ client's server reads them from the file, and the VS Code command Manage Model
 Approvals edits them there; when setting a backend's default model, it updates a
 non-empty `coagent8.<id>.defaultModel` user setting in place and otherwise writes
 `backends.<id>.defaultModel` (with its effort suffix when required, refusing denied
-models) to the file. Workspace/default editor settings are not passed. Recorded defaults and remembered approvals write
+models) to the file. For a model with an optional effort (Codex, Claude Code) it
+also offers that model's efforts plus "CLI default" and writes or removes
+`backends.<id>.defaultEffort` in the file (no VS Code setting exists for it, #294).
+`setDefaultModel` writes the model and the effort in one write under the file lease,
+applied to the file as it is then and refused when `governance.models.deny` names the
+model (also for CLI default) or the pair; the picker does not offer denied pairs. On
+the VS Code setting path `setDefaultEffort` writes only the effort, with the same deny
+checks under the lease, and the extension writes the setting in its `afterWrite`
+callback before the lease is released, so another window's Set as Default waits for
+both writes; if the setting fails, the error says so and the effort stays as written
+(no rollback). The approval actions change the model's own entry (`approval.ruleEntry`
+and `modelRule`, as before #294); a rule naming only the configured effort's variant
+(`approval.effortRule`) is shown beside each action whose outcome it would override,
+and the list shows the decision execution makes (`approval.effort`). Preparation (`prepareTask`)
+resolves the configured effort before the deny rule, consent and its revalidation,
+so the user's rules govern it like an explicit effort: it applies only when the
+turn has no explicit or session `reasoning_effort` (a session's effort is kept when
+the call names the session's model by another spelling, compared after
+resolution), the backend is not agy and the CLI's catalog lists the model with that
+effort; otherwise a warning, and the CLI's own default applies. The controller
+passes it to the adapter as `defaultReasoningEffort`; the session keeps only an
+explicit effort. Without an explicit or configured effort a turn runs exactly as
+before #294: Codex sends `model_reasoning_effort` from config.toml, else `low`,
+with unchanged governance;
+Claude Code passes `--effort` and sets
+`CLAUDE_CODE_EFFORT_LEVEL` (which outranks `--effort`) only for an explicit or
+configured effort, and otherwise leaves an inherited value alone. A price-limited
+call (`output_price_below` without a model) evaluates each candidate, the default
+included, with the effort it would run (explicit, else the configured one it
+accepts) against the deny list (`effectiveEffort` in src/models/selection.ts). The
+model report and Manage Model Approvals evaluate approval the same way
+(`approval.effort`), while other permitted efforts stay selectable. doctor fills
+`configuredEfforts` from the configuration snapshot that supplies its models and
+renders the summary line inside the byte budget, before model rows are fitted. Workspace/default editor settings are not passed. Recorded defaults and remembered approvals write
 only to the file. Other hosts/CLI read the file, not VS Code settings. Unknown
 file properties are ignored and dropped on write; malformed/unreadable/invalid
 existing config blocks execution with POLICY_DENIED. Discovery remains available.
 
 Core fields are schemaVersion: 1, defaultBackend, routing.strategy
 (fixed or smart_quota), routing.allowedBackends (codex/claude/agy), per-backend
-defaultModel/executable, governance and answerLanguage. The pre-release gemini backend alias and
+defaultModel/defaultEffort/executable, governance and answerLanguage. The pre-release gemini backend alias and
 GEMINI_PATH were removed by owner decision; agy/AGY_PATH are current.
 
 `answerLanguage` (owner decision 2026-11-01, default English, `null` for no instruction) goes
@@ -1879,6 +1912,7 @@ only with a new owner decision; details and evidence remain in Git history.
 | 2026-11-27 | Owner decision (#224): every agy turn on Windows, with its recovery, resume and the check before it, runs with a CoAgent8-owned profile that only the turn path creates (setup's checks, `--version`, `agy models` and `/usage` keep the user's own; doctor never creates it) (`USERPROFILE`), verified to configure no MCP server or plugin before every turn; commands in agy turns see that profile as their user profile, sessions of the user's own profile are not resumed, and macOS and Linux keep the inherited tools for now. |
 | 2026-12-01 | Owner decision (#288): `delegate` supports an opt-in fixed trailing `RESULT` section (`Changed`, `Check`, `Undone`), off by default, configured via `delegate.resultSection` in `config.json` to preserve the 7,700 B model-visible tool-definition budget; when enabled, the prompt asks for it, the formatted result places it last before the footer (after observed changes and any loop report), and a missing or incomplete section adds a warning. |
 | 2026-12-02 | Owner request (#284, #285): reviews that never ran or finished without judgement (errors, refusals before the turn, timeouts, cancellations, rate limits) report `Verdict: NOT_RUN (<short reason>)` instead of `BLOCKED`, while keeping the judged `BLOCKED` verdict when a continuation fails after an earlier judged turn; and the server owns the `SNAPSHOT:` envelope line (prompt omits it, gate ignores any model-written value, formatter writes `SNAPSHOT: <server snapshot>` while post-turn `verifyReviewSnapshot` / `snapshotChanged` still block). |
+| 2026-12-02 | Owner request (#294): a backend's default reasoning effort is a CoAgent8 setting, `backends.<id>.defaultEffort` (`none` to `max`) in config.json. A turn without an explicit or session `reasoning_effort` uses it ahead of the CLI's own default, governed by the user's model rules like an explicit effort (also in price-limited selection and in doctor's approval view); without either, the CLI default runs exactly as before; an effort the CLI's catalog does not list for the model is left out with a warning instead of failing the turn; agy, whose models carry the effort in their name, ignores it. Manage Model Approvals' "Set as Default" offers it for models with an optional effort, with "CLI default" to remove it. |
 
 ## Known limitations
 
