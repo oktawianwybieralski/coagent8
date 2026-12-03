@@ -638,3 +638,89 @@ test('alignEnvelopeSnapshot writes the server snapshot in the header only, never
     'REVIEW: 1\nSNAPSHOT: server#2\nCOVERAGE: COMPLETE',
   );
 });
+
+test('gate accepts CHECKS: not run by the reviewer without turning READY into NOT_RUN or BLOCKED (#296)', () => {
+  const context = { expectedSnapshot: 'fixture#digest', inputComplete: true, requiredChecks: ['typecheck', 'tests'] };
+  const envelope = (checksLine, ...extra) =>
+    ['REVIEW: 1', 'COVERAGE: COMPLETE', 'VERDICT: READY', 'Reviewed: src/a.ts', ...extra, `CHECKS: ${checksLine}`].join('\n');
+
+  for (const line of ['not run by the reviewer', 'Not run by the reviewer.', 'not run by reviewer']) {
+    assert.deepEqual(evaluateStateEnvelopeGate(envelope(line), false, true, context, { completed: true }), {
+      verdict: 'READY',
+      judged: true,
+      coverage: 'COMPLETE',
+      appendTerminator: true,
+      reason: 'typecheck and tests not run',
+    });
+  }
+
+  assert.deepEqual(
+    evaluateStateEnvelopeGate(envelope('not run by the reviewer'), false, true, { ...context, requiredChecks: [] }, { completed: true }),
+    {
+      verdict: 'READY',
+      judged: true,
+      coverage: 'COMPLETE',
+      appendTerminator: true,
+    },
+  );
+
+  // Server checks still govern pass/fail when present alongside CHECKS: not run by the reviewer,
+  // and the READY caveat states plainly that the reviewer ran no checks and how many server checks passed.
+  assert.deepEqual(
+    evaluateStateEnvelopeGate(
+      envelope('not run by the reviewer'),
+      false,
+      true,
+      {
+        ...context,
+        serverChecks: [
+          { command: 'npm run typecheck', status: 'passed' },
+          { command: 'npm test', status: 'passed' },
+        ],
+      },
+      { completed: true },
+    ),
+    {
+      verdict: 'READY',
+      judged: true,
+      coverage: 'COMPLETE',
+      appendTerminator: true,
+      reason: 'checks not run by the reviewer; 2 checks passed on the server',
+    },
+  );
+  assert.deepEqual(
+    evaluateStateEnvelopeGate(
+      envelope('not run by the reviewer'),
+      false,
+      true,
+      { ...context, serverChecks: [{ command: 'node --check tests/example.js', status: 'passed' }] },
+      { completed: true },
+    ),
+    {
+      verdict: 'READY',
+      judged: true,
+      coverage: 'COMPLETE',
+      appendTerminator: true,
+      reason: 'checks not run by the reviewer; 1 check passed on the server',
+    },
+  );
+  assert.equal(
+    evaluateStateEnvelopeGate(
+      envelope('not run by the reviewer'),
+      false,
+      true,
+      { ...context, serverChecks: [{ command: 'npm test', status: 'failed' }] },
+      { completed: true },
+    ).verdict,
+    'BLOCKED',
+  );
+
+  // Findings still block; invalid CHECKS lines still block.
+  assert.equal(
+    evaluateStateEnvelopeGate(envelope('not run by the reviewer', '[P2] src/a.ts:1'), false, true, context, { completed: true }).verdict,
+    'BLOCKED',
+  );
+  const invalid = evaluateStateEnvelopeGate(envelope('skipped'), false, true, context, { completed: true });
+  assert.equal(invalid.verdict, 'BLOCKED');
+  assert.match(invalid.reason, /Invalid CHECKS outcomes/);
+});

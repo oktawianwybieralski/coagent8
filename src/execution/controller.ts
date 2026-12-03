@@ -125,7 +125,7 @@ export interface TaskOptions {
    * and model they identify the request: an equal completed review in this workspace answers
    * without a model turn (`AX-007c`, `#268`).
    */
-  reviewIdentity?: { snapshot: string; scope: string; instructionsHash?: string };
+  reviewIdentity?: { snapshot: string; scope: string; instructionsHash?: string; reviewerChecks?: 'none' | 'run' };
   /** Optional observer callback receiving the timing trace, including on early errors. */
   onTiming?: TimingObserver;
   /** Optional custom monotonic clock for timing. */
@@ -360,6 +360,7 @@ async function executeTaskInternal(
       ? {
           ...options.reviewIdentity,
           instructionsHash: options.reviewIdentity.instructionsHash || hashReviewInstructions(''),
+          reviewerChecks: options.reviewIdentity.reviewerChecks ?? 'none',
           model: prepared.model || null,
         }
       : undefined;

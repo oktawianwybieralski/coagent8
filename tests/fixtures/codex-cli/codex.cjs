@@ -98,13 +98,13 @@ const send = message => process.stdout.write(JSON.stringify(message) + '\n');
 const acceptance = mode === 'acceptance' || mode === 'acceptance-slow';
 /** The answer of an acceptance turn: every prompt of the thread so far, or a review envelope. */
 function acceptanceAnswer(prompt) {
-  if (prompt && prompt.includes('CHECKS: typecheck=<PASS|FAIL|NOT_RUN>')) {
+  if (prompt && (prompt.includes('CHECKS: typecheck=<PASS|FAIL|NOT_RUN>') || prompt.includes('CHECKS: not run by the reviewer'))) {
     return [
       'REVIEW: 1',
       'COVERAGE: COMPLETE',
       'VERDICT: READY',
       'Reviewed: fixture review of the diff.',
-      'CHECKS: typecheck=NOT_RUN; tests=NOT_RUN',
+      prompt.includes('CHECKS: not run by the reviewer') ? 'CHECKS: not run by the reviewer' : 'CHECKS: typecheck=NOT_RUN; tests=NOT_RUN',
       'END_REVIEW',
     ].join('\n');
   }

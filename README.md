@@ -262,6 +262,11 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   submodules, or another review of the same work tree running), an uncommitted or staged
   review runs in your work tree with a warning, and a commit, branch or range review is
   refused.
+- From 0.8.2, `reviewer_checks` sets whether the reviewer may run project commands
+  (typecheck, tests, builds) in its snapshot: `none` (default, configurable under
+  `review.reviewerChecks` in `config.json`) tells the reviewer to read the change with
+  Git, files and searches only, rely on the server `checks` results when given, and report
+  `CHECKS: not run by the reviewer`; `run` allows the reviewer to run project checks.
 - From 0.8.0, `checks`, such as `npm test`, are run by CoAgent8 on the reviewed change
   before the turn, and a check that does not pass blocks the verdict. The
   checks run with your account and execute the code under review. A check runs only with
@@ -597,6 +602,11 @@ Set `"delegate": { "resultSection": true }` to ask `delegate` workers to end
 their answer with a fixed `RESULT` section (`Changed`, `Check`, `Undone`),
 place it at the end of the result after observed changes and loop reports,
 and warn when it is missing or incomplete (off by default).
+
+Under `"review"`, `reviewerChecks` (`"none"` by default, or `"run"`) sets the
+default for `review`'s `reviewer_checks` parameter; `maxDiffLines` and
+`maxContinuations` bound review size and automatic `COVERAGE: PARTIAL`
+continuations.
 
 | Variable | Effect |
 | --- | --- |

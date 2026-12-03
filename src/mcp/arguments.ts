@@ -31,6 +31,7 @@ export interface ToolArguments extends ExecutionRequest {
   mode?: 'async' | 'sync';
   request_id?: string;
   checks?: string[];
+  reviewer_checks?: 'none' | 'run';
 }
 
 /** Public progress only; private provider output never belongs in this callback. */

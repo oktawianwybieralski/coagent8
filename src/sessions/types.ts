@@ -64,6 +64,11 @@ export interface ReviewIdentity {
    * which never match so a new review runs once after the upgrade.
    */
   instructionsHash?: string;
+  /**
+   * Resolved `reviewerChecks` setting (`'none' | 'run'`); absent in records written before #296,
+   * which never match so a new review runs once after the upgrade.
+   */
+  reviewerChecks?: 'none' | 'run';
 }
 
 /** A completed review turn: its identity and the server verdict it received. */

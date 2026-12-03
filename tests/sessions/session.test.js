@@ -742,6 +742,7 @@ test('lastReview instructionsHash validation and matching in session records (#2
       scope: 'uncommitted',
       model: 'fixture-model',
       instructionsHash: hashA,
+      reviewerChecks: 'none',
       verdict: 'READY',
       coverage: 'COMPLETE',
       completedAt: now,
@@ -773,6 +774,40 @@ test('lastReview instructionsHash validation and matching in session records (#2
   );
   assert.equal(
     findCompletedReview(ws, 'agy', { snapshot: 'snap-legacy', scope: 'uncommitted', model: 'fixture-model', instructionsHash: hashA }),
+    null,
+  );
+
+  // Legacy lastReview without reviewerChecks never matches any request (#296)
+  const noModeSess = createSession('agy', ws);
+  await updateSession(noModeSess.sessionHandle, {
+    lastReview: {
+      snapshot: 'snap-no-mode',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      instructionsHash: hashA,
+      verdict: 'READY',
+      coverage: 'COMPLETE',
+      completedAt: now,
+    },
+  });
+  assert.equal(
+    findCompletedReview(ws, 'agy', {
+      snapshot: 'snap-no-mode',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      instructionsHash: hashA,
+      reviewerChecks: 'none',
+    }),
+    null,
+  );
+  assert.equal(
+    findCompletedReview(ws, 'agy', {
+      snapshot: 'snap-no-mode',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      instructionsHash: hashA,
+      reviewerChecks: 'run',
+    }),
     null,
   );
 
