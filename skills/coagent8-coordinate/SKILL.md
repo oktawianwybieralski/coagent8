@@ -20,8 +20,9 @@ the user's authority.
      change; `consult` on the plan of a non-trivial change before coding).
 2. **Backend choices.** `~/.coagent8/config.json` has no per-role defaults:
    omitting `backend` follows the user's routing configuration (a single
-   default backend or quota-based routing, with fallback when it is
-   unavailable). When a role must use a particular backend, pass `backend`
+   default backend, which fails when its CLI is unavailable, or quota-based
+   routing, which picks among the available backends; a model or price limit
+   can also move `auto` to a backend that accepts it). When a role must use a particular backend, pass `backend`
    explicitly on that `delegate`, `review` or `consult` call as the user or
    project rules say; leave `backend` and `model` unset otherwise. For critical
    areas (security, money, data, release), keep an independent implementer, get
@@ -54,4 +55,4 @@ the user's authority.
    criteria.
 
 When a backend hits a quota or rate limit, tell the user immediately instead of
-silently switching roles or backends.
+silently switching roles or backends. See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#reference) for the full tool and configuration reference.

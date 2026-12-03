@@ -52,3 +52,5 @@ them instead of pasting them. `coagent8-doctor` says what each backend reaches.
 The answer is another model's opinion. Verify its claims against the code
 before acting, and tell the user where you disagree and why. The consulted agent
 leaves the workspace as it found it: it does not edit files for you.
+
+See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#consult) for the full `consult` parameter reference (including `file_paths` and `workspace_path`).
