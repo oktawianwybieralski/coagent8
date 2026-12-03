@@ -77,6 +77,12 @@ export interface CoAgent8Config {
   governance: GovernanceSettings;
 }
 
+/** Whether the reviewer may run project checks (typecheck, tests, builds) in its snapshot (#296). */
+export type ReviewerChecks = 'none' | 'run';
+
+/** Default `review.reviewerChecks` when neither the call nor configuration sets one (#296). */
+export const DEFAULT_REVIEWER_CHECKS: ReviewerChecks = 'none';
+
 /** Review settings; every one is optional and unset means no limit. */
 export interface ReviewSettings {
   /** Added plus removed lines above which a review is refused before any turn; unset: none. */
@@ -86,6 +92,11 @@ export interface ReviewSettings {
    * reviewer finishes the files it did not read; 0 turns it off. Unset: {@link DEFAULT_REVIEW_CONTINUATIONS}.
    */
   maxContinuations?: number;
+  /**
+   * Whether the reviewer may run project checks in its snapshot when a `review` call omits
+   * `reviewer_checks`. Unset: {@link DEFAULT_REVIEWER_CHECKS} (`'none'`).
+   */
+  reviewerChecks?: ReviewerChecks;
 }
 
 /** Continuations of a review that ended with partial coverage, unless the configuration says otherwise. */
@@ -259,10 +270,12 @@ export function validateConfig(value: unknown): CoAgent8Config {
           ? Number.isSafeInteger(value) && (value as number) >= 1
           : key === 'maxContinuations'
             ? Number.isSafeInteger(value) && (value as number) >= 0
-            : false;
+            : key === 'reviewerChecks'
+              ? value === 'none' || value === 'run'
+              : false;
       if (!valid) {
         throw new Error(
-          `Configuration Error: Invalid review.${key.slice(0, 40)}: expected maxDiffLines (a whole number from 1) or maxContinuations (a whole number from 0).`,
+          `Configuration Error: Invalid review.${key.slice(0, 40)}: expected maxDiffLines (a whole number from 1), maxContinuations (a whole number from 0) or reviewerChecks ("none" or "run").`,
         );
       }
     }

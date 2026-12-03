@@ -573,6 +573,7 @@ test('EXEC-001-T08c: probe, listModels, and inspectQuota abort deterministically
 test('a Codex review turn runs with full access and the host tool guidance (#211)', async () => {
   const { execFileSync } = require('node:child_process');
   const { handleReview } = require('../../../src/mcp/tools/review.tool.ts');
+  const { HOST_TOOL_GUIDANCE, READ_ONLY_REVIEW_TOOL_GUIDANCE } = require('../../../src/mcp/constants.ts');
   const repo = path.join(directory, 'review-repo');
   fs.mkdirSync(repo);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
@@ -584,11 +585,12 @@ test('a Codex review turn runs with full access and the host tool guidance (#211
   git('commit', '-qm', 'base');
   fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 2;\n');
   await saveConfig({ defaultBackend: 'codex', routing: { strategy: 'fixed', allowedBackends: ['codex'] } });
-  await handleReview('review', { backend: 'codex', model: options.model }, repo);
+  await handleReview('review', { backend: 'codex', model: options.model, reviewer_checks: 'run' }, repo);
   const capture = JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8'));
   // Codex has no file tool: its shell (`exec_command`, feature `shell_tool`) is how it reads files.
   assert.ok(!capture.args.includes('features.shell_tool=false'), 'the shell stays on');
   assert.doesNotMatch(capture.prompt, /do not run shell commands/i, 'the prompt does not forbid the only way Codex reads files');
+  assert.ok(capture.prompt.includes(HOST_TOOL_GUIDANCE));
   assert.match(capture.prompt, /You can read files, run commands/);
   assert.match(capture.prompt, /Leave the workspace as you found it/);
   const start = capture.records.find(r => r.method === 'thread/start').params;
@@ -600,6 +602,16 @@ test('a Codex review turn runs with full access and the host tool guidance (#211
     ['experimentalFeature/list', 'mcpServerStatus/list', 'mcpServerStatus/list', 'turn/start'],
     'the turn starts only after the isolation checks',
   );
+
+  // Default (reviewer_checks: 'none') carries READ_ONLY_REVIEW_TOOL_GUIDANCE with the same full access (#296).
+  await handleReview('review', { backend: 'codex', model: options.model, instructions: 'default read-only check' }, repo);
+  const defaultCapture = JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8'));
+  assert.ok(!defaultCapture.args.includes('features.shell_tool=false'), 'the shell stays on for read-only review');
+  assert.ok(defaultCapture.prompt.includes(READ_ONLY_REVIEW_TOOL_GUIDANCE));
+  assert.ok(!defaultCapture.prompt.includes(HOST_TOOL_GUIDANCE));
+  const defaultStart = defaultCapture.records.find(r => r.method === 'thread/start').params;
+  assert.equal(defaultStart.sandbox, 'danger-full-access');
+  assert.equal(defaultStart.approvalPolicy, 'never');
 });
 
 test('#254/#263: codex probe retries slow --version with longer timeout and classifies transient errors', async t => {

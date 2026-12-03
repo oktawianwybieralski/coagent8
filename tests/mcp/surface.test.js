@@ -357,6 +357,9 @@ test('CONTEXT-001 budgets: server instructions and model-visible tool definition
     consultProperties.output_price_below,
     'review takes the same limit',
   );
+  const reviewReviewerChecks = tools.find(t => t.name === 'review').inputSchema.properties.reviewer_checks;
+  assert.deepEqual(reviewReviewerChecks.enum, ['none', 'run'], 'review exposes reviewer_checks enum (#296)');
+  assert.ok(reviewReviewerChecks.description, 'review.reviewer_checks is described');
   const doctor = tools.find(t => t.name === 'doctor');
   assert.match(doctor.description, /efforts, output prices, approval need; or backend health/);
   assert.deepEqual(
