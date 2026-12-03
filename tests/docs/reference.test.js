@@ -25,9 +25,9 @@ function extractSection(markdown, heading) {
   return nextMatch ? afterStart.slice(0, nextMatch.index) : afterStart;
 }
 
-function hasInlineCode(text, token) {
-  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`\`${escaped}\``).test(text);
+function hasConfigTableRow(text, key) {
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^\\|\\s*\`${escaped}\`\\s*\\|`, 'm').test(text);
 }
 
 function hasParameterBullet(text, paramName) {
@@ -44,38 +44,85 @@ function resolveRef(ref, rootSchema) {
   return target;
 }
 
-function collectNodeProperties(node, rootSchema, seen = new Set()) {
-  if (!node || typeof node !== 'object' || seen.has(node)) return {};
+function collectNodePropertySchemas(node, rootSchema, seen = new Set()) {
+  const map = new Map();
+  if (!node || typeof node !== 'object' || seen.has(node)) return map;
   seen.add(node);
-  const merged = {};
+
+  const addEntry = (key, subSchema) => {
+    if (!subSchema || typeof subSchema !== 'object') return;
+    let list = map.get(key);
+    if (!list) {
+      list = [];
+      map.set(key, list);
+    }
+    list.push(subSchema);
+  };
+
+  const mergeFrom = other => {
+    for (const [key, schemas] of collectNodePropertySchemas(other, rootSchema, seen)) {
+      for (const s of schemas) addEntry(key, s);
+    }
+  };
+
   if (node.$ref) {
-    Object.assign(merged, collectNodeProperties(resolveRef(node.$ref, rootSchema), rootSchema, seen));
+    mergeFrom(resolveRef(node.$ref, rootSchema));
   }
   for (const key of ['allOf', 'anyOf', 'oneOf']) {
     if (Array.isArray(node[key])) {
       for (const branch of node[key]) {
-        Object.assign(merged, collectNodeProperties(branch, rootSchema, seen));
+        mergeFrom(branch);
       }
     }
   }
   if (node.properties && typeof node.properties === 'object') {
-    Object.assign(merged, node.properties);
+    for (const [key, subSchema] of Object.entries(node.properties)) {
+      addEntry(key, subSchema);
+    }
   }
-  return merged;
+  return map;
 }
 
-function collectConfigKeyPaths(schema, rootSchema, prefix = '') {
+function collectConfigKeyPaths(schema, rootSchema, prefix = '', seenPaths = new Set()) {
   const paths = [];
-  const props = collectNodeProperties(schema, rootSchema);
-  for (const [key, rawSub] of Object.entries(props)) {
+  const propSchemas = collectNodePropertySchemas(schema, rootSchema);
+  for (const [key, subSchemas] of propSchemas) {
     const keyPath = prefix ? `${prefix}.${key}` : key;
-    paths.push(keyPath);
-    const subProps = collectNodeProperties(rawSub, rootSchema);
-    if (Object.keys(subProps).length > 0) {
-      paths.push(...collectConfigKeyPaths({ properties: subProps }, rootSchema, keyPath));
+    if (!seenPaths.has(keyPath)) {
+      seenPaths.add(keyPath);
+      paths.push(keyPath);
+    }
+    for (const subSchema of subSchemas) {
+      paths.push(...collectConfigKeyPaths(subSchema, rootSchema, keyPath, seenPaths));
     }
   }
   return paths;
+}
+
+function hasInlineCode(text, token) {
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`\`${escaped}\``).test(text);
+}
+
+function assertConfigReference(readme, schema) {
+  const referenceSection = extractSection(readme, '## Reference');
+  const configSection = extractSection(referenceSection, '### Configuration reference');
+  const keyPaths = collectConfigKeyPaths(schema, schema);
+  assert.ok(keyPaths.length > 0, 'Expected config schema key paths');
+
+  for (const keyPath of keyPaths) {
+    const genericBackendPath = keyPath.replace(/^backends\.(codex|claude|agy)(?=\.|$)/, 'backends.<id>');
+    const documented =
+      hasConfigTableRow(configSection, keyPath) ||
+      (genericBackendPath !== keyPath && hasConfigTableRow(configSection, genericBackendPath)) ||
+      (/^backends\.(codex|claude|agy)$/.test(keyPath) &&
+        hasConfigTableRow(configSection, 'backends') &&
+        hasInlineCode(configSection, keyPath));
+    assert.ok(
+      documented,
+      `Config key \`${keyPath}\` (or \`${genericBackendPath}\`) is missing its table row in README.md "### Configuration reference"`,
+    );
+  }
 }
 
 function assertToolReference(readme, tools) {
@@ -126,7 +173,7 @@ test('removing a parameter bullet from README Reference fails validation', () =>
   assert.throws(() => assertToolReference(withoutToolBullet, tools), /Tool "review" parameter `reviewer_checks`/);
 });
 
-test('collectConfigKeyPaths walks properties alongside allOf, anyOf and oneOf', () => {
+test('collectConfigKeyPaths merges repeated properties across composition branches', () => {
   const schema = {
     definitions: {
       extra: {
@@ -142,31 +189,38 @@ test('collectConfigKeyPaths walks properties alongside allOf, anyOf and oneOf', 
         properties: {
           directProp: { type: 'string' },
         },
-        allOf: [{ $ref: '#/definitions/extra' }],
+        allOf: [
+          { $ref: '#/definitions/extra' },
+          { properties: { repeated: { type: 'object', properties: { firstBranch: { type: 'string' } } } } },
+          { properties: { repeated: { type: 'object', properties: { secondBranch: { type: 'number' } } } } },
+        ],
         anyOf: [{ properties: { anyProp: { type: 'boolean' } } }],
         oneOf: [{ properties: { oneProp: { type: 'integer' } } }],
       },
     },
   };
   const paths = collectConfigKeyPaths(schema, schema);
-  assert.deepEqual(paths.sort(), ['combined', 'combined.anyProp', 'combined.directProp', 'combined.fromRef', 'combined.oneProp']);
+  assert.deepEqual(paths.sort(), [
+    'combined',
+    'combined.anyProp',
+    'combined.directProp',
+    'combined.fromRef',
+    'combined.oneProp',
+    'combined.repeated',
+    'combined.repeated.firstBranch',
+    'combined.repeated.secondBranch',
+  ]);
 });
 
 test('README Configuration reference documents every config.schema.json key path', () => {
   const readme = fs.readFileSync(readmePath, 'utf8');
-  const referenceSection = extractSection(readme, '## Reference');
-  const configSection = extractSection(referenceSection, '### Configuration reference');
   const schema = JSON.parse(fs.readFileSync(configSchemaPath, 'utf8'));
-  const keyPaths = collectConfigKeyPaths(schema, schema);
-  assert.ok(keyPaths.length > 0, 'Expected config schema key paths');
+  assertConfigReference(readme, schema);
+});
 
-  for (const keyPath of keyPaths) {
-    const genericBackendPath = keyPath.replace(/^backends\.(codex|claude|agy)\./, 'backends.<id>.');
-    const documented =
-      hasInlineCode(configSection, keyPath) || (genericBackendPath !== keyPath && hasInlineCode(configSection, genericBackendPath));
-    assert.ok(
-      documented,
-      `Config key \`${keyPath}\` (or \`${genericBackendPath}\`) is missing from README.md "### Configuration reference"`,
-    );
-  }
+test('removing a config table row from README Configuration reference fails validation', () => {
+  const readme = fs.readFileSync(readmePath, 'utf8');
+  const schema = JSON.parse(fs.readFileSync(configSchemaPath, 'utf8'));
+  const withoutRow = readme.replace(/^\| `routing\.strategy` \|.*$/m, '');
+  assert.throws(() => assertConfigReference(withoutRow, schema), /Config key `routing\.strategy`/);
 });
