@@ -25,14 +25,42 @@ function extractSection(markdown, heading) {
   return nextMatch ? afterStart.slice(0, nextMatch.index) : afterStart;
 }
 
+function stripMarkdown(text) {
+  return text
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\\([|`*_~])/g, '$1')
+    .replace(/[`*_~]/g, '');
+}
+
+function nonSpaceLength(text) {
+  return stripMarkdown(text).replace(/\s+/g, '').length;
+}
+
 function hasConfigTableRow(text, key) {
-  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`^\\|\\s*\`${escaped}\`\\s*\\|`, 'm').test(text);
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith('|') || !line.endsWith('|')) continue;
+    const parts = line.split(/(?<!\\)\|/);
+    if (parts.length !== 6) continue;
+    const cells = parts.slice(1, 5).map(cell => cell.trim());
+    if (cells[0] !== `\`${key}\``) continue;
+    if (nonSpaceLength(cells[1]) === 0) continue;
+    if (nonSpaceLength(cells[2]) === 0) continue;
+    if (nonSpaceLength(cells[3]) < 15) continue;
+    return true;
+  }
+  return false;
 }
 
 function hasParameterBullet(text, paramName) {
   const escaped = paramName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`^- \`${escaped}\`(?=\\s|$|[:(])`, 'm').test(text);
+  const bulletRegex = new RegExp(`^- \`${escaped}\`(?=\\s|$|[:(])([^\\r\\n]*)$`, 'gm');
+  for (const match of text.matchAll(bulletRegex)) {
+    if (nonSpaceLength(match[1]) >= 20) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function resolveRef(ref, rootSchema) {
@@ -173,6 +201,14 @@ test('removing a parameter bullet from README Reference fails validation', () =>
   assert.throws(() => assertToolReference(withoutToolBullet, tools), /Tool "review" parameter `reviewer_checks`/);
 });
 
+test('emptying a parameter bullet in README Reference fails validation', () => {
+  const readme = fs.readFileSync(readmePath, 'utf8');
+  const tools = createToolDefinitions();
+
+  const emptiedToolBullet = readme.replace(/^- `reviewer_checks`(?=\s|$).*$/m, '- `reviewer_checks`');
+  assert.throws(() => assertToolReference(emptiedToolBullet, tools), /Tool "review" parameter `reviewer_checks`/);
+});
+
 test('collectConfigKeyPaths merges repeated properties across composition branches', () => {
   const schema = {
     definitions: {
@@ -223,4 +259,11 @@ test('removing a config table row from README Configuration reference fails vali
   const schema = JSON.parse(fs.readFileSync(configSchemaPath, 'utf8'));
   const withoutRow = readme.replace(/^\| `routing\.strategy` \|.*$/m, '');
   assert.throws(() => assertConfigReference(withoutRow, schema), /Config key `routing\.strategy`/);
+});
+
+test('emptying a config table row in README Configuration reference fails validation', () => {
+  const readme = fs.readFileSync(readmePath, 'utf8');
+  const schema = JSON.parse(fs.readFileSync(configSchemaPath, 'utf8'));
+  const emptiedRow = readme.replace(/^\| `routing\.strategy` \|.*$/m, '| `routing.strategy` | | | |');
+  assert.throws(() => assertConfigReference(emptiedRow, schema), /Config key `routing\.strategy`/);
 });
