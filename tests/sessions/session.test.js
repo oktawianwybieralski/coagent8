@@ -742,6 +742,7 @@ test('lastReview instructionsHash validation and matching in session records (#2
       scope: 'uncommitted',
       model: 'fixture-model',
       instructionsHash: hashA,
+      reviewerChecks: 'none',
       verdict: 'READY',
       coverage: 'COMPLETE',
       completedAt: now,
@@ -776,6 +777,40 @@ test('lastReview instructionsHash validation and matching in session records (#2
     null,
   );
 
+  // Legacy lastReview without reviewerChecks never matches any request (#296)
+  const noModeSess = createSession('agy', ws);
+  await updateSession(noModeSess.sessionHandle, {
+    lastReview: {
+      snapshot: 'snap-no-mode',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      instructionsHash: hashA,
+      verdict: 'READY',
+      coverage: 'COMPLETE',
+      completedAt: now,
+    },
+  });
+  assert.equal(
+    findCompletedReview(ws, 'agy', {
+      snapshot: 'snap-no-mode',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      instructionsHash: hashA,
+      reviewerChecks: 'none',
+    }),
+    null,
+  );
+  assert.equal(
+    findCompletedReview(ws, 'agy', {
+      snapshot: 'snap-no-mode',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      instructionsHash: hashA,
+      reviewerChecks: 'run',
+    }),
+    null,
+  );
+
   // Malformed instructionsHash drops lastReview without invalidating the session record
   const file = getSessionFilePath(sess.sessionHandle);
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -795,4 +830,138 @@ test('snapshotName persists on session records and rejects invalid path characte
 
   await assert.rejects(updateSession(sess.sessionHandle, { snapshotName: '../escape' }), /Invalid session update/);
   await assert.rejects(updateSession(sess.sessionHandle, { snapshotName: 'a/b' }), /Invalid session update/);
+});
+
+test('hasActiveSessionTurns honours coagent8_SESSIONS_DIR and coagent8_SESSIONS overrides', async t => {
+  const { hasActiveSessionTurns } = require('../../src/sessions/activity.ts');
+  const overrideRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-sessions-override-'));
+  const unusedDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-unused-datadir-'));
+  t.after(() => {
+    fs.rmSync(overrideRoot, { recursive: true, force: true });
+    fs.rmSync(unusedDataDir, { recursive: true, force: true });
+  });
+
+  const activeDir = path.join(overrideRoot, 'custom-sessions');
+  fs.mkdirSync(activeDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(activeDir, 'syn_sess_override_1.json'),
+    JSON.stringify({
+      sessionHandle: 'syn_sess_override_1',
+      activeTurnAt: Date.now(),
+      activePid: process.pid,
+    }),
+  );
+
+  const prevDir = process.env.coagent8_SESSIONS_DIR;
+  const prevSessions = process.env.coagent8_SESSIONS;
+  t.after(() => {
+    if (prevDir === undefined) delete process.env.coagent8_SESSIONS_DIR;
+    else process.env.coagent8_SESSIONS_DIR = prevDir;
+    if (prevSessions === undefined) delete process.env.coagent8_SESSIONS;
+    else process.env.coagent8_SESSIONS = prevSessions;
+  });
+
+  delete process.env.coagent8_SESSIONS;
+  process.env.coagent8_SESSIONS_DIR = activeDir;
+  assert.equal(hasActiveSessionTurns(unusedDataDir), true, 'honours coagent8_SESSIONS_DIR');
+
+  delete process.env.coagent8_SESSIONS_DIR;
+  const jsonSessions = path.join(overrideRoot, 'from-json', 'sessions');
+  fs.mkdirSync(jsonSessions, { recursive: true });
+  fs.writeFileSync(
+    path.join(jsonSessions, 'syn_sess_override_2.json'),
+    JSON.stringify({
+      sessionHandle: 'syn_sess_override_2',
+      activeTurnAt: Date.now(),
+      activePid: process.pid,
+    }),
+  );
+  process.env.coagent8_SESSIONS = path.join(overrideRoot, 'from-json', 'legacy.json');
+  assert.equal(hasActiveSessionTurns(unusedDataDir), true, 'honours coagent8_SESSIONS');
+});
+
+test('hasActiveServerCalls and hasRunningTasks track nested beginServerActivity and ignore dead PIDs', async t => {
+  const { beginServerActivity, hasActiveServerCalls } = require('../../src/sessions/activity.ts');
+  const { hasRunningTasks } = require('../../src/sessions/tasks.ts');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-activity-reg-'));
+  const prevDir = process.env.coagent8_DIR;
+  const prevSessions = process.env.coagent8_SESSIONS;
+  const prevSessionsDir = process.env.coagent8_SESSIONS_DIR;
+  process.env.coagent8_DIR = dataDir;
+  delete process.env.coagent8_SESSIONS;
+  delete process.env.coagent8_SESSIONS_DIR;
+  t.after(() => {
+    if (prevDir === undefined) delete process.env.coagent8_DIR;
+    else process.env.coagent8_DIR = prevDir;
+    if (prevSessions === undefined) delete process.env.coagent8_SESSIONS;
+    else process.env.coagent8_SESSIONS = prevSessions;
+    if (prevSessionsDir === undefined) delete process.env.coagent8_SESSIONS_DIR;
+    else process.env.coagent8_SESSIONS_DIR = prevSessionsDir;
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const done1 = beginServerActivity();
+  const done2 = beginServerActivity();
+  const activityDir = path.join(dataDir, 'activity');
+  const files = fs.readdirSync(activityDir).filter(f => f.endsWith('.json'));
+  assert.equal(files.length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(activityDir, files[0]), 'utf8')).active, 2);
+  assert.equal(hasActiveServerCalls(dataDir), true);
+  assert.equal(hasRunningTasks(dataDir), true);
+
+  done1();
+  done1(); // idempotent
+  assert.equal(JSON.parse(fs.readFileSync(path.join(activityDir, files[0]), 'utf8')).active, 1);
+  assert.equal(hasRunningTasks(dataDir), true);
+
+  done2();
+  assert.equal(fs.readdirSync(activityDir).filter(f => f.endsWith('.json')).length, 0);
+  assert.equal(hasActiveServerCalls(dataDir), false);
+  assert.equal(hasRunningTasks(dataDir), false);
+
+  // Dead PID activity file is ignored
+  fs.writeFileSync(
+    path.join(activityDir, '99999999-dead.json'),
+    JSON.stringify({ pid: 99999999, identity: 'dead', active: 1, updatedAt: Date.now() }),
+  );
+  assert.equal(hasActiveServerCalls(dataDir), false);
+  assert.equal(hasRunningTasks(dataDir), false);
+});
+
+test('beginServerActivity retries renameSync on EPERM and EBUSY', t => {
+  const { beginServerActivity, hasActiveServerCalls } = require('../../src/sessions/activity.ts');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-activity-retry-'));
+  const prevDir = process.env.coagent8_DIR;
+  const prevSessions = process.env.coagent8_SESSIONS;
+  const prevSessionsDir = process.env.coagent8_SESSIONS_DIR;
+  process.env.coagent8_DIR = dataDir;
+  delete process.env.coagent8_SESSIONS;
+  delete process.env.coagent8_SESSIONS_DIR;
+  t.after(() => {
+    t.mock.restoreAll();
+    if (prevDir === undefined) delete process.env.coagent8_DIR;
+    else process.env.coagent8_DIR = prevDir;
+    if (prevSessions === undefined) delete process.env.coagent8_SESSIONS;
+    else process.env.coagent8_SESSIONS = prevSessions;
+    if (prevSessionsDir === undefined) delete process.env.coagent8_SESSIONS_DIR;
+    else process.env.coagent8_SESSIONS_DIR = prevSessionsDir;
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const origRenameSync = fs.renameSync;
+  let attempts = 0;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    attempts += 1;
+    if (attempts === 1) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    if (attempts === 2) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+    return origRenameSync(from, to);
+  });
+
+  const done = beginServerActivity();
+  try {
+    assert.equal(attempts, 3);
+    assert.equal(hasActiveServerCalls(dataDir), true);
+  } finally {
+    done();
+  }
 });

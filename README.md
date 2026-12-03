@@ -218,6 +218,19 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   names no model.
 - `reasoning_effort`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or
   `max`, checked against the model's accepted efforts where the CLI lists them.
+  Without one, a turn uses the session's effort, then
+  `backends.<id>.defaultEffort`, then the CLI's own default (unchanged; for
+  Codex, `model_reasoning_effort` in `~/.codex/config.toml`, else `low`).
+  `defaultEffort` is used
+  only when the CLI's model list shows that the model accepts it; otherwise the
+  turn runs with the CLI's default and a warning. Your rules in
+  `governance.models` apply to it as to an explicit effort, also when
+  `output_price_below` chooses the model, and the session keeps only an
+  explicit one. For Claude Code an applied effort also sets
+  `CLAUDE_CODE_EFFORT_LEVEL` for the turn. agy ignores it: its models carry the
+  effort in their name, chosen with the default model. `doctor` lists the
+  configured efforts and shows each model's approval at the effort a turn
+  without one runs.
 - Prices come from OpenRouter's public model list (no key, no user data) or
   from `coagent8_PRICES_URL`. They decide whether to ask; they are not a bill.
 - Your rules in `governance.models` come first: `deny` never runs a model,
@@ -245,21 +258,26 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   stop it (#281).
 - From 0.8.0 the reviewing agent works in a temporary copy of exactly the reviewed state and
   is told to leave your work tree alone; nothing enforces that until containers come (#215).
-  Each review runs in its own lightweight shared clone (`git clone --shared`) under the temporary
-  snapshot root, borrowing objects from your repository while short-lived pin refs
-  (`refs/coagent8/review/...`) protect the reviewed commits from garbage collection (#287, #290).
-  Nothing is registered in `git worktree list`: each review creates a new unique directory
-  (never reused) with an owner record inside it so concurrent reviews of one workspace run in
-  their own snapshots, repository-local Git routing variables are stripped and replace objects
-  (`GIT_NO_REPLACE_OBJECTS=1` / `--no-replace-objects`) are disabled across collection, snapshot
-  checkout, the reviewer backend process, and reviewer commands so source and copy match,
-  the copy and its pin refs are removed afterwards (also after cancellation), and leftovers or
-  orphaned pin refs from a crashed server are cleaned best-effort at the start of the next review. Review Git commands run under the
-  call's own budget rather than a fixed 15 s per-command limit (#286), and ordinary untracked
-  test or build outputs left in the snapshot do not block readiness (#292), while moved HEAD,
-  index flags, tracked changes, or added/modified `.gitattributes` / `info/attributes` still block.
-  When no copy can be made (Git filters such as LFS, or submodules), an uncommitted or staged
-  review runs in your work tree with a warning, and a commit, branch or range review is refused.
+  Each review runs in its own temporary copy under the snapshot root: a new directory that is
+  never reused, with an owner record inside, a fresh repository that borrows objects from yours
+  (shallow clones included), and short-lived pin refs (`refs/coagent8/review/...`) that keep
+  the reviewed commits from garbage collection (#287, #290). Nothing is registered in
+  `git worktree list`, so concurrent reviews of one work tree each get their own copy.
+  Repository-routing Git variables are not passed on and replace objects are disabled, so the
+  reviewer sees exactly the reviewed state. The copy and its pin refs are removed afterwards (also
+  after cancellation), and leftovers of a crashed server are swept in the background by a later
+  review. Review Git commands run under the call's own budget rather than a fixed 15 s limit
+  (#286), and ordinary untracked test or build outputs left in the copy do not block readiness
+  (#292), while a moved HEAD, index flags, tracked changes or changed attributes still block.
+  Worktrees that earlier versions registered under the temporary `c8wt` directory are left
+  alone; remove them with `git worktree remove`. When no copy can be made (Git filters such as
+  LFS, or submodules), an uncommitted or staged review runs in your work tree with a warning,
+  and a commit, branch or range review is refused.
+- From 0.8.2, `reviewer_checks` sets whether the reviewer may run project commands
+  (typecheck, tests, builds) in its snapshot: `none` (default, configurable under
+  `review.reviewerChecks` in `config.json`) tells the reviewer to read the change with
+  Git, files and searches only, rely on the server `checks` results when given, and report
+  `CHECKS: not run by the reviewer`; `run` allows the reviewer to run project checks.
 - From 0.8.0, `checks`, such as `npm test`, are run by CoAgent8 on the reviewed change
   before the turn, and a check that does not pass blocks the verdict. The
   checks run with your account and execute the code under review. A check runs only with
@@ -519,7 +537,7 @@ choose a command:
 | Command | What it does |
 | --- | --- |
 | `CoAgent8: Manage Coding CLIs` | Shows each CLI's state and chat entry. Installs a CLI (VS Code extension or official standalone), signs in, chooses the installation CoAgent8 uses, adds, updates or removes CoAgent8 in a CLI's chat, manages its skills, and removes what CoAgent8 installed |
-| `CoAgent8: Manage Model Approvals` | Allows, asks for or denies individual models, sets each backend's default model (with effort where required), and sets the price rules for asking |
+| `CoAgent8: Manage Model Approvals` | Allows, asks for or denies individual models, sets each backend's default model and its default effort, and sets the price rules for asking |
 | `CoAgent8: Manage Skills` | Installs, updates, uninstalls, enables or disables skills per client |
 | `CoAgent8: Open Settings` | Opens CoAgent8's backend, model, configuration path and Node.js settings |
 | `CoAgent8: Open Configuration (config.json)` | Opens the configuration file (`~/.coagent8/config.json` unless `coagent8.configPath` or `coagent8_CONFIG` names another), creating it with defaults if missing, with completion and validation (a file in another location needs a `$schema` entry, which new files get) |
@@ -537,7 +555,23 @@ settings or bundle change. Settings you save in VS Code take precedence over
 `config.json`, except an empty model, which keeps the file's model; the CLIs
 and other hosts read only the file. `CoAgent8: Manage Model Approvals` updates
 a non-empty VS Code default model setting when one is set, or
-`backends.<id>.defaultModel` in `config.json` otherwise.
+`backends.<id>.defaultModel` in `config.json` otherwise. For a model that
+requires an effort (agy's `gemini-4-*`), it asks for the effort and stores it
+in the model's name. For a model that takes an optional effort (Codex, Claude
+Code), it offers the model's efforts and **CLI default**, marks the current
+one (a stored effort the model does not take is shown as not taken, with
+**CLI default** current), and writes `backends.<id>.defaultEffort` in
+`config.json` (**CLI default** removes it) in the same write as the model.
+Efforts whose variant you deny (`<model>-<effort>` in `governance.models.deny`)
+are not offered, and a model or pair denied meanwhile is refused before anything
+is written. The default effort has no VS Code setting: when the model goes to
+the VS Code setting, the effort is written to `config.json` and then the model
+to the setting, both while the `config.json` lock is held, so Set as Default in
+another window waits; if the setting cannot be written, the error says so and
+the effort stays as written. Allow, Ask Every Time, Deny and Price Rules change
+the model's own rule. When a rule for the variant of the configured effort
+(such as `<model>-high` on the deny list) would still decide its turns, the
+action says so, and the list shows the model as turns run it.
 
 Uninstalling the extension removes what it added: its chat entries, skills,
 runtime copies and storage, including its sessions and history. Your shared
@@ -558,6 +592,7 @@ stops execution with `POLICY_DENIED` while `doctor` keeps working.
     "allowedBackends": ["codex", "claude", "agy"]
   },
   "backends": {
+    "codex": { "defaultModel": "<model>", "defaultEffort": "high" },
     "agy": { "executable": "vscode-extension", "defaultModel": "<model the first doctor recorded>" }
   },
   "governance": {
@@ -578,6 +613,11 @@ Set `"delegate": { "resultSection": true }` to ask `delegate` workers to end
 their answer with a fixed `RESULT` section (`Changed`, `Check`, `Undone`),
 place it at the end of the result after observed changes and loop reports,
 and warn when it is missing or incomplete (off by default).
+
+Under `"review"`, `reviewerChecks` (`"none"` by default, or `"run"`) sets the
+default for `review`'s `reviewer_checks` parameter; `maxDiffLines` and
+`maxContinuations` bound review size and automatic `COVERAGE: PARTIAL`
+continuations.
 
 | Variable | Effect |
 | --- | --- |
@@ -634,7 +674,10 @@ error.
   CLI chat registrations once to the stable runtime launcher
   (`~/.coagent8/runtime/current/index.cjs`), so VS Code may still ask to
   restart after the update (Restart > Update > Restart) one last time. Future
-  updates need only VS Code's own restart and no CLI chat configuration update.
+  updates switch the runtime automatically without a window reload (waiting for
+  running CoAgent8 tasks to finish first) and need no CLI chat configuration
+  update; `doctor` with `scope: "health"` shows the running build version and
+  short digest.
 
 ## Reporting problems
 

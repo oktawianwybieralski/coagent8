@@ -595,3 +595,80 @@ test('syncVscodeRegistration surfaces returned warnings from cleanupUnreferenced
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], new RegExp(`Retained unreferenced runtime copy ${lockedDigest.slice(0, 12)}`));
 });
+
+test('syncVscodeRegistration keeps an entry serving selectedDigest when a stale window of the same version syncs', async t => {
+  const { createHash } = require('node:crypto');
+  const p = profile(t);
+  const digestV1 = createHash('sha256').update('bundle v1').digest('hex');
+  const bundleV2 = path.join(p.root, 'extension-v2/dist/index.cjs');
+  fs.mkdirSync(path.dirname(bundleV2), { recursive: true });
+  fs.writeFileSync(bundleV2, 'bundle v2');
+  const digestV2 = createHash('sha256').update('bundle v2').digest('hex');
+
+  // Switched window registers bundle v2 as the selected build.
+  assert.equal(await p.sync({ bundle: bundleV2, selectedDigest: digestV2 }), 'registered');
+  const switchedArgs = p.entries()[VSCODE_SERVER_NAME].args;
+  assert.ok(switchedArgs[0].includes(digestV2));
+
+  // Stale window still on bundle v1 (same version) must not overwrite mcp.json back to v1.
+  assert.equal(await p.sync({ selectedDigest: digestV2 }), 'current');
+  assert.deepEqual(p.entries()[VSCODE_SERVER_NAME].args, switchedArgs);
+  assert.equal(fs.existsSync(switchedArgs[0]), true, 'selected runtime copy is preserved');
+  assert.equal(fs.existsSync(path.join(p.storagePath, 'runtime', digestV1, 'index.cjs')), false, 'stale bundle is not copied when skipped');
+});
+
+test('syncVscodeRegistration aborts write and returns deferred when beforeWrite returns false under lock', async t => {
+  const p = profile(t);
+  assert.equal(await p.sync(), 'registered');
+  const beforeText = fs.readFileSync(p.file, 'utf8');
+
+  const bundleV2 = path.join(p.root, 'extension-v2/dist/index.cjs');
+  fs.mkdirSync(path.dirname(bundleV2), { recursive: true });
+  fs.writeFileSync(bundleV2, 'bundle v2');
+
+  let checked = 0;
+  const res = await p.sync({
+    bundle: bundleV2,
+    beforeWrite: () => {
+      checked += 1;
+      return false;
+    },
+  });
+  assert.equal(res, 'deferred');
+  assert.equal(checked, 1);
+  assert.equal(fs.readFileSync(p.file, 'utf8'), beforeText, 'mcp.json is untouched when beforeWrite returns false');
+});
+
+test('syncVscodeRegistration reads selected pointer inside the lock when selectedDigest is omitted', async t => {
+  const { installAndSelectVerifiedRuntime } = require('../../src/integrations/runtime-manager.ts');
+  const p = profile(t);
+  const pkgVersion = require('../../package.json').version;
+  const bundleV2 = path.join(p.root, 'extension-v2/dist/index.cjs');
+  fs.mkdirSync(path.dirname(bundleV2), { recursive: true });
+  fs.writeFileSync(
+    bundleV2,
+    [
+      '// pointer-inside-lock-v2',
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n'),
+  );
+
+  const installed = await installAndSelectVerifiedRuntime({
+    home: p.home,
+    runtimeSource: bundleV2,
+    version: pkgVersion,
+  });
+  assert.equal(await p.sync({ bundle: bundleV2, version: pkgVersion }), 'registered');
+  const switchedArgs = p.entries()[VSCODE_SERVER_NAME].args;
+  assert.ok(switchedArgs[0].includes(installed.digest));
+
+  // Stale window omits selectedDigest; syncOnce reads pointer.json inside the lock and keeps V2.
+  assert.equal(await p.sync({ version: pkgVersion }), 'current');
+  assert.deepEqual(p.entries()[VSCODE_SERVER_NAME].args, switchedArgs);
+});

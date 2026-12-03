@@ -23,12 +23,31 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { withFileLock } from '../../../src/storage/lock.js';
-import { readGovernance, setBackendExecutable, setDefaultModel, setModelRule, setPriceRules, validateConfig } from '../../../src/config.js';
-import { effortVariant, isValidModelIdentifier, namesModelOrVariant } from '../../../src/contracts/models.js';
+import {
+  readDefaultEffort,
+  readGovernance,
+  setBackendExecutable,
+  setDefaultEffort,
+  withDefaultModelLease,
+  isUnwritableConfigError,
+  setDefaultModel,
+  setModelRule,
+  setPriceRules,
+  validateConfig,
+} from '../../../src/config.js';
+import {
+  effortVariant,
+  isReasoningEffort,
+  isValidModelIdentifier,
+  namesModelOrVariant,
+  namesModelRun,
+  type ReasoningEffort,
+} from '../../../src/contracts/models.js';
 import { runCommand } from '../../../src/execution/process.js';
 import type { ModelReport } from '../../../src/diagnostics/doctor.js';
 import type { ModelCandidate } from '../../../src/models/selection.js';
 import type { ConsentBasis, ProviderId } from '../../../src/contracts/index.js';
+import { copyJobHelperBeside } from '../../../src/integrations/runtime-files.js';
 import {
   hasManualVscodeRegistration,
   hasWorkspaceVscodeRegistration,
@@ -39,6 +58,7 @@ import {
 import { clearCliResolverCache } from '../../../src/execution/cli-resolver.js';
 import { EDITOR_SETTINGS, EDITOR_SETTINGS_ENV } from '../../../src/config-overrides.js';
 import { VSCODE_EXTENSION_EXECUTABLE } from '../../../src/backends/executable.js';
+import { resolveConfiguredEffort } from '../../../src/backends/effort.js';
 import { GITHUB_BUG_REPORT_TEMPLATE_URL } from '../../../src/diagnostics/issue.js';
 import {
   readInstallRecord,
@@ -68,13 +88,26 @@ import {
 import {
   cleanupUnreferencedRuntimes,
   coagentRootForHome,
+  markRuntimeLeaseCapable,
   installAndSelectVerifiedRuntime,
+  readRuntimePointer,
+  resolveRuntimeNamespace,
+  type RuntimePointer,
 } from '../../../src/integrations/runtime-manager.js';
+import { compareSemver } from '../../../src/integrations/runtime-version.js';
+import { hasRunningTasks } from '../../../src/sessions/tasks.js';
 
 let customPathAdapter: PathSystemAdapter | undefined;
 
 export function setPathAdapterForTest(adapter: PathSystemAdapter | undefined): void {
   customPathAdapter = adapter;
+}
+
+const DEFAULT_RUNTIME_SWITCH_POLL_MS = 2_000;
+let runtimeSwitchPollMs = DEFAULT_RUNTIME_SWITCH_POLL_MS;
+
+export function setRuntimeSwitchTimingsForTest(options?: { pollMs?: number }): void {
+  runtimeSwitchPollMs = options?.pollMs ?? DEFAULT_RUNTIME_SWITCH_POLL_MS;
 }
 
 function activePathAdapter(): PathSystemAdapter {
@@ -130,20 +163,24 @@ const ANTIGRAVITY_DOWNLOAD = `~/.gemini/bin/${process.platform === 'win32' ? 'ag
 const CLI_WAIT_MS = 180_000;
 const CLI_POLL_MS = 2_000;
 
+function extensionPathsSnapshot(): string {
+  const locations: Record<string, string> = {};
+  for (const [client, id] of Object.entries(EXTENSIONS)) {
+    const extension = vscode.extensions.getExtension(id);
+    if (extension?.extensionUri.scheme === 'file') locations[client] = extension.extensionPath;
+  }
+  return JSON.stringify(locations);
+}
+
 /**
  * Supplies actual installed paths to the independent runtime, never durable overrides.
  * @param storage - The extension's global storage, which VS Code deletes on uninstall; the
  * runtime keeps its sessions, history and caches there.
  */
 function discoveryEnvironment(storage: string): NodeJS.ProcessEnv {
-  const locations: Record<string, string> = {};
-  for (const [client, id] of Object.entries(EXTENSIONS)) {
-    const extension = vscode.extensions.getExtension(id);
-    if (extension?.extensionUri.scheme === 'file') locations[client] = extension.extensionPath;
-  }
   return {
     ...process.env,
-    coagent8_EXTENSION_PATHS: JSON.stringify(locations),
+    coagent8_EXTENSION_PATHS: extensionPathsSnapshot(),
     coagent8_DIR: storage,
     coagent8_CONFIG: configurationFile(),
     [EDITOR_SETTINGS_ENV]: editorSettings(),
@@ -364,7 +401,25 @@ const DUPLICATE_NOTED = 'coagent8.workspaceDuplicateNoted';
 
 /** Set of in-flight asynchronous lifecycle tasks. */
 const inFlightTasks = new Set<Promise<unknown>>();
+const deferredActivationTasks = new Set<Promise<unknown>>();
+const runtimeSwitchCancellers = new Set<() => void>();
 let isDeactivating = false;
+
+function sleepCancellable(ms: number): Promise<void> {
+  if (isDeactivating) return Promise.resolve();
+  return new Promise<void>(resolve => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      runtimeSwitchCancellers.delete(finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    runtimeSwitchCancellers.add(finish);
+  });
+}
 
 function trackTask<T>(promise: Promise<T>): Promise<T> {
   inFlightTasks.add(promise);
@@ -384,6 +439,15 @@ function startTracked<T>(work: () => Promise<T>): Promise<T> {
   return trackTask(work());
 }
 
+function trackDeferredActivation<T>(promise: Promise<T>): Promise<T> {
+  deferredActivationTasks.add(promise);
+  const cleanup = () => {
+    deferredActivationTasks.delete(promise);
+  };
+  promise.then(cleanup, cleanup);
+  return promise;
+}
+
 /**
  * Awaits all in-flight asynchronous tasks until none remain.
  */
@@ -398,7 +462,12 @@ export async function whenIdle(): Promise<void> {
  */
 export async function deactivate(): Promise<void> {
   isDeactivating = true;
+  for (const cancel of runtimeSwitchCancellers) cancel();
+  runtimeSwitchCancellers.clear();
   await whenIdle();
+  while (deferredActivationTasks.size > 0) {
+    await Promise.allSettled(Array.from(deferredActivationTasks));
+  }
 }
 
 /**
@@ -426,38 +495,190 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     };
   }
   const folders = () => vscode.workspace.workspaceFolders?.map(folder => folder.uri.fsPath) ?? [];
+  function installedExtensionBundle(): { bundlePath: string; bundleVersion: string } {
+    const ext = vscode.extensions.getExtension(EXTENSION_ID);
+    const extPath = ext && (!ext.extensionUri || ext.extensionUri.scheme === 'file') ? ext.extensionPath : context.extensionPath;
+    const bundlePath = path.join(extPath, 'dist', 'index.cjs');
+    const pkgVersion = (ext?.packageJSON as { version?: unknown } | undefined)?.version;
+    const bundleVersion = typeof pkgVersion === 'string' && pkgVersion.trim() ? pkgVersion.trim() : version;
+    return { bundlePath, bundleVersion };
+  }
+  function readBundleDigest(bundlePath: string): string | null {
+    try {
+      return createHash('sha256').update(fs.readFileSync(bundlePath)).digest('hex');
+    } catch {
+      return null;
+    }
+  }
+  function readSelectedPointer(bundleVersion: string): RuntimePointer | null {
+    try {
+      const namespace = resolveRuntimeNamespace(bundleVersion);
+      return readRuntimePointer(coagentRootForHome(os.homedir()), namespace);
+    } catch {
+      return null;
+    }
+  }
+  function pointerPinKey(bundleVersion: string): string {
+    const pointer = readSelectedPointer(bundleVersion);
+    return pointer?.pinned ? `${pointer.pinned.digest}:${pointer.pinned.version}:${pointer.pinned.pinnedAt}` : '';
+  }
+  const initialBundle = installedExtensionBundle();
+  let servingBundle: { bundlePath: string; bundleVersion: string; digest: string | null } = {
+    bundlePath: initialBundle.bundlePath,
+    bundleVersion: initialBundle.bundleVersion,
+    digest: readBundleDigest(initialBundle.bundlePath),
+  };
+  function ensureStorageRuntimeCopy(bundlePath: string, digest: string | null): string | undefined {
+    if (!digest) return undefined;
+    const dir = path.join(storage, 'runtime', digest);
+    const target = path.join(dir, 'index.cjs');
+    const arch = process.arch;
+    const sourceHelper = path.join(path.dirname(bundlePath), `win32-${arch}`, 'coagent8-job.exe');
+    const targetHelper = path.join(dir, `win32-${arch}`, 'coagent8-job.exe');
+    const verifyHelper = (): boolean => {
+      if (!fs.existsSync(sourceHelper)) return true;
+      const expectedHelperDigest = createHash('sha256').update(fs.readFileSync(sourceHelper)).digest('hex');
+      copyJobHelperBeside(bundlePath, dir, arch);
+      return (
+        fs.existsSync(targetHelper) && createHash('sha256').update(fs.readFileSync(targetHelper)).digest('hex') === expectedHelperDigest
+      );
+    };
+    try {
+      if (fs.existsSync(target) && readBundleDigest(target) === digest) {
+        return verifyHelper() ? target : undefined;
+      }
+      const content = fs.readFileSync(bundlePath);
+      if (createHash('sha256').update(content).digest('hex') !== digest) return undefined;
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const temp = `${target}.${randomUUID()}.tmp`;
+      try {
+        fs.writeFileSync(temp, content, { flag: 'wx', mode: 0o600 });
+        fs.renameSync(temp, target);
+      } finally {
+        try {
+          fs.rmSync(temp, { force: true });
+        } catch {
+          // Ignore temp cleanup failure.
+        }
+      }
+      if (!verifyHelper()) return undefined;
+      markRuntimeLeaseCapable(dir);
+      return target;
+    } catch {
+      if (!fs.existsSync(target) || readBundleDigest(target) !== digest) return undefined;
+      try {
+        return verifyHelper() ? target : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  function immutableRuntimePath(digest: string | null, fallback: string): string {
+    if (digest) {
+      const storageCopy = path.join(storage, 'runtime', digest, 'index.cjs');
+      if (fs.existsSync(storageCopy)) return storageCopy;
+      const sharedCopy = path.join(coagentRootForHome(os.homedir()), 'runtime', digest, 'index.cjs');
+      if (fs.existsSync(sharedCopy)) return sharedCopy;
+      if (vscode.env.remoteName) {
+        const copied = ensureStorageRuntimeCopy(fallback, digest);
+        if (copied) return copied;
+      }
+    }
+    return fallback;
+  }
+  function servingBundlePath(): string {
+    return immutableRuntimePath(servingBundle.digest, servingBundle.bundlePath);
+  }
+  let refusedSwitch: { digest: string; pinKey: string; outcome: 'pinned-blocked' | 'downgrade-blocked' } | undefined;
+  function isRefusedDigest(digest: string, bundleVersion: string): boolean {
+    if (!refusedSwitch || refusedSwitch.digest !== digest) return false;
+    return refusedSwitch.pinKey === pointerPinKey(bundleVersion);
+  }
+  function hasActiveCoagentTasks(): boolean {
+    for (const root of new Set([storage, coagentRootForHome(os.homedir())])) {
+      if (hasRunningTasks(root)) return true;
+    }
+    return false;
+  }
+  async function waitForRunningTasksToFinish(notifyWait: () => void): Promise<boolean> {
+    while (!isDeactivating && hasActiveCoagentTasks()) {
+      notifyWait();
+      await sleepCancellable(runtimeSwitchPollMs);
+    }
+    return !isDeactivating;
+  }
   let profileRegistration: VscodeRegistration | undefined;
+  let runtimeInstall: Promise<boolean> = Promise.resolve(true);
   /**
    * Keeps CoAgent8 in the profile `mcp.json`, where VS Code lists installed MCP servers. When
    * that fails, the definition provider below still offers the server.
    */
   // Synchronizations run in order, each under the lease every window shares.
-  let profileSync = Promise.resolve();
-  function syncProfile(restore = false, adopt = false): Promise<void> {
-    if (isDeactivating) return Promise.resolve();
-    profileSync = profileSync.then(async () => {
-      if (isDeactivating) return;
+  type ProfileSyncOutcome = VscodeRegistration | 'error';
+  let profileSync: Promise<ProfileSyncOutcome | undefined> = Promise.resolve(undefined);
+  function syncProfile(
+    restore = false,
+    adopt = false,
+    beforeWrite?: () => boolean | Promise<boolean>,
+  ): Promise<ProfileSyncOutcome | undefined> {
+    if (isDeactivating) return Promise.resolve(undefined);
+    profileSync = profileSync.then(async (): Promise<ProfileSyncOutcome | undefined> => {
+      if (isDeactivating) return undefined;
       try {
-        profileRegistration = await syncVscodeRegistration({
+        const reg = await syncVscodeRegistration({
           storagePath: storage,
-          bundle: context.asAbsolutePath('dist/index.cjs'),
+          bundle: servingBundlePath(),
           server: server(),
           home: os.homedir(),
           installation: path.dirname(context.extensionPath),
-          version,
+          version: servingBundle.bundleVersion,
           adopt,
           folders: folders(),
           restore,
+          beforeWrite,
           onCleanupWarning: warning => report({ profileCleanupWarning: warning }),
         });
-        noteWorkspaceDuplicate();
+        if (reg !== 'deferred') {
+          profileRegistration = reg;
+          noteWorkspaceDuplicate();
+        }
+        return reg;
       } catch (error) {
         profileRegistration = undefined;
         showLifecycleError(error);
+        return 'error';
       }
     });
     trackTask(profileSync);
     return profileSync;
+  }
+  async function syncProfileForSwitch(
+    nextBundle: { bundlePath: string; bundleVersion: string; digest: string | null },
+    notifyWait: () => void,
+    waitFirst = false,
+  ): Promise<{ switched: boolean; wrote: boolean }> {
+    if (waitFirst && !(await waitForRunningTasksToFinish(notifyWait))) return { switched: false, wrote: false };
+    for (;;) {
+      if (isDeactivating) return { switched: false, wrote: false };
+      const prevBundle = servingBundle;
+      servingBundle = nextBundle;
+      const reg = await syncProfile(false, false, () => {
+        if (isDeactivating) return false;
+        if (hasActiveCoagentTasks()) {
+          notifyWait();
+          return false;
+        }
+        return true;
+      });
+      if (isDeactivating) return { switched: false, wrote: false };
+      if (reg === undefined || reg === 'error') {
+        servingBundle = prevBundle;
+        return { switched: false, wrote: false };
+      }
+      if (reg !== 'deferred') return { switched: true, wrote: reg === 'registered' };
+      servingBundle = prevBundle;
+      if (!(await waitForRunningTasksToFinish(notifyWait))) return { switched: false, wrote: false };
+    }
   }
   /**
    * The profile entry serves every window, so a workspace that also registers CoAgent8 lists it
@@ -471,40 +692,209 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       "CoAgent8 is registered in this workspace's .vscode/mcp.json and in your user MCP servers, so VS Code lists it twice. Remove one of them.",
     );
   }
-  const activated = syncProfile();
+  const activated = syncProfile(false, false, () => !isDeactivating && !hasActiveCoagentTasks()).then(reg => {
+    if (reg === 'deferred' && !isDeactivating) {
+      const noWaitNotice = () => {};
+      trackDeferredActivation(
+        syncProfileForSwitch(servingBundle, noWaitNotice, true).then(async ({ switched, wrote }) => {
+          if (!switched || !wrote || isDeactivating) return;
+          if (!(await waitForRunningTasksToFinish(noWaitNotice)) || isDeactivating) return;
+          changed.fire();
+        }),
+      );
+    }
+  });
   // Each listener returns its synchronization, so a caller can await the entry it writes.
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(event => {
       if (!event.affectsConfiguration('coagent8')) return undefined;
       clearCliResolverCache();
-      const synced = syncProfile();
-      changed.fire();
+      const synced = syncProfile(false, false, () => !isDeactivating && !hasActiveCoagentTasks()).then(reg => {
+        if (reg === 'deferred' && !isDeactivating) {
+          void scheduleClientExtensionRefresh();
+          return reg;
+        }
+        if (!isDeactivating && reg !== 'error') changed.fire();
+        return reg;
+      });
+      trackTask(synced);
       return synced;
     }),
   );
-  context.subscriptions.push(
-    vscode.extensions.onDidChange(() => {
-      clearCliResolverCache();
-      const synced = syncProfile();
+  let lastExtensionPaths = extensionPathsSnapshot();
+  let runtimeSwitch = Promise.resolve();
+  async function applyClientExtensionRefresh(): Promise<void> {
+    if (isDeactivating) return;
+    let waitNotified = false;
+    const notifyWait = () => {
+      if (waitNotified || isDeactivating) return;
+      waitNotified = true;
+      void vscode.window.showInformationMessage(
+        'A supported client extension changed; CoAgent8 restarts when the running CoAgent8 tasks finish.',
+      );
+    };
+    const { switched } = await syncProfileForSwitch(servingBundle, notifyWait, true);
+    if (!switched || isDeactivating) return;
+    if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+    changed.fire();
+  }
+  function scheduleClientExtensionRefresh(): Promise<void> {
+    runtimeSwitch = runtimeSwitch.then(() => applyClientExtensionRefresh());
+    trackTask(runtimeSwitch);
+    return runtimeSwitch;
+  }
+  function syncProfileGated(): Promise<void> {
+    return syncProfile(false, false, () => !isDeactivating && !hasActiveCoagentTasks()).then(reg => {
+      if (reg === 'deferred' && !isDeactivating) {
+        return scheduleClientExtensionRefresh();
+      }
+      return undefined;
+    });
+  }
+  function handleExtensionsChanged(): Promise<void> {
+    if (isDeactivating) return Promise.resolve();
+    clearCliResolverCache();
+    const currentExtensionPaths = extensionPathsSnapshot();
+    const extensionPathsChanged = currentExtensionPaths !== lastExtensionPaths;
+    lastExtensionPaths = currentExtensionPaths;
+    if (vscode.env.remoteName) {
+      const { bundlePath, bundleVersion } = installedExtensionBundle();
+      const diskDigest = readBundleDigest(bundlePath);
+      const bundleChanged = Boolean(diskDigest && diskDigest !== servingBundle.digest);
+      if (!bundleChanged) {
+        if (extensionPathsChanged) return scheduleClientExtensionRefresh();
+        return syncProfileGated();
+      }
+      runtimeSwitch = runtimeSwitch.then(async () => {
+        if (isDeactivating) return;
+        let waitNotified = false;
+        const notifyWait = () => {
+          if (waitNotified || isDeactivating) return;
+          waitNotified = true;
+          void vscode.window.showInformationMessage('A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.');
+        };
+        if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+        const latest = installedExtensionBundle();
+        const latestDigest = readBundleDigest(latest.bundlePath);
+        if (!latestDigest || latestDigest === servingBundle.digest) return;
+        const immutableCopy = ensureStorageRuntimeCopy(latest.bundlePath, latestDigest) ?? latest.bundlePath;
+        const { switched } = await syncProfileForSwitch(
+          { bundlePath: immutableCopy, bundleVersion: latest.bundleVersion, digest: latestDigest },
+          notifyWait,
+          true,
+        );
+        if (!switched || isDeactivating) return;
+        if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+        changed.fire();
+      });
+      trackTask(runtimeSwitch);
+      return runtimeSwitch;
+    }
+    const { bundlePath, bundleVersion } = installedExtensionBundle();
+    const diskDigest = readBundleDigest(bundlePath);
+    if (!diskDigest || diskDigest === servingBundle.digest || isRefusedDigest(diskDigest, bundleVersion)) {
+      if (extensionPathsChanged) return scheduleClientExtensionRefresh();
+      return syncProfileGated();
+    }
+    runtimeSwitch = runtimeSwitch.then(async () => {
+      if (isDeactivating) return;
+      await runtimeInstall;
+      if (isDeactivating) return;
+      const beforeWait = installedExtensionBundle();
+      const beforeWaitDigest = readBundleDigest(beforeWait.bundlePath);
+      if (!beforeWaitDigest || beforeWaitDigest === servingBundle.digest || isRefusedDigest(beforeWaitDigest, beforeWait.bundleVersion)) {
+        if (extensionPathsChanged) await applyClientExtensionRefresh();
+        return;
+      }
+      let waitNotified = false;
+      const notifyWait = () => {
+        if (waitNotified || isDeactivating) return;
+        waitNotified = true;
+        void vscode.window.showInformationMessage('A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.');
+      };
+      if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
+      const latest = installedExtensionBundle();
+      const latestDigest = readBundleDigest(latest.bundlePath);
+      if (!latestDigest || latestDigest === servingBundle.digest || isRefusedDigest(latestDigest, latest.bundleVersion)) return;
+
+      let switchedVersion: string;
+      let switchedDigest: string;
+      let switchedPath: string;
+      const sharedPointer = readSelectedPointer(latest.bundleVersion);
+      if (sharedPointer && sharedPointer.digest === latestDigest) {
+        // Another window already installed and selected this digest; switch this window without reinstalling.
+        switchedVersion = sharedPointer.version;
+        switchedDigest = sharedPointer.digest;
+        switchedPath = immutableRuntimePath(sharedPointer.digest, latest.bundlePath);
+        report({ runtimeSwitch: { version: switchedVersion, digest: switchedDigest, action: 'adopted' } });
+      } else {
+        const nodePath = vscode.workspace.getConfiguration('coagent8').get<string>('nodePath', 'node').trim();
+        if (!nodePath) {
+          report({ runtimeSwitchError: 'Configure coagent8.nodePath with a Node.js 24+ executable.' });
+          return;
+        }
+        try {
+          const res = await installAndSelectVerifiedRuntime({
+            home: os.homedir(),
+            runtimeSource: latest.bundlePath,
+            version: latest.bundleVersion,
+            replaceEqualVersion: true,
+            nodePath,
+            env: setupEnvironment(),
+            cwd: os.homedir(),
+          });
+          if (res.cleanupWarning) report({ runtimeCleanupWarning: res.cleanupWarning });
+          if (res.action === 'downgrade-blocked' || res.action === 'pinned-blocked') {
+            refusedSwitch = { digest: latestDigest, pinKey: pointerPinKey(latest.bundleVersion), outcome: res.action };
+            report({ runtimeSelection: res });
+            return;
+          }
+          if (res.action === 'kept-incumbent' || (res.action === 'noop' && res.digest !== latestDigest)) {
+            report({ runtimeSelection: res });
+            return;
+          }
+          switchedVersion = res.version;
+          switchedDigest = res.digest;
+          switchedPath = res.runtimePath;
+          report({ runtimeSwitch: { version: res.version, digest: res.digest, action: res.action } });
+        } catch (error) {
+          report({ runtimeSwitchError: redactDiagnostic(error instanceof Error ? error.message : 'Runtime switch failed.') });
+          return;
+        }
+      }
+
+      refusedSwitch = undefined;
+      const { switched } = await syncProfileForSwitch(
+        { bundlePath: switchedPath, bundleVersion: switchedVersion, digest: switchedDigest },
+        notifyWait,
+        true,
+      );
+      if (!switched || isDeactivating) return;
+      // Re-check once more right before firing changed so a task started during syncProfile is not interrupted.
+      if (!(await waitForRunningTasksToFinish(notifyWait)) || isDeactivating) return;
       changed.fire();
-      return synced;
-    }),
-  );
+      void vscode.window.showInformationMessage(
+        `CoAgent8 switched to the newly installed build ${switchedVersion} (${switchedDigest.slice(0, 8)}).`,
+      );
+    });
+    trackTask(runtimeSwitch);
+    return runtimeSwitch;
+  }
+  context.subscriptions.push(vscode.extensions.onDidChange(() => handleExtensionsChanged()));
   context.subscriptions.push(
     vscode.lm.registerMcpServerDefinitionProvider('coagent8', {
       onDidChangeMcpServerDefinitions: changed.event,
       provideMcpServerDefinitions() {
         if (profileRegistration === 'declined' || hasManualVscodeRegistration(storage, folders())) return [];
         const { command, env } = server();
+        const bundlePath = servingBundlePath();
         return [
           new vscode.McpStdioServerDefinition(
             'CoAgent8',
             command,
-            [context.asAbsolutePath('dist/index.cjs'), 'mcp'],
+            [bundlePath, 'mcp'],
             env,
-            `${version}#${createHash('sha256')
-              .update(fs.readFileSync(context.asAbsolutePath('dist/index.cjs')))
-              .digest('hex')}`,
+            `${servingBundle.bundleVersion}#${servingBundle.digest ?? readBundleDigest(bundlePath) ?? ''}`,
           ),
         ];
       },
@@ -1651,11 +2041,13 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
   }
   /** A model's icon and what decides it: the user's rule, or the price rules. */
   function approvalOf(row: ModelCandidate): { icon: string; text: string } {
+    // The report evaluates a model with the configured default effort a turn runs it with (#294).
+    const at = row.approval.effort ? ` at effort ${row.approval.effort}` : '';
     const rule = ruleOf(row);
-    if (rule) return { icon: RULE_ITEMS.find(item => item.rule === rule)!.label.split(' ')[0]!, text: RULE_TEXT[rule] };
+    if (rule) return { icon: RULE_ITEMS.find(item => item.rule === rule)!.label.split(' ')[0]!, text: `${RULE_TEXT[rule]}${at}` };
     return row.approval.required
-      ? { icon: '$(question)', text: `asks: ${PRICE_REASONS[row.approval.basis] ?? row.approval.basis}` }
-      : { icon: '$(circle-large-outline)', text: 'runs without asking' };
+      ? { icon: '$(question)', text: `asks${at}: ${PRICE_REASONS[row.approval.basis] ?? row.approval.basis}` }
+      : { icon: '$(circle-large-outline)', text: `runs without asking${at}` };
   }
   /** One backend's models in one line, such as `8 models - 2 ask - 1 deny`. */
   function modelSummary(rows: ModelCandidate[]): string {
@@ -1699,12 +2091,21 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
    * Writes a backend's default model: updates a non-empty `coagent8.<id>.defaultModel` user
    * setting (which wins over config.json), otherwise writes `backends.<id>.defaultModel` in
    * config.json under its lock. Refuses any model on `governance.models.deny`.
+   * @param effort - When given, `backends.<id>.defaultEffort` is set (null removes it) in config.json,
+   * which has no VS Code setting (#294): in the same write as the model when the model goes to the
+   * file, else before the setting under the same config lease; if the setting then fails, the effort
+   * stays and the error says so.
    */
-  async function writeDefaultModel(id: ProviderId, model: string): Promise<void> {
+  async function writeDefaultModel(id: ProviderId, model: string, effort?: string | null, efforts: string[] = []): Promise<void> {
     if (!isValidModelIdentifier(model)) {
       throw new Error(`Invalid model identifier: '${redactDiagnostic(model, 64)}'`);
     }
+    if (effort !== undefined && effort !== null && !isReasoningEffort(effort)) {
+      throw new Error(`Invalid reasoning effort: '${redactDiagnostic(effort, 32)}'`);
+    }
     const file = configurationFile();
+    const where = shownPath(file, os.homedir());
+    const effortText = effort === undefined ? '' : ` with default effort ${effort ?? 'CLI default'}`;
     const configuration = vscode.workspace.getConfiguration('coagent8');
     const settingKey = `${id}.defaultModel`;
     const editorValue = configuration.inspect<string>(settingKey)?.globalValue;
@@ -1713,18 +2114,94 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       if (readGovernance(file).models.deny.some(listed => namesModelOrVariant(listed, model))) {
         throw new Error(`Model '${redactDiagnostic(model, 64)}' is denied by the user and cannot be set as the default.`);
       }
-      await startTracked(() => Promise.resolve(configuration.update(settingKey, model, vscode.ConfigurationTarget.Global)));
+      // The model goes to the VS Code setting as before (#238); the effort, which has no setting,
+      // goes to config.json (deny checks for the model and the pair under its lease). The setting
+      // is written while that lease is held (also without an effort choice, after the deny recheck),
+      // so Set as Default in another window waits for both writes. A failed setting write is
+      // reported; any written effort stays. Whether the effort changes is decided under the lease
+      // so a concurrent writer cannot cause a stale skip; an unchanged effort is no config.json write.
+      const chosen = effort as ReasoningEffort | null | undefined;
+      const updateSetting = async () => {
+        await configuration.update(settingKey, model, vscode.ConfigurationTarget.Global);
+      };
+      let effortWritten = false;
+      let settingStarted = false;
+      let effortNotSaved: unknown;
+      // Without the lease (read-only config directory) config.json keeps its effort, so the new
+      // default runs with the effort execution would apply to it: the configured one when the
+      // model accepts it (as resolveConfiguredEffort decides for a turn), else none. A denied
+      // (model, effort) pair is refused; otherwise the setting is written, with a warning only
+      // when the chosen effort was not saved.
+      const writeUnlocked = async (cause: unknown) => {
+        const retained = configuredEffort(id);
+        const catalog = { source: 'model report', models: [{ id: model, efforts }] };
+        const applied = resolveConfiguredEffort(id, retained, undefined, model, catalog, id === 'agy').effort;
+        const run = applied ? { effort: applied } : {};
+        if (readGovernance(file).models.deny.some(listed => namesModelRun(listed, model, run))) {
+          const what = applied
+            ? `Model '${redactDiagnostic(model, 64)}' with the configured reasoning effort '${applied}'`
+            : `Model '${redactDiagnostic(model, 64)}'`;
+          throw new Error(
+            `${what} is denied by the user, and ${where} cannot be written${chosen !== undefined && chosen !== (retained ?? null) ? ` to save the chosen effort ${chosen ?? 'CLI default'}` : ''}, so the default model stays as it was.`,
+            { cause },
+          );
+        }
+        if (chosen !== undefined && chosen !== (retained ?? null)) effortNotSaved = cause;
+        await updateSetting();
+      };
+      try {
+        await startTracked(async () => {
+          if (chosen === undefined) return withDefaultModelLease(model, file, updateSetting, writeUnlocked);
+          try {
+            await setDefaultEffort(id, chosen, file, {
+              model,
+              skipIfUnchanged: true,
+              afterWrite: ({ wrote }) => {
+                effortWritten = wrote;
+                settingStarted = true;
+                return updateSetting();
+              },
+            });
+          } catch (error) {
+            // A read-only config directory: the setting is written as before #294, after the deny
+            // check above; only a changed effort warns that it was not saved.
+            if (settingStarted || !isUnwritableConfigError(error)) throw error;
+            await writeUnlocked(error);
+          }
+        });
+      } catch (error) {
+        if (!effortWritten) throw error;
+        throw new Error(
+          `The default effort ${chosen ?? 'CLI default'} was saved in ${where}, but the VS Code setting coagent8.${settingKey} could not be written, so the default model stays as it was: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+      if (effortNotSaved !== undefined) {
+        void vscode.window.showWarningMessage(
+          `${backendLabel(id)} default model set to ${model} in VS Code setting coagent8.${settingKey}, but the default effort ${chosen ?? 'CLI default'} was not saved, because ${where} cannot be written: ${effortNotSaved instanceof Error ? effortNotSaved.message : String(effortNotSaved)}`,
+        );
+        return;
+      }
       void vscode.window.showInformationMessage(
-        `${backendLabel(id)} default model set to ${model} in VS Code setting coagent8.${settingKey}. New requests use it; running sessions keep theirs.`,
+        `${backendLabel(id)} default model set to ${model} in VS Code setting coagent8.${settingKey}${effort === undefined ? '' : `, default effort ${effort ?? 'CLI default'} in ${where}`}. New requests use it; running sessions keep theirs.`,
       );
       return;
     }
-    await startTracked(() => setDefaultModel(id, model, file));
+    await startTracked(() => setDefaultModel(id, model, file, effort === undefined ? {} : { effort: effort as ReasoningEffort | null }));
     void vscode.window.showInformationMessage(
-      `${backendLabel(id)} default model set to ${model} in ${shownPath(file, os.homedir())}. New requests use it; running sessions keep theirs.`,
+      `${backendLabel(id)} default model set to ${model}${effortText} in ${where}. New requests use it; running sessions keep theirs.`,
     );
   }
+  /** The configured default effort of a backend, or undefined when none is set or config.json cannot be read. */
+  function configuredEffort(id: ProviderId): string | undefined {
+    try {
+      return readDefaultEffort(id, configurationFile());
+    } catch {
+      return undefined;
+    }
+  }
   type ModelActionItem = vscode.QuickPickItem & { rule?: ApprovalRule | null; setDefault?: boolean };
+  type EffortItem = vscode.QuickPickItem & { effort: string | null };
   /**
    * Lists one backend's models, most expensive first, and sets the approval rule or default
    * model of the chosen one; the list is read again after each change.
@@ -1763,16 +2240,39 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       );
       if (chosen === 'back') return 'back';
       if (!chosen?.row) return;
+      // The actions change the model's own rule, as before #294; the configured effort is shown only
+      // as information, with the rule of its variant where that still decides a turn.
       const { row } = chosen,
-        current = ruleOf(row);
+        current: ApprovalRule | null = row.approval.modelRule ?? null;
+      const effortRule = row.approval.effortRule;
+      const RULE_ORDER: ApprovalRule[] = ['deny', 'ask', 'allow'];
+      const variantNote = (rule: ApprovalRule | null) =>
+        effortRule && (rule === null || RULE_ORDER.indexOf(effortRule.rule) < RULE_ORDER.indexOf(rule))
+          ? `; at effort ${row.approval.effort}: ${RULE_TEXT[effortRule.rule]} (${effortRule.entry})`
+          : '';
       const deniedList = readGovernance(configurationFile()).models.deny;
       const isDeniedModel = (model: string) => deniedList.some(listed => namesModelOrVariant(listed, model));
       const requiresEffort = row.effortRequired === true && row.efforts.length > 0;
+      // Codex and Claude Code take an optional effort beside the model: its default is CoAgent8's
+      // backends.<id>.defaultEffort, or the CLI's own (#294). agy carries the effort in the name.
+      const offersEffort = !requiresEffort && id !== 'agy' && row.efforts.length > 0;
+      // A stored effort this model does not take is not used (turns run the CLI default): it is
+      // shown as inactive and CLI default as current.
+      const storedEffort = offersEffort ? configuredEffort(id) : undefined;
+      const currentEffort = storedEffort && row.efforts.includes(storedEffort) ? storedEffort : undefined;
+      const inactiveEffort = storedEffort && !currentEffort ? storedEffort : undefined;
+      // An effort whose variant (`<model>-<effort>`) the user denies is not offered; a denial that
+      // decides only the configured effort keeps the other efforts and CLI default selectable.
+      const offeredEfforts = offersEffort
+        ? row.efforts.filter(effort => !deniedList.some(listed => namesModelRun(listed, row.model, { effort })))
+        : [];
       const allowedEfforts = requiresEffort ? row.efforts.filter(effort => !isDeniedModel(effortVariant(row.model, effort))) : [];
       // A denied current effort variant must not block switching to another allowed effort of the same model.
       const canSetDefault = requiresEffort
         ? !isDeniedModel(row.model) && allowedEfforts.length > 0
-        : !row.approval.denied && !isDeniedModel(row.model);
+        : offersEffort
+          ? !isDeniedModel(row.model)
+          : !row.approval.denied && !isDeniedModel(row.model);
       const backendDefault = report?.backends[id]?.defaultModel?.model;
       const defaultEffort =
         row.defaultSource && row.effortRequired && backendDefault?.startsWith(`${row.model}-`)
@@ -1782,7 +2282,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
         separator('Approval'),
         ...RULE_ITEMS.map(item => ({
           ...item,
-          description: item.rule === current ? `current - ${item.description}` : item.description,
+          description: `${item.rule === current ? 'current - ' : ''}${item.description}${variantNote(item.rule)}`,
         })),
         ...(canSetDefault
           ? [
@@ -1793,8 +2293,10 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
                 description: row.defaultSource
                   ? requiresEffort
                     ? `current${defaultEffort ? ` (${defaultEffort})` : ''} - choose effort for ${backendLabel(id)}`
-                    : `current - default for ${backendLabel(id)}`
-                  : requiresEffort
+                    : offersEffort
+                      ? `current (effort: ${currentEffort ?? 'CLI default'}${inactiveEffort ? `; configured ${inactiveEffort} not taken` : ''}) - choose effort for ${backendLabel(id)}`
+                      : `current - default for ${backendLabel(id)}`
+                  : requiresEffort || offersEffort
                     ? `choose effort and use for ${backendLabel(id)}`
                     : `use for ${backendLabel(id)}`,
               },
@@ -1814,7 +2316,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
         const picked = action[0]!;
         if (!picked.setDefault) {
           if (picked.rule === current) break;
-          // The entry that decides the model, such as the variant a default runs as, is the one changed.
+          // The model's own entry, such as the variant a default runs as, is the one changed (as before #294).
           const target = row.approval.ruleEntry ?? row.model;
           await startTracked(() => setModelRule(target, picked.rule ?? null, configurationFile()));
           vscode.window.setStatusBarMessage(`CoAgent8: ${target} - ${picked.rule ? RULE_TEXT[picked.rule] : 'price rules'}`, 5000);
@@ -1836,8 +2338,35 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           if (!effortChoice?.length) return;
           targetModel = effortVariant(row.model, effortChoice[0]!.label);
         }
+        let targetEffort: string | null | undefined;
+        if (offersEffort) {
+          const items: EffortItem[] = [
+            {
+              label: 'CLI default',
+              effort: null,
+              description:
+                currentEffort !== undefined
+                  ? "the CLI's own setting"
+                  : inactiveEffort
+                    ? `current - configured ${inactiveEffort} is not taken by ${row.model}`
+                    : 'current',
+            },
+            ...offeredEfforts.map(effort => ({ label: effort, effort, description: effort === currentEffort ? 'current' : undefined })),
+          ];
+          const effortChoice = await choose<EffortItem>({
+            title: `${row.model} - Default Effort`,
+            step: [4, 4],
+            back: true,
+            placeholder: `Choose the reasoning effort ${backendLabel(id)} uses when a request names none`,
+            items,
+          });
+          if (effortChoice === 'back') continue;
+          if (!effortChoice?.length) return;
+          targetEffort = effortChoice[0]!.effort;
+        }
         try {
-          await writeDefaultModel(id, targetModel);
+          // The chosen effort, or its removal, is applied to the file as it is under the lease.
+          await writeDefaultModel(id, targetModel, targetEffort, row.efforts);
         } catch (error) {
           if (isDeactivating) return;
           void vscode.window.showErrorMessage(
@@ -2374,7 +2903,17 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     }),
   );
   trackTask(finishRemovals(true).catch(removalFailed));
-  const runtimeInstall: Promise<boolean> = vscode.env.remoteName
+  const activationPointer = vscode.env.remoteName ? null : readSelectedPointer(servingBundle.bundleVersion);
+  const activationEqualVersionReplace = Boolean(
+    !vscode.env.remoteName &&
+    servingBundle.digest &&
+    activationPointer &&
+    !activationPointer.pinned &&
+    activationPointer.digest !== servingBundle.digest &&
+    compareSemver(servingBundle.bundleVersion, activationPointer.version) === 0,
+  );
+  let activationSelectedPointer: { bundlePath: string; bundleVersion: string; digest: string } | undefined;
+  runtimeInstall = vscode.env.remoteName
     ? Promise.resolve(true)
     : trackTask(
         (async () => {
@@ -2382,14 +2921,26 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           if (!nodePath) throw new Error('Configure coagent8.nodePath with a Node.js 24+ executable.');
           const res = await installAndSelectVerifiedRuntime({
             home: os.homedir(),
-            runtimeSource: context.asAbsolutePath('dist/index.cjs'),
-            version,
+            runtimeSource: servingBundle.bundlePath,
+            version: servingBundle.bundleVersion,
+            ...(activationEqualVersionReplace ? { replaceEqualVersion: true } : {}),
             nodePath,
             env: setupEnvironment(),
             cwd: os.homedir(),
           });
-          if (res.action === 'kept-incumbent' || res.action === 'downgrade-blocked' || res.action === 'pinned-blocked') {
+          if (res.action === 'downgrade-blocked' || res.action === 'pinned-blocked') {
+            if (servingBundle.digest) {
+              refusedSwitch = {
+                digest: servingBundle.digest,
+                pinKey: pointerPinKey(servingBundle.bundleVersion),
+                outcome: res.action,
+              };
+            }
             report({ runtimeSelection: res });
+          } else if (res.action === 'kept-incumbent') {
+            report({ runtimeSelection: res });
+          } else if (res.action === 'installed' || res.action === 'updated') {
+            activationSelectedPointer = { bundlePath: res.runtimePath, bundleVersion: res.version, digest: res.digest };
           }
           if (res.cleanupWarning) {
             report({ runtimeCleanupWarning: res.cleanupWarning });
@@ -2400,6 +2951,18 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           return false;
         }),
       );
+  if (!vscode.env.remoteName) {
+    trackDeferredActivation(
+      runtimeInstall.then(async runtimeReady => {
+        if (!runtimeReady || isDeactivating || !activationSelectedPointer) return;
+        const noWaitNotice = () => {};
+        const { switched, wrote } = await syncProfileForSwitch(activationSelectedPointer, noWaitNotice);
+        if (!switched || !wrote || isDeactivating) return;
+        if (!(await waitForRunningTasksToFinish(noWaitNotice)) || isDeactivating) return;
+        changed.fire();
+      }),
+    );
+  }
   /**
    * Migrates owned CLI chat registrations once from legacy `<sha256>` paths to the stable launcher.
    * Subsequent updates switch the pointer only and show no Update CLI Chats or Restart Extensions prompt.

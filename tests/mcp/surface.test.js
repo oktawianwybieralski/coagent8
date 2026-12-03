@@ -357,6 +357,9 @@ test('CONTEXT-001 budgets: server instructions and model-visible tool definition
     consultProperties.output_price_below,
     'review takes the same limit',
   );
+  const reviewReviewerChecks = tools.find(t => t.name === 'review').inputSchema.properties.reviewer_checks;
+  assert.deepEqual(reviewReviewerChecks.enum, ['none', 'run'], 'review exposes reviewer_checks enum (#296)');
+  assert.ok(reviewReviewerChecks.description, 'review.reviewer_checks is described');
   const doctor = tools.find(t => t.name === 'doctor');
   assert.match(doctor.description, /efforts, output prices, approval need; or backend health/);
   assert.deepEqual(
@@ -427,6 +430,74 @@ test('SIMPLIFY-001: one alias table maps each deprecated tool and run action to 
         );
       }
     }
+  } finally {
+    adapterRegistry.agy = original;
+  }
+});
+
+test('server activity registry writes no file at startup, tracks admitted tools/call, and deletes at 0', async () => {
+  const { adapterRegistry } = require('../../src/backends/registry.ts');
+  const { saveConfig } = require('../../src/config.ts');
+  const { hasRunningTasks } = require('../../src/sessions/tasks.ts');
+  const { randomUUID } = require('node:crypto');
+
+  const activityDir = path.join(tempDir, 'activity');
+  fs.rmSync(activityDir, { recursive: true, force: true });
+
+  const server = createServer();
+  assert.equal(fs.existsSync(activityDir), false, 'createServer does no activity file I/O before first tool call');
+
+  const original = adapterRegistry.agy;
+  let releaseTurn;
+  let turnEntered;
+  const enteredPromise = new Promise(resolve => {
+    turnEntered = resolve;
+  });
+  const gatePromise = new Promise(resolve => {
+    releaseTurn = resolve;
+  });
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, version: 'fixture', config: { defaultModel: 'fixture-model' } }),
+    execute: async () => {
+      turnEntered();
+      await gatePromise;
+      return {
+        status: 'completed',
+        isError: false,
+        output: 'ok',
+        nativeSessionId: randomUUID(),
+        model: 'm',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  try {
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, hostConsent: true });
+    const call = server._requestHandlers.get('tools/call');
+    const pending = call(
+      { method: 'tools/call', params: { name: 'consult', arguments: { workspace_path: tempDir, proposal: 'Check activity' } } },
+      { signal: new AbortController().signal },
+    );
+    await enteredPromise;
+
+    const filesDuringCall = fs.readdirSync(activityDir).filter(f => f.endsWith('.json'));
+    assert.equal(filesDuringCall.length, 1, 'activity file exists while tool call runs');
+    const record = JSON.parse(fs.readFileSync(path.join(activityDir, filesDuringCall[0]), 'utf8'));
+    assert.equal(record.pid, process.pid);
+    assert.equal(record.active, 1);
+    assert.equal(hasRunningTasks(tempDir), true, 'hasRunningTasks detects active server call');
+
+    releaseTurn();
+    await pending;
+    assert.equal(
+      fs.existsSync(activityDir) ? fs.readdirSync(activityDir).filter(f => f.endsWith('.json')).length : 0,
+      0,
+      'activity file is deleted when active count returns to 0',
+    );
+    assert.equal(hasRunningTasks(tempDir), false);
   } finally {
     adapterRegistry.agy = original;
   }

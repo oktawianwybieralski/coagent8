@@ -114,7 +114,7 @@ The retired src/constants.ts forwarding module has no compatibility exemption.
 | consult | Plain second opinion; proposal required, optional architecture/debug/implementation analysis |
 | review | Git review the reviewer reads itself in one turn (REVIEW-002, #282), State Envelope and server-derived READY/BLOCKED/NOT_RUN (#284); approved `checks` run by the server first (REVIEW-003) |
 | delegate | Host turn (after consent) that edits the work tree, with task, scope and checks; disjoint writers per work tree under a root budget; observed Git changes reported apart from the answer ([DELEGATE-001w](#write-delegation-delegate-001w)); returns a task handle at once, `wait` and caller wake-up, optional server-owned `loop` ([DELEGATE-001c](#asynchronous-delegation-and-caller-wake-up-delegate-001c)) |
-| doctor | Default model view (cached): per backend its models, efforts, output prices, default and approval need; scope health: installation/auth/profile evidence, server version, runtime path, defaults, quotas |
+| doctor | Default model view (cached): per backend its models, efforts, output prices, default and approval need; scope health: installation/auth/profile evidence, server version and runtime build (`version (short digest)`), runtime path, defaults, quotas |
 | session | Workspace-scoped list (`mine`), history or messages only (`from: start|end`), a delegation's task record with a progress view (elapsed time against the budget; from a backward history scan of at most 4 pages of 50 events, redacted like diagnostics: the running tool matched by tool id, the latest 10 events and the last assistant text, redacted whole before its end is taken and omitted when only a fragment was read; for a running delegate the files changed so far, by Git status entries compared both ways with the status at its start plus committed paths, no file content read, every Git read lock-free under one 5 s deadline; a part that cannot be read or established is `unavailable`), a root's limits and tasks, close; continuation uses session_handle |
 | cancel | Stops a known active/abandoned session turn, idle returns false; or every task of a root ([parallel workers](#parallel-workers-159-to-162)) |
 | issue | Fills in the GitHub bug report form link with a sanitized report and returns it for review; opens the browser only with `open_browser: true` (the CLI asks first on a terminal, or takes `--open`); does not submit it |
@@ -179,14 +179,47 @@ client's server reads them from the file, and the VS Code command Manage Model
 Approvals edits them there; when setting a backend's default model, it updates a
 non-empty `coagent8.<id>.defaultModel` user setting in place and otherwise writes
 `backends.<id>.defaultModel` (with its effort suffix when required, refusing denied
-models) to the file. Workspace/default editor settings are not passed. Recorded defaults and remembered approvals write
+models) to the file. For a model with an optional effort (Codex, Claude Code) it
+also offers that model's efforts plus "CLI default" and writes or removes
+`backends.<id>.defaultEffort` in the file (no VS Code setting exists for it, #294).
+`setDefaultModel` writes the model and the effort in one write under the file lease,
+applied to the file as it is then and refused when `governance.models.deny` names the
+model (also for CLI default) or the pair; the picker does not offer denied pairs. On
+the VS Code setting path `setDefaultEffort` writes only the effort, with the same deny
+checks under the lease, and the extension writes the setting in its `afterWrite`
+callback before the lease is released, so another window's Set as Default waits for
+both writes; if the setting fails, the error says so and the effort stays as written
+(no rollback). The approval actions change the model's own entry (`approval.ruleEntry`
+and `modelRule`, as before #294); a rule naming only the configured effort's variant
+(`approval.effortRule`) is shown beside each action whose outcome it would override,
+and the list shows the decision execution makes (`approval.effort`). Preparation (`prepareTask`)
+resolves the configured effort before the deny rule, consent and its revalidation,
+so the user's rules govern it like an explicit effort: it applies only when the
+turn has no explicit or session `reasoning_effort` (a session's effort is kept when
+the call names the session's model by another spelling, compared after
+resolution), the backend is not agy and the CLI's catalog lists the model with that
+effort; otherwise a warning, and the CLI's own default applies. The controller
+passes it to the adapter as `defaultReasoningEffort`; the session keeps only an
+explicit effort. Without an explicit or configured effort a turn runs exactly as
+before #294: Codex sends `model_reasoning_effort` from config.toml, else `low`,
+with unchanged governance;
+Claude Code passes `--effort` and sets
+`CLAUDE_CODE_EFFORT_LEVEL` (which outranks `--effort`) only for an explicit or
+configured effort, and otherwise leaves an inherited value alone. A price-limited
+call (`output_price_below` without a model) evaluates each candidate, the default
+included, with the effort it would run (explicit, else the configured one it
+accepts) against the deny list (`effectiveEffort` in src/models/selection.ts). The
+model report and Manage Model Approvals evaluate approval the same way
+(`approval.effort`), while other permitted efforts stay selectable. doctor fills
+`configuredEfforts` from the configuration snapshot that supplies its models and
+renders the summary line inside the byte budget, before model rows are fitted. Workspace/default editor settings are not passed. Recorded defaults and remembered approvals write
 only to the file. Other hosts/CLI read the file, not VS Code settings. Unknown
 file properties are ignored and dropped on write; malformed/unreadable/invalid
 existing config blocks execution with POLICY_DENIED. Discovery remains available.
 
 Core fields are schemaVersion: 1, defaultBackend, routing.strategy
 (fixed or smart_quota), routing.allowedBackends (codex/claude/agy), per-backend
-defaultModel/executable, governance and answerLanguage. The pre-release gemini backend alias and
+defaultModel/defaultEffort/executable, governance and answerLanguage. The pre-release gemini backend alias and
 GEMINI_PATH were removed by owner decision; agy/AGY_PATH are current.
 
 `answerLanguage` (owner decision 2026-11-01, default English, `null` for no instruction) goes
@@ -501,7 +534,16 @@ command's output (about 10,000 tokens), so reviewers saw only some of each part 
 PARTIAL, and the end mark proved only that the last line was read.
 
 **Checks in review (`REVIEW-003`, owner decision 2026-11-03).** A reviewer's own CHECKS line is not
-evidence (since #211 it may run commands, but the server does not observe them). `review` takes `checks`, approved like those of the
+evidence (since #211 it may run commands, but the server does not observe them). `review` takes
+`reviewer_checks` (`"none"` | `"run"`, #296), defaulting from `review.reviewerChecks` in `config.json`
+and itself defaulting to `"none"`. With `"none"`, the prompt instructs the reviewer to read the change
+with Git, files and searches only, not to run typecheck, tests, builds or other project commands, to
+rely on the server `checks` results when given, and to report `CHECKS: not run by the reviewer`; the
+envelope gate accepts that line as unrun checks without turning the verdict into `NOT_RUN` or `BLOCKED`
+for that alone, and when server `checks` are present the caveat reports plainly that the reviewer
+ran no checks alongside how many server checks passed without claiming which check kinds they
+covered. With `"run"`, the reviewer may run project commands in its snapshot as before. `review`
+takes `checks`, approved like those of the
 `delegate` loop (an exact entry of `allowedChecks` or the user's form). The server runs them in
 the work tree, which `assertReviewWorkspace` has made the reviewed state, before the turn; a check
 that changes the collected input is refused before any turn. Their results go into the prompt,
@@ -1128,9 +1170,22 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
      host registration.
    - Full SemVer 2.0.0 precedence including prereleases (`newerVersion`) governs pointer
      updates: higher wins; equal version and digest is a no-op; equal version with another
-     digest keeps the incumbent and reports it; lower versions never overwrite the pointer
-     (downgrade guard) unless an explicit persisted pin (`coagent8 runtime rollback|pin`)
-     overrides it until `coagent8 runtime unpin`.
+     digest keeps the incumbent and reports it (except when the VS Code extension explicitly
+     replaces an unpinned equal-version pointer on `extensions.onDidChange` or activation,
+     `#295`); lower versions never overwrite the pointer (downgrade guard) unless an explicit
+     persisted pin (`coagent8 runtime rollback|pin`) overrides it until `coagent8 runtime unpin`.
+   - Each VS Code window tracks its own serving bundle and digest (used by `syncProfile` and
+     `provideMcpServerDefinitions` so config refreshes during a wait never restart the server
+     early). When `vscode.extensions.onDidChange` sees an on-disk digest differing from the
+     window's serving digest (and not previously refused for the current pin state), it polls
+     until all live delegation tasks and active session turns (`activeTurnAt` with live owner
+     process) finish across both data dirs (showing one notice when the wait starts), adopts
+     the shared pointer if another window already switched or otherwise verifies and selects
+     the new runtime, re-checks for tasks right before firing the MCP definition change, and
+     notifies the user with the build version and 8-hex digest (`#295`). Unchanged bundles
+     fire no runtime definition change. Extension hosts and servers from older builds cannot
+     run the new switch handler, so the first upgrade to this build still needs one reload.
+     `doctor` (`scope: "health"`) reports the startup-cached running build as `<version> (<8-hex>)`.
 3. **One-time migration and update behavior**:
    - Owned legacy `<sha256>` CLI registrations and shims migrate once to the stable launcher
      after installation and verification, preserving manual/edited entries. The migration of
@@ -1925,6 +1980,7 @@ only with a new owner decision; details and evidence remain in Git history.
 | 2026-12-01 | Owner decision (#288): `delegate` supports an opt-in fixed trailing `RESULT` section (`Changed`, `Check`, `Undone`), off by default, configured via `delegate.resultSection` in `config.json` to preserve the 7,700 B model-visible tool-definition budget; when enabled, the prompt asks for it, the formatted result places it last before the footer (after observed changes and any loop report), and a missing or incomplete section adds a warning. |
 | 2026-12-02 | Owner decision (#286, #287, #290, #292): review Git commands run under the call's own execution or teardown budget instead of a fixed 15 s per-command timeout; review copies are no longer registered worktrees of the user's repository (avoiding worktree registry locks and prune races; registered worktrees from earlier versions are left for `git worktree prune` / the user), and instead each review allocates a new unique lightweight `git clone --shared` directory (`<key>-<id>`, never reused) under `c8wt` via exclusive `mkdir` with an owner record (`.coagent8-owner.json`), empty template, empty hooks, and empty `core.attributesFile` created inside the allocation, verified with `git rev-parse --absolute-git-dir --show-toplevel` before copying source `info/attributes` and checking out, isolated copy Git environment (stripping `REPOSITORY_LOCAL_GIT_ENV_VARS` and setting `GIT_NO_REPLACE_OBJECTS=1` for both snapshot Git commands and the reviewer backend process, plus `--no-replace-objects` in reviewer prompt commands), create-only/expected-SHA pin refs (`refs/coagent8/review/<name>/head` and optional `/base`) with best-effort stale cleanup and `for-each-ref` sweeping, fresh native session on continuation in a new snapshot directory with atomic `threadId`+`snapshotName` persistence in the controller's post-turn update, and post-turn `snapshotChanged` blocking on moved HEAD, index flags, tracked changes, or added/modified `.gitattributes` (case-insensitive on `win32`/`darwin`) / `info/attributes` (1 MiB cap, fail closed on non-`ENOENT` errors) while ignoring ordinary untracked outputs. |
 | 2026-12-02 | Owner request (#284, #285): reviews that never ran or finished without judgement (errors, refusals before the turn, timeouts, cancellations, rate limits) report `Verdict: NOT_RUN (<short reason>)` instead of `BLOCKED`, while keeping the judged `BLOCKED` verdict when a continuation fails after an earlier judged turn; and the server owns the `SNAPSHOT:` envelope line (prompt omits it, gate ignores any model-written value, formatter writes `SNAPSHOT: <server snapshot>` while post-turn `verifyReviewSnapshot` / `snapshotChanged` still block). |
+| 2026-12-02 | Owner request (#294): a backend's default reasoning effort is a CoAgent8 setting, `backends.<id>.defaultEffort` (`none` to `max`) in config.json. A turn without an explicit or session `reasoning_effort` uses it ahead of the CLI's own default, governed by the user's model rules like an explicit effort (also in price-limited selection and in doctor's approval view); without either, the CLI default runs exactly as before; an effort the CLI's catalog does not list for the model is left out with a warning instead of failing the turn; agy, whose models carry the effort in their name, ignores it. Manage Model Approvals' "Set as Default" offers it for models with an optional effort, with "CLI default" to remove it. |
 
 ## Known limitations
 

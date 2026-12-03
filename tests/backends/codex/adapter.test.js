@@ -365,6 +365,154 @@ test('readCodexConfig and normalizeReasoningEffort default safe reasoning depth 
   assert.equal(normalizeReasoningEffort('max'), 'max');
 });
 
+test('Codex runs an explicit effort, else the configured defaultEffort, else config.toml or low as before (#294)', async () => {
+  const turnStart = () =>
+    JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8')).records.find(r => r.method === 'turn/start').params;
+  const turnEffort = () => turnStart().effort;
+  fs.writeFileSync(process.env.CODEX_CONFIG_PATH, 'model_reasoning_effort = "medium"\n');
+  try {
+    // Adapter: explicit > defaultReasoningEffort > config.toml.
+    assert.equal((await execute('x', { ...options, reasoningEffort: 'high', defaultReasoningEffort: 'xhigh' })).status, 'completed');
+    assert.equal(turnEffort(), 'high');
+    await execute('x', { ...options, defaultReasoningEffort: 'xhigh' });
+    assert.equal(turnEffort(), 'xhigh');
+    await execute('x', { ...options });
+    assert.equal(turnEffort(), 'medium', 'config.toml without either');
+    await execute('x', { ...options, defaultReasoningEffort: 'bogus' });
+    assert.equal(turnEffort(), 'medium', 'an invalid configured effort falls back to config.toml');
+
+    // Controller: backends.codex.defaultEffort reaches a turn without reasoning_effort; an explicit one wins.
+    const routing = { strategy: 'fixed', allowedBackends: ['codex'] };
+    await saveConfig({ defaultBackend: 'codex', routing, backends: { codex: { defaultEffort: 'xhigh' } } });
+    const configured = await executeTask('q', 'q', { backend: 'codex', model: options.model }, directory);
+    assert.equal(configured.isError, false);
+    assert.equal(turnEffort(), 'xhigh');
+    const explicit = await executeTask('q', 'q', { backend: 'codex', model: options.model, reasoning_effort: 'low' }, directory);
+    assert.equal(explicit.isError, false);
+    assert.equal(turnEffort(), 'low');
+
+    // A configured effort the model does not accept is left out with a warning; the CLI's default applies.
+    await saveConfig({ defaultBackend: 'codex', routing, backends: { codex: { defaultEffort: 'minimal' } } });
+    const unaccepted = await executeTask('q', 'q', { backend: 'codex', model: options.model }, directory);
+    assert.equal(unaccepted.isError, false);
+    assert.equal(turnEffort(), 'medium', 'the CLI default as before: config.toml');
+    assert.ok(
+      unaccepted.warnings.some(w => /backends\.codex\.defaultEffort 'minimal' is not accepted by gpt-6\.1-sol/.test(w)),
+      JSON.stringify(unaccepted.warnings),
+    );
+  } finally {
+    fs.rmSync(process.env.CODEX_CONFIG_PATH, { force: true });
+    await saveConfig({ defaultBackend: 'codex', routing: { strategy: 'fixed', allowedBackends: ['codex'] }, backends: { codex: {} } });
+  }
+});
+
+test('the user rules govern a configured default effort like an explicit one (#294)', async () => {
+  const routing = { strategy: 'fixed', allowedBackends: ['codex'] };
+  try {
+    for (const rule of ['deny', 'ask']) {
+      await saveConfig({
+        defaultBackend: 'codex',
+        routing,
+        backends: { codex: { defaultEffort: 'xhigh' } },
+        governance: { models: { allow: [], ask: [], deny: [], [rule]: ['gpt-6.1-sol-xhigh'] } },
+      });
+      fs.rmSync(process.env.CODEX_FIXTURE_CAPTURE, { force: true });
+      await assert.rejects(
+        executeTask('q', 'q', { backend: 'codex', model: options.model }, directory),
+        { code: 'POLICY_DENIED' },
+        `a configured xhigh is refused by the ${rule} rule for gpt-6.1-sol-xhigh`,
+      );
+      await assert.rejects(executeTask('q', 'q', { backend: 'codex', model: options.model, reasoning_effort: 'xhigh' }, directory), {
+        code: 'POLICY_DENIED',
+      });
+      // The catalog read may start the app-server; no turn may.
+      const capture = fs.existsSync(process.env.CODEX_FIXTURE_CAPTURE)
+        ? JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8'))
+        : { records: [] };
+      assert.ok(!capture.records.some(r => r.method === 'turn/start'), 'no turn reached the CLI');
+      // Another effort of the same model is not covered by the rule.
+      const other = await executeTask('q', 'q', { backend: 'codex', model: options.model, reasoning_effort: 'high' }, directory);
+      assert.equal(other.isError, false);
+    }
+  } finally {
+    await saveConfig({
+      defaultBackend: 'codex',
+      routing,
+      backends: { codex: {} },
+      governance: { models: { allow: [], ask: [], deny: [] } },
+    });
+  }
+});
+
+test('a session keeps only an explicit effort, also when resumed under another spelling of its model (#294)', async () => {
+  const routing = { strategy: 'fixed', allowedBackends: ['codex'] };
+  const turnEffort = () =>
+    JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8')).records.find(r => r.method === 'turn/start').params.effort;
+  try {
+    await saveConfig({ defaultBackend: 'codex', routing, backends: { codex: { defaultEffort: 'xhigh' } } });
+    // A configured effort runs but is not stored in the session.
+    const configured = await executeTask('q', 'q', { backend: 'codex', model: options.model }, directory);
+    assert.equal(turnEffort(), 'xhigh');
+    assert.equal(getSession(readResult(configured).sessionHandle).reasoningEffort, undefined);
+
+    // An explicit effort is stored and reused on resume, even with `gpt-6-1-sol` for `gpt-6.1-sol`.
+    const explicit = await executeTask('q', 'q', { backend: 'codex', model: options.model, reasoning_effort: 'high' }, directory);
+    const handle = readResult(explicit).sessionHandle;
+    assert.equal(getSession(handle).reasoningEffort, 'high');
+    const resumed = await executeTask('q', 'q', { session_handle: handle, model: 'gpt-6-1-sol' }, directory);
+    assert.equal(resumed.isError, false);
+    assert.equal(turnEffort(), 'high', 'the session effort, not the configured default');
+    assert.equal(getSession(handle).reasoningEffort, 'high', 'and it stays saved');
+  } finally {
+    await saveConfig({
+      defaultBackend: 'codex',
+      routing,
+      backends: { codex: {} },
+      governance: { models: { allow: [], ask: [], deny: [] } },
+    });
+  }
+});
+
+test('CLI default (no explicit and no configured effort) sends exactly what origin/develop sent (#294)', async () => {
+  const routing = { strategy: 'fixed', allowedBackends: ['codex'] };
+  const turnStart = () =>
+    JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8')).records.find(r => r.method === 'turn/start').params;
+  // origin/develop (c9821ce): effort = normalizeReasoningEffort(options.reasoningEffort, readCodexConfig().defaultReasoningEffort).
+  const develop = () => normalizeReasoningEffort(undefined, readCodexConfig().defaultReasoningEffort);
+  try {
+    await saveConfig({
+      defaultBackend: 'codex',
+      routing,
+      backends: { codex: {} },
+      governance: { models: { allow: [], ask: [], deny: [] } },
+    });
+    for (const toml of [undefined, 'model_reasoning_effort = "high"\n', 'model_reasoning_effort = "ultra"\n']) {
+      if (toml === undefined) fs.rmSync(process.env.CODEX_CONFIG_PATH, { force: true });
+      else fs.writeFileSync(process.env.CODEX_CONFIG_PATH, toml);
+      await execute('x', { ...options });
+      assert.equal(turnStart().effort, develop(), `adapter, ${toml ?? 'no config.toml'}`);
+      const turn = await executeTask('q', 'q', { backend: 'codex', model: 'gpt-5.6-luna' }, directory);
+      assert.equal(turn.isError, false);
+      assert.equal(turnStart().effort, develop(), `controller, ${toml ?? 'no config.toml'}`);
+    }
+    assert.equal(develop(), 'low', 'an unknown config.toml value falls back to low, as before');
+    // Governance is unchanged too: a rule for an effort variant does not apply to the CLI default.
+    fs.rmSync(process.env.CODEX_CONFIG_PATH, { force: true });
+    await saveConfig({ defaultBackend: 'codex', routing, governance: { models: { allow: [], ask: [], deny: ['gpt-5.6-luna-medium'] } } });
+    const unchanged = await executeTask('q', 'q', { backend: 'codex', model: 'gpt-5.6-luna' }, directory);
+    assert.equal(unchanged.isError, false);
+    assert.equal(turnStart().effort, 'low');
+  } finally {
+    fs.rmSync(process.env.CODEX_CONFIG_PATH, { force: true });
+    await saveConfig({
+      defaultBackend: 'codex',
+      routing,
+      backends: { codex: {} },
+      governance: { models: { allow: [], ask: [], deny: [] } },
+    });
+  }
+});
+
 test('readCodexConfig reads only the top-level model keys, never comments, other keys or tables (AUD-P1-11)', () => {
   const file = path.join(directory, 'audit-config.toml');
   fs.writeFileSync(
@@ -573,6 +721,7 @@ test('EXEC-001-T08c: probe, listModels, and inspectQuota abort deterministically
 test('a Codex review turn runs with full access and the host tool guidance (#211)', async () => {
   const { execFileSync } = require('node:child_process');
   const { handleReview } = require('../../../src/mcp/tools/review.tool.ts');
+  const { HOST_TOOL_GUIDANCE, READ_ONLY_REVIEW_TOOL_GUIDANCE } = require('../../../src/mcp/constants.ts');
   const repo = path.join(directory, 'review-repo');
   fs.mkdirSync(repo);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
@@ -584,11 +733,12 @@ test('a Codex review turn runs with full access and the host tool guidance (#211
   git('commit', '-qm', 'base');
   fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 2;\n');
   await saveConfig({ defaultBackend: 'codex', routing: { strategy: 'fixed', allowedBackends: ['codex'] } });
-  await handleReview('review', { backend: 'codex', model: options.model }, repo);
+  await handleReview('review', { backend: 'codex', model: options.model, reviewer_checks: 'run' }, repo);
   const capture = JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8'));
   // Codex has no file tool: its shell (`exec_command`, feature `shell_tool`) is how it reads files.
   assert.ok(!capture.args.includes('features.shell_tool=false'), 'the shell stays on');
   assert.doesNotMatch(capture.prompt, /do not run shell commands/i, 'the prompt does not forbid the only way Codex reads files');
+  assert.ok(capture.prompt.includes(HOST_TOOL_GUIDANCE));
   assert.match(capture.prompt, /You can read files, run commands/);
   assert.match(capture.prompt, /Leave the workspace as you found it/);
   const start = capture.records.find(r => r.method === 'thread/start').params;
@@ -600,6 +750,16 @@ test('a Codex review turn runs with full access and the host tool guidance (#211
     ['experimentalFeature/list', 'mcpServerStatus/list', 'mcpServerStatus/list', 'turn/start'],
     'the turn starts only after the isolation checks',
   );
+
+  // Default (reviewer_checks: 'none') carries READ_ONLY_REVIEW_TOOL_GUIDANCE with the same full access (#296).
+  await handleReview('review', { backend: 'codex', model: options.model, instructions: 'default read-only check' }, repo);
+  const defaultCapture = JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8'));
+  assert.ok(!defaultCapture.args.includes('features.shell_tool=false'), 'the shell stays on for read-only review');
+  assert.ok(defaultCapture.prompt.includes(READ_ONLY_REVIEW_TOOL_GUIDANCE));
+  assert.ok(!defaultCapture.prompt.includes(HOST_TOOL_GUIDANCE));
+  const defaultStart = defaultCapture.records.find(r => r.method === 'thread/start').params;
+  assert.equal(defaultStart.sandbox, 'danger-full-access');
+  assert.equal(defaultStart.approvalPolicy, 'never');
 });
 
 test('#254/#263: codex probe retries slow --version with longer timeout and classifies transient errors', async t => {

@@ -126,7 +126,7 @@ export interface TaskOptions {
    * and model they identify the request: an equal completed review in this workspace answers
    * without a model turn (`AX-007c`, `#268`).
    */
-  reviewIdentity?: { snapshot: string; scope: string; instructionsHash?: string };
+  reviewIdentity?: { snapshot: string; scope: string; instructionsHash?: string; reviewerChecks?: 'none' | 'run' };
   /** Optional observer callback receiving the timing trace, including on early errors. */
   onTiming?: TimingObserver;
   /** Optional custom monotonic clock for timing. */
@@ -377,6 +377,7 @@ async function executeTaskInternal(
       ? {
           ...options.reviewIdentity,
           instructionsHash: options.reviewIdentity.instructionsHash || hashReviewInstructions(''),
+          reviewerChecks: options.reviewIdentity.reviewerChecks ?? 'none',
           model: prepared.model || null,
         }
       : undefined;
@@ -449,6 +450,10 @@ async function executeTaskInternal(
     if (!isValidModelIdentifier(model)) {
       throw new ToolError('INPUT_LIMIT', 'Invalid model identifier.');
     }
+
+    // The configured default effort (#294) was resolved in preparation, before the rules and
+    // consent; the session keeps only an explicit effort, so a later change applies to its next turn.
+    const defaultReasoningEffort = prepared.defaultReasoningEffort;
 
     const sessionContext: BackendReadContext = {
       ...executionContext,
@@ -630,6 +635,7 @@ async function executeTaskInternal(
           cwd: options.executionCwd ?? cwd,
           model,
           reasoningEffort,
+          ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
           nativeSessionId: effectiveThreadId,
           threadId: effectiveThreadId,
           timeoutMs: remainingExecutionMs,
@@ -707,6 +713,7 @@ async function executeTaskInternal(
         ...(backend.warnings || []),
         ...repeatWarnings,
         ...consentWarnings,
+        ...prepared.effortWarnings,
         ...adapterWarnings,
       ];
       const rawExecutionError = result.error;

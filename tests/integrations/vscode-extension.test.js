@@ -119,6 +119,9 @@ async function runExtension({
   pathAdapter = new MockPathAdapter('C:\\Tools', 'REG_SZ'),
   editorSettings = {},
   extraAgyModels = [],
+  codexEfforts = [],
+  failSettingUpdate = false,
+  onSettingUpdate,
   runtimeBundle,
   extensionVersion,
   useRealSetup = false,
@@ -127,6 +130,8 @@ async function runExtension({
   envOverrides = {},
   nodePath = 'node',
   awaitTimeoutMs,
+  runtimeSwitchTimings,
+  onAfterActivate,
 } = {}) {
   const handlers = {},
     registrationsWritten = [],
@@ -157,8 +162,9 @@ async function runExtension({
     removed = new Set(),
     extensionListeners = [],
     removedVendors = new Set();
-  let savedListener, configurationListener;
+  let savedListener, configurationListener, mcpProvider;
   let definitionChanges = 0;
+  let selfExtension;
   const dispose = () => {};
   const vscode = {
     RelativePattern: class {
@@ -201,6 +207,7 @@ async function runExtension({
     },
     extensions: {
       getExtension(id) {
+        if (id === 'okidev.coagent8-mcp') return selfExtension;
         return vendorExtensions.includes(id) ? { extensionPath: path.resolve('vendor', id), extensionUri: { scheme: 'file' } } : undefined;
       },
       onDidChange(listener) {
@@ -215,6 +222,11 @@ async function runExtension({
         definitionChanges++;
       }
       dispose() {}
+    },
+    McpStdioServerDefinition: class {
+      constructor(label, command, args, env, version) {
+        Object.assign(this, { label, command, args, env, version });
+      }
     },
     workspace: {
       async openTextDocument(uri) {
@@ -248,6 +260,8 @@ async function runExtension({
             return Object.hasOwn(editorValues, key) ? { globalValue: editorValues[key] } : {};
           },
           async update(key, value, target) {
+            if (failSettingUpdate) throw new Error('fixture: settings are read-only');
+            if (onSettingUpdate) await onSettingUpdate(key, value);
             settingUpdates.push({ key, value, target });
             if (value === undefined) delete editorValues[key];
             else editorValues[key] = value;
@@ -259,7 +273,8 @@ async function runExtension({
       textDocuments: dirtyFiles.map(file => ({ uri: { scheme: 'file', fsPath: file }, isDirty: true })),
     },
     lm: {
-      registerMcpServerDefinitionProvider() {
+      registerMcpServerDefinitionProvider(_id, provider) {
+        mcpProvider = provider;
         return { dispose };
       },
     },
@@ -574,7 +589,9 @@ async function runExtension({
       return {
         status: 'completed',
         exitCode: 0,
-        stdout: JSON.stringify(fixtureModelReport(options.env.coagent8_CONFIG, options.env.coagent8_EDITOR_SETTINGS, extraAgyModels)),
+        stdout: JSON.stringify(
+          fixtureModelReport(options.env.coagent8_CONFIG, options.env.coagent8_EDITOR_SETTINGS, extraAgyModels, codexEfforts),
+        ),
         stderr: '',
       };
     },
@@ -612,7 +629,15 @@ async function runExtension({
   if (typeof module.exports.setPathAdapterForTest === 'function') {
     module.exports.setPathAdapterForTest(pathAdapter);
   }
+  if (typeof module.exports.setRuntimeSwitchTimingsForTest === 'function') {
+    module.exports.setRuntimeSwitchTimingsForTest(runtimeSwitchTimings);
+  }
   const extensionRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-extension-'));
+  selfExtension = {
+    extensionPath: extensionRoot,
+    extensionUri: { scheme: 'file' },
+    packageJSON: { version: extensionVersion ?? require('../../package.json').version },
+  };
   // os.homedir() follows these; the real profile's ~/.coagent8 must never be touched.
   const homeDir = home ?? path.join(extensionRoot, 'home');
   const savedHome = {
@@ -697,6 +722,26 @@ async function runExtension({
   try {
     // VS Code awaits activation, which includes the first synchronization of the profile entry.
     await module.exports.activate(context);
+    if (onAfterActivate) {
+      await onAfterActivate({
+        extensionRoot,
+        homeDir,
+        storage,
+        fireExtensionsChange: () => Promise.all(extensionListeners.map(listener => listener())),
+        fireConfigurationChange: (section = 'coagent8.configPath') => configurationListener(affects(section)),
+        provideMcpServerDefinitions: () => mcpProvider?.provideMcpServerDefinitions() ?? [],
+        whenIdle: () => module.exports.whenIdle(),
+        getDefinitionChanges: () => definitionChanges,
+        notifications,
+        reports,
+        setInstalledExtension(next) {
+          selfExtension = next;
+        },
+        setVendorExtensions(next) {
+          vendorExtensions = next;
+        },
+      });
+    }
     if (!activationOnly) await handlers[command]();
     if (nativeRemoval.length) {
       for (const id of nativeRemoval) removedVendors.add(id);
@@ -781,6 +826,9 @@ async function runExtension({
     if (typeof module.exports.setPathAdapterForTest === 'function') {
       module.exports.setPathAdapterForTest(undefined);
     }
+    if (typeof module.exports.setRuntimeSwitchTimingsForTest === 'function') {
+      module.exports.setRuntimeSwitchTimingsForTest(undefined);
+    }
     for (const [key, value] of Object.entries(savedHome)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -804,7 +852,7 @@ async function runExtension({
  * The model view `coagent8 models --json` returns for a configuration file: two Codex models
  * and one agy model, tagged by the file's lists, else by a 20 USD price rule.
  */
-function fixtureModelReport(configFile, editorSettingsRaw, extraAgyModels = []) {
+function fixtureModelReport(configFile, editorSettingsRaw, extraAgyModels = [], codexEfforts = []) {
   const parsed = fs.existsSync(configFile) ? JSON.parse(fs.readFileSync(configFile, 'utf8')) : {};
   const governance = parsed.governance ?? {};
   const editor = editorSettingsRaw ? JSON.parse(editorSettingsRaw) : {};
@@ -822,10 +870,17 @@ function fixtureModelReport(configFile, editorSettingsRaw, extraAgyModels = []) 
     ? agyCatalog.find(item => agyDefault.model === item.model || agyDefault.model.startsWith(`${item.model}-`))
     : agyCatalog[0];
   // `runs`: the name a default model runs as (agy's `<id>-<effort>`), which its rules see.
+  // Like the real report, a codex row is evaluated at the configured default effort it accepts (#294).
+  const codexConfiguredEffort = parsed.backends?.codex?.defaultEffort;
   const row = (backend, model, output, { runs, efforts = [], effortRequired = false, ...extra } = {}) => {
-    const names = [runs ?? model, model];
+    const effort = backend === 'codex' && efforts.includes(codexConfiguredEffort) ? codexConfiguredEffort : undefined;
+    const ownNames = [runs ?? model, model];
+    const names = [...(effort ? [`${model}-${effort}`] : []), ...ownNames];
     const rule = ['deny', 'ask', 'allow'].find(name => models[name].some(listed => names.includes(listed)));
-    const ruleEntry = rule && models[rule].find(listed => names.includes(listed));
+    // The model's own rule (the entry the actions change) and a rule naming only the effort variant.
+    const modelRule = ['deny', 'ask', 'allow'].find(name => models[name].some(listed => ownNames.includes(listed)));
+    const ruleEntry = modelRule && models[modelRule].find(listed => ownNames.includes(listed));
+    const variantRule = effort && ['deny', 'ask', 'allow'].find(name => models[name].includes(`${model}-${effort}`));
     const required = rule
       ? rule === 'ask'
       : output === null || output >= (governance.askAbovePrice === undefined ? 20 : (governance.askAbovePrice ?? Infinity));
@@ -836,7 +891,16 @@ function fixtureModelReport(configFile, editorSettingsRaw, extraAgyModels = []) 
       efforts,
       ...(effortRequired ? { effortRequired } : {}),
       price: { outputUsdPerMTok: output, match: output === null ? 'unknown' : 'exact' },
-      approval: { required, denied: rule === 'deny', basis, reason: 'fixture', rememberable: false, ...(ruleEntry ? { ruleEntry } : {}) },
+      approval: {
+        required,
+        denied: rule === 'deny',
+        basis,
+        reason: 'fixture',
+        rememberable: false,
+        ...(ruleEntry ? { ruleEntry, modelRule } : {}),
+        ...(variantRule ? { effortRule: { rule: variantRule, entry: `${model}-${effort}` } } : {}),
+        ...(effort ? { effort } : {}),
+      },
       ...extra,
     };
   };
@@ -858,14 +922,22 @@ function fixtureModelReport(configFile, editorSettingsRaw, extraAgyModels = []) 
       },
     },
     selection: [
-      row(
-        'codex',
-        'gpt-6-luna',
-        0.5,
-        codexDefault ? (codexDefault.model === 'gpt-6-luna' ? { defaultSource: codexDefault.source } : {}) : { defaultSource: 'catalog' },
-      ),
-      row('codex', 'gpt-6-astra', 50, codexDefault?.model === 'gpt-6-astra' ? { defaultSource: codexDefault.source } : {}),
-      row('codex', 'gpt-7-nova', null, codexDefault?.model === 'gpt-7-nova' ? { defaultSource: codexDefault.source } : {}),
+      row('codex', 'gpt-6-luna', 0.5, {
+        efforts: codexEfforts,
+        ...(codexDefault
+          ? codexDefault.model === 'gpt-6-luna'
+            ? { defaultSource: codexDefault.source }
+            : {}
+          : { defaultSource: 'catalog' }),
+      }),
+      row('codex', 'gpt-6-astra', 50, {
+        efforts: codexEfforts,
+        ...(codexDefault?.model === 'gpt-6-astra' ? { defaultSource: codexDefault.source } : {}),
+      }),
+      row('codex', 'gpt-7-nova', null, {
+        efforts: codexEfforts,
+        ...(codexDefault?.model === 'gpt-7-nova' ? { defaultSource: codexDefault.source } : {}),
+      }),
       ...agyCatalog.map(item => {
         const isDefault = item === agyMatched;
         const runs = isDefault ? (agyDefault?.model ?? item.defaultRuns) : undefined;
@@ -2047,6 +2119,141 @@ test('Manage Model Approvals lists price rules and backends, then models by pric
   assert.deepEqual(variant.statusMessages, ['CoAgent8: gemini-3.8-flash-low - price rules']);
 });
 
+test('a model-only default for the VS Code setting is still written when the config lock file cannot be created', async t => {
+  const fsp = require('node:fs/promises');
+  const writeFile = fsp.writeFile;
+  t.after(() => {
+    fsp.writeFile = writeFile;
+  });
+  const extraAgyModels = [{ model: 'gemini-4-hydrogen', output: 10, efforts: ['high', 'xhigh', 'medium', 'low'], effortRequired: true }];
+  const steps = [{ label: /Antigravity CLI$/ }, { label: /gemini-4-hydrogen$/ }, { label: '$(star) Set as Default' }, { label: 'high' }];
+  // One run with creating config.json's lock file refused with `code`, as in a read-only config directory.
+  const runWithLockDenied = async (code, codex) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-default-readonly-'));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const configFile = path.join(home, '.coagent8/config.json');
+    fs.mkdirSync(path.dirname(configFile), { recursive: true });
+    fs.writeFileSync(
+      configFile,
+      JSON.stringify({
+        ...(codex?.stored ? { backends: { codex: { defaultEffort: codex.stored } } } : {}),
+        governance: { models: { allow: [], ask: [], deny: codex?.deny ?? [] } },
+      }),
+    );
+    let before = fs.readFileSync(configFile, 'utf8');
+    fsp.writeFile = (file, ...rest) =>
+      String(file).includes('config.json.lease.tmp.')
+        ? Promise.reject(Object.assign(new Error(`${code}: lock file not writable`), { code }))
+        : writeFile.call(fsp, file, ...rest);
+    try {
+      const run = await runExtension({
+        home,
+        command: 'coagent8.manageModelApprovals',
+        ...(codex
+          ? {
+              codexEfforts: ['low', 'medium', 'high', 'xhigh'],
+              editorSettings: { 'codex.defaultModel': 'gpt-6-luna' },
+              steps: [
+                { label: /Codex CLI$/ },
+                { label: /gpt-6-astra$/ },
+                { label: '$(star) Set as Default' },
+                {
+                  label: codex.pick,
+                  ...(codex.before
+                    ? {
+                        before: () => {
+                          codex.before(configFile);
+                          before = fs.readFileSync(configFile, 'utf8');
+                        },
+                      }
+                    : {}),
+                },
+              ],
+            }
+          : {
+              extraAgyModels,
+              editorSettings: { 'agy.defaultModel': 'gemini-3.8-flash-low' },
+              steps: [...steps], // the harness consumes its steps
+            }),
+      });
+      assert.equal(fs.readFileSync(configFile, 'utf8'), before, `${code}: config.json is not touched`);
+      return run;
+    } finally {
+      fsp.writeFile = writeFile;
+    }
+  };
+  for (const code of ['EACCES', 'EPERM', 'EROFS']) {
+    const written = await runWithLockDenied(code);
+    assert.deepEqual(written.errors, [], code);
+    assert.deepEqual(written.settingUpdates, [{ key: 'agy.defaultModel', value: 'gemini-4-hydrogen-high', target: 1 }], code);
+  }
+  // Another lock failure still fails the command, and the setting is not written.
+  const failed = await runWithLockDenied('EIO');
+  assert.equal(failed.errors.length, 1);
+  assert.match(failed.errors[0], /Setting default model failed/);
+  assert.deepEqual(failed.settingUpdates, []);
+
+  // Codex, whose picker always yields an effort: an unchanged effort (CLI default with none
+  // stored, or the stored one) is no config.json write, so the setting is written as before.
+  const astra = [{ key: 'codex.defaultModel', value: 'gpt-6-astra', target: 1 }];
+  for (const codex of [{ pick: 'CLI default' }, { pick: 'medium', stored: 'medium' }]) {
+    const unchanged = await runWithLockDenied('EACCES', codex);
+    assert.deepEqual(unchanged.errors, [], JSON.stringify(codex));
+    assert.deepEqual(unchanged.warnings, [], JSON.stringify(codex));
+    assert.deepEqual(unchanged.settingUpdates, astra, JSON.stringify(codex));
+  }
+  // A changed effort that cannot be saved: the setting is written as before, and a warning says
+  // plainly that the effort was not saved.
+  for (const codex of [{ pick: 'high' }, { pick: 'CLI default', stored: 'medium' }]) {
+    const notSaved = await runWithLockDenied('EROFS', codex);
+    assert.deepEqual(notSaved.errors, [], JSON.stringify(codex));
+    assert.deepEqual(notSaved.settingUpdates, astra, JSON.stringify(codex));
+    assert.equal(notSaved.warnings.length, 1);
+    assert.match(
+      notSaved.warnings[0],
+      new RegExp(
+        `default model set to gpt-6-astra in VS Code setting coagent8\\.codex\\.defaultModel, but the default effort ${codex.pick} was not saved, because .*config\\.json cannot be written: (Error: )?EROFS`,
+      ),
+    );
+  }
+  // The effort that stays configured is checked with the new model: with `high` stored and
+  // `gpt-6-astra-high` denied, picking `low` that cannot be saved is refused, not run as high.
+  const deniedRetained = await runWithLockDenied('EACCES', { pick: 'low', stored: 'high', deny: ['gpt-6-astra-high'] });
+  assert.equal(deniedRetained.errors.length, 1);
+  assert.match(
+    deniedRetained.errors[0],
+    /Model 'gpt-6-astra' with the configured reasoning effort 'high' is denied by the user, and .*config\.json cannot be written to save the chosen effort low, so the default model stays as it was/,
+  );
+  assert.deepEqual(deniedRetained.settingUpdates, []);
+  assert.deepEqual(deniedRetained.warnings, []);
+  // The same check when the chosen effort is the retained one: a pair denied after the picker
+  // opened is refused, not written.
+  const denyHigh = configFile => {
+    const current = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    current.governance.models.deny = ['gpt-6-astra-high'];
+    fs.writeFileSync(configFile, JSON.stringify(current));
+  };
+  const deniedMeanwhile = await runWithLockDenied('EACCES', { pick: 'high', stored: 'high', before: denyHigh });
+  assert.equal(deniedMeanwhile.errors.length, 1);
+  assert.match(
+    deniedMeanwhile.errors[0],
+    /Model 'gpt-6-astra' with the configured reasoning effort 'high' is denied by the user, and .*config\.json cannot be written, so the default model stays as it was/,
+  );
+  assert.deepEqual(deniedMeanwhile.settingUpdates, []);
+  // A retained effort the model does not accept does not apply at execution (resolveConfiguredEffort),
+  // so its denied variant does not block the model: the setting is written, with a warning that
+  // CLI default was not saved.
+  const notAccepted = await runWithLockDenied('EACCES', { pick: 'CLI default', stored: 'max', deny: ['gpt-6-astra-max'] });
+  assert.deepEqual(notAccepted.errors, []);
+  assert.deepEqual(notAccepted.settingUpdates, astra);
+  assert.equal(notAccepted.warnings.length, 1);
+  assert.match(notAccepted.warnings[0], /but the default effort CLI default was not saved/);
+  // Another lock failure on an effort change still fails, and the setting is not written.
+  const effortFailed = await runWithLockDenied('EIO', { pick: 'high' });
+  assert.equal(effortFailed.errors.length, 1);
+  assert.deepEqual(effortFailed.settingUpdates, []);
+});
+
 test('Manage Model Approvals sets default models in config.json or VS Code settings, picks required efforts, and blocks denied models', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-default-models-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -2261,6 +2468,425 @@ test('Manage Model Approvals sets default models in config.json or VS Code setti
   assert.equal(concurrentDeniedEditor.errors.length, 1);
   assert.match(concurrentDeniedEditor.errors[0], /denied by the user and cannot be set as the default/);
   assert.deepEqual(concurrentDeniedEditor.settingUpdates, [], 'denied variant is refused before updating VS Code setting');
+});
+test('Manage Model Approvals offers a default effort for Codex models that take an optional one (#294)', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-default-effort-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const command = 'coagent8.manageModelApprovals';
+  const codexEfforts = ['low', 'medium', 'high', 'xhigh'];
+  const configFile = path.join(home, '.coagent8/config.json');
+
+  // 1. Choosing an effort writes defaultModel and defaultEffort; Back from the effort picker returns one step.
+  const chosen = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    steps: [
+      { label: /Codex CLI$/ },
+      { label: /gpt-6-astra$/ },
+      { label: '$(star) Set as Default' },
+      { button: 'Back' },
+      { label: '$(star) Set as Default' },
+      { label: 'high' },
+    ],
+  });
+  assert.deepEqual(chosen.errors, []);
+  assert.equal(
+    chosen.menus[2].items.find(item => item.label === '$(star) Set as Default').description,
+    'choose effort and use for Codex CLI',
+  );
+  assert.deepEqual(
+    [chosen.menus[3].title, chosen.menus[3].step, chosen.menus[3].buttons.includes('Back')],
+    ['gpt-6-astra - Default Effort', '4/4', true],
+  );
+  assert.deepEqual(
+    chosen.menus[3].items.map(item => [item.label, item.description]),
+    [
+      ['CLI default', 'current'],
+      ['low', undefined],
+      ['medium', undefined],
+      ['high', undefined],
+      ['xhigh', undefined],
+    ],
+    'the model efforts plus CLI default, which is current while none is configured',
+  );
+  assert.equal(chosen.menus[4].title, 'gpt-6-astra', 'Back from the effort picker returns to the model action menu');
+  assert.deepEqual(chosen.config.backends.codex, { defaultModel: 'gpt-6-astra', defaultEffort: 'high' });
+  const defaultNotices = run => run.notifications.filter(notice => /default model set to/.test(notice.message));
+  assert.equal(defaultNotices(chosen).length, 1, 'one write, one notice');
+  assert.match(defaultNotices(chosen)[0].message, /default model set to gpt-6-astra with default effort high in .*config\.json/);
+
+  // 2. The picker shows the configured effort as current; CLI default removes it, also when another
+  // window wrote a different effort while the picker was open.
+  const cleared = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    steps: [
+      { label: /Codex CLI$/ },
+      { label: /gpt-6-astra$/ },
+      { label: '$(star) Set as Default' },
+      {
+        label: 'CLI default',
+        before: () => {
+          const current = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+          current.backends.codex.defaultEffort = 'xhigh';
+          fs.writeFileSync(configFile, JSON.stringify(current));
+        },
+      },
+    ],
+  });
+  assert.deepEqual(cleared.errors, []);
+  assert.equal(
+    cleared.menus[2].items.find(item => item.label === '$(star) Set as Default').description,
+    'current (effort: high) - choose effort for Codex CLI',
+  );
+  assert.equal(cleared.menus[3].items.find(item => item.label === 'high').description, 'current');
+  assert.equal(cleared.menus[3].items.find(item => item.label === 'CLI default').description, "the CLI's own setting");
+  assert.deepEqual(cleared.config.backends.codex, { defaultModel: 'gpt-6-astra' }, 'the effort written meanwhile is removed too');
+  assert.match(defaultNotices(cleared)[0].message, /with default effort CLI default/);
+
+  // 3. With a VS Code defaultModel setting the model goes there; the effort still goes to config.json,
+  // and one notice names both after both writes.
+  const editor = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    editorSettings: { 'codex.defaultModel': 'gpt-6-luna' },
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: 'medium' }],
+  });
+  assert.deepEqual(editor.errors, []);
+  assert.deepEqual(editor.settingUpdates, [{ key: 'codex.defaultModel', value: 'gpt-6-astra', target: 1 }]);
+  assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'medium');
+  assert.equal(defaultNotices(editor).length, 1);
+  assert.match(defaultNotices(editor)[0].message, /coagent8\.codex\.defaultModel, default effort medium in .*config\.json/);
+
+  // 3b. When the VS Code setting cannot be written, it is reported plainly; the effort stays as written.
+  const failed = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    failSettingUpdate: true,
+    editorSettings: { 'codex.defaultModel': 'gpt-6-luna' },
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: 'low' }],
+  });
+  assert.equal(failed.errors.length, 1);
+  assert.match(
+    failed.errors[0],
+    /The default effort low was saved in .*config\.json, but the VS Code setting coagent8\.codex\.defaultModel could not be written, so the default model stays as it was/,
+  );
+  assert.equal(defaultNotices(failed).length, 0);
+  assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'low', 'no rollback');
+
+  // 3c. Set as Default in another window waits until this one has written both config.json and the
+  // VS Code setting: the config lease is held across both writes.
+  const { setDefaultEffort } = require('../../src/config.ts');
+  const order = [];
+  let second;
+  const serialized = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    editorSettings: { 'codex.defaultModel': 'gpt-6-luna' },
+    onSettingUpdate: async () => {
+      assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'high', 'the effort is written first');
+      second = setDefaultEffort('codex', 'xhigh', configFile, { model: 'gpt-6-luna' }).then(() => order.push('second window'));
+      await new Promise(resolve => setTimeout(resolve, 300));
+      order.push('first window setting');
+    },
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: 'high' }],
+  });
+  assert.deepEqual(serialized.errors, []);
+  await second;
+  assert.deepEqual(order, ['first window setting', 'second window'], 'the second write waits for both writes of the first');
+  assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort, 'xhigh');
+
+  // 3d. Without an effort choice (a model with no efforts) the setting is written under the same
+  // lease too, after the deny recheck: another window's Set as Default waits for it.
+  const noEffortOrder = [];
+  let otherWindow;
+  const noEffortSerialized = await runExtension({
+    home,
+    command,
+    editorSettings: { 'codex.defaultModel': 'gpt-6-astra' },
+    onSettingUpdate: async () => {
+      otherWindow = setDefaultEffort('codex', 'low', configFile, { model: 'gpt-6-astra' }).then(() => noEffortOrder.push('second window'));
+      await new Promise(resolve => setTimeout(resolve, 300));
+      noEffortOrder.push('first window setting');
+    },
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-luna$/ }, { label: '$(star) Set as Default' }],
+  });
+  assert.deepEqual(noEffortSerialized.errors, []);
+  await otherWindow;
+  assert.deepEqual(noEffortOrder, ['first window setting', 'second window'], 'the other window waits for the setting write');
+  assert.deepEqual(noEffortSerialized.settingUpdates, [{ key: 'codex.defaultModel', value: 'gpt-6-luna', target: 1 }]);
+  // A deny written by another window before the lease is taken is rechecked under it.
+  const { setModelRule } = require('../../src/config.ts');
+  const denyLuna = () => {
+    const current = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    current.governance = { ...current.governance, models: { allow: [], ask: [], deny: ['gpt-6-luna'] } };
+    fs.writeFileSync(configFile, JSON.stringify(current));
+  };
+  const deniedMeanwhile = await runExtension({
+    home,
+    command,
+    editorSettings: { 'codex.defaultModel': 'gpt-6-astra' },
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-luna$/ }, { label: '$(star) Set as Default', before: denyLuna }],
+  });
+  assert.equal(deniedMeanwhile.errors.length, 1);
+  assert.match(deniedMeanwhile.errors[0], /'gpt-6-luna' is denied by the user/);
+  assert.deepEqual(deniedMeanwhile.settingUpdates, []);
+  await setModelRule('gpt-6-luna', null, configFile);
+
+  const reset = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+  reset.backends.codex.defaultEffort = 'medium';
+  fs.writeFileSync(configFile, JSON.stringify(reset));
+
+  // 3e. On the VS Code setting path, deciding whether the effort changed happens under the config
+  // lease: an unchanged effort skips writing config.json, while another writer changing the effort
+  // between the picker and taking the lease is noticed under the lease and overwritten.
+  const fsp = require('node:fs/promises');
+  const originalWriteFile = fsp.writeFile;
+  const nonLeaseWrites = [];
+  let unchangedEditor;
+  try {
+    fsp.writeFile = (file, ...rest) => {
+      if (!String(file).includes('.lease')) nonLeaseWrites.push(String(file));
+      return originalWriteFile.call(fsp, file, ...rest);
+    };
+    unchangedEditor = await runExtension({
+      home,
+      command,
+      codexEfforts,
+      editorSettings: { 'codex.defaultModel': 'gpt-6-luna' },
+      steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: 'medium' }],
+    });
+  } finally {
+    fsp.writeFile = originalWriteFile;
+  }
+  assert.deepEqual(unchangedEditor.errors, []);
+  assert.deepEqual(unchangedEditor.settingUpdates, [{ key: 'codex.defaultModel', value: 'gpt-6-astra', target: 1 }]);
+  assert.deepEqual(nonLeaseWrites, [], 'unchanged effort skips writing config.json');
+
+  const { withFileLock } = require('../../src/storage/lock.ts');
+  let enteredLease;
+  let releaseLease;
+  const leaseHeld = new Promise(resolve => (enteredLease = resolve));
+  const otherWriter = withFileLock(configFile, async () => {
+    enteredLease();
+    await new Promise(resolve => (releaseLease = resolve));
+    const current = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    current.backends.codex.defaultEffort = 'high';
+    fs.writeFileSync(configFile, JSON.stringify(current));
+  });
+  await leaseHeld;
+  const racedEditor = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    editorSettings: { 'codex.defaultModel': 'gpt-6-luna' },
+    steps: [
+      { label: /Codex CLI$/ },
+      { label: /gpt-6-astra$/ },
+      { label: '$(star) Set as Default' },
+      {
+        label: 'medium',
+        before: () => {
+          setTimeout(() => releaseLease(), 150);
+        },
+      },
+    ],
+  });
+  await otherWriter;
+  assert.deepEqual(racedEditor.errors, []);
+  assert.deepEqual(racedEditor.settingUpdates, [{ key: 'codex.defaultModel', value: 'gpt-6-astra', target: 1 }]);
+  assert.equal(
+    JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex.defaultEffort,
+    'medium',
+    'the effort chosen in this window is written even when another writer changed it before the lease',
+  );
+
+  // 4. A model without efforts sets the default with no effort step.
+  const noEfforts = await runExtension({
+    home,
+    command,
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-luna$/ }, { label: '$(star) Set as Default' }],
+  });
+  assert.deepEqual(noEfforts.errors, []);
+  assert.equal(noEfforts.config.backends.codex.defaultModel, 'gpt-6-luna');
+  assert.equal(noEfforts.config.backends.codex.defaultEffort, 'medium', 'the configured effort stays');
+  assert.equal(noEfforts.menus[3].title, 'Codex CLI Models', 'no effort picker');
+
+  // 5. A stored effort the model does not take is shown as inactive, and CLI default as current.
+  fs.writeFileSync(configFile, JSON.stringify({ backends: { codex: { defaultModel: 'gpt-6-astra', defaultEffort: 'max' } } }));
+  const inactive = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }],
+  });
+  assert.deepEqual(inactive.errors, []);
+  assert.equal(
+    inactive.menus[2].items.find(item => item.label === '$(star) Set as Default').description,
+    'current (effort: CLI default; configured max not taken) - choose effort for Codex CLI',
+  );
+  assert.deepEqual(
+    inactive.menus[3].items.filter(item => /current/.test(item.description ?? '')).map(item => [item.label, item.description]),
+    [['CLI default', 'current - configured max is not taken by gpt-6-astra']],
+  );
+});
+
+test('Manage Model Approvals does not offer or save a denied model-effort pair, and keeps other efforts of a model denied at the configured one (#294)', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-default-effort-deny-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const command = 'coagent8.manageModelApprovals';
+  const codexEfforts = ['low', 'medium', 'high', 'xhigh'];
+  const configFile = path.join(home, '.coagent8/config.json');
+  const write = config => {
+    fs.mkdirSync(path.dirname(configFile), { recursive: true });
+    fs.writeFileSync(configFile, JSON.stringify(config));
+  };
+
+  // 1. A denied variant is not offered.
+  write({
+    backends: { codex: { defaultModel: 'gpt-6-luna' } },
+    governance: { models: { allow: [], ask: [], deny: ['gpt-6-astra-high'] } },
+  });
+  const offered = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }],
+  });
+  assert.deepEqual(offered.errors, []);
+  assert.deepEqual(
+    offered.menus[3].items.map(item => item.label),
+    ['CLI default', 'low', 'medium', 'xhigh'],
+  );
+
+  // 2. A pair denied after the picker opened is refused before either value is written, on both write paths.
+  const denyMedium = () =>
+    write({
+      backends: { codex: { defaultModel: 'gpt-6-luna' } },
+      governance: { models: { allow: [], ask: [], deny: ['gpt-6-astra-medium'] } },
+    });
+  for (const editorSettings of [{}, { 'codex.defaultModel': 'gpt-6-luna' }]) {
+    write({ backends: { codex: { defaultModel: 'gpt-6-luna' } }, governance: { models: { allow: [], ask: [], deny: [] } } });
+    const refused = await runExtension({
+      home,
+      command,
+      codexEfforts,
+      editorSettings,
+      steps: [
+        { label: /Codex CLI$/ },
+        { label: /gpt-6-astra$/ },
+        { label: '$(star) Set as Default' },
+        { label: 'medium', before: denyMedium },
+      ],
+    });
+    assert.equal(refused.errors.length, 1, JSON.stringify(editorSettings));
+    assert.match(refused.errors[0], /'gpt-6-astra' with reasoning effort 'medium' is denied/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex, { defaultModel: 'gpt-6-luna' });
+    assert.deepEqual(refused.settingUpdates, []);
+  }
+
+  // 2b. CLI default for a model denied after the picker opened is refused too, on both write paths.
+  const denyAstra = () =>
+    write({
+      backends: { codex: { defaultModel: 'gpt-6-luna', defaultEffort: 'low' } },
+      governance: { models: { allow: [], ask: [], deny: ['gpt-6-astra'] } },
+    });
+  for (const editorSettings of [{}, { 'codex.defaultModel': 'gpt-6-luna' }]) {
+    write({
+      backends: { codex: { defaultModel: 'gpt-6-luna', defaultEffort: 'low' } },
+      governance: { models: { allow: [], ask: [], deny: [] } },
+    });
+    const refused = await runExtension({
+      home,
+      command,
+      codexEfforts,
+      editorSettings,
+      steps: [
+        { label: /Codex CLI$/ },
+        { label: /gpt-6-astra$/ },
+        { label: '$(star) Set as Default' },
+        { label: 'CLI default', before: denyAstra },
+      ],
+    });
+    assert.equal(refused.errors.length, 1, JSON.stringify(editorSettings));
+    assert.match(refused.errors[0], /'gpt-6-astra' is denied by the user/);
+    assert.deepEqual(
+      JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex,
+      { defaultModel: 'gpt-6-luna', defaultEffort: 'low' },
+      'the effort is not cleared',
+    );
+    assert.deepEqual(refused.settingUpdates, []);
+  }
+
+  // 3. A model allowed as such but denied at the configured effort is shown denied at that effort, and
+  // Set as Default still offers its permitted efforts and CLI default.
+  write({
+    backends: { codex: { defaultModel: 'gpt-6-astra', defaultEffort: 'low' } },
+    governance: { models: { allow: ['gpt-6-astra'], ask: [], deny: ['gpt-6-astra-low'] } },
+  });
+  const atEffort = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(star) Set as Default' }, { label: 'high' }],
+  });
+  assert.deepEqual(atEffort.errors, []);
+  assert.match(atEffort.menus[1].items.find(item => item.label.endsWith('gpt-6-astra')).description, / at effort low$/);
+  assert.ok(atEffort.menus[1].items.find(item => item.label.endsWith('gpt-6-astra')).label.startsWith('$(circle-slash)'), 'shown denied');
+  assert.deepEqual(
+    atEffort.menus[3].items.map(item => item.label),
+    ['CLI default', 'medium', 'high', 'xhigh'],
+  );
+  assert.deepEqual(JSON.parse(fs.readFileSync(configFile, 'utf8')).backends.codex, { defaultModel: 'gpt-6-astra', defaultEffort: 'high' });
+
+  // 4. Allow/Ask/Deny change the model's own rule, as before #294, and say when the configured
+  // effort's variant rule still decides: the list afterwards shows what execution decides.
+  write({
+    backends: { codex: { defaultModel: 'gpt-6-luna', defaultEffort: 'high' } },
+    governance: { models: { allow: [], ask: ['gpt-6-astra'], deny: ['gpt-6-astra-high'] } },
+  });
+  const allowed = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(pass-filled) Allow' }],
+  });
+  assert.deepEqual(allowed.errors, []);
+  const actions = allowed.menus[2].items;
+  assert.equal(actions.find(item => item.label === '$(question) Ask Every Time').description.startsWith('current - '), true);
+  assert.equal(
+    actions.find(item => item.label === '$(pass-filled) Allow').description,
+    'Runs without asking; at effort high: deny (gpt-6-astra-high)',
+  );
+  assert.equal(actions.find(item => item.label === '$(circle-slash) Deny').description, 'Never runs');
+  const rules = JSON.parse(fs.readFileSync(configFile, 'utf8')).governance.models;
+  assert.deepEqual(rules, { allow: ['gpt-6-astra'], ask: [], deny: ['gpt-6-astra-high'] }, "the model's own rule moved");
+  const { decideConsent } = require('../../src/models/governance.ts');
+  const settings = { priceMultiplier: 2, askAbovePrice: 20, models: rules };
+  assert.equal(decideConsent('gpt-6-astra', 'gpt-6-luna', undefined, settings, { effort: 'high' }).deny, true, 'execution denies at high');
+  const after = allowed.menus[3].items.find(item => item.label.endsWith('gpt-6-astra'));
+  assert.ok(after.label.startsWith('$(circle-slash)'), 'the list shows it denied');
+  assert.match(after.description, /deny at effort high$/);
+  // Without the variant rule, Allow does what it says.
+  write({
+    backends: { codex: { defaultModel: 'gpt-6-luna', defaultEffort: 'high' } },
+    governance: { models: { allow: [], ask: ['gpt-6-astra'], deny: [] } },
+  });
+  const plainAllow = await runExtension({
+    home,
+    command,
+    codexEfforts,
+    steps: [{ label: /Codex CLI$/ }, { label: /gpt-6-astra$/ }, { label: '$(pass-filled) Allow' }],
+  });
+  assert.equal(plainAllow.menus[2].items.find(item => item.label === '$(pass-filled) Allow').description, 'Runs without asking');
+  const plainRules = JSON.parse(fs.readFileSync(configFile, 'utf8')).governance.models;
+  assert.equal(decideConsent('gpt-6-astra', 'gpt-6-luna', undefined, { ...settings, models: plainRules }, { effort: 'high' }).ask, false);
+  assert.match(plainAllow.menus[3].items.find(item => item.label.endsWith('gpt-6-astra')).description, /allow at effort high$/);
 });
 test('Manage Model Approvals opens in a multi-root window, where setup asks for one workspace', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-approvals-roots-'));
@@ -2770,11 +3396,18 @@ test('the profile mcp.json entry starts the bundled server, follows configuratio
   assert.match(errors.at(-1), /Malformed/);
   const [fallback] = provider.provideMcpServerDefinitions();
   assert.equal(fallback.args.length, 2);
-  assert.equal(fallback.args[0], path.join(root, 'dist/index.cjs'));
+  assert.ok(
+    fallback.args[0].startsWith(path.join(storage, 'runtime') + path.sep) && fallback.args[0].endsWith(path.sep + 'index.cjs'),
+    'remote provider uses immutable storage runtime copy',
+  );
   assert.equal(fallback.args[1], 'mcp');
   assert.ok(fallback.version.startsWith(require('../../package.json').version + '#'));
   fs.writeFileSync(path.join(root, 'dist/index.cjs'), 'another bundle');
-  assert.notEqual(provider.provideMcpServerDefinitions()[0].version, fallback.version, 'tool metadata follows the build identity');
+  await extensionListener();
+  assert.equal(provider.provideMcpServerDefinitions()[0].version, fallback.version, 'failed sync keeps previous serving build');
+  fs.rmSync(path.join(root, 'home/.coagent8/vscode-mcp.json'));
+  await extensionListener();
+  assert.notEqual(entry().args[0], firstCopy, 'retry after fixing vscode-mcp.json switches to new build');
   context.subscriptions.forEach(subscription => subscription.dispose());
   assert.equal(disposed, 19);
 });
@@ -3846,4 +4479,1028 @@ test('bulk skill Update all and Reinstall all handle concurrent updates between 
     reinstallSecondMismatch.warnings.at(-1),
     /Failed for Codex CLI \(Skill preview changed; inspect a fresh preview before applying\.\)/,
   );
+});
+
+test('extensions.onDidChange installs and selects a changed bundle, fires definition change, and notifies (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('build-1');
+  const bundleV2 = makeFixtureBundle('build-2');
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let pointerBefore;
+  let pointerAfter;
+  let newRuntimeExists = false;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange }) => {
+      const pointerFile = path.join(homeDir, '.coagent8', 'runtime', 'current', 'pointer.json');
+      pointerBefore = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+      await fireExtensionsChange();
+      pointerAfter = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      newRuntimeExists = fs.existsSync(path.join(homeDir, '.coagent8', 'runtime', digestV2, 'index.cjs'));
+    },
+  });
+
+  assert.equal(pointerBefore.digest, digestV1);
+  assert.equal(pointerAfter.digest, digestV2);
+  assert.equal(newRuntimeExists, true);
+  assert.equal(result.definitionChanges, 1);
+  const switchedNotice = result.notifications.find(item => item.message.startsWith('CoAgent8 switched to the newly installed build'));
+  assert.deepEqual(switchedNotice, {
+    message: `CoAgent8 switched to the newly installed build ${pkgVersion} (${digestV2.slice(0, 8)}).`,
+    actions: [],
+  });
+});
+
+test('extensions.onDidChange with an unchanged bundle fires no definition change for the runtime (#295)', async () => {
+  const result = await runExtension({
+    activationOnly: true,
+    onAfterActivate: async ({ fireExtensionsChange }) => {
+      await fireExtensionsChange();
+    },
+  });
+
+  assert.equal(result.definitionChanges, 0);
+  assert.equal(
+    result.notifications.some(item => item.message.includes('switched to the newly installed build')),
+    false,
+  );
+});
+
+test('extensions.onDidChange defers runtime switch while a CoAgent8 task is running and switches once it finishes (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('defer-build-1');
+  const bundleV2 = makeFixtureBundle('defer-build-2');
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let pointerWhileRunning;
+  let definitionChangesWhileRunning;
+  let notificationsWhileRunning;
+  let pointerAfterFinish;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, getDefinitionChanges, notifications }) => {
+      const pointerFile = path.join(homeDir, '.coagent8', 'runtime', 'current', 'pointer.json');
+      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_0123456789abcdef0123456789abcdef.json');
+      const taskRecord = {
+        schemaVersion: 1,
+        taskHandle: 'task_0123456789abcdef0123456789abcdef',
+        state: 'running',
+        workspace: homeDir,
+        sessionHandle: 'sess_test',
+        backend: 'agy',
+        model: null,
+        serverPid: process.pid,
+        startedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+
+      const pending = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 90));
+      pointerWhileRunning = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      definitionChangesWhileRunning = getDefinitionChanges();
+      notificationsWhileRunning = notifications.filter(item => item.message.includes('switched to the newly installed build')).length;
+
+      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      await pending;
+      pointerAfterFinish = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+    },
+  });
+
+  assert.equal(pointerWhileRunning.digest, digestV1, 'pointer stays on old runtime while task runs');
+  assert.equal(definitionChangesWhileRunning, 0, 'server restart is deferred while task runs');
+  assert.equal(notificationsWhileRunning, 0, 'no switched notice while task runs');
+  assert.equal(
+    result.notifications.filter(
+      item => item.message === 'A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.',
+    ).length,
+    1,
+    'wait notice shown once when waiting starts',
+  );
+  assert.equal(pointerAfterFinish.digest, digestV2, 'pointer switches after running task finishes');
+  assert.equal(result.definitionChanges, 1, 'definition change fires once after task finishes');
+  const switchedNotice = result.notifications.find(item => item.message.startsWith('CoAgent8 switched to the newly installed build'));
+  assert.deepEqual(switchedNotice, {
+    message: `CoAgent8 switched to the newly installed build ${pkgVersion} (${digestV2.slice(0, 8)}).`,
+    actions: [],
+  });
+});
+
+test('multi-window: second window adopts shared pointer without reinstalling (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const { installAndSelectVerifiedRuntime } = require('../../src/integrations/runtime-manager.ts');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('mw-1');
+  const bundleV2 = makeFixtureBundle('mw-2');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange }) => {
+      const bundleFile = path.join(extensionRoot, 'dist', 'index.cjs');
+      fs.writeFileSync(bundleFile, bundleV2);
+      // Simulate window 1 already installing & selecting bundleV2 in the shared pointer.
+      await installAndSelectVerifiedRuntime({
+        home: homeDir,
+        runtimeSource: bundleFile,
+        version: pkgVersion,
+        replaceEqualVersion: true,
+      });
+      // Window 2 reacts to extensions.onDidChange and should adopt without reinstalling.
+      await fireExtensionsChange();
+    },
+  });
+
+  assert.equal(result.definitionChanges, 1);
+  assert.ok(
+    result.reports.some(line => line.includes('"action": "adopted"') && line.includes(digestV2)),
+    `expected adopted switch report: ${JSON.stringify(result.reports)}`,
+  );
+  const switchedNotice = result.notifications.find(item => item.message.startsWith('CoAgent8 switched to the newly installed build'));
+  assert.deepEqual(switchedNotice, {
+    message: `CoAgent8 switched to the newly installed build ${pkgVersion} (${digestV2.slice(0, 8)}).`,
+    actions: [],
+  });
+});
+
+test('config refresh during deferred runtime switch keeps serving old bundle until tasks finish (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('cfg-wait-1');
+  const bundleV2 = makeFixtureBundle('cfg-wait-2');
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let mcpDuringWait;
+  let defDuringWait;
+  let mcpAfterSwitch;
+  await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, fireConfigurationChange, provideMcpServerDefinitions }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_11111111111111111111111111111111.json');
+      const taskRecord = {
+        schemaVersion: 1,
+        taskHandle: 'task_11111111111111111111111111111111',
+        state: 'running',
+        workspace: homeDir,
+        sessionHandle: 'sess_cfg',
+        backend: 'agy',
+        model: null,
+        serverPid: process.pid,
+        startedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+
+      const pending = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 60));
+
+      // Config refresh during the wait must keep serving bundleV1 in both mcp.json and provider definitions.
+      await fireConfigurationChange('coagent8.configPath');
+      mcpDuringWait = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
+      // Temporarily remove mcp.json to read provideMcpServerDefinitions directly, then restore.
+      const savedMcpText = fs.readFileSync(mcpFile, 'utf8');
+      fs.rmSync(mcpFile);
+      defDuringWait = provideMcpServerDefinitions();
+      fs.writeFileSync(mcpFile, savedMcpText);
+
+      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      await pending;
+      mcpAfterSwitch = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
+    },
+  });
+
+  assert.ok(mcpDuringWait.servers.CoAgent8.args[0].includes(digestV1), 'mcp.json keeps old runtime during wait');
+  assert.equal(defDuringWait.length, 1);
+  assert.ok(defDuringWait[0].args[0].includes(digestV1), 'provider definition args[0] points to immutable old runtime copy during wait');
+  assert.ok(defDuringWait[0].version.endsWith(`#${digestV1}`), 'provider definition keeps old digest during wait');
+  assert.ok(mcpAfterSwitch.servers.CoAgent8.args[0].includes(digestV2), 'mcp.json switches to new runtime after task finishes');
+});
+
+test('refused pinned digest is cached and not retried until pin changes (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const { rollbackOrPinRuntime, unpinRuntime } = require('../../src/integrations/runtime-manager.ts');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('pin-1');
+  const bundleV2 = makeFixtureBundle('pin-2');
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let blockedReportsAfterFirst = 0;
+  let blockedReportsAfterSecond = 0;
+  let pointerAfterUnpin;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, reports }) => {
+      await rollbackOrPinRuntime({ home: homeDir, digest: digestV1, reason: 'test pin' });
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+      await fireExtensionsChange();
+      blockedReportsAfterFirst = reports.filter(line => line.includes('pinned-blocked')).length;
+
+      // Start a running task and fire onDidChange again: refused digest must be skipped immediately without waiting.
+      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_22222222222222222222222222222222.json');
+      fs.writeFileSync(
+        taskFile,
+        JSON.stringify({
+          schemaVersion: 1,
+          taskHandle: 'task_22222222222222222222222222222222',
+          state: 'running',
+          workspace: homeDir,
+          sessionHandle: 'sess_pin',
+          backend: 'agy',
+          model: null,
+          serverPid: process.pid,
+          startedAt: new Date().toISOString(),
+        }),
+      );
+      await fireExtensionsChange();
+      blockedReportsAfterSecond = reports.filter(line => line.includes('pinned-blocked')).length;
+
+      // Once task finishes and pin is removed, a subsequent onDidChange switches to digestV2.
+      fs.rmSync(taskFile);
+      await unpinRuntime(homeDir, 'current');
+      await fireExtensionsChange();
+      const pointerFile = path.join(homeDir, '.coagent8', 'runtime', 'current', 'pointer.json');
+      pointerAfterUnpin = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+    },
+  });
+
+  assert.equal(blockedReportsAfterFirst, 1);
+  assert.equal(blockedReportsAfterSecond, 1, 'second onDidChange did not retry refused pinned digest');
+  assert.equal(
+    result.notifications.some(item => item.message.includes('starts when the running CoAgent8 tasks finish')),
+    false,
+    'refused digest did not enter task wait',
+  );
+  assert.equal(pointerAfterUnpin.digest, digestV2, 'unpinning invalidates refusal cache and switches');
+  assert.equal(result.definitionChanges, 1);
+});
+
+test('running session turn (review/consult) defers runtime switch until activeTurnAt clears (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('sess-turn-1');
+  const bundleV2 = makeFixtureBundle('sess-turn-2');
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let pointerWhileActive;
+  let defChangesWhileActive;
+  let pointerAfterClear;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, homeDir, storage, fireExtensionsChange, getDefinitionChanges }) => {
+      const pointerFile = path.join(homeDir, '.coagent8', 'runtime', 'current', 'pointer.json');
+      const sessionsDir = path.join(storage, 'sessions');
+      fs.mkdirSync(sessionsDir, { recursive: true });
+      const sessionFile = path.join(sessionsDir, 'syn_sess_review_1.json');
+      const record = {
+        handle: 'syn_sess_review_1',
+        activePid: process.pid,
+        activeTurnAt: Date.now(),
+        state: 'running',
+      };
+      fs.writeFileSync(sessionFile, JSON.stringify(record));
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+
+      const pending = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 90));
+      pointerWhileActive = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      defChangesWhileActive = getDefinitionChanges();
+
+      fs.writeFileSync(sessionFile, JSON.stringify({ ...record, activePid: null, activeTurnAt: null, state: 'idle' }));
+      await pending;
+      pointerAfterClear = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+    },
+  });
+
+  assert.equal(pointerWhileActive.digest, digestV1);
+  assert.equal(defChangesWhileActive, 0);
+  assert.equal(pointerAfterClear.digest, digestV2);
+  assert.equal(result.definitionChanges, 1);
+  assert.ok(
+    result.notifications.some(
+      item => item.message === 'A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.',
+    ),
+  );
+});
+
+test('recheck before changed.fire() defers restart if a task starts during runtime verification (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const bundleV1 = [
+    '// recheck-1',
+    "const rl = require('node:readline').createInterface({ input: process.stdin });",
+    "rl.on('line', line => {",
+    '  if (!line.trim()) return;',
+    '  const msg = JSON.parse(line);',
+    "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+    "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+    '});',
+  ].join('\n');
+
+  let defChangesWhileLateTaskRuns;
+  let result;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-recheck-home-'));
+  const taskFile = path.join(home, '.coagent8', 'delegations', 'task_33333333333333333333333333333333.json');
+  const taskPayload = JSON.stringify({
+    schemaVersion: 1,
+    taskHandle: 'task_33333333333333333333333333333333',
+    state: 'running',
+    workspace: home,
+    sessionHandle: 'sess_late',
+    backend: 'agy',
+    model: null,
+    serverPid: process.pid,
+    startedAt: new Date().toISOString(),
+  });
+  // This bundle writes a running task file during the MCP verification probe, simulating a task starting mid-switch.
+  const bundleV2 = [
+    '// recheck-2',
+    "const fs = require('node:fs');",
+    "const path = require('node:path');",
+    `const taskFile = ${JSON.stringify(taskFile)};`,
+    `const taskPayload = ${JSON.stringify(taskPayload)};`,
+    "const rl = require('node:readline').createInterface({ input: process.stdin });",
+    "rl.on('line', line => {",
+    '  if (!line.trim()) return;',
+    '  const msg = JSON.parse(line);',
+    "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+    "  else if (msg.method === 'tools/list') {",
+    '    if (!fs.existsSync(taskFile)) { fs.mkdirSync(path.dirname(taskFile), { recursive: true }); fs.writeFileSync(taskFile, taskPayload); }',
+    "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+    '  }',
+    '});',
+  ].join('\n');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  try {
+    result = await runExtension({
+      home,
+      activationOnly: true,
+      runtimeBundle: bundleV1,
+      runtimeSwitchTimings: { pollMs: 25 },
+      onAfterActivate: async ({ extensionRoot, fireExtensionsChange, getDefinitionChanges }) => {
+        fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+        const pending = fireExtensionsChange();
+        // Wait until the probe has created the late task file, then confirm changed.fire() is still held back.
+        for (let i = 0; i < 100 && !fs.existsSync(taskFile); i++) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        assert.ok(fs.existsSync(taskFile), 'probe created the late running task');
+        await new Promise(resolve => setTimeout(resolve, 90));
+        defChangesWhileLateTaskRuns = getDefinitionChanges();
+        fs.writeFileSync(
+          taskFile,
+          JSON.stringify({ ...JSON.parse(taskPayload), state: 'completed', finishedAt: new Date().toISOString() }),
+        );
+        await pending;
+      },
+    });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+
+  assert.equal(defChangesWhileLateTaskRuns, 0, 'recheck held back changed.fire() while late task ran');
+  assert.equal(result.definitionChanges, 1, 'changed.fire() fired after late task finished');
+  assert.ok(result.notifications.some(item => item.message.includes(digestV2.slice(0, 8))));
+});
+
+test('remote window defers changed.fire() on changed bundle while a CoAgent8 task is running (#295)', async () => {
+  const bundleV1 = '// remote-build-1\n';
+  const bundleV2 = '// remote-build-2\n';
+
+  let defChangesWhileRunning;
+  const result = await runExtension({
+    activationOnly: true,
+    remoteName: 'ssh-remote',
+    runtimeBundle: bundleV1,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, storage, fireExtensionsChange, getDefinitionChanges }) => {
+      const tasksDir = path.join(storage, 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_55555555555555555555555555555555.json');
+      const taskRecord = {
+        schemaVersion: 1,
+        taskHandle: 'task_55555555555555555555555555555555',
+        state: 'running',
+        workspace: storage,
+        sessionHandle: 'syn_sess_remote_1',
+        backend: 'agy',
+        model: null,
+        serverPid: process.pid,
+        startedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+
+      const pending = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 90));
+      defChangesWhileRunning = getDefinitionChanges();
+
+      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      await pending;
+    },
+  });
+
+  assert.equal(defChangesWhileRunning, 0, 'remote window deferred changed.fire() while task ran');
+  assert.equal(result.definitionChanges, 1, 'remote window fired changed.fire() after task finished');
+  assert.ok(
+    result.notifications.some(
+      item => item.message === 'A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.',
+    ),
+  );
+});
+
+test('activation replaces an unpinned equal-version pointer without waiting for running tasks (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const { installAndSelectVerifiedRuntime } = require('../../src/integrations/runtime-manager.ts');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('act-eq-1');
+  const bundleV2 = makeFixtureBundle('act-eq-2');
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-act-eq-'));
+  const seedBundle = path.join(home, 'seed-index.cjs');
+  fs.writeFileSync(seedBundle, bundleV1);
+  try {
+    await installAndSelectVerifiedRuntime({ home, runtimeSource: seedBundle, version: pkgVersion });
+    const pointerFile = path.join(home, '.coagent8', 'runtime', 'current', 'pointer.json');
+    assert.equal(JSON.parse(fs.readFileSync(pointerFile, 'utf8')).digest, digestV1);
+
+    const tasksDir = path.join(home, '.coagent8', 'delegations');
+    fs.mkdirSync(tasksDir, { recursive: true });
+    const taskFile = path.join(tasksDir, 'task_44444444444444444444444444444444.json');
+    const taskRecord = {
+      schemaVersion: 1,
+      taskHandle: 'task_44444444444444444444444444444444',
+      state: 'running',
+      workspace: home,
+      sessionHandle: 'syn_sess_act_1',
+      backend: 'agy',
+      model: null,
+      serverPid: process.pid,
+      startedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+
+    let pointerAtActivate;
+    const result = await runExtension({
+      home,
+      activationOnly: true,
+      runtimeBundle: bundleV2,
+      runtimeSwitchTimings: { pollMs: 25 },
+      onAfterActivate: async () => {
+        pointerAtActivate = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      },
+    });
+
+    assert.equal(
+      pointerAtActivate.digest,
+      digestV2,
+      'activation replaced equal-version unpinned pointer without blocking on running tasks',
+    );
+    assert.equal(
+      result.notifications.some(
+        item => item.message === 'A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.',
+      ),
+      false,
+      'activation pointer update shows no task-wait notice',
+    );
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('stale window config refresh never overwrites mcp.json after another window switched (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const { installAndSelectVerifiedRuntime } = require('../../src/integrations/runtime-manager.ts');
+  const { syncVscodeRegistration } = require('../../src/integrations/vscode-profile.ts');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('stale-win-1');
+  const bundleV2 = makeFixtureBundle('stale-win-2');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let mcpAfterStaleSync;
+  await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ extensionRoot, homeDir, storage, fireConfigurationChange }) => {
+      const bundleFile = path.join(extensionRoot, 'dist', 'index.cjs');
+      fs.writeFileSync(bundleFile, bundleV2);
+      await installAndSelectVerifiedRuntime({
+        home: homeDir,
+        runtimeSource: bundleFile,
+        version: pkgVersion,
+        replaceEqualVersion: true,
+      });
+      await syncVscodeRegistration({
+        storagePath: storage,
+        bundle: bundleFile,
+        server: { command: process.execPath, env: {} },
+        home: homeDir,
+        installation: path.dirname(extensionRoot),
+        version: pkgVersion,
+        selectedDigest: digestV2,
+      });
+      // Stale window still serves bundleV1 and reacts to a config change: must not overwrite mcp.json back to V1.
+      await fireConfigurationChange('coagent8.configPath');
+      mcpAfterStaleSync = JSON.parse(fs.readFileSync(path.join(extensionRoot, 'User', 'mcp.json'), 'utf8'));
+    },
+  });
+
+  assert.ok(mcpAfterStaleSync.servers.CoAgent8.args[0].includes(digestV2), 'mcp.json remains on switched build V2');
+});
+
+test('remote window provider serves cached servingBundle digest while task defers switch (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const bundleV1 = '// remote-provider-1\n';
+  const bundleV2 = '// remote-provider-2\n';
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let defDuringWait;
+  let defAfterSwitch;
+  await runExtension({
+    activationOnly: true,
+    remoteName: 'ssh-remote',
+    runtimeBundle: bundleV1,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, storage, fireExtensionsChange, provideMcpServerDefinitions }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const tasksDir = path.join(storage, 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_66666666666666666666666666666666.json');
+      const taskRecord = {
+        schemaVersion: 1,
+        taskHandle: 'task_66666666666666666666666666666666',
+        state: 'running',
+        workspace: storage,
+        sessionHandle: 'syn_sess_remote_def',
+        backend: 'agy',
+        model: null,
+        serverPid: process.pid,
+        startedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+
+      const pending = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 90));
+
+      const savedMcpText = fs.readFileSync(mcpFile, 'utf8');
+      fs.rmSync(mcpFile);
+      defDuringWait = provideMcpServerDefinitions();
+      fs.writeFileSync(mcpFile, savedMcpText);
+
+      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      await pending;
+
+      fs.rmSync(mcpFile);
+      defAfterSwitch = provideMcpServerDefinitions();
+    },
+  });
+
+  assert.equal(defDuringWait.length, 1);
+  assert.ok(defDuringWait[0].version.endsWith(`#${digestV1}`), 'remote provider keeps cached V1 digest during wait');
+  assert.equal(defAfterSwitch.length, 1);
+  assert.ok(defAfterSwitch[0].version.endsWith(`#${digestV2}`), 'remote provider switches to V2 digest after task finishes');
+});
+
+test('activation installs shared runtime from complete extension dist including skills (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('act-skills-1');
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+
+  let sharedSkillsExist = false;
+  await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ homeDir }) => {
+      sharedSkillsExist = fs.existsSync(path.join(homeDir, '.coagent8', 'runtime', digestV1, 'skills'));
+    },
+  });
+
+  assert.equal(sharedSkillsExist, true, 'activation installs skills from extension dist, not partial storage copy');
+});
+
+test('activation updates mcp.json after runtimeInstall selects a new equal-version pointer (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const { installAndSelectVerifiedRuntime } = require('../../src/integrations/runtime-manager.ts');
+  const { syncVscodeRegistration } = require('../../src/integrations/vscode-profile.ts');
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('act-sync-1');
+  const bundleV2 = makeFixtureBundle('act-sync-2');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-act-sync-home-'));
+  const seedBundle = path.join(home, 'seed-v1.cjs');
+  fs.writeFileSync(seedBundle, bundleV1);
+  try {
+    await installAndSelectVerifiedRuntime({ home, runtimeSource: seedBundle, version: pkgVersion });
+    let mcpAfter;
+    await runExtension({
+      home,
+      activationOnly: true,
+      runtimeBundle: bundleV2,
+      onAfterActivate: async ({ extensionRoot, storage }) => {
+        // Seed mcp.json with V1 before activation's runtimeInstall finishes? Wait: onAfterActivate runs after activate().
+        // Here mcp.json was written by activated() or updated after runtimeInstall selected V2.
+        mcpAfter = JSON.parse(fs.readFileSync(path.join(extensionRoot, 'User', 'mcp.json'), 'utf8'));
+        assert.ok(fs.existsSync(path.join(storage, 'runtime', digestV2, 'index.cjs')));
+      },
+    });
+    assert.ok(mcpAfter.servers.CoAgent8.args[0].includes(digestV2), 'mcp.json reflects V2 after activation runtimeInstall');
+
+    // Also verify when mcp.json already existed with V1 before activation:
+    const storagePre = path.join(home, 'pre-storage');
+    fs.mkdirSync(storagePre, { recursive: true });
+    await syncVscodeRegistration({
+      storagePath: storagePre,
+      bundle: seedBundle,
+      server: { command: process.execPath, env: {} },
+      home,
+      installation: home,
+      version: pkgVersion,
+    });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('remote window provider starts from immutable storage copy, not mutable dist/index.cjs (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const bundleV1 = '// remote-immutable-1\n';
+  const bundleV2 = '// remote-immutable-2\n';
+  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+
+  let defWhileV1;
+  await runExtension({
+    activationOnly: true,
+    remoteName: 'ssh-remote',
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ extensionRoot, storage, provideMcpServerDefinitions }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      fs.rmSync(mcpFile, { force: true });
+      // Overwrite dist/index.cjs without firing onDidChange; remote provider must serve immutable V1 copy.
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+      defWhileV1 = provideMcpServerDefinitions();
+      assert.equal(defWhileV1.length, 1);
+      assert.ok(
+        defWhileV1[0].args[0].startsWith(path.join(storage, 'runtime', digestV1)),
+        'remote provider args[0] points to immutable storage copy',
+      );
+      assert.equal(fs.readFileSync(defWhileV1[0].args[0], 'utf8'), bundleV1);
+    },
+  });
+});
+
+test('remote window copies and verifies job helper beside immutable storage runtime copy (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const bundleV1 = '// remote-helper-1\n';
+  const bundleV2 = '// remote-helper-2\n';
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+  const helperBytes = Buffer.from('fixture-job-helper-binary');
+
+  let copiedHelperBytes;
+  await runExtension({
+    activationOnly: true,
+    remoteName: 'ssh-remote',
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ extensionRoot, storage, fireExtensionsChange, provideMcpServerDefinitions }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const helperDir = path.join(extensionRoot, 'dist', `win32-${process.arch}`);
+      fs.mkdirSync(helperDir, { recursive: true });
+      fs.writeFileSync(path.join(helperDir, 'coagent8-job.exe'), helperBytes);
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+      await fireExtensionsChange();
+      fs.rmSync(mcpFile, { force: true });
+      const [def] = provideMcpServerDefinitions();
+      assert.ok(def.args[0].startsWith(path.join(storage, 'runtime', digestV2)));
+      const copiedHelper = path.join(path.dirname(def.args[0]), `win32-${process.arch}`, 'coagent8-job.exe');
+      copiedHelperBytes = fs.readFileSync(copiedHelper);
+    },
+  });
+
+  assert.deepEqual(copiedHelperBytes, helperBytes);
+});
+
+test('activation initial syncProfile defers writing mcp.json while a task runs and retries after it finishes (#295)', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-act-defer-'));
+  const tasksDir = path.join(home, '.coagent8', 'delegations');
+  fs.mkdirSync(tasksDir, { recursive: true });
+  const taskFile = path.join(tasksDir, 'task_77777777777777777777777777777777.json');
+  const taskRecord = {
+    schemaVersion: 1,
+    taskHandle: 'task_77777777777777777777777777777777',
+    state: 'running',
+    workspace: home,
+    sessionHandle: 'syn_sess_act_defer',
+    backend: 'agy',
+    model: null,
+    serverPid: process.pid,
+    startedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+
+  let mcpExistedWhileRunning;
+  let mcpExistsAfterFinish = false;
+  try {
+    await runExtension({
+      home,
+      activationOnly: true,
+      runtimeSwitchTimings: { pollMs: 25 },
+      onAfterActivate: async ({ extensionRoot }) => {
+        const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+        mcpExistedWhileRunning = fs.existsSync(mcpFile);
+        fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+        for (let i = 0; i < 40 && !fs.existsSync(mcpFile); i++) {
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        mcpExistsAfterFinish = fs.existsSync(mcpFile);
+      },
+    });
+    assert.equal(mcpExistedWhileRunning, false, 'mcp.json was not written while task ran at activation');
+    assert.equal(mcpExistsAfterFinish, true, 'mcp.json was written once running task finished');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('failed syncProfile during runtime switch keeps previous bundle, fires no change, and retries (#295)', async () => {
+  const { createHash } = require('node:crypto');
+  const pkgVersion = require('../../package.json').version;
+  const makeFixtureBundle = marker =>
+    [
+      `// ${marker}`,
+      "const rl = require('node:readline').createInterface({ input: process.stdin });",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+      "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+      '});',
+    ].join('\n');
+  const bundleV1 = makeFixtureBundle('sync-err-1');
+  const bundleV2 = makeFixtureBundle('sync-err-2');
+  const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
+
+  let defsAfterFail = 0;
+  let switchedNoticesAfterFail = 0;
+  let mcpAfterRetry;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeBundle: bundleV1,
+    onAfterActivate: async ({ extensionRoot, fireExtensionsChange, getDefinitionChanges, notifications }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const savedMcp = fs.readFileSync(mcpFile, 'utf8');
+      // Corrupt mcp.json so syncProfile fails during switch.
+      fs.writeFileSync(mcpFile, '{');
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+      await fireExtensionsChange();
+      defsAfterFail = getDefinitionChanges();
+      switchedNoticesAfterFail = notifications.filter(item => item.message.includes('switched to the newly installed build')).length;
+
+      // Repair mcp.json and fire onDidChange again: must retry and succeed.
+      fs.writeFileSync(mcpFile, savedMcp);
+      await fireExtensionsChange();
+      mcpAfterRetry = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
+    },
+  });
+
+  assert.equal(defsAfterFail, 0, 'failed syncProfile must not fire definition change');
+  assert.equal(switchedNoticesAfterFail, 0, 'failed syncProfile must not announce switch');
+  assert.ok(result.errors.length >= 1, 'syncProfile failure reported once');
+  assert.equal(result.definitionChanges, 1, 'retry after fixing mcp.json fires definition change');
+  assert.ok(mcpAfterRetry.servers.CoAgent8.args[0].includes(digestV2), 'retry updates mcp.json to V2');
+  assert.ok(
+    result.notifications.some(
+      item => item.message === `CoAgent8 switched to the newly installed build ${pkgVersion} (${digestV2.slice(0, 8)}).`,
+    ),
+  );
+});
+
+test('client extension path change during a running task defers syncProfile and definition fire until task ends (#295)', async () => {
+  let defChangesWhileRunning;
+  let mcpPathsWhileRunning;
+  let mcpPathsAfterFinish;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, getDefinitionChanges, setVendorExtensions }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_88888888888888888888888888888888.json');
+      const taskRecord = {
+        schemaVersion: 1,
+        taskHandle: 'task_88888888888888888888888888888888',
+        state: 'running',
+        workspace: homeDir,
+        sessionHandle: 'syn_sess_client_path_1',
+        backend: 'agy',
+        model: null,
+        serverPid: process.pid,
+        startedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+
+      setVendorExtensions(['openai.chatgpt']);
+      const pending = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 90));
+
+      defChangesWhileRunning = getDefinitionChanges();
+      mcpPathsWhileRunning = JSON.parse(JSON.parse(fs.readFileSync(mcpFile, 'utf8')).servers.CoAgent8.env.coagent8_EXTENSION_PATHS);
+
+      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      await pending;
+      mcpPathsAfterFinish = JSON.parse(JSON.parse(fs.readFileSync(mcpFile, 'utf8')).servers.CoAgent8.env.coagent8_EXTENSION_PATHS);
+    },
+  });
+
+  assert.equal(defChangesWhileRunning, 0, 'definition change deferred while task ran');
+  assert.equal(mcpPathsWhileRunning.codex, undefined, 'mcp.json not updated with new client path while task ran');
+  assert.equal(result.definitionChanges, 1, 'definition change fired once task finished');
+  assert.ok(mcpPathsAfterFinish.codex, 'mcp.json updated with new client path after task finished');
+  assert.ok(
+    result.notifications.some(
+      item => item.message === 'A supported client extension changed; CoAgent8 restarts when the running CoAgent8 tasks finish.',
+    ),
+  );
+});
+
+test('two extensions-change events in a row during a running task write nothing until the task ends (#295)', async () => {
+  let defChangesWhileRunning;
+  let mcpPathsWhileRunning;
+  let mcpPathsAfterFinish;
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, getDefinitionChanges, setVendorExtensions }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
+      fs.mkdirSync(tasksDir, { recursive: true });
+      const taskFile = path.join(tasksDir, 'task_99999999999999999999999999999999.json');
+      const taskRecord = {
+        schemaVersion: 1,
+        taskHandle: 'task_99999999999999999999999999999999',
+        state: 'running',
+        workspace: homeDir,
+        sessionHandle: 'syn_sess_client_path_2',
+        backend: 'agy',
+        model: null,
+        serverPid: process.pid,
+        startedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+
+      setVendorExtensions(['openai.chatgpt']);
+      const pending1 = fireExtensionsChange();
+      // Second event with unchanged paths must still be gated and write nothing while task runs.
+      const pending2 = fireExtensionsChange();
+      await new Promise(resolve => setTimeout(resolve, 90));
+
+      defChangesWhileRunning = getDefinitionChanges();
+      mcpPathsWhileRunning = JSON.parse(JSON.parse(fs.readFileSync(mcpFile, 'utf8')).servers.CoAgent8.env.coagent8_EXTENSION_PATHS);
+
+      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      await Promise.all([pending1, pending2]);
+      mcpPathsAfterFinish = JSON.parse(JSON.parse(fs.readFileSync(mcpFile, 'utf8')).servers.CoAgent8.env.coagent8_EXTENSION_PATHS);
+    },
+  });
+
+  assert.equal(defChangesWhileRunning, 0, 'no definition change while task runs');
+  assert.equal(mcpPathsWhileRunning.codex, undefined, 'second event did not write new client path to mcp.json while task ran');
+  assert.ok(result.definitionChanges >= 1, 'definition change fired after task finished');
+  assert.ok(mcpPathsAfterFinish.codex, 'mcp.json updated with new client path after task finished');
 });

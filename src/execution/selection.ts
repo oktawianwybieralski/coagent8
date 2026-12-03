@@ -142,11 +142,13 @@ export async function selectModel(
   const catalog = await getCatalog();
   // A limit needs current prices of every model it may choose from.
   const prices = await readPrices({ current: true, models: [...catalogNames(catalog), ...(fallback ? [fallback.model] : [])] });
+  // Without the call's effort, each candidate runs the configured default effort it accepts (#294).
+  const configuredEffort = options.constraint.effort === undefined ? configObj.backends[id]?.defaultEffort : undefined;
   return choosePricedModel(
     id,
     catalog,
     fallback,
-    options.constraint,
+    configuredEffort ? { ...options.constraint, configuredEffort } : options.constraint,
     prices,
     configObj.governance.models.deny,
     adapterRegistry[id]?.effortReplacesModelSuffix === true,

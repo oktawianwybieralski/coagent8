@@ -47,6 +47,8 @@ const claudeCommand = () => configuredBackendCommand('claude');
  */
 export const CLAUDE_TURN_SYSTEM_PROMPT =
   'Do not leave commands, servers or watchers running when you answer, and do not detach processes (no &, nohup or start). Run a server only inside one command that also runs its checks and stops it, and never end a turn only to wait for something.';
+/** Claude Code's effort variable, which takes precedence over its `--effort` option. */
+export const CLAUDE_EFFORT_ENV = 'CLAUDE_CODE_EFFORT_LEVEL';
 /** Default foreground Bash timeout (10 min) when background tasks are disabled (#245). */
 export const CLAUDE_BASH_DEFAULT_TIMEOUT_MS = 600_000;
 
@@ -503,7 +505,15 @@ export async function executeClaude(prompt: string, options: ExecutionOptions = 
     model,
   ];
   const effort = options.reasoningEffort?.toLowerCase();
-  if (effort && VALID_REASONING_EFFORTS.includes(effort)) args.push('--effort', effort);
+  // Explicit effort, then the CoAgent8 configured default; without either, Claude Code's own.
+  const configured = options.defaultReasoningEffort?.toLowerCase();
+  const applied =
+    effort && VALID_REASONING_EFFORTS.includes(effort)
+      ? effort
+      : !effort && configured && VALID_REASONING_EFFORTS.includes(configured)
+        ? configured
+        : undefined;
+  if (applied) args.push('--effort', applied);
   else if (effort)
     options.onEvent?.({
       type: 'warning',
@@ -539,7 +549,9 @@ export async function executeClaude(prompt: string, options: ExecutionOptions = 
   };
   const result = await runCommand(claudeCommand(), args, {
     cwd: options.cwd,
-    env: claudeTurnEnvironment(options.timeoutMs),
+    // An inherited CLAUDE_CODE_EFFORT_LEVEL outranks --effort, so an applied effort sets it too;
+    // without one the inherited value (the CLI's default) stays.
+    env: { ...claudeTurnEnvironment(options.timeoutMs), ...(applied ? { [CLAUDE_EFFORT_ENV]: applied } : {}) },
     stdinInput: prompt,
     session,
     abortSignal: options.abortSignal,

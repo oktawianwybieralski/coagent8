@@ -7,7 +7,14 @@ import { readBoundedFileSync } from './storage/read.js';
 import { atomicWrite, withFileLock, isAbortSignal, type FileLockOptions } from './storage/lock.js';
 import type { BackendReadContext } from './contracts/execution.js';
 import { redactDiagnostic } from './security/redaction.js';
-import { isValidModelIdentifier, namesModelOrVariant } from './contracts/models.js';
+import {
+  REASONING_EFFORTS,
+  isReasoningEffort,
+  isValidModelIdentifier,
+  namesModelOrVariant,
+  namesModelRun,
+  type ReasoningEffort,
+} from './contracts/models.js';
 import { MODEL_RULES, type GovernanceSettings, type ModelRules } from './contracts/governance.js';
 import { applyEditorSetting, readEditorSettings, type EditorSettingKey } from './config-overrides.js';
 import { COAGENT_SKILL_NAME, type SkillSelection } from './contracts/skills.js';
@@ -32,6 +39,12 @@ export interface RoutingConfig {
 export interface BackendSettings {
   /** Model a turn runs when neither the call nor its session names one. */
   defaultModel?: string;
+  /**
+   * Reasoning effort a turn runs with when the call and its session name none, ahead of the
+   * CLI's own default (#294). Ignored for a model that does not accept it, and for agy, whose
+   * models carry the effort in their name.
+   */
+  defaultEffort?: ReasoningEffort;
   /**
    * The CLI to run: an absolute path, a path starting with `~/`, or `vscode-extension` for
    * the newest copy the vendor's VS Code extension provides. Omitted, the CLI is found on
@@ -77,6 +90,12 @@ export interface CoAgent8Config {
   governance: GovernanceSettings;
 }
 
+/** Whether the reviewer may run project checks (typecheck, tests, builds) in its snapshot (#296). */
+export type ReviewerChecks = 'none' | 'run';
+
+/** Default `review.reviewerChecks` when neither the call nor configuration sets one (#296). */
+export const DEFAULT_REVIEWER_CHECKS: ReviewerChecks = 'none';
+
 /** Review settings; every one is optional and unset means no limit. */
 export interface ReviewSettings {
   /** Added plus removed lines above which a review is refused before any turn; unset: none. */
@@ -86,6 +105,11 @@ export interface ReviewSettings {
    * reviewer finishes the files it did not read; 0 turns it off. Unset: {@link DEFAULT_REVIEW_CONTINUATIONS}.
    */
   maxContinuations?: number;
+  /**
+   * Whether the reviewer may run project checks in its snapshot when a `review` call omits
+   * `reviewer_checks`. Unset: {@link DEFAULT_REVIEWER_CHECKS} (`'none'`).
+   */
+  reviewerChecks?: ReviewerChecks;
 }
 
 /** Continuations of a review that ended with partial coverage, unless the configuration says otherwise. */
@@ -259,10 +283,12 @@ export function validateConfig(value: unknown): CoAgent8Config {
           ? Number.isSafeInteger(value) && (value as number) >= 1
           : key === 'maxContinuations'
             ? Number.isSafeInteger(value) && (value as number) >= 0
-            : false;
+            : key === 'reviewerChecks'
+              ? value === 'none' || value === 'run'
+              : false;
       if (!valid) {
         throw new Error(
-          `Configuration Error: Invalid review.${key.slice(0, 40)}: expected maxDiffLines (a whole number from 1) or maxContinuations (a whole number from 0).`,
+          `Configuration Error: Invalid review.${key.slice(0, 40)}: expected maxDiffLines (a whole number from 1), maxContinuations (a whole number from 0) or reviewerChecks ("none" or "run").`,
         );
       }
     }
@@ -357,9 +383,12 @@ export function validateConfig(value: unknown): CoAgent8Config {
       if (!value || typeof value !== 'object' || Array.isArray(value)) {
         throw new Error(`Configuration Error: backends.${id} must be an object.`);
       }
-      const { defaultModel, executable, skills } = value as Record<string, unknown>;
+      const { defaultModel, defaultEffort, executable, skills } = value as Record<string, unknown>;
       if (defaultModel !== undefined && !isValidModelIdentifier(defaultModel)) {
         throw new Error(`Configuration Error: backends.${id}.defaultModel is not a valid model identifier.`);
+      }
+      if (defaultEffort !== undefined && !isReasoningEffort(defaultEffort)) {
+        throw new Error(`Configuration Error: backends.${id}.defaultEffort must be one of ${REASONING_EFFORTS.join(', ')}.`);
       }
       if (executable !== undefined && !isValidExecutable(executable)) {
         throw new Error(
@@ -386,6 +415,7 @@ export function validateConfig(value: unknown): CoAgent8Config {
       }
       backends[id as ProviderId] = {
         ...(defaultModel === undefined ? {} : { defaultModel: defaultModel as string }),
+        ...(defaultEffort === undefined ? {} : { defaultEffort: defaultEffort as ReasoningEffort }),
         ...(executable === undefined ? {} : { executable: executable as string }),
         ...(selection === undefined ? {} : { skills: selection }),
       };
@@ -530,6 +560,7 @@ function collectSources(
         if (val && typeof val === 'object' && !Array.isArray(val)) {
           const b = val as Record<string, unknown>;
           if (b.defaultModel !== undefined) sources[`backends.${id}.defaultModel`] = 'file';
+          if (b.defaultEffort !== undefined) sources[`backends.${id}.defaultEffort`] = 'file';
           if (b.executable !== undefined) sources[`backends.${id}.executable`] = 'file';
         }
       }
@@ -855,36 +886,181 @@ export async function recordDefaultModel(id: ProviderId, model: string): Promise
 }
 
 /**
- * Sets a backend's default model in the configuration file under its lease, replacing any
- * earlier choice unless the model is on `governance.models.deny`.
+ * Sets a backend's default model, and optionally its default effort, in one write under the
+ * configuration file's lease, replacing any earlier choice unless the user denies the model or
+ * the model-effort pair.
  * @param id - Backend.
  * @param model - The model identifier (with its effort suffix when required).
  * @param file - The configuration file; the VS Code extension passes the one it gives the runtime.
- * @throws `ToolError` (`INPUT_LIMIT`) on an unknown backend or invalid model identifier.
- * @throws `ToolError` (`POLICY_DENIED`) when `model` is on `governance.models.deny`.
- * @throws When the configuration cannot be locked, read, validated or written.
+ * @param options - `effort`, when present, sets (or with null removes) `backends.<id>.defaultEffort`
+ * in the same write, applied to the file as it is under the lease (#294).
+ * @throws `ToolError` (`INPUT_LIMIT`) on an unknown backend, invalid model identifier or effort.
+ * @throws `ToolError` (`POLICY_DENIED`) when `model`, or `model` with `effort`, is on `governance.models.deny`,
+ * checked under the lease.
+ * @throws When the configuration cannot be locked, read, validated or written; nothing is written then.
  */
-export async function setDefaultModel(id: ProviderId, model: string, file = getConfigFile()): Promise<void> {
+export async function setDefaultModel(
+  id: ProviderId,
+  model: string,
+  file = getConfigFile(),
+  options: { effort?: ReasoningEffort | null } = {},
+): Promise<void> {
   if (!(PROVIDERS as readonly string[]).includes(id)) {
     throw new ToolError('INPUT_LIMIT', `Invalid backend '${redactDiagnostic(String(id), 32)}'. Supported: ${PROVIDERS.join(', ')}.`);
   }
   if (!isValidModelIdentifier(model)) {
     throw new ToolError('INPUT_LIMIT', `Invalid model identifier: '${redactDiagnostic(model, 64)}'`);
   }
+  if ('effort' in options) assertEffortChoice(options.effort);
   ensureConfigDir(file);
   await withFileLock(file, async () => {
     const current = loadFileConfig(file);
-    if (current.governance.models.deny.some(listed => namesModelOrVariant(listed, model))) {
-      throw new ToolError(
-        'POLICY_DENIED',
-        `Model '${redactDiagnostic(model, 64)}' is denied by the user and cannot be set as the default.`,
-      );
-    }
+    assertModelAllowed(current, model);
+    if (options.effort) assertPairAllowed(current, model, options.effort);
+    const settings = { ...current.backends[id], defaultModel: model };
     await writeConfig(
-      validateConfig({ ...current, backends: { ...current.backends, [id]: { ...current.backends[id], defaultModel: model } } }),
+      validateConfig({
+        ...current,
+        backends: { ...current.backends, [id]: 'effort' in options ? withDefaultEffort(settings, options.effort ?? null) : settings },
+      }),
       file,
     );
   });
+}
+
+/** Throws `POLICY_DENIED` when `governance.models.deny` names `model` itself (any effort). */
+function assertModelAllowed(config: CoAgent8Config, model: string): void {
+  if (config.governance.models.deny.some(listed => namesModelOrVariant(listed, model))) {
+    throw new ToolError('POLICY_DENIED', `Model '${redactDiagnostic(model, 64)}' is denied by the user and cannot be set as the default.`);
+  }
+}
+
+/**
+ * Throws `POLICY_DENIED` when `governance.models.deny` names the variant `model` runs as with
+ * `effort` passed beside it (`<model>-<effort>`), which a turn would refuse (#294).
+ */
+function assertPairAllowed(config: CoAgent8Config, model: string, effort: ReasoningEffort): void {
+  if (config.governance.models.deny.some(listed => namesModelRun(listed, model, { effort }))) {
+    throw new ToolError(
+      'POLICY_DENIED',
+      `Model '${redactDiagnostic(model, 64)}' with reasoning effort '${effort}' is denied by the user and cannot be set as the default.`,
+    );
+  }
+}
+
+/** Throws `INPUT_LIMIT` unless `effort` is null or an accepted effort name. */
+function assertEffortChoice(effort: unknown): void {
+  if (effort !== null && !isReasoningEffort(effort)) {
+    throw new ToolError(
+      'INPUT_LIMIT',
+      `Invalid reasoning effort '${redactDiagnostic(String(effort), 32)}'. Supported: ${REASONING_EFFORTS.join(', ')}.`,
+    );
+  }
+}
+
+/** Returns `settings` with `defaultEffort` set to `effort`, or without it for null. */
+function withDefaultEffort(settings: BackendSettings, effort: ReasoningEffort | null): BackendSettings {
+  const { defaultEffort: _previous, ...rest } = settings;
+  return effort === null ? rest : { ...rest, defaultEffort: effort };
+}
+
+/**
+ * Sets or clears a backend's default reasoning effort in the configuration file under its lease.
+ * @param id - Backend.
+ * @param effort - One of {@link REASONING_EFFORTS}, or null to remove `backends.<id>.defaultEffort`
+ * so that the CLI's own default applies again.
+ * @param file - The configuration file; the VS Code extension passes the one it gives the runtime.
+ * @param options - `model`: refuse the write when `governance.models.deny` names that model, or
+ * that model with `effort`, checked under the lease. `skipIfUnchanged`: skip writing the file when
+ * the effort stored under the lease already equals `effort` (still running deny checks and
+ * `afterWrite`). `afterWrite`: run after the file step while the lease is still held (the VS Code
+ * extension writes its default model setting there, so another window's Set as Default waits for
+ * both writes); when it fails, any written effort stays and its error is thrown.
+ * @returns The effort stored before (null for none) and whether the file was written.
+ * @throws `ToolError` (`INPUT_LIMIT`) on an unknown backend or effort; `POLICY_DENIED` for a denied model or pair.
+ * @throws When the configuration cannot be locked, read, validated or written.
+ */
+export async function setDefaultEffort(
+  id: ProviderId,
+  effort: ReasoningEffort | null,
+  file = getConfigFile(),
+  options: { model?: string; skipIfUnchanged?: boolean; afterWrite?: (result: { wrote: boolean }) => Promise<void> } = {},
+): Promise<{ previous: ReasoningEffort | null; wrote: boolean }> {
+  if (!(PROVIDERS as readonly string[]).includes(id)) {
+    throw new ToolError('INPUT_LIMIT', `Invalid backend '${redactDiagnostic(String(id), 32)}'. Supported: ${PROVIDERS.join(', ')}.`);
+  }
+  assertEffortChoice(effort);
+  ensureConfigDir(file);
+  return withFileLock(file, async () => {
+    const current = loadFileConfig(file);
+    const previous = current.backends[id]?.defaultEffort ?? null;
+    if (options.model) assertModelAllowed(current, options.model);
+    if (options.model && effort) assertPairAllowed(current, options.model, effort);
+    const wrote = !(options.skipIfUnchanged && previous === effort);
+    if (wrote) {
+      const settings = withDefaultEffort(current.backends[id] ?? {}, effort);
+      await writeConfig(validateConfig({ ...current, backends: { ...current.backends, [id]: settings } }), file);
+    }
+    await options.afterWrite?.({ wrote });
+    return { previous, wrote };
+  });
+}
+
+/**
+ * Runs `write` under the configuration lease after rechecking that `governance.models.deny`
+ * does not name `model`, without changing the file. The VS Code extension writes its default
+ * model setting this way, so Set as Default in another window waits for it.
+ * @param model - The model about to be set as a default.
+ * @param file - The configuration file whose lease and deny list apply.
+ * @param write - The write to run while the lease is held.
+ * @param unlocked - Runs instead of `write` when the lock file cannot be created, with that
+ * error; it does its own deny check. Without it, `write` runs.
+ * @remarks When the lock file cannot be created (`EACCES`, `EPERM`, `EROFS`: a read-only
+ * configuration directory), the write runs without the lease, as before it.
+ * @throws `ToolError` (`POLICY_DENIED`) for a denied model; otherwise what `write` throws, or
+ * when the configuration cannot be locked (other than an uncreatable lock file) or read.
+ */
+export async function withDefaultModelLease(
+  model: string,
+  file: string,
+  write: () => Promise<void>,
+  unlocked?: (cause: unknown) => Promise<void>,
+): Promise<void> {
+  let entered = false;
+  try {
+    ensureConfigDir(file);
+    await withFileLock(file, async () => {
+      entered = true;
+      assertModelAllowed(loadFileConfig(file), model);
+      await write();
+    });
+  } catch (error) {
+    // A lock file that cannot be created (read-only config directory) must not block a setting
+    // that lives in VS Code: write it as before the lease, after the caller's deny check.
+    // Other failures, such as another window holding the lease past the timeout, still fail.
+    if (entered || !isUnwritableConfigError(error)) throw error;
+    await (unlocked ? unlocked(error) : write());
+  }
+}
+
+/** File system errors of a lock file or configuration file that cannot be created. */
+const UNWRITABLE_CONFIG_CODES = ['EACCES', 'EPERM', 'EROFS'];
+
+/**
+ * Returns whether `error` says the configuration directory cannot be written (`EACCES`,
+ * `EPERM`, `EROFS`), for example when its lock file cannot be created.
+ */
+export function isUnwritableConfigError(error: unknown): boolean {
+  return UNWRITABLE_CONFIG_CODES.includes((error as NodeJS.ErrnoException | undefined)?.code ?? '');
+}
+
+/**
+ * Reads `backends.<id>.defaultEffort` from one configuration file.
+ * @returns The configured effort, or undefined when the CLI's own default applies.
+ * @throws `ToolError` (`POLICY_DENIED`) when the file is unusable.
+ */
+export function readDefaultEffort(id: ProviderId, file = getConfigFile()): ReasoningEffort | undefined {
+  return loadFileConfig(file).backends[id]?.defaultEffort;
 }
 
 /**

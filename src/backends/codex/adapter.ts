@@ -84,6 +84,11 @@ export function readCodexConfig(customPath?: string): CodexConfig {
   return result;
 }
 
+/**
+ * Returns `effort` in lower case when it is an accepted effort name, else `defaultEffort`.
+ * @param effort - The requested effort, if any.
+ * @param defaultEffort - What applies without a valid `effort`.
+ */
 export function normalizeReasoningEffort(effort?: string | null, defaultEffort = 'low'): string {
   if (typeof effort === 'string' && VALID_REASONING_EFFORTS.includes(effort.toLowerCase())) {
     return effort.toLowerCase();
@@ -158,7 +163,12 @@ export async function probe(context?: BackendReadContext): Promise<AdapterProbeR
 export async function execute(prompt: string, options: ExecutionOptions = {}): Promise<TerminalExecutionResult> {
   const config = readCodexConfig();
   const model = options.model;
-  const effort = normalizeReasoningEffort(options.reasoningEffort, config.defaultReasoningEffort);
+  // Explicit effort, then the CoAgent8 configured default (#294); without either exactly as before:
+  // config.toml's `model_reasoning_effort`, else 'low'.
+  const effort = normalizeReasoningEffort(
+    options.reasoningEffort,
+    normalizeReasoningEffort(options.defaultReasoningEffort, config.defaultReasoningEffort),
+  );
   const requestedThread = options.nativeSessionId || options.threadId || null;
   const rejected = (code: ExecutionError['code'], message: string): TerminalExecutionResult => ({
     status: 'failed',

@@ -9,7 +9,7 @@ import type {
   AdapterEvent,
   ExecutionResult,
   TerminalExecutionResult,
-  ExecutionOptions,
+  ExecutionOptions as SharedExecutionOptions,
   BackendReadContext,
   ModelCatalog,
   ProbeError,
@@ -19,7 +19,6 @@ import type {
 export type {
   ExecutionResult,
   TerminalExecutionResult,
-  ExecutionOptions,
   BackendReadContext,
   CatalogModel,
   ModelCatalog,
@@ -31,6 +30,16 @@ export type {
 } from '../contracts/index.js';
 
 export type ReadContext = BackendReadContext;
+
+/** Options of one adapter turn: the shared execution options plus the configured default effort. */
+export interface ExecutionOptions extends SharedExecutionOptions {
+  /**
+   * `backends.<id>.defaultEffort` of the CoAgent8 configuration (#294), passed only when the
+   * call and its session name no `reasoningEffort` and the model accepts it. An adapter uses it
+   * ahead of the CLI's own default; an explicit `reasoningEffort` wins.
+   */
+  defaultReasoningEffort?: string;
+}
 
 export { DEFAULT_PROBE_TIMEOUT_MS, DEFAULT_PROBE_RETRY_TIMEOUT_MS, DEFAULT_MODEL_LIST_TIMEOUT_MS } from '../contracts/index.js';
 

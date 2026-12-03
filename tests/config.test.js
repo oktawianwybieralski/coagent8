@@ -584,3 +584,275 @@ test('review.maxDiffLines is optional, unset by default, and a whole number from
     assert.throws(() => validateConfig({ review }), /Invalid review/, JSON.stringify(review));
   }
 });
+
+test('backends.<id>.defaultEffort is validated, set, cleared and kept beside the default model (#294)', async () => {
+  const { setDefaultEffort, readDefaultEffort, setDefaultModel, loadConfigSnapshot } = require('../src/config.ts');
+  const { resolveConfiguredEffort } = require('../src/backends/effort.ts');
+  for (const effort of ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
+    assert.deepEqual(validateConfig({ backends: { codex: { defaultModel: 'gpt-6-astra', defaultEffort: effort } } }).backends.codex, {
+      defaultModel: 'gpt-6-astra',
+      defaultEffort: effort,
+    });
+  }
+  for (const effort of ['High', 'ultra', '', 3, null]) {
+    assert.throws(
+      () => validateConfig({ backends: { claude: { defaultEffort: effort } } }),
+      /backends\.claude\.defaultEffort must be one of none, minimal, low, medium, high, xhigh, max/,
+      JSON.stringify(effort),
+    );
+  }
+
+  const isolated = path.join(testTempDir, 'set-default-effort.json');
+  fs.writeFileSync(isolated, JSON.stringify({ backends: { codex: { defaultModel: 'gpt-6-astra' } } }));
+  assert.equal(readDefaultEffort('codex', isolated), undefined);
+  await setDefaultEffort('codex', 'high', isolated);
+  assert.deepEqual(JSON.parse(fs.readFileSync(isolated, 'utf8')).backends.codex, { defaultModel: 'gpt-6-astra', defaultEffort: 'high' });
+  assert.equal(readDefaultEffort('codex', isolated), 'high');
+  await setDefaultModel('codex', 'gpt-6-luna', isolated);
+  assert.equal(readDefaultEffort('codex', isolated), 'high', 'a new default model keeps the effort');
+  await setDefaultEffort('codex', null, isolated);
+  assert.deepEqual(JSON.parse(fs.readFileSync(isolated, 'utf8')).backends.codex, { defaultModel: 'gpt-6-luna' });
+  await assert.rejects(() => setDefaultEffort('codex', 'ultra', isolated), { code: 'INPUT_LIMIT' });
+  await assert.rejects(() => setDefaultEffort('unknown', 'high', isolated), { code: 'INPUT_LIMIT' });
+
+  // setDefaultModel writes the model and the effort together, against the file as it is under the lease.
+  fs.writeFileSync(isolated, JSON.stringify({ backends: { codex: { defaultModel: 'gpt-6-luna', defaultEffort: 'medium' } } }));
+  await setDefaultModel('codex', 'gpt-6-astra', isolated, { effort: 'xhigh' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(isolated, 'utf8')).backends.codex, { defaultModel: 'gpt-6-astra', defaultEffort: 'xhigh' });
+  // An effort written by another window after a picker opened is still removed by "CLI default" (null).
+  fs.writeFileSync(isolated, JSON.stringify({ backends: { codex: { defaultModel: 'gpt-6-astra', defaultEffort: 'max' } } }));
+  await setDefaultModel('codex', 'gpt-6-luna', isolated, { effort: null });
+  assert.deepEqual(JSON.parse(fs.readFileSync(isolated, 'utf8')).backends.codex, { defaultModel: 'gpt-6-luna' });
+  // An invalid effort or a denied model writes neither.
+  const unchanged = fs.readFileSync(isolated, 'utf8');
+  await assert.rejects(() => setDefaultModel('codex', 'gpt-6-astra', isolated, { effort: 'ultra' }), { code: 'INPUT_LIMIT' });
+  fs.writeFileSync(
+    isolated,
+    JSON.stringify({
+      backends: { codex: { defaultModel: 'gpt-6-luna' } },
+      governance: { models: { allow: [], ask: [], deny: ['gpt-7-nova'] } },
+    }),
+  );
+  await assert.rejects(() => setDefaultModel('codex', 'gpt-7-nova', isolated, { effort: 'high' }), { code: 'POLICY_DENIED' });
+  assert.equal(JSON.parse(fs.readFileSync(isolated, 'utf8')).backends.codex.defaultEffort, undefined);
+  assert.equal(JSON.parse(unchanged).backends.codex.defaultEffort, undefined);
+
+  // The setting counts in the configuration's identity and provenance.
+  const savedEnv = process.env.coagent8_CONFIG;
+  process.env.coagent8_CONFIG = isolated;
+  try {
+    const before = loadConfigSnapshot();
+    await setDefaultEffort('codex', 'low', isolated);
+    const after = loadConfigSnapshot();
+    assert.notEqual(after.changeIdentity, before.changeIdentity);
+    assert.equal(after.provenance.sources['backends.codex.defaultEffort'], 'file');
+  } finally {
+    if (savedEnv === undefined) delete process.env.coagent8_CONFIG;
+    else process.env.coagent8_CONFIG = savedEnv;
+  }
+
+  // Resolution: explicit > configured (when the model accepts it) > the CLI's default; agy is untouched.
+  const catalog = {
+    source: 'fixture',
+    models: [
+      { id: 'gpt-6-astra', efforts: ['low', 'high'] },
+      { id: 'plain', efforts: [] },
+    ],
+  };
+  assert.deepEqual(resolveConfiguredEffort('codex', 'high', undefined, 'gpt-6-astra', catalog), { effort: 'high' });
+  assert.deepEqual(resolveConfiguredEffort('codex', 'high', 'low', 'gpt-6-astra', catalog), {});
+  assert.deepEqual(resolveConfiguredEffort('codex', undefined, undefined, 'gpt-6-astra', catalog), {});
+  // Only the catalog establishes support: an unreadable catalog or an unlisted model keeps the CLI default, with a warning.
+  const unread = resolveConfiguredEffort('codex', 'high', undefined, 'gpt-6-astra', undefined);
+  assert.equal(unread.effort, undefined);
+  assert.match(unread.warning, /model list could not be read.*the CLI's default effort applies/);
+  const unlisted = resolveConfiguredEffort('claude', 'high', undefined, 'unlisted', catalog);
+  assert.equal(unlisted.effort, undefined);
+  assert.match(unlisted.warning, /does not list unlisted, so its efforts are unknown/);
+  assert.deepEqual(resolveConfiguredEffort('agy', 'high', undefined, 'gemini-4-hydrogen-low', undefined, true), {});
+  assert.match(
+    resolveConfiguredEffort('codex', 'max', undefined, 'gpt-6-astra', catalog).warning,
+    /'max' is not accepted by gpt-6-astra \(low, high\)/,
+  );
+  assert.equal(resolveConfiguredEffort('codex', 'max', undefined, 'gpt-6-astra', catalog).effort, undefined);
+  assert.match(resolveConfiguredEffort('codex', 'low', undefined, 'plain', catalog).warning, /plain takes no reasoning effort/);
+});
+
+test('a default model-effort pair the user denies is refused by both writers (#294)', async () => {
+  const { setDefaultModel, setDefaultEffort } = require('../src/config.ts');
+  const isolated = path.join(testTempDir, 'default-effort-pair.json');
+  const read = () => JSON.parse(fs.readFileSync(isolated, 'utf8')).backends.codex;
+  fs.writeFileSync(
+    isolated,
+    JSON.stringify({
+      backends: { codex: { defaultModel: 'gpt-6-luna', defaultEffort: 'low' } },
+      governance: { models: { allow: [], ask: [], deny: ['gpt-6-astra-high'] } },
+    }),
+  );
+  // Denied pair: neither the model nor the effort is written, by either writer.
+  await assert.rejects(() => setDefaultModel('codex', 'gpt-6-astra', isolated, { effort: 'high' }), {
+    code: 'POLICY_DENIED',
+    message: /'gpt-6-astra' with reasoning effort 'high' is denied/,
+  });
+  await assert.rejects(() => setDefaultEffort('codex', 'high', isolated, { model: 'gpt-6-astra' }), { code: 'POLICY_DENIED' });
+  assert.deepEqual(read(), { defaultModel: 'gpt-6-luna', defaultEffort: 'low' });
+  // Another effort, or CLI default, of the same model is allowed.
+  await setDefaultModel('codex', 'gpt-6-astra', isolated, { effort: 'xhigh' });
+  assert.deepEqual(read(), { defaultModel: 'gpt-6-astra', defaultEffort: 'xhigh' });
+
+  assert.deepEqual(
+    await setDefaultEffort('codex', 'medium', isolated),
+    { previous: 'xhigh', wrote: true },
+    'the previous value and write flag are returned',
+  );
+
+  // skipIfUnchanged evaluates under the lease: unchanged skips the file write while still running
+  // deny checks and afterWrite under the lease; a concurrent change under the lease still writes.
+  const fsp = require('node:fs/promises');
+  const writeFile = fsp.writeFile;
+  const configWrites = [];
+  const seenAfterWrite = [];
+  try {
+    fsp.writeFile = (file, ...rest) => {
+      if (!String(file).includes('.lease')) configWrites.push(String(file));
+      return writeFile.call(fsp, file, ...rest);
+    };
+    const skipped = await setDefaultEffort('codex', 'medium', isolated, {
+      model: 'gpt-6-astra',
+      skipIfUnchanged: true,
+      afterWrite: async ({ wrote }) => {
+        seenAfterWrite.push(wrote);
+        assert.equal(fs.existsSync(`${isolated}.lease`), true, 'afterWrite runs while the lease is held');
+      },
+    });
+    assert.deepEqual(skipped, { previous: 'medium', wrote: false });
+    assert.deepEqual(configWrites, [], 'unchanged effort does not write config.json');
+    assert.deepEqual(seenAfterWrite, [false]);
+  } finally {
+    fsp.writeFile = writeFile;
+  }
+
+  // Even with skipIfUnchanged and an unchanged effort, a denied model-effort pair is refused.
+  await setDefaultEffort('codex', 'high', isolated);
+  let afterWriteCalled = false;
+  await assert.rejects(
+    () =>
+      setDefaultEffort('codex', 'high', isolated, {
+        model: 'gpt-6-astra',
+        skipIfUnchanged: true,
+        afterWrite: async () => {
+          afterWriteCalled = true;
+        },
+      }),
+    { code: 'POLICY_DENIED' },
+  );
+  assert.equal(afterWriteCalled, false);
+  await setDefaultEffort('codex', 'medium', isolated);
+
+  // Another writer holding the lease changes the effort to 'low' before this call enters the lease.
+  const { withFileLock } = require('../src/storage/lock.ts');
+  let enteredLock;
+  let releaseLock;
+  const locked = new Promise(resolve => (enteredLock = resolve));
+  const held = withFileLock(isolated, async () => {
+    enteredLock();
+    await new Promise(resolve => (releaseLock = resolve));
+    const current = JSON.parse(fs.readFileSync(isolated, 'utf8'));
+    current.backends.codex.defaultEffort = 'low';
+    fs.writeFileSync(isolated, JSON.stringify(current));
+  });
+  await locked;
+  const racing = setDefaultEffort('codex', 'medium', isolated, {
+    model: 'gpt-6-astra',
+    skipIfUnchanged: true,
+    afterWrite: async ({ wrote }) => {
+      seenAfterWrite.push(wrote);
+    },
+  });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  releaseLock();
+  await held;
+  assert.deepEqual(await racing, { previous: 'low', wrote: true });
+  assert.deepEqual(seenAfterWrite, [false, true]);
+  assert.equal(read().defaultEffort, 'medium');
+});
+
+test('Set as Default rechecks the model deny rule under the lease, also for CLI default (#294)', async () => {
+  const { setDefaultModel, setDefaultEffort } = require('../src/config.ts');
+  const isolated = path.join(testTempDir, 'default-commit.json');
+  fs.writeFileSync(
+    isolated,
+    JSON.stringify({
+      backends: { codex: { defaultModel: 'gpt-6-luna', defaultEffort: 'low' } },
+      governance: { models: { allow: [], ask: [], deny: ['gpt-6-astra'] } },
+    }),
+  );
+  for (const options of [{ effort: null }, { effort: 'high' }, {}]) {
+    await assert.rejects(
+      () => setDefaultModel('codex', 'gpt-6-astra', isolated, options),
+      { code: 'POLICY_DENIED' },
+      JSON.stringify(options),
+    );
+  }
+  // The effort-only write of the VS Code setting path checks the model it is chosen with.
+  await assert.rejects(() => setDefaultEffort('codex', null, isolated, { model: 'gpt-6-astra' }), { code: 'POLICY_DENIED' });
+  // The VS Code setting write without an effort choice rechecks the model under the lease too.
+  const { withDefaultModelLease } = require('../src/config.ts');
+  let wrote = false;
+  const write = async () => {
+    wrote = true;
+  };
+  await assert.rejects(() => withDefaultModelLease('gpt-6-astra-high', isolated, write), { code: 'POLICY_DENIED' });
+  assert.equal(wrote, false, 'a denied model is not written');
+  await withDefaultModelLease('gpt-6-luna', isolated, write);
+  assert.equal(wrote, true);
+  assert.equal(fs.existsSync(`${isolated}.lease`), false, 'the lease is released');
+  // A lock file that cannot be created (read-only directory) falls back to the write without the
+  // lease; another lock failure, such as a lease held past the timeout, still fails.
+  const fsp = require('node:fs/promises');
+  const writeFile = fsp.writeFile;
+  try {
+    fsp.writeFile = (file, ...rest) =>
+      String(file).includes('.lease.tmp.')
+        ? Promise.reject(Object.assign(new Error('EROFS: read-only'), { code: 'EROFS' }))
+        : writeFile.call(fsp, file, ...rest);
+    wrote = false;
+    await withDefaultModelLease('gpt-6-luna', isolated, write);
+    assert.equal(wrote, true, 'written without the lease');
+  } finally {
+    fsp.writeFile = writeFile;
+  }
+  const { withFileLock, LockTimeoutError } = require('../src/storage/lock.ts');
+  let release;
+  const held = withFileLock(isolated, () => new Promise(resolve => (release = resolve)));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  wrote = false;
+  await assert.rejects(() => withDefaultModelLease('gpt-6-luna', isolated, write), LockTimeoutError);
+  release();
+  await held;
+  assert.equal(wrote, false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(isolated, 'utf8')).backends.codex, { defaultModel: 'gpt-6-luna', defaultEffort: 'low' });
+});
+
+test('review.reviewerChecks defaults to none, accepts none or run, rejects invalid values, and matches schema (#296)', async () => {
+  const { DEFAULT_REVIEWER_CHECKS, validateConfig, saveConfig, loadConfig } = require('../src/config.ts');
+  const schemaReview = require('../extensions/vscode/schemas/config.schema.json').properties.review;
+
+  assert.equal(DEFAULT_REVIEWER_CHECKS, 'none');
+  assert.equal(validateConfig({}).review, undefined);
+  assert.deepEqual(validateConfig({ review: { reviewerChecks: 'none' } }).review, { reviewerChecks: 'none' });
+  assert.deepEqual(validateConfig({ review: { reviewerChecks: 'run' } }).review, { reviewerChecks: 'run' });
+
+  assert.equal(schemaReview.additionalProperties, false);
+  assert.deepEqual(schemaReview.properties.reviewerChecks.enum, ['none', 'run']);
+  assert.equal(schemaReview.properties.reviewerChecks.default, 'none');
+
+  for (const reviewerChecks of ['all', 'auto', '', null, true, 1]) {
+    assert.throws(() => validateConfig({ review: { reviewerChecks } }), /Invalid review/, JSON.stringify(reviewerChecks));
+  }
+
+  const saved = await saveConfig({ review: { reviewerChecks: 'run' } });
+  assert.deepEqual(saved.review, { reviewerChecks: 'run' });
+  assert.deepEqual(loadConfig().review, { reviewerChecks: 'run' });
+  await saveConfig({ review: undefined });
+});

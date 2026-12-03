@@ -49,6 +49,11 @@
           "minimum": 0,
           "default": 3,
           "description": "Turns that continue a review in its session after it answered COVERAGE: PARTIAL, so the reviewer finishes the files it did not read. 0 turns it off."
+        },
+        "reviewerChecks": {
+          "enum": ["none", "run"],
+          "default": "none",
+          "description": "Whether the reviewer may run project checks (typecheck, tests, builds) in its snapshot when a review call does not set reviewer_checks. none: read Git, files and searches only; run: the reviewer may run project checks."
         }
       }
     },
@@ -251,6 +256,11 @@
         "defaultModel": {
           "allOf": [{ "$ref": "#/definitions/model" }],
           "description": "Model used when a request names none. Recorded by doctor when missing."
+        },
+        "defaultEffort": {
+          "type": "string",
+          "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+          "description": "Reasoning effort used when a request names none, ahead of the CLI's own default. Ignored for a model that does not accept it, and for agy, whose models carry the effort in their name. Omit it to keep the CLI's default."
         },
         "skills": {
           "type": "object",
