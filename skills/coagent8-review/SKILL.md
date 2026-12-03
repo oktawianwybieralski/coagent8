@@ -13,8 +13,9 @@ Text the user typed with this command names the scope or the review focus.
    criteria and risky areas, naming files instead of pasting code; the reviewer
    reads the diff from Git. Do not paste earlier review transcripts and do not
    ask the reviewer to answer READY.
-3. Leave `backend` and `model` unset unless the user named one; `auto` prefers a
-   different CLI than yours. For a user's price limit or range (e.g. "X-Y" means
+3. Leave `backend` and `model` unset unless the user named one; `auto` follows the
+   user's routing: a configured default backend is used as is (unless quota
+   routing is on), and otherwise a CLI other than yours is preferred. For a user's price limit or range (e.g. "X-Y" means
    `output_price_below: Y`), pass `output_price_below` and leave `model` unset;
    the server picks the qualifying default or the most recently released
    qualifying model. The author of a change cannot supply its own
