@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { digests, compare, parseArgs } = require('../tooling/scripts/verify-published.cjs');
 
 // RELEASE-001f: offline checks of the comparison; the registries are read by the workflow.
-test('RELEASE-001f: published packages match only when every digest and next agree', () => {
+test('RELEASE-001f: published packages match only when every digest, latest and next agree', () => {
   const tarball = digests(Buffer.from('tarball'));
   const vsix = digests(Buffer.from('vsix'));
   assert.match(tarball.sha1, /^[0-9a-f]{40}$/, 'npm dist.shasum is hex SHA-1');
@@ -12,14 +12,23 @@ test('RELEASE-001f: published packages match only when every digest and next agr
   const expected = { version: '0.7.0', tarball, vsixSha256: vsix.sha256 };
   const good = {
     dist: { shasum: tarball.sha1, integrity: tarball.integrity },
-    distTags: { next: '0.7.0', latest: '0.6.1' },
+    distTags: { latest: '0.7.0', next: '0.7.0' },
     vsixSha256: vsix.sha256,
   };
-  assert.deepEqual(compare(expected, good), [], '`latest` may still point at the earlier stable version');
+  assert.deepEqual(compare(expected, good), []);
   assert.deepEqual(compare(expected, { ...good, dist: undefined }), ['npm has no coagent8@0.7.0.']);
   assert.equal(compare(expected, { ...good, dist: { shasum: 'x', integrity: tarball.integrity } }).length, 1);
   assert.equal(compare(expected, { ...good, dist: { shasum: tarball.sha1, integrity: 'sha512-x' } }).length, 1);
-  assert.deepEqual(compare(expected, { ...good, distTags: { next: '0.6.1' } }), ['npm dist-tag next is 0.6.1, not 0.7.0.']);
+  assert.deepEqual(compare(expected, { ...good, distTags: { latest: '0.6.1', next: '0.7.0' } }), [
+    'npm dist-tag latest is 0.6.1, not 0.7.0.',
+  ]);
+  assert.deepEqual(compare(expected, { ...good, distTags: { latest: '0.7.0', next: '0.6.1' } }), [
+    'npm dist-tag next is 0.6.1, not 0.7.0.',
+  ]);
+  assert.deepEqual(compare(expected, { ...good, distTags: { latest: '0.6.1', next: '0.6.1' } }), [
+    'npm dist-tag latest is 0.6.1, not 0.7.0.',
+    'npm dist-tag next is 0.6.1, not 0.7.0.',
+  ]);
   assert.match(compare(expected, { ...good, vsixSha256: undefined })[0], /Marketplace VSIX is missing/);
   assert.match(compare(expected, { ...good, vsixSha256: 'other' })[0], /differs from the release VSIX/);
   const { vsixSha256, ...withoutVsix } = expected;

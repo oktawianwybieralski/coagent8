@@ -1379,7 +1379,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       vscode.commands.registerCommand(name, async () => {
         if (!allowRemote && vscode.env.remoteName) {
           await vscode.window.showWarningMessage(
-            'CoAgent8 commands are not available in a remote window. In a terminal on the remote machine, run npx -y coagent8@next status (or setup, repair, skills, cleanup).',
+            'CoAgent8 commands are not available in a remote window. In a terminal on the remote machine, run npx -y coagent8 status (or setup, repair, skills, cleanup).',
           );
           return;
         }

@@ -467,7 +467,7 @@ test('status with registrations reads host files only: no runtime start, no host
     result.every(
       item =>
         item.message ===
-        'Registered. Status reads the host configuration only; CoAgent8: Manage Coding CLIs or npx -y coagent8@next repair (coagent8 repair when installed globally) verifies the connection.',
+        'Registered. Status reads the host configuration only; CoAgent8: Manage Coding CLIs or npx -y coagent8 repair (coagent8 repair when installed globally) verifies the connection.',
     ),
   );
   assert.ok(

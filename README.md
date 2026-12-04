@@ -9,7 +9,7 @@
 # CoAgent8 - Cooperating coding agents
 
 [![CI](https://img.shields.io/github/actions/workflow/status/oktawianwybieralski/coagent8/ci.yml?branch=develop&label=CI&logo=github)](https://github.com/oktawianwybieralski/coagent8/actions/workflows/ci.yml)
-[![npm next](https://img.shields.io/npm/v/coagent8/next?label=npm%20next&color=007ec6)](https://www.npmjs.com/package/coagent8?activeTab=versions)
+[![npm](https://img.shields.io/npm/v/coagent8?label=npm&color=007ec6)](https://www.npmjs.com/package/coagent8?activeTab=versions)
 [![Status](https://img.shields.io/badge/status-preview-orange)](#status)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -50,8 +50,8 @@ edits it. Every agent runs on your own installed and signed-in CLI.
 `0.8.2` is the current release (a preview for testers, following `0.6.0`,
 `0.7.0`, `0.8.0` and `0.8.1`); `0.9.0` will be the first release candidate (`rc.1` on `1.0.x`). Every
 version below 1.0.0 is a **preview**, with the same version number on GitHub, npm
-and VS Code. On npm each release appears first as `coagent8@next`; `latest`
-follows once the version has proved stable.
+and VS Code. Each release is published on npm as `latest` (`next` follows it
+for old registrations).
 
 `0.8.0` brings full delegation: a coordinating agent hands complete tasks to
 cooperating agents that write, check and review (`delegate` by default, and
@@ -137,7 +137,7 @@ One command registers CoAgent8 in the chats of the CLIs you choose and installs
 its [skills](#skills):
 
 ```bash
-npx -y coagent8@next setup --clients=codex,claude,agy
+npx -y coagent8 setup --clients=codex,claude,agy
 ```
 
 Setup installs the server to `~/.coagent8/runtime/` behind a stable launcher
@@ -160,19 +160,18 @@ Add a stdio server to the host's MCP configuration:
   "mcpServers": {
     "coagent8": {
       "command": "npx",
-      "args": ["-y", "coagent8@next", "mcp"]
+      "args": ["-y", "coagent8", "mcp"]
     }
   }
 }
 ```
 
 On Windows, a host that starts commands without a shell may need
-`"command": "cmd"` and `"args": ["/c", "npx", "-y", "coagent8@next", "mcp"]`.
+`"command": "cmd"` and `"args": ["/c", "npx", "-y", "coagent8", "mcp"]`.
 `coagent8 mcp` starts the server; run in a terminal without arguments,
 `coagent8` shows help. Older entries without `mcp` keep working, because
 `coagent8` and `coagent8-mcp` still start the server when a host pipes their
-standard input. `coagent8@0.8.2` pins a version. Plain `coagent8` (npm `latest`)
-is not a supported channel before 1.0.0.
+standard input. `coagent8@0.8.2` pins a version.
 
 A host with its own tool deadline can stop a long review early. For Codex, set
 `tool_timeout_sec = 1800` in `[mcp_servers.coagent8]` (setup does this). Continue
@@ -456,7 +455,7 @@ nothing per token.
 To choose yourself, call `doctor`: it lists each backend's models with their
 accepted efforts, output price (`~` approximate, `?` unknown), default and
 approval tag (`ask: <rule>`, `deny` or `allow`). **CoAgent8: Manage Model
-Approvals** in VS Code and `npx -y coagent8@next models` (`coagent8 models`
+Approvals** in VS Code and `npx -y coagent8 models` (`coagent8 models`
 when installed globally) show the same list. Then name the model and an
 accepted effort:
 
@@ -493,7 +492,7 @@ where CoAgent8 is registered. Codex lists them in `/skills` and runs them as
 | Codex | `~/.agents/skills/` |
 | Antigravity | `~/.gemini/config/skills/` |
 
-**CoAgent8: Manage Skills** in VS Code and `npx -y coagent8@next skills`
+**CoAgent8: Manage Skills** in VS Code and `npx -y coagent8 skills`
 (`coagent8 skills` when installed globally) in a terminal install, update,
 uninstall, enable or disable one or all skills per client. Your choices are
 kept, so repair does not bring back a skill you removed. Disabled skills move
@@ -507,8 +506,8 @@ and an activation notice offers **Update Skills** once per catalog change when
 installed skills have updates.
 
 ```sh
-npx -y coagent8@next skills status --clients=agy
-npx -y coagent8@next skills install --clients=agy --skills=coagent8-review
+npx -y coagent8 skills status --clients=agy
+npx -y coagent8 skills install --clients=agy --skills=coagent8-review
 ```
 
 Changes are shown as a preview first; repeat the command for one client with
