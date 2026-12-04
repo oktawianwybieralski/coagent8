@@ -161,7 +161,15 @@ function runPublishNpm(options = {}) {
 
   process.stdout.write(output);
   if (!dryRun) {
-    runDistTagAdd({ version: plan.version, tag: 'next', cwd, npmCommand: npmCmd });
+    try {
+      runDistTagAdd({ version: plan.version, tag: 'next', cwd, npmCommand: npmCmd });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `coagent8@${plan.version} was published on latest, but updating next failed: ${message}\n` +
+          `Repair next by running: gh workflow run npm-publish.yml -f version=${plan.version} -f tag=next`,
+      );
+    }
   }
   return { status: proc.status, stdout: proc.stdout, stderr: proc.stderr, plan };
 }

@@ -272,7 +272,10 @@ test('RELEASE-001b1: publish executes the exact tarball with provenance or a dry
 
     const distTagFailure = path.join(dir, 'fail-dist-tag');
     fs.writeFileSync(distTagFailure, 'dist-tag permission denied');
-    assert.throws(() => runPublishNpm({ ...options, dryRun: false }), /npm dist-tag add failed.*\n[\s\S]*dist-tag permission denied/);
+    assert.throws(
+      () => runPublishNpm({ ...options, dryRun: false }),
+      /coagent8@0\.7\.0 was published on latest[\s\S]*dist-tag permission denied[\s\S]*gh workflow run npm-publish\.yml -f version=0\.7\.0 -f tag=next/,
+    );
     assert.equal(runPublishNpm({ ...options, dryRun: true }).status, 0);
     fs.rmSync(distTagFailure);
 

@@ -36,7 +36,7 @@ owner (owner clarification 2026-10-12). The release steps add:
 | Create a release line, push a tag | Never | Yes |
 | Verify a draft release, edit its notes | Yes | Yes |
 | Publish a GitHub Release, change npm dist-tags (including `latest` via `npm-publish.yml` `workflow_dispatch`), deprecate on npm | Never | Yes |
-| Run a publish workflow by hand for a published GitHub Release (`workflow_dispatch`, except changing `latest`) | Yes | Yes |
+| Run a publish workflow by hand for a published GitHub Release (`workflow_dispatch`; never the `npm-publish.yml` dist-tag dispatch) | Yes | Yes |
 
 An agent prepares release PRs, release notes and evidence (section 5) and
 stops there. Owner decision 2026-11-30: every channel that can be automated is
@@ -298,7 +298,7 @@ become the final commit, so they must meet this section.
   Publishing the verified GitHub Release draft is the owner's approval; there is
   no staging or npmjs.com 2FA approval. Manual dist-tag changes run through the
   `npm-publish.yml` `workflow_dispatch` trigger (with `version` and `tag`); an
-  agent never dispatches it to change `latest`.
+  agent never dispatches it.
 * The `beta` dist-tag is retired (removed with 0.6.0).
 
 ---
@@ -483,7 +483,7 @@ patches. Before the first release candidate the owner creates `X.Y.x` from
     with provenance (section 4, owner decision 2026-12-04), and moves `next` to
     it, with no staging or npmjs.com 2FA approval. Manual dist-tag adjustments
     run through `npm-publish.yml` (`workflow_dispatch` with `version` and `tag`)
-    on the owner's decision; an agent never dispatches it to change `latest`.
+    on the owner's decision; an agent never dispatches it.
     If the workflow is unavailable, the owner's authenticated fallback publishes
     the verified file by hand: `npm publish ./coagent8-X.Y.Z.tgz --tag latest`
     and `npm dist-tag add coagent8@X.Y.Z next`.
