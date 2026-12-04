@@ -1,23 +1,40 @@
 name: npm publish
 
 # Phase E of the release process (rule 12, section 5). Publishing the verified
-# GitHub Release is the owner's approval to publish its exact npm tarball to `next`
-# through trusted publishing (OIDC) with provenance, without a GitHub environment.
-# The owner later promotes a stable version to `latest` by hand (2026-10-19).
+# GitHub Release is the owner's approval to publish its exact npm tarball to `latest`
+# through trusted publishing (OIDC) with provenance and move `next` to it, without
+# a GitHub environment (owner decision 2026-12-04).
 # Requires NPM_TRUSTED_PUBLISHING=true and a valid publisher (rule 12, section 8).
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Published package version (X.Y.Z)'
+        required: true
+        type: string
+      tag:
+        description: 'npm dist-tag to point at this version'
+        required: true
+        type: choice
+        default: latest
+        options:
+          - latest
+          - next
 
 permissions:
   contents: read
   id-token: write
-  attestations: read
 
 jobs:
   publish:
     name: Publish ${{ github.event.release.tag_name }} on npm
     if: vars.NPM_TRUSTED_PUBLISHING == 'true' && startsWith(github.event.release.tag_name, 'v')
+    permissions:
+      contents: read
+      id-token: write
+      attestations: read
     runs-on: ubuntu-latest
     steps:
       - name: Setup Node.js 24
@@ -25,6 +42,12 @@ jobs:
         with:
           node-version: 24.x
           registry-url: 'https://registry.npmjs.org'
+
+      - name: Upgrade npm for OIDC dist-tag support
+        shell: bash
+        run: |
+          npm install -g npm@^11.21.0
+          npm -v
 
       - name: Checkout tagged repository
         uses: actions/checkout@v4
@@ -57,9 +80,45 @@ jobs:
           gh attestation verify "release/coagent8-$version.tgz" --repo "$GITHUB_REPOSITORY" \
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
 
-      # Publishes ./release/coagent8-X.Y.Z.tgz to `next` (tooling/scripts/publish-npm.cjs, RELEASE-001a/b1).
+      # Publishes ./release/coagent8-X.Y.Z.tgz to `latest` and moves `next` (tooling/scripts/publish-npm.cjs, RELEASE-001a/b1).
       - name: Publish on npm
         shell: bash
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: node tooling/scripts/publish-npm.cjs
+
+  dist-tag:
+    name: Set npm dist-tag ${{ inputs.tag }} to ${{ inputs.version }}
+    if: github.event_name == 'workflow_dispatch' && vars.NPM_TRUSTED_PUBLISHING == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Upgrade npm for OIDC dist-tag support
+        shell: bash
+        run: |
+          npm install -g npm@^11.21.0
+          npm -v
+
+      - name: Set npm dist-tag
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid version '$VERSION'; expected numeric X.Y.Z"
+            exit 1
+          fi
+          if [[ "$TAG" != "latest" && "$TAG" != "next" ]]; then
+            echo "::error::Invalid tag '$TAG'; expected latest or next"
+            exit 1
+          fi
+          npm view "coagent8@$VERSION" version
+          npm dist-tag add "coagent8@$VERSION" "$TAG"
+          npm dist-tag ls coagent8

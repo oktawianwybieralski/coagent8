@@ -1,8 +1,8 @@
 // Publishes the verified package tarball on npm (RELEASE-001a, RELEASE-001b1).
 // Releases use trusted publishing (OIDC) with provenance; CI verifies a dry run.
-// Every release goes directly to `next`; publishing the GitHub Release is the
-// owner's approval. The owner promotes a stable version to `latest` by hand
-// (owner decision 2026-10-19).
+// Every release goes directly to `latest` (owner decision 2026-12-04); publishing
+// the GitHub Release is the owner's approval, and `next` follows `latest` for
+// existing registrations.
 // Targets ./release/coagent8-<version>.tgz explicitly with leading ./ to prevent npm from interpreting
 // release/<file> as a GitHub user/repo repository identifier.
 const fs = require('node:fs');
@@ -73,8 +73,8 @@ function resolvePublishPlan(options = {}) {
   }
 
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Version ${version} is not numeric major.minor.patch.`);
-  // Every release is published to `next`; `latest` is the owner's promotion of a stable version.
-  const channel = 'next';
+  // Every release is published to `latest`; `next` follows it for existing registrations (owner decision 2026-12-04).
+  const channel = 'latest';
 
   const releaseDir = options.releaseDir || './release';
   const normalizedDir = releaseDir.replace(/\\/g, '/').replace(/\/+$/, '');
@@ -86,6 +86,34 @@ function resolvePublishPlan(options = {}) {
     channel,
     tarballPath,
   };
+}
+
+function runDistTagAdd(options = {}) {
+  const cwd = options.cwd || root;
+  const { version, tag } = options;
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) {
+    throw new Error(`Version ${version} is not numeric major.minor.patch.`);
+  }
+  if (tag !== 'latest' && tag !== 'next') {
+    throw new Error(`Dist-tag ${tag} must be "latest" or "next".`);
+  }
+
+  const npmCmd = options.npmCommand || resolveNpmCommand();
+  const args = [...npmCmd.argsPrefix, 'dist-tag', 'add', `coagent8@${version}`, tag];
+  const proc = spawnSync(npmCmd.command, args, {
+    cwd,
+    encoding: 'utf8',
+    windowsHide: true,
+    maxBuffer: 2 * 1024 * 1024,
+  });
+
+  const output = `${proc.stdout || ''}\n${proc.stderr || ''}`;
+  if (proc.status !== 0) {
+    throw new Error(`npm dist-tag add failed (status ${proc.status}):\n${output}`);
+  }
+
+  process.stdout.write(output);
+  return { status: proc.status, stdout: proc.stdout, stderr: proc.stderr, version, tag };
 }
 
 function runPublishNpm(options = {}) {
@@ -132,6 +160,9 @@ function runPublishNpm(options = {}) {
   }
 
   process.stdout.write(output);
+  if (!dryRun) {
+    runDistTagAdd({ version: plan.version, tag: 'next', cwd, npmCommand: npmCmd });
+  }
   return { status: proc.status, stdout: proc.stdout, stderr: proc.stderr, plan };
 }
 
@@ -148,5 +179,6 @@ module.exports = {
   findNpmCli,
   resolveNpmCommand,
   resolvePublishPlan,
+  runDistTagAdd,
   runPublishNpm,
 };

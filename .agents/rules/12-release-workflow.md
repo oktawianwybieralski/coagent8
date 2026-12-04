@@ -35,8 +35,8 @@ owner (owner clarification 2026-10-12). The release steps add:
 | Changelog check before a push or PR (section 6) | Yes | Yes |
 | Create a release line, push a tag | Never | Yes |
 | Verify a draft release, edit its notes | Yes | Yes |
-| Publish a GitHub Release, promote a version to `latest`, deprecate on npm | Never | Yes |
-| Run a publish workflow by hand for a published GitHub Release (`workflow_dispatch`) | Yes | Yes |
+| Publish a GitHub Release, change npm dist-tags (including `latest` via `npm-publish.yml` `workflow_dispatch`), deprecate on npm | Never | Yes |
+| Run a publish workflow by hand for a published GitHub Release (`workflow_dispatch`, except changing `latest`) | Yes | Yes |
 
 An agent prepares release PRs, release notes and evidence (section 5) and
 stops there. Owner decision 2026-11-30: every channel that can be automated is
@@ -287,16 +287,18 @@ become the final commit, so they must meet this section.
 
 | npm dist-tag | Holds | Install |
 | --- | --- | --- |
-| `next` | Every new release, as soon as it is published; fixes may still follow | `npm install coagent8@next` |
-| `latest` | The release the owner promoted as stable | `npm install coagent8` |
+| `latest` | Every release, published directly | `npm install coagent8` |
+| `next` | Follows `latest` so existing `@next` registrations keep working | `npm install coagent8@next` |
 
-* Every release is published directly to `next` by `npm-publish.yml`
-  (`npm publish <verified tarball> --tag next` through trusted publishing with
-  provenance, owner decision 2026-10-19). Publishing the verified GitHub Release
-  draft is the owner's approval; there is no staging or npmjs.com 2FA approval.
-  `latest` is a separate owner step once the version proved stable:
-  `npm dist-tag add coagent8@X.Y.Z latest`. npm's package page shows the version `latest` points at. The README install instructions use
-  `@next`, which existing registrations also use.
+* Owner decision 2026-12-04 (supersedes the separate `next` channel of
+  2026-10-19): every release is published directly to `latest` by
+  `npm-publish.yml` (`npm publish <verified tarball> --tag latest` through
+  trusted publishing with provenance), and `npm-publish.yml` immediately moves
+  `next` to that same version (`npm dist-tag add coagent8@X.Y.Z next`).
+  Publishing the verified GitHub Release draft is the owner's approval; there is
+  no staging or npmjs.com 2FA approval. Manual dist-tag changes run through the
+  `npm-publish.yml` `workflow_dispatch` trigger (with `version` and `tag`); an
+  agent never dispatches it to change `latest`.
 * The `beta` dist-tag is retired (removed with 0.6.0).
 
 ---
@@ -313,9 +315,9 @@ decides. The owner merges
 the release PR and pushes the tag; `release.yml` builds and verifies a draft. The
 owner creates the npm trusted publisher immediately before publishing the draft
 (section 8), which starts `npm-publish.yml` (publishes the npm tarball directly to
-`next`) and `marketplace-publish.yml` (publishes the VSIX). The owner then runs
-**Verify published**, and later promotes a
-stable version to `latest`. Nothing is built or uploaded by hand on this path;
+`latest` and moves `next` to it, owner decision 2026-12-04) and
+`marketplace-publish.yml` (publishes the VSIX). The owner then runs
+**Verify published**. Nothing is built or uploaded by hand on this path;
 the hand steps in 22 and 23 are fallbacks for a workflow that is off or failed.
 
 Owner decision 2026-11-30 (supersedes the manual Marketplace upload of
@@ -476,17 +478,15 @@ patches. Before the first release candidate the owner creates `X.Y.x` from
     `openvsx-publish.yml` and `mcp-registry-publish.yml`. Each of the last three
     also runs by hand with a `tag` input, for a release published before it
     existed or a failed run.
-22. npm: `npm-publish.yml` verifies the release tarball's checksum and provenance and
-    publishes that exact file directly to `next` through trusted publishing
-    with provenance (section 4), with no staging or npmjs.com 2FA approval.
-    After step 23 verifies publication, promote it to `latest` once it proved
-    stable, never in the same breath:
-    ```bash
-    npm dist-tag add coagent8@X.Y.Z latest
-    npm dist-tag ls coagent8                       # check the tags
-    ```
+22. npm: `npm-publish.yml` verifies the release tarball's checksum and provenance,
+    publishes that exact file directly to `latest` through trusted publishing
+    with provenance (section 4, owner decision 2026-12-04), and moves `next` to
+    it, with no staging or npmjs.com 2FA approval. Manual dist-tag adjustments
+    run through `npm-publish.yml` (`workflow_dispatch` with `version` and `tag`)
+    on the owner's decision; an agent never dispatches it to change `latest`.
     If the workflow is unavailable, the owner's authenticated fallback publishes
-    the verified file by hand: `npm publish ./coagent8-X.Y.Z.tgz --tag next`.
+    the verified file by hand: `npm publish ./coagent8-X.Y.Z.tgz --tag latest`
+    and `npm dist-tag add coagent8@X.Y.Z next`.
     This fallback does not establish trusted-publishing provenance. npm never
     accepts the same version twice.
 23. Marketplace: publishing the release also starts `marketplace-publish.yml`,
@@ -499,7 +499,7 @@ patches. Before the first release candidate the owner creates `X.Y.x` from
     `mcp-registry-publish.yml` waits until npm serves the version, then
     publishes `server.json` with `mcp-publisher` through GitHub OIDC.
     Once the npm and Marketplace jobs finish, run the **Verify published** workflow
-    with the tag (`RELEASE-001f`): npm `dist.shasum`, `dist.integrity` and `next`, and
+    with the tag (`RELEASE-001f`): npm `dist.shasum`, `dist.integrity`, `latest` and `next`, and
     the Marketplace VSIX, must equal the release files. Locally:
     `node tooling/scripts/verify-published.cjs --tag vX.Y.Z --dir <Phase D folder>`.
 24. Announce the release to testers with the GitHub Release link.
@@ -648,13 +648,14 @@ the tag-creation rule:
   `develop` (manual runs). Site: https://oktawianwybieralski.github.io/coagent8/.
 * **npm trusted publishing** (RELEASE-001b): on npmjs.com the package `coagent8`
   trusts publisher repository `oktawianwybieralski/coagent8`, workflow
-  `npm-publish.yml`, no environment. Owner decision 2026-10-19: enable
-  **Allow npm publish** and disable **Allow npm dist-tag**. The user field is
-  `oktawianwybieralski`, repository `coagent8`; enter only the workflow filename.
-  An unvalidated configuration expires after approximately 48 hours, so the
-  owner creates it on release day immediately before publishing the verified
-  draft, which is the publication approval. Use npm >=11.5.1 (Node 24's bundled
-  npm supports OIDC); no staging-specific npm installation is needed.
+  `npm-publish.yml`, no environment. Owner decision 2026-12-04 (supersedes
+  2026-10-19): enable both **Allow npm publish** and **Allow npm dist-tag**.
+  The user field is `oktawianwybieralski`, repository `coagent8`; enter only the
+  workflow filename. An unvalidated configuration expires after approximately 48
+  hours, so the owner creates it on release day immediately before publishing the
+  verified draft, which is the publication approval. OIDC `npm dist-tag`
+  requires npm >=11.21.0 (Node 24 bundles 11.19, so `npm-publish.yml` installs
+  `npm@^11.21.0` first).
   The repository variable `NPM_TRUSTED_PUBLISHING` is `true` and the package
   disallows token publishing. Without the variable the publish job is skipped.
   The owner removes the unused GitHub `npm` environment; `github-pages` stays

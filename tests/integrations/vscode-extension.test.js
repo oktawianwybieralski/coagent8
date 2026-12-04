@@ -3415,7 +3415,7 @@ test('the profile mcp.json entry starts the bundled server, follows configuratio
 test('remote and multi-root windows guide the user without assuming a global coagent8 CLI', async () => {
   const remote = await runExtension({ remoteName: 'ssh-remote' });
   assert.deepEqual(remote.warnings, [
-    'CoAgent8 commands are not available in a remote window. In a terminal on the remote machine, run npx -y coagent8@next status (or setup, repair, skills, cleanup).',
+    'CoAgent8 commands are not available in a remote window. In a terminal on the remote machine, run npx -y coagent8 status (or setup, repair, skills, cleanup).',
   ]);
   assert.equal(remote.menus.length, 0);
   const multiRoot = await runExtension({ workspaceFolders: [path.resolve('workspace-a'), path.resolve('workspace-b')] });

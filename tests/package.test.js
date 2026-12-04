@@ -183,7 +183,7 @@ test('PROPOSALS-001a: server.json describes the npm package for the MCP Registry
   assert.ok(!manifest.files.includes('server.json'), 'registry metadata is published by the owner, not shipped');
 });
 
-test('RELEASE-001a/b1: the npm script publishes the ./release/... tarball directly on next', () => {
+test('RELEASE-001a/b1: the npm script publishes the ./release/... tarball directly on latest', () => {
   const { resolvePublishPlan, runPublishNpm, resolveNpmCommand } = require('../tooling/scripts/publish-npm.cjs');
 
   const customNpm = resolveNpmCommand({ npm_execpath: process.execPath });
@@ -211,11 +211,11 @@ test('RELEASE-001a/b1: the npm script publishes the ./release/... tarball direct
     assert.match(fallbackExec.stdout.trim(), /^\d+\.\d+\.\d+/);
   }
 
-  // Every release is published to `next`; the owner promotes a stable version to `latest` (RELEASE-001b1).
+  // Every release is published to `latest`; `next` follows it (RELEASE-001b1, owner decision 2026-12-04).
   for (const tag of ['v0.7.0', 'v1.0.0']) {
     const plan = resolvePublishPlan({ tag });
     assert.equal(plan.version, tag.slice(1));
-    assert.equal(plan.channel, 'next');
+    assert.equal(plan.channel, 'latest');
     assert.equal(plan.tarballPath, `./release/coagent8-${tag.slice(1)}.tgz`, 'an explicit ./release/ path, never a git shorthand');
   }
   assert.throws(() => resolvePublishPlan({ tag: 'v1.0.0-beta.1' }), /not numeric major.minor.patch/);
@@ -227,8 +227,8 @@ test('RELEASE-001a/b1: the npm script publishes the ./release/... tarball direct
   }
 });
 
-test('RELEASE-001b1: publish executes the exact tarball with provenance or a dry run and propagates failures', () => {
-  const { runPublishNpm } = require('../tooling/scripts/publish-npm.cjs');
+test('RELEASE-001b1: publish executes the exact tarball with provenance or a dry run, moves next, and propagates failures', () => {
+  const { runDistTagAdd, runPublishNpm } = require('../tooling/scripts/publish-npm.cjs');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-publish-command-'));
   try {
     const cli = path.join(dir, 'npm-fixture.cjs');
@@ -237,9 +237,16 @@ test('RELEASE-001b1: publish executes the exact tarball with provenance or a dry
       cli,
       `
       const fs = require('node:fs');
-      fs.writeFileSync('args.json', JSON.stringify(process.argv.slice(2)));
+      const argv = process.argv.slice(2);
+      const calls = fs.existsSync('args.json') ? JSON.parse(fs.readFileSync('args.json', 'utf8')) : [];
+      calls.push(argv);
+      fs.writeFileSync('args.json', JSON.stringify(calls));
       if (fs.existsSync('fail')) {
         process.stderr.write(fs.readFileSync('fail', 'utf8'));
+        process.exit(1);
+      }
+      if (argv[0] === 'dist-tag' && fs.existsSync('fail-dist-tag')) {
+        process.stderr.write(fs.readFileSync('fail-dist-tag', 'utf8'));
         process.exit(1);
       }
     `,
@@ -254,10 +261,20 @@ test('RELEASE-001b1: publish executes the exact tarball with provenance or a dry
     assert.ok(!fs.existsSync(recorded));
     assert.equal(runPublishNpm({ ...options, dryRun: true }).status, 0);
     assert.deepEqual(fs.readFileSync(path.join(dir, 'release', 'coagent8-0.7.0.tgz')), bytes);
-    const args = ['publish', './release/coagent8-0.7.0.tgz', '--tag', 'next', '--access', 'public'];
-    assert.deepEqual(JSON.parse(fs.readFileSync(recorded, 'utf8')), [...args, '--dry-run']);
+    const args = ['publish', './release/coagent8-0.7.0.tgz', '--tag', 'latest', '--access', 'public'];
+    assert.deepEqual(JSON.parse(fs.readFileSync(recorded, 'utf8')), [[...args, '--dry-run']]);
+    fs.rmSync(recorded);
     assert.equal(runPublishNpm({ ...options, dryRun: false }).status, 0);
-    assert.deepEqual(JSON.parse(fs.readFileSync(recorded, 'utf8')), [...args, '--provenance']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(recorded, 'utf8')), [
+      [...args, '--provenance'],
+      ['dist-tag', 'add', 'coagent8@0.7.0', 'next'],
+    ]);
+
+    const distTagFailure = path.join(dir, 'fail-dist-tag');
+    fs.writeFileSync(distTagFailure, 'dist-tag permission denied');
+    assert.throws(() => runPublishNpm({ ...options, dryRun: false }), /npm dist-tag add failed.*\n[\s\S]*dist-tag permission denied/);
+    assert.equal(runPublishNpm({ ...options, dryRun: true }).status, 0);
+    fs.rmSync(distTagFailure);
 
     const failure = path.join(dir, 'fail');
     fs.writeFileSync(failure, 'OIDC authentication failed');
@@ -267,6 +284,27 @@ test('RELEASE-001b1: publish executes the exact tarball with provenance or a dry
     fs.writeFileSync(failure, 'You cannot publish over the previously published versions');
     assert.equal(runPublishNpm({ ...options, dryRun: true }).status, 0);
     assert.throws(() => runPublishNpm({ ...options, dryRun: false }), /npm publish failed/);
+    fs.rmSync(failure);
+
+    fs.rmSync(recorded);
+    assert.equal(runDistTagAdd({ cwd: dir, version: '0.7.0', tag: 'latest', npmCommand: options.npmCommand }).status, 0);
+    assert.equal(runDistTagAdd({ cwd: dir, version: '0.7.0', tag: 'next', npmCommand: options.npmCommand }).status, 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(recorded, 'utf8')), [
+      ['dist-tag', 'add', 'coagent8@0.7.0', 'latest'],
+      ['dist-tag', 'add', 'coagent8@0.7.0', 'next'],
+    ]);
+    for (const badVersion of ['0.7.0-beta.1', 'v0.7.0', '0.7', '', undefined]) {
+      assert.throws(
+        () => runDistTagAdd({ cwd: dir, version: badVersion, tag: 'latest', npmCommand: options.npmCommand }),
+        /not numeric major\.minor\.patch/,
+      );
+    }
+    for (const badTag of ['beta', 'canary', '', undefined]) {
+      assert.throws(
+        () => runDistTagAdd({ cwd: dir, version: '0.7.0', tag: badTag, npmCommand: options.npmCommand }),
+        /must be "latest" or "next"/,
+      );
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

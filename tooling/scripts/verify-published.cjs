@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Verifies that the published packages are the release files (RELEASE-001f): the npm
 // registry's `dist.shasum` and `dist.integrity` for the version equal the release tarball's
-// SHA-1 and SHA-512, the `next` dist-tag points at the version (rule 12 section 4), and the
+// SHA-1 and SHA-512, the `latest` and `next` dist-tags point at the version (rule 12 section 4), and the
 // VSIX the Marketplace serves for the version is byte-identical to the release VSIX.
 // Usage: node tooling/scripts/verify-published.cjs --tag vX.Y.Z --dir <folder with the release files>
 // [--skip-marketplace]. It reads public endpoints only and needs no credentials.
@@ -38,8 +38,11 @@ function compare(expected, observed) {
       problems.push(`npm dist.shasum ${observed.dist.shasum} is not the release tarball's ${expected.tarball.sha1}.`);
     if (observed.dist.integrity !== expected.tarball.integrity) problems.push('npm dist.integrity differs from the release tarball.');
   }
-  if (observed.distTags?.next !== expected.version)
-    problems.push(`npm dist-tag next is ${observed.distTags?.next ?? 'missing'}, not ${expected.version}.`);
+  for (const tag of ['latest', 'next']) {
+    if (observed.distTags?.[tag] !== expected.version) {
+      problems.push(`npm dist-tag ${tag} is ${observed.distTags?.[tag] ?? 'missing'}, not ${expected.version}.`);
+    }
+  }
   if (expected.vsixSha256 !== undefined && observed.vsixSha256 !== expected.vsixSha256) {
     problems.push(
       `the Marketplace VSIX ${observed.vsixSha256 ?? 'is missing'}${observed.vsixSha256 ? ' differs from' : ', expected'} the release VSIX ${expected.vsixSha256}.`,
@@ -120,7 +123,7 @@ async function main(argv = process.argv.slice(2)) {
   const problems = compare(expected, observed);
   if (problems.length) throw new Error(problems.join('\n'));
   console.log(
-    `${PACKAGE}@${version}: npm shasum, integrity and next match the release tarball${options.skipMarketplace ? '' : '; the Marketplace VSIX matches the release VSIX'}.`,
+    `${PACKAGE}@${version}: npm shasum, integrity, latest and next match the release tarball${options.skipMarketplace ? '' : '; the Marketplace VSIX matches the release VSIX'}.`,
   );
 }
 
