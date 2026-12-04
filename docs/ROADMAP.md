@@ -39,9 +39,12 @@ card to its issue.
 `0.8.0` is released ([plan](#080-plan),
 [record](https://github.com/oktawianwybieralski/coagent8/blob/7eec83a/docs/delivered/0.8.0/README.md))
 on GitHub, npm, the VS Code Marketplace, Open VSX and the official MCP Registry.
-`0.8.1`, a fix release (#262, #264, #254, #263, #268, part of #265), is being
-released from `develop`; from it every channel publishes automatically when the
-owner publishes the GitHub Release (#267). Agents merge a PR
+`0.8.1`, a fix release (#262, #264, #254, #263, #268, part of #265), is
+released; from it every channel publishes automatically when the owner publishes
+the GitHub Release (#267). `0.8.2` (milestone `0.8.2`: review as in a chat in its own repository copy, `NOT_RUN`, `reviewer_checks`, a
+default effort per backend, build switching without a reload, the delegate
+`RESULT` section and the full reference) is being released from `develop`.
+Agents merge a PR
 when its gate and CI pass and every required reviewer is READY on its head
 ([standing go-ahead](../.agents/project.md#standing-go-aheads) of 2026-11-02);
 tags, publication and repository settings stay the owner's.

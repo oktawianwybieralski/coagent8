@@ -9,6 +9,25 @@ request that made the change: `#PR: description (by @author)`. This project
 adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 Release procedure: [.agents/rules/12-release-workflow.md](.agents/rules/12-release-workflow.md).
 
+## v0.8.2 - (2026-12-03)
+
+- Config:
+  - New feature:
+    - [#300](https://github.com/oktawianwybieralski/coagent8/pull/300): A default reasoning effort per backend, set from VS Code with the default model (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Delegate:
+  - New feature:
+    - [#291](https://github.com/oktawianwybieralski/coagent8/pull/291): An opt-in RESULT section at the end of every delegate result (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Review:
+  - New feature:
+    - [#298](https://github.com/oktawianwybieralski/coagent8/pull/298): A reviewer_checks parameter that sets whether the reviewer runs the project's checks (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+  - Bug fix:
+    - [#302](https://github.com/oktawianwybieralski/coagent8/pull/302): Give every review its own temporary copy instead of a registered worktree (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#293](https://github.com/oktawianwybieralski/coagent8/pull/293): Report a review that did not run as NOT_RUN, and let the server own the snapshot line (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#289](https://github.com/oktawianwybieralski/coagent8/pull/289): Let the reviewer read the whole change itself, as in a chat (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- VS Code:
+  - Bug fix:
+    - [#301](https://github.com/oktawianwybieralski/coagent8/pull/301): Switch to a newly installed build without a reload, after running tasks finish (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+
 ## v0.8.1 - (2026-11-30)
 
 - Backends:

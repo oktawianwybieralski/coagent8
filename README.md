@@ -47,8 +47,8 @@ edits it. Every agent runs on your own installed and signed-in CLI.
 
 ## Status
 
-`0.8.1` is the current release (a preview for testers, following `0.6.0`,
-`0.7.0` and `0.8.0`); `0.9.0` will be the first release candidate (`rc.1` on `1.0.x`). Every
+`0.8.2` is the current release (a preview for testers, following `0.6.0`,
+`0.7.0`, `0.8.0` and `0.8.1`); `0.9.0` will be the first release candidate (`rc.1` on `1.0.x`). Every
 version below 1.0.0 is a **preview**, with the same version number on GitHub, npm
 and VS Code. On npm each release appears first as `coagent8@next`; `latest`
 follows once the version has proved stable.
@@ -83,6 +83,21 @@ runs again instead of returning the earlier verdict. From `0.8.1` every release
 is published automatically on npm, the VS Code Marketplace, Open VSX and the
 official MCP Registry.
 
+`0.8.2` makes reviews work as you would ask an agent in a chat: the reviewer
+reads the whole change and any other file with its own tools, and a partial
+review continues in its session (untracked files above 256 KiB each or 3 MiB in
+all still make the input partial, so such a review cannot end `READY`). Every
+review runs in its own temporary copy of the repository, so it never adds a Git
+worktree, and a commit or range review without server `checks` runs while a
+delegate edits the work tree. A review that could not
+judge the change reports `NOT_RUN` instead of `BLOCKED`. By default the reviewer
+only reads (`reviewer_checks: "none"`) and relies on the checks the server runs;
+`"run"` lets it run the project's checks itself. Each backend can have a default
+reasoning effort, set in VS Code with its default model; the extension switches
+to a newly installed build without a reload once running tasks finish; delegate
+can end with a fixed `RESULT` section (`delegate.resultSection`); and the
+[reference](#reference) describes every tool parameter and configuration key.
+
 ## Quick start
 
 You need **Node.js 24 or later** and at least one of these CLIs, installed and
@@ -98,8 +113,8 @@ signed in:
 
 Install **CoAgent8** (`okidev.coagent8-mcp`) from the
 [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=okidev.coagent8-mcp),
-or download `coagent8-mcp-0.8.1.vsix` from the
-[GitHub release](https://github.com/oktawianwybieralski/coagent8/releases/tag/v0.8.1)
+or download `coagent8-mcp-0.8.2.vsix` from the
+[GitHub release](https://github.com/oktawianwybieralski/coagent8/releases/tag/v0.8.2)
 and run **Extensions: Install from VSIX...**. Then:
 
 1. The first start shows one notice with the CLIs it found, or an offer to set
@@ -156,7 +171,7 @@ On Windows, a host that starts commands without a shell may need
 `coagent8 mcp` starts the server; run in a terminal without arguments,
 `coagent8` shows help. Older entries without `mcp` keep working, because
 `coagent8` and `coagent8-mcp` still start the server when a host pipes their
-standard input. `coagent8@0.8.1` pins a version. Plain `coagent8` (npm `latest`)
+standard input. `coagent8@0.8.2` pins a version. Plain `coagent8` (npm `latest`)
 is not a supported channel before 1.0.0.
 
 A host with its own tool deadline can stop a long review early. For Codex, set
@@ -964,14 +979,23 @@ Complete example `config.json`:
 - **Codex PowerShell on Windows.** CoAgent8 leaves the Microsoft Store's
   PowerShell alias off Codex's `PATH`, so Codex uses Windows PowerShell 5.1 unless
   PowerShell 7 is installed another way (for example `scoop install pwsh` or the MSI).
-- **Reviews of another tree.** A staged, commit or range review whose files do
-  not match the current workspace is refused rather than reviewed.
+- **Reviews of another tree.** A staged review, or a commit or range review with
+  server `checks`, whose files do not match the current workspace is refused
+  rather than reviewed; a commit or range review without `checks` reads only its
+  own copy.
+- **Follow-up reviews on Claude Code and agy.** Each review runs in a new
+  temporary copy, and these CLIs bind a session to its directory, so a review
+  continued with `session_handle` in a later call starts a fresh native session
+  there: the reviewer reads the change again without its earlier findings.
+  Codex resumes its session in the new copy.
 - **Updating from 0.7.x.** Installing `0.8.0` over `0.7.x` migrates existing
   CLI chat registrations once to the stable runtime launcher
   (`~/.coagent8/runtime/current/index.cjs`), so VS Code may still ask to
-  restart after the update (Restart > Update > Restart) one last time. Future
-  updates switch the runtime automatically without a window reload (waiting for
-  running CoAgent8 tasks to finish first) and need no CLI chat configuration
+  restart after the update (Restart > Update > Restart) one last time. From
+  `0.8.2`, updates switch the runtime automatically without a window reload
+  (waiting for running CoAgent8 tasks to finish first); the update from an
+  earlier build to `0.8.2` still needs one window reload, because the older
+  extension host cannot run the switch, and need no CLI chat configuration
   update; `doctor` with `scope: "health"` shows the running build version and
   short digest.
 
