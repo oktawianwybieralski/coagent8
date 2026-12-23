@@ -1701,8 +1701,23 @@ choose another backend; nothing resumes it automatically.
 `session` with `action: "send"` accepts running or ended `delegate` tasks (`review` and
 `consult` tasks are refused naming their `session_handle`). A task that runs in this server gets
 the message on its in-memory list (`src/execution/message-queue.ts`), and the call returns the
-running task with `delivery: "queued"` once the record was written with it; a failed write only
-delays the text to the next write, as with the result. Waiting messages run together as the next
+running task once the record was written with it; a failed write only delays the text to the next
+write, as with the result.
+
+An adapter whose CLI can add a message to a running turn hands the task a function for it
+(`onSteerable`), which only worker turns get, never a reviewer's. Codex does it with `turn/steer`,
+one request id and one `clientUserMessageId` per message; `delivery: "steered"` says that the server
+accepted it. That is no delivery: an accepted message counts as delivered, and enters the session
+history, when the server reports it as a user message of the turn (`item/started` with that
+`clientId`; measured on 0.162.0 and 0.180.0) and the model then starts another item, since Codex
+also records a message that comes while the turn ends, without asking the model again. Codex takes it with the next model request: after a
+running command, or at once while an answer streams, which cuts that answer off. A steered message
+costs no further call in the root. A refused one (another turn, a compaction, a Codex before 0.136,
+which does not report the client's id), one sent before the turn runs or between turns, one without an answer within 10 seconds,
+and one behind a message that still waits, wait like on the other backends (`delivery: "queued"`);
+a refusal never fails the turn. A steered message the turn ended without taking waits as well.
+
+Waiting messages run together as the next
 turn of the worker's session, after a turn that completed: charged to the root like a fix round,
 within the rest of the task's budget, without a consent form. From then on the task's result
 keeps the answers of all turns in order, fix rounds included; its `RESULT` section is the last turn's. In a

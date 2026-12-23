@@ -9,6 +9,8 @@ import { classifyCodexTurnError } from './errors.js';
 export interface CodexStreamCollectorOptions {
   onEvent?: (event: AdapterEvent) => void;
   onProgress?: ((message: string) => void) | null;
+  /** Told the `clientUserMessageId` of a user message once the model went on working after it. */
+  onUserMessage?: (clientId: string) => void;
   nativeSessionId?: string | null;
   maxTotalMessageBytes?: number;
   maxMessages?: number;
@@ -86,6 +88,8 @@ export function createCodexStreamCollector(options: CodexStreamCollectorOptions 
   let streamedBytes = 0;
   const commentaryIds = new Set<string>();
   let finalAnswerSeen = false;
+  /** Messages the turn recorded, waiting for the model's next item. */
+  const recordedMessages: string[] = [];
   const denials: Array<{ path?: string; operation?: string; reason?: string }> = [];
   const emit = (event: AdapterEvent) => {
     options.onEvent?.(event);
@@ -198,6 +202,12 @@ export function createCodexStreamCollector(options: CodexStreamCollectorOptions 
   function acceptItem(method: string, item: Record<string, unknown> | null) {
     if (!item || typeof item.type !== 'string') protocolError('Codex item is missing.');
     const started = method === 'item/started';
+    if (item.type === 'userMessage') {
+      if (started && typeof item.clientId === 'string') recordedMessages.push(item.clientId);
+      return;
+    }
+    // Codex also records a message that arrives while the turn ends, without asking the model again.
+    if (started) for (const clientId of recordedMessages.splice(0)) options.onUserMessage?.(clientId);
     if (item.type === 'agentMessage') {
       if (started) emit({ type: 'status', message: 'Formulating findings...' });
       else acceptMessage(item);

@@ -122,6 +122,8 @@ export interface TaskOptions {
   onTurnStart?: (start: TurnStart) => Promise<void> | void;
   /** Runs before a further turn the adapter itself starts within this one. */
   beforeExtraTurn?: () => Promise<void>;
+  /** Told how to add a message to the running turn, when its CLI can take one (#330). */
+  onSteerable?: ExecutionOptions['onSteerable'];
   /** Gate review results on the State Envelope. */
   requireEnvelope?: boolean;
   /** Notices added to the result, such as a deprecated tool name. */
@@ -688,6 +690,21 @@ async function executeTaskInternal(
           onEvent: receive,
           ...(options.writeScope ? { writeScope: options.writeScope } : {}),
           ...(options.beforeExtraTurn ? { beforeExtraTurn: options.beforeExtraTurn } : {}),
+          ...(options.onSteerable
+            ? {
+                onSteerable: steer =>
+                  options.onSteerable?.((text, onDelivered) =>
+                    steer(text, () => {
+                      try {
+                        writer.accept({ type: 'user_message', text });
+                      } catch (err) {
+                        if (!historyError) historyError = err as Error;
+                      }
+                      onDelivered();
+                    }),
+                  ),
+              }
+            : {}),
           ...(options.requireEnvelope ? { requireCompleteTurn: true } : {}),
           ...(prepared.projectProfile ? { projectProfile: prepared.projectProfile } : {}),
         };

@@ -120,7 +120,6 @@ export function createHistoryWriter(
     validateEvent(event);
     if (event.type === 'assistant_delta') isStreaming = true;
     if (event.type === 'turn_finished') isStreaming = false;
-    if (event.type === 'user_message' && pending.some(e => e.type === 'user_message')) return;
 
     if (pending.length >= 10000) throw new Error('History event limit exceeded.');
 

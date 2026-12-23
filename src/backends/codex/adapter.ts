@@ -190,7 +190,11 @@ export async function execute(prompt: string, options: ExecutionOptions = {}): P
   // config overrides pin the same policy for the server's defaults and turn off the features that
   // add tools beyond the shell and file edits.
   const args = codexAppServerArgs();
-  const collector = createCodexStreamCollector({ nativeSessionId: requestedThread, onEvent: options.onEvent });
+  const collector = createCodexStreamCollector({
+    nativeSessionId: requestedThread,
+    onEvent: options.onEvent,
+    onUserMessage: clientId => app.onUserMessage(clientId),
+  });
   const app = createCodexAppSession({
     collector,
     threadId: requestedThread,
@@ -198,6 +202,7 @@ export async function execute(prompt: string, options: ExecutionOptions = {}): P
     effort,
     cwd: path.resolve(options.cwd || process.cwd()),
     onEvent: options.onEvent,
+    onSteerable: options.onSteerable,
   });
   const result = await runCommand(configuredBackendCommand('codex'), args, {
     cwd: options.cwd,
@@ -211,7 +216,7 @@ export async function execute(prompt: string, options: ExecutionOptions = {}): P
     lineLimitHint: EVENT_LINE_LIMIT_HINT,
     maxInputBytes: CODEX_MAX_PROMPT_BYTES,
     onStdoutLine: app.line,
-  });
+  }).finally(app.end);
   const snapshot = collector.snapshot();
   const { initialized, terminal, threadId, usage } = snapshot;
   let error = result.error || snapshot.error;

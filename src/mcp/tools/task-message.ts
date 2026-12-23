@@ -1,6 +1,6 @@
 /**
- * Sending a follow-up message to a `delegate` task through `session` action `send` (#330): queues
- * the message for the next turn when the task is running in this server, or starts one linked
+ * Sending a follow-up message to a `delegate` task through `session` action `send` (#330): adds
+ * the message to the running turn or queues it for the next one when the task runs in this server, or starts one linked
  * continuation turn when the task has ended.
  *
  * @remarks
@@ -90,8 +90,8 @@ export function continuedTimeoutMs(task: DelegationTask | null): number | undefi
 }
 
 /**
- * Sends a follow-up message to a `delegate` task: queues it for the next turn when the task is
- * running in this server, or starts one linked continuation turn when it has ended (either in its
+ * Sends a follow-up message to a `delegate` task: adds it to the running turn or queues it for the
+ * next one when the task is running in this server, or starts one linked continuation turn when it has ended (either in its
  * native session or in a freshly seeded session).
  * @throws `INPUT_LIMIT` for missing/empty arguments, non-delegate tasks, oversized messages/chains
  * or mismatched `request_id`; `SESSION_INVALID` for unknown tasks, workspace mismatches or seeds
@@ -138,13 +138,14 @@ export async function handleSendTaskMessage(
       return formatTaskStarted(existing, { role: 'delegate', clientName: options.clientName, delivery: 'continued' });
     }
   }
-  const queued = (task: DelegationTask) =>
-    formatTaskStarted(task, { role: 'delegate', clientName: options.clientName, delivery: 'queued' });
-  if (requestKey && isRepeatedMessage(prev.messageRequests ?? [], requestKey)) return queued(prev);
+  const accepted = (task: DelegationTask, delivery: 'steered' | 'queued') =>
+    formatTaskStarted(task, { role: 'delegate', clientName: options.clientName, delivery });
+  const repeated = requestKey ? isRepeatedMessage(prev.messageRequests ?? [], requestKey) : false;
   if (prev.state === 'running') {
     const sent = await sendToRunningTask(prev.taskHandle, message, requestKey);
     const now = readTask(prev.taskHandle) ?? prev;
-    if (sent === 'queued') return queued(now);
+    if (sent === 'steered' || sent === 'queued') return accepted(now, sent);
+    if (repeated) return accepted(now, 'queued');
     if (now.state !== 'running') {
       // It ended meanwhile. A continuation could undo a cancel that came at the same moment, so the caller decides.
       throw new ToolError(
@@ -159,6 +160,7 @@ export async function handleSendTaskMessage(
         : `Task ${prev.taskHandle} runs in another CoAgent8 server process (PID ${prev.serverPid}), which alone can take a message for it. Send it from there, or wait for the task to end.`,
     );
   }
+  if (repeated) return accepted(prev, 'queued');
 
   const earlierMessages = Array.isArray(prev.messages) ? prev.messages : [];
   const refusal = taskMessageRefusal(prev.originalTask, earlierMessages, message);

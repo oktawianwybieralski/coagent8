@@ -35,6 +35,7 @@ const {
   MAX_STORED_TASK_CHAIN_BYTES,
 } = require('../../../src/sessions/tasks.ts');
 const { createSession } = require('../../../src/sessions/session.ts');
+const { readRoot } = require('../../../src/sessions/roots.ts');
 
 test.after(async () => {
   await stopActiveDelegations();
@@ -127,6 +128,7 @@ test.beforeEach(async () => {
   delete process.env.CODEX_FIXTURE_RATE_MESSAGE;
   delete process.env.CODEX_FIXTURE_TURN_SCRIPT;
   delete process.env.CODEX_FIXTURE_TURN_LOG;
+  delete process.env.CODEX_FIXTURE_STEER;
 });
 
 test('a message queued during a turn runs in the same native session and the task result holds both answers', async () => {
@@ -836,4 +838,158 @@ test('session action task hides queuedMessages and messageRequests; interrupted 
   const kept = readTask(cancelled);
   assert.doesNotMatch(JSON.stringify(kept), /PRIVATE|\u017c/);
   assert.equal(kept.result.text.match(/Message not delivered \(.*\)$/gm).length, 2);
+});
+
+test('messages join a running Codex turn in order, once each, without another turn or root call', async () => {
+  const repo = fixtureRepo();
+  const hold = createHold();
+  const log = setupTurnScript([{ reply: 'FIRST_ANSWER', holdFile: hold.holdFile, startedFile: hold.startedFile }]);
+  process.env.CODEX_FIXTURE_STEER = 'accept';
+  const started = await handleDelegate(REQUEST, repo, null, null, approve);
+  const taskHandle = started.structuredContent.taskHandle;
+  await hold.waitStarted();
+  const send = (message, request_id) => handleSession({ action: 'send', task_handle: taskHandle, message, request_id }, repo, approve);
+  const [one, two] = await Promise.all([send('JOIN_ONE', 'join-1'), send('JOIN_TWO')]);
+  assert.equal(one.structuredContent.delivery, 'steered');
+  assert.equal(two.structuredContent.delivery, 'steered');
+  assert.equal(one.structuredContent.taskHandle, taskHandle);
+  assert.match(one.content[0].text, /same wait goes on/i);
+  assert.equal((await send('JOIN_ONE', 'join-1')).structuredContent.delivery, 'steered');
+  // Known as delivered while the turn still runs.
+  await waitFor(() => readTask(taskHandle).messages?.length === 2, 'both messages to be delivered');
+  assert.equal(readTask(taskHandle).queuedMessages, undefined);
+
+  hold.release();
+  const done = await finished(taskHandle);
+  assert.equal(done.state, 'completed');
+  assert.deepEqual(done.messages, ['JOIN_ONE', 'JOIN_TWO']);
+  for (const answer of ['FIRST_ANSWER', 'STEERED JOIN_ONE', 'STEERED JOIN_TWO']) assert.ok(done.result.text.includes(answer), answer);
+  assert.doesNotMatch(done.result.text, /not delivered/);
+  assert.equal(log.readLog().length, 1);
+  assert.equal(readRoot(done.rootHandle).calls, 1);
+  const history = (await handleSession({ action: 'messages', session_handle: done.sessionHandle }, repo)).content[0].text;
+  for (const text of ['JOIN_ONE', 'JOIN_TWO']) assert.equal(history.split(`\n${text}\n`).length, 2, `${text} is recorded once`);
+});
+
+for (const [steer, delivery] of [
+  ['undelivered', 'steered'],
+  ['recorded', 'steered'],
+  ['old', 'queued'],
+]) {
+  test(`a message the turn never worked on runs once, as the next turn (${steer})`, async () => {
+    const repo = fixtureRepo();
+    const hold = createHold();
+    const log = setupTurnScript([
+      { reply: 'FIRST_ANSWER', holdFile: hold.holdFile, startedFile: hold.startedFile },
+      { reply: 'SECOND_ANSWER' },
+    ]);
+    process.env.CODEX_FIXTURE_STEER = steer;
+    const taskHandle = (await handleDelegate(REQUEST, repo, null, null, approve)).structuredContent.taskHandle;
+    await hold.waitStarted();
+    const sent = await handleSession({ action: 'send', task_handle: taskHandle, message: 'TOO_LATE' }, repo, approve);
+    assert.equal(sent.structuredContent.delivery, delivery);
+    assert.deepEqual(readTask(taskHandle).queuedMessages, ['TOO_LATE']);
+    hold.release();
+    const done = await finished(taskHandle);
+    assert.deepEqual(done.messages, ['TOO_LATE']);
+    assert.match(done.result.text, /SECOND_ANSWER/);
+    assert.match(log.readLog()[1].prompt, /TOO_LATE/);
+    assert.equal(log.readLog().length, 2);
+    assert.doesNotMatch(done.result.text, /STEERED/);
+  });
+}
+
+test('a turn that is cancelled names the message it accepted but never took', async () => {
+  const repo = fixtureRepo();
+  const hold = createHold();
+  setupTurnScript([{ reply: 'FIRST_ANSWER', holdFile: hold.holdFile, startedFile: hold.startedFile }]);
+  process.env.CODEX_FIXTURE_STEER = 'undelivered';
+  const taskHandle = (await handleDelegate(REQUEST, repo, null, null, approve)).structuredContent.taskHandle;
+  await hold.waitStarted();
+  await handleSession({ action: 'send', task_handle: taskHandle, message: 'NEVER_TAKEN' }, repo, approve);
+  await handleCancelSession({ task_handle: taskHandle }, repo);
+  const done = await finished(taskHandle);
+  assert.equal(done.state, 'cancelled');
+  assert.equal(done.messages, undefined);
+  assert.match(done.result.text, /Message not delivered \(.*\): "NEVER_TAKEN"/);
+});
+
+test('in a loop a message joins the worker turn and reaches the review; one sent during the review waits', async () => {
+  const repo = fixtureRepo();
+  const hold = createHold();
+  const log = setupTurnScript([
+    { reply: 'BASE', writes: { 'a.ts': 'export const a = 40;\n' }, holdFile: hold.holdFile, startedFile: hold.startedFile },
+    { reply: 'AFTER_REVIEW' },
+  ]);
+  process.env.CODEX_FIXTURE_STEER = 'accept';
+  const originalAgy = adapterRegistry.agy;
+  const prompts = [];
+  let taskHandle = '';
+  let during;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture-reviewer',
+    probe: async () => ({ installed: true, version: 'fixture', config: { defaultModel: 'gemini-review' } }),
+    execute: async (prompt, options) => {
+      assert.equal(options.onSteerable, undefined, 'the reviewer gets no messages');
+      if (prompts.push(prompt) === 1)
+        during = await handleSession({ action: 'send', task_handle: taskHandle, message: 'DURING_REVIEW' }, repo, approve);
+      const output = 'REVIEW: 1\nCOVERAGE: COMPLETE\nVERDICT: READY\nReviewed: ok.\nCHECKS: not run by the reviewer\nEND_REVIEW';
+      const common = { nativeSessionId: randomUUID(), model: 'gemini-review', truncated: false, continuationAvailable: true };
+      return { ...common, status: 'completed', isError: false, output };
+    },
+  };
+  try {
+    await saveConfig({
+      defaultBackend: 'codex',
+      rootLimits: {},
+      allowedChecks: [PASS_CHECK],
+      routing: { strategy: 'fixed', allowedBackends: ['codex', 'agy'] },
+      governance: { models: { allow: [MODEL, 'gemini-review'], ask: [], deny: [] } },
+    });
+    taskHandle = (await handleDelegate({ ...REQUEST, loop: true, checks: [PASS_CHECK] }, repo, null, null, approve)).structuredContent
+      .taskHandle;
+    await hold.waitStarted();
+    const sent = await handleSession({ action: 'send', task_handle: taskHandle, message: 'DURING_WORK' }, repo, approve);
+    assert.equal(sent.structuredContent.delivery, 'steered');
+    hold.release();
+    const done = await finished(taskHandle, 20000);
+    assert.match(done.result.text, /Loop by CoAgent8: passed/);
+    assert.equal(during.structuredContent.delivery, 'queued');
+    assert.match(prompts[0], /DURING_WORK/);
+    assert.match(prompts[1], /DURING_REVIEW/);
+    assert.equal(log.readLog().length, 2);
+  } finally {
+    adapterRegistry.agy = originalAgy;
+  }
+});
+
+test('a refused message is never overtaken by a later one, and an unanswered one ends with the turn', async () => {
+  const { createTaskMessages } = require('../../../src/execution/message-queue.ts');
+  const messages = createTaskMessages();
+  const seen = [];
+  let refuse;
+  messages.setTurn(text => {
+    seen.push(text);
+    return new Promise(resolve => (refuse = () => resolve(false)));
+  });
+  const first = messages.steer(messages.push('first'), () => {});
+  const second = messages.steer(messages.push('second'), () => {});
+  await waitFor(() => refuse, 'the first message to reach the turn');
+  refuse();
+  assert.deepEqual(await Promise.all([first, second]), [false, false]);
+  assert.deepEqual(seen, ['first']);
+
+  const repo = fixtureRepo();
+  const hold = createHold();
+  setupTurnScript([{ reply: 'FIRST_ANSWER', holdFile: hold.holdFile, startedFile: hold.startedFile }, { reply: 'SECOND_ANSWER' }]);
+  process.env.CODEX_FIXTURE_STEER = 'silent';
+  const taskHandle = (await handleDelegate(REQUEST, repo, null, null, approve)).structuredContent.taskHandle;
+  await hold.waitStarted();
+  const sending = handleSession({ action: 'send', task_handle: taskHandle, message: 'UNANSWERED' }, repo, approve);
+  await waitFor(() => readTask(taskHandle).queuedMessages?.length, 'the message to be accepted');
+  await delay(200);
+  hold.release();
+  assert.equal((await sending).structuredContent.delivery, 'queued');
+  assert.deepEqual((await finished(taskHandle)).messages, ['UNANSWERED']);
 });
