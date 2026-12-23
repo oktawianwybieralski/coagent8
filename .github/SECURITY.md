@@ -68,14 +68,14 @@ Host execution is accepted once through an MCP approval form (which writes
 consent from a tool call's arguments.
 
 Per-backend defaults differ for the user. Codex and Claude Code turns start
-without the user's MCP servers. Their hooks are off too, with one exception:
+without the user's MCP servers. The user's hooks are off too, with one exception:
 Claude Code runs the hooks of a project the user configured in `config.json`.
 Antigravity (`agy`) keeps its subagents; on Windows it runs with CoAgent8's own
 agy profile, while on macOS and Linux it also inherits the user's agy MCP
 servers and plugins.
 
-Relevant reports cover a safeguard above failing without tampering: a turn or
-server check running without the required consent or approval, a model running
+Relevant reports cover a safeguard above failing without tampering, for example
+a turn or server check running without the required consent or approval, a model running
 despite `governance.models.deny`, consent accepted from a tool call, a nested
 turn not refused while its marker is set, or an MCP server starting in a turn
 where CoAgent8 disables or refuses it. Other relevant reports include
