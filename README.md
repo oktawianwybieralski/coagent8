@@ -47,8 +47,8 @@ edits it. Every agent runs on your own installed and signed-in CLI.
 
 ## Status
 
-`0.8.2` is the current release (a preview for testers, following `0.6.0`,
-`0.7.0`, `0.8.0` and `0.8.1`); `0.9.0` will be the first release candidate (`rc.1` on `1.0.x`). Every
+`0.8.3` is the current release (a preview for testers, following `0.6.0`,
+`0.7.0`, `0.8.0`, `0.8.1` and `0.8.2`); `0.9.0` will be the first release candidate (`rc.1` on `1.0.x`). Every
 version below 1.0.0 is a **preview**, with the same version number on GitHub, npm
 and VS Code. Each release is published on npm as `latest` (`next` follows it
 for old registrations).
@@ -98,6 +98,17 @@ to a newly installed build without a reload once running tasks finish; delegate
 can end with a fixed `RESULT` section (`delegate.resultSection`); and the
 [reference](#reference) describes every tool parameter and configuration key.
 
+`0.8.3` lets you talk to a delegated task: `session` with `action: "send"` sends
+it a message by its `task_handle`. On Codex the message joins the running turn,
+on Claude Code and Antigravity it runs as the next one, and a task that has
+ended, also at a provider's limit, continues without restating its task, scope
+or checks. `projects` in `config.json` gives every turn in a repository its
+instructions, and Claude Code also its hooks. One long line of tool output no
+longer ends a turn (`limits.maxEventLineMiB`). A review repeated with another
+reasoning effort runs again, warns when its instructions name a file the
+reviewer cannot see, and can no longer end `READY` when an ignored
+`.gitattributes` hides part of the change.
+
 ## Quick start
 
 You need **Node.js 24 or later** and at least one of these CLIs, installed and
@@ -113,8 +124,8 @@ signed in:
 
 Install **CoAgent8** (`okidev.coagent8-mcp`) from the
 [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=okidev.coagent8-mcp),
-or download `coagent8-mcp-0.8.2.vsix` from the
-[GitHub release](https://github.com/oktawianwybieralski/coagent8/releases/tag/v0.8.2)
+or download `coagent8-mcp-0.8.3.vsix` from the
+[GitHub release](https://github.com/oktawianwybieralski/coagent8/releases/tag/v0.8.3)
 and run **Extensions: Install from VSIX...**. Then:
 
 1. The first start shows one notice with the CLIs it found, or an offer to set
@@ -171,7 +182,7 @@ On Windows, a host that starts commands without a shell may need
 `coagent8 mcp` starts the server; run in a terminal without arguments,
 `coagent8` shows help. Older entries without `mcp` keep working, because
 `coagent8` and `coagent8-mcp` still start the server when a host pipes their
-standard input. `coagent8@0.8.2` pins a version.
+standard input. `coagent8@0.8.3` pins a version.
 
 A host with its own tool deadline can stop a long review early. For Codex, set
 `tool_timeout_sec = 1800` in `[mcp_servers.coagent8]` (setup does this). Continue
@@ -1020,6 +1031,11 @@ Complete example `config.json`:
   continued with `session_handle` in a later call starts a fresh native session
   there: the reviewer reads the change again without its earlier findings.
   Codex resumes its session in the new copy.
+- **Messages to a running task.** Only the CoAgent8 server that runs a task can
+  take a message for it. A message joins a running Codex turn from Codex 0.136;
+  one that arrives while Codex writes its answer cuts that answer off. This was
+  tested with Codex 0.162 and 0.180 against a simulated model service, not yet
+  with a real model.
 - **Updating from 0.7.x.** Installing `0.8.0` over `0.7.x` migrates existing
   CLI chat registrations once to the stable runtime launcher
   (`~/.coagent8/runtime/current/index.cjs`), so VS Code may still ask to
