@@ -11,7 +11,10 @@ Text the user typed with this command names the scope or the review focus.
    range `a...b`. Check with Git that the scope contains the changes you mean.
 2. Put the review focus in `instructions`: the goal of the change, acceptance
    criteria and risky areas, naming files instead of pasting code; the reviewer
-   reads the diff from Git. Do not paste earlier review transcripts and do not
+   reads the diff from Git. Pass the whole review instructions text inline in
+   `instructions` rather than pointing at a local or Git-ignored note file,
+   because the reviewer runs in a snapshot of the reviewed state where that
+   file may not exist. Do not paste earlier review transcripts and do not
    ask the reviewer to answer READY.
 3. Leave `backend` and `model` unset unless the user named one; `auto` follows the
    user's routing: a configured default backend is used as is (unless quota

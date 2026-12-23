@@ -1553,3 +1553,92 @@ test('reviewer_checks parameter and review.reviewerChecks config control reviewe
     adapterRegistry.agy = original;
   }
 });
+
+test('review warns without blocking when instructions reference files absent from the snapshot (#333)', async () => {
+  const repo = path.join(tempDir, 'repo-instruction-paths');
+  fs.mkdirSync(repo);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  fs.writeFileSync(path.join(repo, '.gitignore'), '.task/\n');
+  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 1;\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 2;\n');
+  git('commit', '-qam', 'update');
+
+  // Create a Git-ignored note file and an untracked file in the workspace.
+  fs.mkdirSync(path.join(repo, '.task'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.task', 'review-instructions.md'), 'Acceptance criteria\n');
+  fs.writeFileSync(path.join(repo, 'untracked-spec.md'), 'Spec text\n');
+  // Uncommitted change so uncommitted scope also has changes.
+  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 3;\n');
+
+  const original = adapterRegistry.agy;
+  let runs = 0;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async () => {
+      runs++;
+      return {
+        status: 'completed',
+        isError: false,
+        truncated: false,
+        continuationAvailable: true,
+        nativeSessionId: '11111111-2222-3333-4444-555555555588',
+        model: 'fixture-model',
+        output: ['REVIEW: 1', 'COVERAGE: COMPLETE', 'VERDICT: READY', 'Reviewed: a.ts', 'CHECKS: not run by the reviewer'].join('\n'),
+      };
+    },
+  };
+
+  try {
+    await saveConfig({
+      defaultBackend: 'agy',
+      routing: { strategy: 'fixed', allowedBackends: ['agy'] },
+      governance: { models: { allow: ['fixture-model'] } },
+    });
+
+    // 1. Uncommitted scope referencing an ignored note file warns while the review still runs and finishes READY.
+    const ignoredRes = readResult(
+      await handleReview('review', { instructions: 'Read `.task/review-instructions.md:12` before judging.' }, repo),
+    );
+    assert.equal(runs, 1, 'review still runs when instructions reference a missing file');
+    assert.equal(ignoredRes.verdict, 'READY');
+    assert.ok(
+      ignoredRes.warnings.some(
+        w => w.includes('.task/review-instructions.md') && /if the reviewer needs its content, pass the text in instructions/i.test(w),
+      ),
+      `expected instruction-path warning in: ${JSON.stringify(ignoredRes.warnings)}`,
+    );
+
+    // 2. Commit scope referencing an untracked file warns while still running.
+    const commitRes = readResult(await handleReview('review', { scope: 'HEAD', instructions: 'Check untracked-spec.md and a.ts.' }, repo));
+    assert.equal(runs, 2);
+    assert.equal(commitRes.verdict, 'READY');
+    assert.ok(
+      commitRes.warnings.some(
+        w =>
+          w.includes('untracked-spec.md') &&
+          !w.includes('a.ts') &&
+          /if the reviewer needs its content, pass the text in instructions/i.test(w),
+      ),
+      `expected untracked-file warning under commit scope: ${JSON.stringify(commitRes.warnings)}`,
+    );
+
+    // 3. Instructions referencing only tracked files or .env files produce no instruction-path warning.
+    fs.writeFileSync(path.join(repo, '.env.local'), 'TOKEN=dummy\n');
+    const cleanRes = readResult(await handleReview('review', { instructions: 'Check error handling in a.ts and .env.local.' }, repo));
+    assert.equal(runs, 3);
+    assert.equal(cleanRes.verdict, 'READY');
+    assert.ok(
+      !cleanRes.warnings.some(w => /pass the text in instructions/i.test(w)),
+      `unexpected instruction-path warning: ${JSON.stringify(cleanRes.warnings)}`,
+    );
+  } finally {
+    adapterRegistry.agy = original;
+  }
+});
