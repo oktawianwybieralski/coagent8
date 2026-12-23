@@ -97,6 +97,10 @@ criteria. A READY review alone never merges a change.
   (owner instructions 2026-11-26 and 2026-11-27), followed by the coordinator's
   own check of the change (Agent roles). The `agy` review is no longer
   required, since `agy` now implements the change.
+- While the `codex` usage limit is used up (owner decision 2026-12-23): the
+  required review runs with backend `claude`, in a separate session, on every
+  reviewed head; a second review with backend `agy` is optional and never
+  replaces it. Once `codex` is available again, the item above applies.
 - P2 deferral: allowed with the owner's dated decision.
 
 Owner decision 2026-11-21 (#208, #211): reviewers run on the host without a
