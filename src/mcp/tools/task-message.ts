@@ -20,7 +20,7 @@ import type { ExecutionRequest } from '../../execution/controller.js';
 import { sendToRunningTask } from '../../execution/delegation.js';
 import { isRecordedProcessAlive } from '../../sessions/activity.js';
 import { readRoot } from '../../sessions/roots.js';
-import { closeSession, createSession, getSession, unavailableSessionState, updateSession } from '../../sessions/session.js';
+import { closeSession, createSession, getSession, listSessions, unavailableSessionState, updateSession } from '../../sessions/session.js';
 import {
   activeContinuationOf,
   claimTaskContinuation,
@@ -165,13 +165,19 @@ export async function handleSendTaskMessage(
     );
   }
 
+  // The session record expires hours before the CLI forgets its own session: another record continues it.
+  const recordState = prev.sessionHandle ? unavailableSessionState(prev.sessionHandle, verifiedWorkspace) : undefined;
+  const nativeSessionId = recordState === 'closed' || recordState === 'invalidated' ? undefined : prev.nativeSessionId;
   let existingSession = prev.sessionHandle ? getSession(prev.sessionHandle, { backend: prev.backend, workspace: verifiedWorkspace }) : null;
+  // One CLI session has one live record, so two tasks that shared it never run in it at once.
+  if (!existingSession && nativeSessionId) {
+    existingSession =
+      listSessions(verifiedWorkspace).find(session => session.backend === prev.backend && session.threadId === nativeSessionId) ?? null;
+  }
   if (existingSession && isRecordedProcessAlive(existingSession.activePid, existingSession.activePidIdentity)) {
     throw new ToolError('SESSION_BUSY', `Session '${existingSession.sessionHandle}' is currently busy executing another turn.`);
   }
-  // The session record expires hours before the CLI forgets its own session: a new record continues it.
-  const recordState = prev.sessionHandle ? unavailableSessionState(prev.sessionHandle, verifiedWorkspace) : undefined;
-  const resumesNative = !existingSession && Boolean(prev.nativeSessionId) && recordState !== 'closed' && recordState !== 'invalidated';
+  const resumesNative = !existingSession && Boolean(nativeSessionId);
   const shouldSeed = !existingSession?.threadId && !resumesNative;
   if (shouldSeed && !prev.originalTask) {
     throw new ToolError(
@@ -216,7 +222,7 @@ export async function handleSendTaskMessage(
     formatLoopReviewTask(prev.originalTask, [...nextMessages, ...acceptedMessages]);
 
   if (resumesNative) {
-    existingSession = createSession(prev.backend, verifiedWorkspace, prev.nativeSessionId, 'workspace-write', 'delegate');
+    existingSession = createSession(prev.backend, verifiedWorkspace, nativeSessionId, 'workspace-write', 'delegate');
     if (prev.model) existingSession = (await updateSession(existingSession.sessionHandle, { model: prev.model })) ?? existingSession;
   }
   const request: ExecutionRequest = {

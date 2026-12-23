@@ -27,8 +27,8 @@ export interface LoopSteps {
   remainingMs: () => number;
   /** Runs the messages sent to the worker meanwhile, so the checks and the review see their work (#330). */
   runMessages?: (last: TaskExecutionResult) => Promise<TaskExecutionResult>;
-  /** One more turn in the worker's session. */
-  fix: (prompt: string) => Promise<TaskExecutionResult>;
+  /** One more turn in the worker's session after `last`. */
+  fix: (prompt: string, last: TaskExecutionResult) => Promise<TaskExecutionResult>;
   /** One review of the current change in a session of its own. */
   review: () => Promise<TaskExecutionResult>;
 }
@@ -167,7 +167,7 @@ export async function superviseChange(first: TaskExecutionResult, steps: LoopSte
     report.checks = [];
     delete report.review;
     try {
-      const fixed = await steps.fix(prompt);
+      const fixed = await steps.fix(prompt, last);
       // Refused before its turn: the change is what it was, and the caller decides.
       if (fixed.result.error?.code === 'ROOT_LIMIT' || fixed.result.error?.code === 'ABORTED') {
         const unchanged: LoopReport = { ...report, checks: evidence.checks, ...(evidence.review ? { review: evidence.review } : {}) };

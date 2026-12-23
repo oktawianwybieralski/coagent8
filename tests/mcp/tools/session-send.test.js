@@ -46,6 +46,7 @@ const {
   DEFAULT_SESSION_TTL_MS,
   MAX_RATE_LIMIT_RESUME_MS,
 } = require('../../../src/sessions/session.ts');
+const { ownProcessIdentity } = require('../../../src/sessions/activity.ts');
 const { readRoot, cancelRoot } = require('../../../src/sessions/roots.ts');
 const { readPrices } = require('../../../src/models/prices.ts');
 
@@ -481,6 +482,28 @@ test('an expired session record continues the native session with the recorded t
   const seeded = await handleSession({ action: 'send', task_handle: t2.taskHandle, message: 'After the close' }, repo, approve);
   await finished(seeded.structuredContent.taskHandle);
   assert.match(readCapture().prompt, /ORIGINAL TASK:/);
+});
+
+test('two tasks of one expired session continue under one record, never in the CLI session at once', async () => {
+  const repo = fixtureRepo();
+  const first = await finished((await handleDelegate(REQUEST, repo, null, null, approve)).structuredContent.taskHandle);
+  const again = { ...REQUEST, task: 'Second task', session_handle: first.sessionHandle };
+  const second = await finished((await handleDelegate(again, repo, null, null, approve)).structuredContent.taskHandle);
+  assert.equal(second.nativeSessionId, first.nativeSessionId);
+  const file = getSessionFilePath(first.sessionHandle);
+  const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...record, lastUsedAt: new Date(Date.now() - DEFAULT_SESSION_TTL_MS - 60_000).toISOString() }));
+
+  const send = task => handleSession({ action: 'send', task_handle: task.taskHandle, message: 'Go on' }, repo, approve);
+  const t1 = await finished((await send(first)).structuredContent.taskHandle);
+  const live = JSON.parse(fs.readFileSync(getSessionFilePath(t1.sessionHandle), 'utf8'));
+  const busy = { ...live, activePid: process.pid, activePidIdentity: ownProcessIdentity() };
+  fs.writeFileSync(getSessionFilePath(t1.sessionHandle), JSON.stringify(busy));
+  await assert.rejects(send(second), { code: 'SESSION_BUSY' });
+  fs.writeFileSync(getSessionFilePath(t1.sessionHandle), JSON.stringify(live));
+  const t2 = await finished((await send(second)).structuredContent.taskHandle);
+  assert.equal(t2.state, 'completed');
+  assert.equal(t2.sessionHandle, t1.sessionHandle);
 });
 
 test('a turn ending SESSION_INVALID invalidates its session and a second send to that failed task seeds', async () => {
@@ -1278,6 +1301,7 @@ test('close with delete_history reports skipped still-running task records, end 
       taskHandle: endNoteHandle,
       state: 'completed',
       role: 'delegate',
+      nativeSessionId: 'NATIVE_ID_PRIVATE',
       workspace: repo,
       sessionHandle: idleSession.sessionHandle,
       backend: 'codex',
@@ -1296,6 +1320,7 @@ test('close with delete_history reports skipped still-running task records, end 
   const noteFiles = fs.readdirSync(endNotesPath()).filter(name => name.startsWith(endNoteHandle));
   assert.equal(noteFiles.length, 1);
   const noteRaw = fs.readFileSync(path.join(endNotesPath(), noteFiles[0]), 'utf8');
+  assert.doesNotMatch(noteRaw, /NATIVE_ID_PRIVATE/);
   assert.doesNotMatch(noteRaw, /SECRET_END_NOTE_TASK/);
   assert.doesNotMatch(noteRaw, /SECRET_END_NOTE_MSG/);
 

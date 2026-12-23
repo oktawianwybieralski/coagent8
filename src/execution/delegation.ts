@@ -23,7 +23,6 @@ import {
   type BackendReadContext,
   type ExecutionBudget,
   type ExecutionLimits,
-  type LoopReport,
   type RootLimits,
   type TaskRole,
   type TimeoutBound,
@@ -81,9 +80,6 @@ import { canonicalPath } from '../workspace/identity.js';
 import { setTaskCanceller, type ExecutionRequest, type TaskOptions } from './controller.js';
 import { createTaskMessages, type TaskMessages } from './message-queue.js';
 import { runTask } from './task.js';
-
-/** Loop outcomes after which a waiting message still gets its turn; the others ended the worker. */
-const LOOP_TAKES_MESSAGES: ReadonlySet<LoopReport['outcome']> = new Set(['passed', 'checks_failed', 'review_blocked']);
 
 /** The result after one more turn: its own, with the earlier answers, warnings and denials kept. */
 function afterFurtherTurn(earlier: TaskExecutionResult, next: TaskExecutionResult): TaskExecutionResult {
@@ -316,11 +312,16 @@ export async function executeDelegation(
           inRound,
           runMessages,
           messages: () => (messages?.all() ?? []).map(message => message.text),
-          fix: text => inRound(round => turn(text, laterArgs, { ...taskOptions, ...round, askConsent: undefined })),
+          fix: async (text, last) => {
+            const next = await inRound(round => turn(text, laterArgs, { ...taskOptions, ...round, askConsent: undefined }));
+            // A fix round's report replaces the one before it, but never the answer to a message.
+            return messages?.all().some(message => message.delivered) ? afterFurtherTurn(last, next) : next;
+          },
         });
         fixRounds += report.loop?.fixRounds ?? 0;
         const supervised = report.loop ? { ...report, loop: { ...report.loop, fixRounds } } : report;
-        if (!supervised.loop || !LOOP_TAKES_MESSAGES.has(supervised.loop.outcome) || !hasTurnForMessages(supervised)) {
+        // Whatever the checks and the review said, a waiting message gets its turn unless the worker itself failed.
+        if (!supervised.loop || supervised.loop.outcome === 'worker_failed' || !hasTurnForMessages(supervised)) {
           messages?.close();
           return treeUnconfirmed && supervised.loop?.outcome === 'passed' ? unconfirmed(supervised) : supervised;
         }
@@ -757,7 +758,6 @@ function requestedRoot(start: Pick<BackgroundTaskStart, 'root' | 'args'>): strin
 /** Longest turn of a later round of the loop, fix or review. */
 const LOOP_TURN_MS = MAX_ASYNC_TIMEOUT_MS;
 
-/** What a supervisor gets to work with. */
 /** What a turn after the first one runs with. */
 export interface LaterTurn {
   budget: NonNullable<TaskOptions['budget']>;
@@ -768,6 +768,7 @@ export interface LaterTurn {
   beforeExtraTurn: (() => Promise<void>) | undefined;
 }
 
+/** What a supervisor gets to work with. */
 export interface Supervision {
   signal: AbortSignal | null;
   budget?: TaskOptions['budget'];
@@ -778,7 +779,8 @@ export interface Supervision {
   runMessages: (last: TaskExecutionResult) => Promise<TaskExecutionResult>;
   /** Every message accepted so far, for the reviewer. */
   messages: () => readonly string[];
-  fix: (prompt: string) => Promise<TaskExecutionResult>;
+  /** One more turn of the worker's session after `last`. */
+  fix: (prompt: string, last: TaskExecutionResult) => Promise<TaskExecutionResult>;
 }
 
 /** Supervises a change after the worker's first turn, with the writer held; returns the last result. */
@@ -1307,7 +1309,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     const endBackgroundActivity = beginServerActivity();
     const withUndelivered = (outcome: TaskExecutionResult): TaskExecutionResult => ({
       ...outcome,
-      warnings: [...new Set([...outcome.warnings, ...undeliveredWarnings(messages, finalState(outcome))])],
+      warnings: [...outcome.warnings, ...undeliveredWarnings(messages, finalState(outcome))],
     });
     let operation: ReturnType<BackgroundTaskStart['run']>;
     try {

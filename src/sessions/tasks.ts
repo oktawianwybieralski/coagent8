@@ -412,7 +412,7 @@ export async function stripSessionTaskTexts(
         skippedRunning.push(current.taskHandle);
         return;
       }
-      const { originalTask: _task, messages: _messages, queuedMessages: _queuedMessages, ...rest } = current;
+      const { originalTask: _task, messages: _messages, queuedMessages: _queued, nativeSessionId: _native, ...rest } = current;
       await atomicWrite(file, JSON.stringify(rest));
       stripped++;
     });
@@ -583,8 +583,8 @@ function writeEndNote(note: DelegationTask): boolean {
   if (!dir) return false;
   const file = path.join(dir, endNoteName(note.taskHandle));
   const temporary = `${file}.${process.pid}.tmp`;
-  // End notes only tell readers that a task ended; never copy stored task text or messages into tmpdir (#330).
-  const { originalTask: _originalTask, messages: _messages, queuedMessages: _queuedMessages, ...compact } = note;
+  // End notes only tell readers that a task ended: no task text, message or native session id goes into tmpdir (#330).
+  const { originalTask: _task, messages: _messages, queuedMessages: _queued, nativeSessionId: _native, ...compact } = note;
   try {
     fs.writeFileSync(temporary, JSON.stringify(compact), { mode: 0o600, flag: 'wx' });
     fs.renameSync(temporary, file);

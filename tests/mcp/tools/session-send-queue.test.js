@@ -328,6 +328,12 @@ test('a looped task runs queued messages before its checks, names them in review
     assert.equal(done.state, 'completed');
     assert.match(done.result.text, /Loop by CoAgent8: passed, 1 fix round\(s\)\./);
     assert.deepEqual(done.messages, ['BEFORE_CHECKS_FOLLOWUP', 'DURING_REVIEW_FOLLOWUP']);
+    const answers = ['LOOP_TURN_1', 'LOOP_TURN_2', 'LOOP_TURN_3', 'LOOP_TURN_4'].map(text => done.result.text.indexOf(text));
+    assert.ok(!answers.includes(-1), 'a fix round keeps the answers to the messages');
+    assert.deepEqual(
+      answers,
+      answers.toSorted((a, b) => a - b),
+    );
 
     // Worker ran 4 turns all in the same worker thread (never in the reviewer session).
     const workerTurns = log.readLog();
@@ -597,6 +603,48 @@ test('a message refused after another one ran in a passed loop leaves no outdate
     assert.match(done.result.text, /Message not delivered \(.*used its 3 calls\.\): "Refused by the limit"/);
     assert.deepEqual(done.messages, ['One more change']);
     assert.deepEqual(done.queuedMessages, ['Refused by the limit']);
+  } finally {
+    adapterRegistry.agy = originalAgy;
+  }
+});
+
+test('a message accepted during a review that then fails still gets its turn and a new review', async () => {
+  const repo = fixtureRepo();
+  const log = setupTurnScript([{ reply: 'BASE', writes: { 'a.ts': 'export const a = 30;\n' } }, { reply: 'AFTER_FAILED_REVIEW' }]);
+  const originalAgy = adapterRegistry.agy;
+  let taskHandle = '';
+  let reviews = 0;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture-reviewer',
+    probe: async () => ({ installed: true, version: 'fixture', config: { defaultModel: 'gemini-review' } }),
+    execute: async () => {
+      const common = { nativeSessionId: randomUUID(), model: 'gemini-review', truncated: false, continuationAvailable: true };
+      if (++reviews === 1) {
+        await handleSession({ action: 'send', task_handle: taskHandle, message: 'Sent during the review' }, repo, approve);
+        const error = { code: 'PROCESS_ERROR', message: 'The reviewer crashed.', retryable: false };
+        return { ...common, status: 'failed', isError: true, output: '', error };
+      }
+      const output = 'REVIEW: 1\nCOVERAGE: COMPLETE\nVERDICT: READY\nReviewed: ok.\nCHECKS: not run by the reviewer\nEND_REVIEW';
+      return { ...common, status: 'completed', isError: false, output };
+    },
+  };
+  try {
+    await saveConfig({
+      defaultBackend: 'codex',
+      rootLimits: {},
+      allowedChecks: [PASS_CHECK],
+      routing: { strategy: 'fixed', allowedBackends: ['codex', 'agy'] },
+      governance: { models: { allow: [MODEL, 'gemini-review'], ask: [], deny: [] } },
+    });
+    const started = await handleDelegate({ ...REQUEST, loop: true, checks: [PASS_CHECK] }, repo, null, null, approve);
+    taskHandle = started.structuredContent.taskHandle;
+    const done = await finished(taskHandle, 20000);
+    assert.match(done.result.text, /Loop by CoAgent8: passed/);
+    assert.match(done.result.text, /AFTER_FAILED_REVIEW/);
+    assert.deepEqual(done.messages, ['Sent during the review']);
+    assert.equal(log.readLog().length, 2);
+    assert.equal(reviews, 2);
   } finally {
     adapterRegistry.agy = originalAgy;
   }

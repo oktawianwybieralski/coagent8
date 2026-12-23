@@ -1684,8 +1684,8 @@ kept until bounded `resumeAfter` (capped at 8 days) plus the 2-hour session idle
 Calling `session` with `action: "close"` and `delete_history: true` strips `originalTask`,
 `messages` and `queuedMessages` from finished task records of that session (also when
 `coagent8_HISTORY=off`), after which a later `send` cannot seed from them. End notes omit
-`originalTask`, `messages` and `queuedMessages` (restored from the underlying task record on
-read); for an `interrupted` task with `queuedMessages`, `finishedTaskText` reports how many
+`originalTask`, `messages`, `queuedMessages` (restored from the underlying task record on
+read) and `nativeSessionId`; for an `interrupted` task with `queuedMessages`, `finishedTaskText` reports how many
 accepted messages were not delivered without exposing their text. States stay those of the task
 records as built: `running`, `completed`, `failed`, `cancelled`, `timed_out`, `interrupted`, and
 `rate_limited` (#262): a turn whose final error is `RATE_LIMITED` ends
@@ -1704,10 +1704,11 @@ the message on its in-memory list (`src/execution/message-queue.ts`), and the ca
 running task with `delivery: "queued"` once the record was written with it; a failed write only
 delays the text to the next write, as with the result. Waiting messages run together as the next
 turn of the worker's session, after a turn that completed: charged to the root like a fix round,
-within the rest of the task's budget, without a consent form. The task's result shows the answers
-of all turns in order; its `RESULT` section is the last turn's. In a loop, messages run before the
-checks of a round; one that arrives later, up to the end of the loop, gets its turn afterwards, and
-since that changes the reviewed work the loop starts again with fresh checks and review (`fixRounds`
+within the rest of the task's budget, without a consent form. The task's result then shows the
+answers of all turns in order, fix rounds included; its `RESULT` section is the last turn's. In a
+loop, messages run before the checks of a round; one that arrives later, up to the end of the loop,
+gets its turn afterwards whatever the checks and the review said, unless the worker itself failed.
+That changes the reviewed work, so the loop starts again with fresh checks and review (`fixRounds`
 adds up). The review instructions name every accepted message; the reviewer's session gets none.
 When the turn of a message is refused before it starts, for whatever reason, the finished work stays
 the task's result and a warning names the message with the reason; so does the end of a task that
@@ -1717,10 +1718,9 @@ answered with `SESSION_BUSY`, starting nothing, so it cannot undo a `cancel`. A 
 server process is refused with `SESSION_BUSY`.
 
 For an ended `delegate` task, `send` (`delivery: "continued"`) runs through the same server
-execution setup, consent, price limit,
-writer claim, nested-turn refusal, job helper requirement and shared async start (including
-`loop` supervision and check approval, briefing the loop reviewer with the original task and
-all follow-up messages) as `delegate`, and refuses a deleted workspace. Each ended task has at
+execution setup, consent, price limit, writer claim, nested-turn refusal, job helper requirement
+and shared async start (including `loop` supervision and check approval, briefing the loop reviewer
+with the original task and all follow-up messages) as `delegate`, and refuses a deleted workspace. Each ended task has at
 most one successor (`continuedBy`, claimed with the claiming server's PID and process identity
 under the task lock before the turn starts and rolled back if the start fails before a turn;
 a stale claim with no successor record whose claiming process died or released it in this
@@ -1730,7 +1730,8 @@ continued task without queueing twice or starting a second continuation (also af
 ends or across a switch to seeding). Native-session continuations pass the task's recorded model
 and explicit effort whenever they differ from the session's (and avoid inheriting a later
 turn's session effort when the task had none). When the session record has expired or is gone,
-a new record continues the CLI's session through the task's `nativeSessionId`; closing a session
+another record continues the CLI's session through the task's `nativeSessionId`: the live one that
+already holds that id (`SESSION_BUSY` while its turn runs), otherwise a new one. Closing a session
 removes that id from every task record of the workspace. When the earlier session cannot be continued
 (closed, invalidated or without a native session id), `send` seeds a fresh session on the
 same backend, model, effort and price limit with the original task, earlier messages, scope,
