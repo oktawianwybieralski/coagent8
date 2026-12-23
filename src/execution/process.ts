@@ -10,7 +10,8 @@
  * 2. **Forced stop of the owned root**: when the CLI has not exited within the grace
  *    period, {@link terminateProcessTree} stops it. Windows uses `proc.kill()`, which
  *    calls `TerminateProcess` on the handle Node holds since spawn. POSIX signals the
- *    detached process group with `SIGTERM`, then `SIGKILL`.
+ *    detached process group with `SIGTERM`, then `SIGKILL`. A guard inside that group does
+ *    the same when this server dies without a teardown (`runtime/server-death-guard.ts`).
  * 3. **No tree guessing**: no process is ever selected by PID or parent PID. There is no
  *    snapshot, polling or name list. On Windows, a run started through the job helper
  *    owns its whole tree: closing the stop pipe ends the helper's job and the helper reports
@@ -34,11 +35,14 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, ChildProcess } from 'node:child_process';
+import { performance } from 'node:perf_hooks';
 import type { Duplex } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
+import { setTimeout as delay } from 'node:timers/promises';
 import { resolveCliCommand } from './cli-resolver.js';
 import { jobHelperPath, jobTreeEnded, parseJobStatus } from './job-helper.js';
 import { createLineDecoder, truncateToByteLength } from './runtime/stream.js';
+import { GUARD_DESCRIPTOR, guardedCommand, guardedStartFailure } from './runtime/server-death-guard.js';
 import {
   DEFAULT_EXECUTION_TIMEOUT_MS,
   DEFAULT_MAX_EVENT_LINE_MIB,
@@ -71,6 +75,10 @@ const MAX_PROMPT_BYTES = 4 * 1024 * 1024;
 export const INTERRUPT_GRACE_MS = DEFAULT_TEARDOWN_GRACE_MS;
 /** Default POSIX time between `SIGTERM` and `SIGKILL` for an owned process group. */
 export const SIGNAL_GRACE_MS = 250;
+/** Upper bound for a released guard to leave its process group; closing its pipe then ends the group. */
+const GUARD_RELEASE_MS = 250;
+/** Interval of the checks whether an owned process group has ended. */
+const GROUP_CHECK_MS = 10;
 /** Time stdout/stderr may stay open after the root exits before the runner stops reading. */
 export const PIPE_DRAIN_MS = 2000;
 /** Upper bound for observing the owned root's exit after a forced stop on Windows. */
@@ -145,9 +153,37 @@ export function withWorkerGroups<T>(run: () => Promise<T>, observer: WorkerStart
 }
 
 function launch(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, helper: string | undefined) {
-  return process.platform !== 'win32'
-    ? spawn(command, args, { cwd, env, stdio: 'pipe', shell: false, detached: true })
-    : launchWindows(command, args, cwd, env, helper);
+  return process.platform !== 'win32' ? launchPosix(command, args, cwd, env) : launchWindows(command, args, cwd, env, helper);
+}
+
+function launchPosix(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): ChildProcess {
+  const guarded = guardedCommand(command, args, env);
+  if (!guarded) return spawn(command, args, { cwd, env, stdio: 'pipe', shell: false, detached: true });
+  const proc = spawn(guarded.command, guarded.args, {
+    cwd,
+    env,
+    stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+    shell: false,
+    detached: true,
+  });
+  // A guard that ended with its group makes the release fail, which is then no error.
+  proc.stdio[GUARD_DESCRIPTOR]?.on('error', () => {});
+  return proc;
+}
+
+/** Ends the guard's duty after a normal end and waits, bounded, until it has let go of its pipe. */
+function releaseGuard(proc: ChildProcess): Promise<void> {
+  const pipe = proc.stdio?.[GUARD_DESCRIPTOR] as Duplex | null | undefined;
+  if (!pipe || pipe.destroyed) return Promise.resolve();
+  return new Promise(resolve => {
+    const timer = setTimeout(() => pipe.destroy(), GUARD_RELEASE_MS);
+    pipe.once('close', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    pipe.resume();
+    pipe.end('\n');
+  });
 }
 
 function launchWindows(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, helper: string | undefined) {
@@ -166,18 +202,19 @@ function hasExited(proc: ChildProcess): boolean {
 }
 
 /**
- * Signals the owned POSIX process group, whose ID is the detached root's PID.
+ * Signals the owned POSIX process group, whose ID is the detached root's PID; signal 0 only asks.
  * @returns Whether the group may still have members. `ESRCH` means every member has
  * exited, the usual outcome after a normal exit; any other failure is reported.
  * @remarks No fallback to the root alone: a group without members has no root either.
  */
-function signalOwnedGroup(groupId: number, signal: NodeJS.Signals): boolean {
+function signalOwnedGroup(groupId: number, signal: NodeJS.Signals | 0): boolean {
   try {
     process.kill(-groupId, signal);
     return true;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ESRCH') return false;
+    if (signal === 0) return true;
     process.stderr.write(`Warning: could not send ${signal} to owned process group ${groupId}: ${code ?? (err as Error).message}\n`);
     return true;
   }
@@ -189,8 +226,8 @@ function signalOwnedGroup(groupId: number, signal: NodeJS.Signals): boolean {
  * - On Windows: `proc.kill()` terminates the owned root through its handle, then waits
  *   (bounded) for its exit. Node descendants in the root's libuv job exit with it.
  * - On POSIX: Signals the detached process group (`-proc.pid`) with `SIGTERM`, waits
- *   for the grace period, and escalates to `SIGKILL`. A group that no longer exists
- *   ends the teardown at once, without the grace period.
+ *   for the grace period, and escalates to `SIGKILL`. A group that has ended ends the
+ *   teardown, without the rest of the grace period.
  *
  * Repeated calls for the same process share one teardown.
  *
@@ -229,8 +266,20 @@ export function terminateProcessTree(proc: ChildProcess, graceMs = SIGNAL_GRACE_
         proc.kill();
       }
       await exited;
-    } else if (signalOwnedGroup(proc.pid, 'SIGTERM')) {
-      await new Promise<void>(resolve => setTimeout(resolve, graceMs));
+    } else {
+      if (hasExited(proc)) {
+        await releaseGuard(proc);
+        // The ended guard stays a member until the system reaps it.
+        if (signalOwnedGroup(proc.pid, 0)) await delay(GROUP_CHECK_MS);
+      }
+      if (!signalOwnedGroup(proc.pid, 'SIGTERM')) return;
+      const deadline = performance.now() + graceMs;
+      for (let left = graceMs; left > 0; left = deadline - performance.now()) {
+        await delay(Math.min(left, GROUP_CHECK_MS));
+        if (!hasExited(proc)) continue;
+        await releaseGuard(proc);
+        if (!signalOwnedGroup(proc.pid, 0)) return;
+      }
       signalOwnedGroup(proc.pid, 'SIGKILL');
     }
   })();
@@ -401,8 +450,10 @@ export function runCommand(command: string, args: string[], options: RunCommandO
     return Promise.resolve(failure('PROCESS_ERROR', `The worker was not started: ${(err as Error).message}`));
   }
   let child: ChildProcess;
+  let program: string;
   try {
     const resolved = resolveCliCommand(command, { env: options.env, cwd: options.cwd });
+    program = resolved.command;
     child = launch(resolved.command, [...resolved.argsPrefix, ...args], options.cwd || process.cwd(), options.env || process.env, helper);
     startObserver?.workerStarted(child.pid);
   } catch (err) {
@@ -481,7 +532,10 @@ export function runCommand(command: string, args: string[], options: RunCommandO
       }
     };
     cancel = () => stop(...abortOutcome(options.abortSignal, 'Operation cancelled.'));
-    child.on('error', (err: NodeJS.ErrnoException) => stop(err.code === 'ENOENT' ? 'CLI_NOT_FOUND' : 'PROCESS_ERROR', err.message));
+    // The error names the file Node started, which can be the shell of the guard.
+    child.on('error', (err: NodeJS.ErrnoException) =>
+      stop(err.code === 'ENOENT' ? 'CLI_NOT_FOUND' : 'PROCESS_ERROR', err.message.replace(child.spawnfile, program)),
+    );
     child.stdin?.on('error', (err: NodeJS.ErrnoException) => {
       // On macOS, libuv translates EPROTOTYPE from a closing stdin peer to ECONNRESET (#386).
       if (err.code !== 'EPIPE' && err.code !== 'ERR_STREAM_DESTROYED' && err.code !== 'ECONNRESET') {
@@ -534,7 +588,7 @@ export function runCommand(command: string, args: string[], options: RunCommandO
         stop(callbackErrorCode(err), (err as Error).message);
       }
     }
-    const status = jobPipe(child, JOB_STATUS_DESCRIPTOR);
+    const status = process.platform === 'win32' ? jobPipe(child, JOB_STATUS_DESCRIPTOR) : undefined;
     jobPipe(child, JOB_STOP_DESCRIPTOR)?.on('error', () => {});
     let statusText = '';
     if (status) {
@@ -575,6 +629,10 @@ export function runCommand(command: string, args: string[], options: RunCommandO
       else outDecoder.end();
       if (!errTruncated) stderr = truncateToByteLength(stderr + errDecoder.end(), limit);
       else errDecoder.end();
+      if (!stopped && process.platform !== 'win32') {
+        const failed = guardedStartFailure(exitCode, stderr);
+        if (failed) stopped = failure(failed.code, failed.message);
+      }
       try {
         await terminateProcessTree(child, signalGrace);
       } catch {

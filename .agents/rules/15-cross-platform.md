@@ -54,9 +54,11 @@ guarantees for window suppression.
      they remain the backend's responsibility.
    - After the root exits, stop waiting for inherited stdout/stderr after a bounded
      drain period instead of searching for the holder.
-   - Windows fixture/live observations are snapshot-specific. POSIX unexpected
-     parent death remains open (`CUR-011`); do not infer crash cleanup from normal
-     cancellation or Windows evidence.
+   - When the server dies without its teardown, a guard inside each CLI's POSIX process
+     group ends that group
+     ([ARCHITECTURE](../../docs/ARCHITECTURE.md#posix-server-death-186), with its limits).
+     Windows fixture/live observations are snapshot-specific; do not infer crash cleanup
+     from normal cancellation or from another platform's evidence.
    - Test teardown with owned fixture trees only, never by sweeping a live desktop.
 3. **Memory Limits & Stream Safety:**
    - Always enforce strict `maxBufferBytes` (512 KiB in `runCommand`, 4 MiB in `runGit`) and `StringDecoder` to prevent split UTF-8 corruption and memory exhaustion.

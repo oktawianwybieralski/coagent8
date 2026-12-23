@@ -719,7 +719,7 @@ export interface RootCancellation {
   ended: string[];
   /** Tasks still running when the wait ended. */
   running: string[];
-  /** Tasks whose server process died while their turn may have run: on POSIX their processes can outlive it. */
+  /** Tasks whose server process died while their turn may have run: on POSIX their processes end some seconds after it. */
   interrupted: string[];
 }
 

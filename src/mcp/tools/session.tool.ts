@@ -493,7 +493,10 @@ async function cancelRootHandle(rootHandle: string) {
   const { ended, running, interrupted } = await cancelRootTasks(rootHandle);
   const parts = [`Root ${rootHandle} is cancelled: ${ended.length} task(s) ended.`];
   if (running.length) parts.push(`Still stopping: ${running.join(', ')}; read the root again shortly.`);
-  if (interrupted.length) parts.push(`Their server ended, so their processes may still run on Linux and macOS: ${interrupted.join(', ')}.`);
+  if (interrupted.length)
+    parts.push(
+      `Their server ended: on Linux and macOS their processes end within about 10 seconds, but one that started its own session may still run: ${interrupted.join(', ')}.`,
+    );
   const message = parts.join(' ');
   return {
     content: [{ type: 'text' as const, text: `> CoAgent8: ${message}` }],
