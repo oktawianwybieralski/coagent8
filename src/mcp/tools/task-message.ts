@@ -16,7 +16,7 @@ import { ToolError } from '../../contracts/index.js';
 import type { ExecutionRequest } from '../../execution/controller.js';
 import { isRecordedProcessAlive } from '../../sessions/activity.js';
 import { readRoot } from '../../sessions/roots.js';
-import { getSession } from '../../sessions/session.js';
+import { closeSession, createSession, getSession, unavailableSessionState, updateSession } from '../../sessions/session.js';
 import {
   activeContinuationOf,
   claimTaskContinuation,
@@ -137,13 +137,14 @@ export async function handleSendTaskMessage(
     );
   }
 
-  const existingSession = prev.sessionHandle
-    ? getSession(prev.sessionHandle, { backend: prev.backend, workspace: verifiedWorkspace })
-    : null;
+  let existingSession = prev.sessionHandle ? getSession(prev.sessionHandle, { backend: prev.backend, workspace: verifiedWorkspace }) : null;
   if (existingSession && isRecordedProcessAlive(existingSession.activePid, existingSession.activePidIdentity)) {
     throw new ToolError('SESSION_BUSY', `Session '${existingSession.sessionHandle}' is currently busy executing another turn.`);
   }
-  const shouldSeed = !existingSession || !existingSession.threadId;
+  // The session record expires hours before the CLI forgets its own session: a new record continues it.
+  const recordState = prev.sessionHandle ? unavailableSessionState(prev.sessionHandle, verifiedWorkspace) : undefined;
+  const resumesNative = !existingSession && Boolean(prev.nativeSessionId) && recordState !== 'closed' && recordState !== 'invalidated';
+  const shouldSeed = !existingSession?.threadId && !resumesNative;
   if (shouldSeed && !prev.originalTask) {
     throw new ToolError(
       'SESSION_INVALID',
@@ -185,26 +186,24 @@ export async function handleSendTaskMessage(
     : delegatePrompt(message, effectiveScope, checks, loop, resultSection);
   const reviewTask = formatLoopReviewTask(prev.originalTask, nextMessages);
 
-  const request: ExecutionRequest = shouldSeed
-    ? {
-        backend: prev.backend,
-        ...(prev.model ? { model: prev.model } : {}),
-        ...(prev.reasoningEffort ? { reasoning_effort: prev.reasoningEffort } : {}),
-        ...(prev.outputPriceBelow !== undefined ? { output_price_below: prev.outputPriceBelow } : {}),
-      }
-    : {
-        backend: prev.backend,
-        session_handle: prev.sessionHandle,
-        ...(prev.model && prev.model !== existingSession!.model ? { model: prev.model } : {}),
-        ...(prev.reasoningEffort ? { reasoning_effort: prev.reasoningEffort } : {}),
-        ...(prev.outputPriceBelow !== undefined ? { output_price_below: prev.outputPriceBelow } : {}),
-      };
+  if (resumesNative) {
+    existingSession = createSession(prev.backend, verifiedWorkspace, prev.nativeSessionId, 'workspace-write', 'delegate');
+    if (prev.model) existingSession = (await updateSession(existingSession.sessionHandle, { model: prev.model })) ?? existingSession;
+  }
+  const request: ExecutionRequest = {
+    backend: prev.backend,
+    ...(shouldSeed ? {} : { session_handle: existingSession!.sessionHandle }),
+    ...(prev.model && (shouldSeed || prev.model !== existingSession!.model) ? { model: prev.model } : {}),
+    ...(prev.reasoningEffort ? { reasoning_effort: prev.reasoningEffort } : {}),
+    ...(prev.outputPriceBelow !== undefined ? { output_price_below: prev.outputPriceBelow } : {}),
+    ...(prev.requestedTimeoutMs !== undefined ? { timeout_ms: prev.requestedTimeoutMs } : {}),
+  };
   // A record written before #330 does not say whether it had an explicit effort, so it gets the
   // treatment of an ordinary request: the session's effort and the check against the CLI's list.
   const recordedSelection = prev.loop !== undefined;
 
   const { abortSignal, ...delegateOptions } = options;
-  return startAsyncDelegate({
+  const started = startAsyncDelegate({
     prompt,
     publicInput: message,
     reviewTask,
@@ -233,5 +232,11 @@ export async function handleSendTaskMessage(
     recordedSelection,
     startWarnings,
     options: delegateOptions,
+  });
+  if (!resumesNative) return started;
+  return started.catch(async err => {
+    // The start was refused, so nothing uses the new session record.
+    await closeSession(existingSession!.sessionHandle, verifiedWorkspace).catch(() => undefined);
+    throw err;
   });
 }

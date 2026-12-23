@@ -73,6 +73,10 @@ export interface DelegationTask {
   continuedByIdentity?: string;
   /** Explicit reasoning effort passed to the task, kept for continuations and seeds (#330). */
   reasoningEffort?: string;
+  /** The CLI's own session id when a `delegate` task ended, so it can continue after the session record expired (#330). */
+  nativeSessionId?: string;
+  /** Explicit `timeout_ms` passed to the task, kept for continuations (#330). */
+  requestedTimeoutMs?: number;
   /** Explicit `output_price_below` passed to the task, kept for continuations and seeds (#330). */
   outputPriceBelow?: number;
   /** For `rate_limited`: when the provider's limit resets (ISO 8601), if its error said so. */
@@ -403,6 +407,40 @@ export async function stripSessionTaskTexts(
     });
   }
   return { stripped, skippedRunning };
+}
+
+/**
+ * Forgets the native session id in the task records of a closed session, so no message resumes it (#330).
+ * A running task stores its id only when it ends, from a session that is then still open.
+ */
+export async function forgetNativeSession(sessionHandle: string): Promise<void> {
+  let names: string[];
+  try {
+    names = fs.readdirSync(tasksDir());
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw err;
+  }
+  for (const name of names) {
+    const handle = name.slice(0, -'.json'.length);
+    if (!name.endsWith('.json') || !TASK_HANDLE.test(handle)) continue;
+    const file = taskFile(handle);
+    const holds = () => {
+      try {
+        const task = JSON.parse(readBoundedFileSync(file, MAX_TASK_BYTES)) as DelegationTask;
+        return task.sessionHandle === sessionHandle && task.nativeSessionId !== undefined ? task : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    if (!holds()) continue;
+    await withFileLock(file, async () => {
+      const task = holds();
+      if (!task) return;
+      const { nativeSessionId: _removed, ...rest } = task;
+      await atomicWrite(file, JSON.stringify(rest));
+    });
+  }
 }
 
 /**

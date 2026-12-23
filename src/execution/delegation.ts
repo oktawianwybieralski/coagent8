@@ -999,7 +999,8 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     let finalStored = false;
     const finish = async (update: Pick<DelegationTask, 'state' | 'result' | 'sessionHandle' | 'review' | 'resumeAfter'>) => {
       if (!task) return;
-      task = { ...task, ...update, finishedAt: new Date().toISOString() };
+      const nativeSessionId = start.role === 'delegate' ? getSession(update.sessionHandle)?.threadId : undefined;
+      task = { ...task, ...update, ...(nativeSessionId ? { nativeSessionId } : {}), finishedAt: new Date().toISOString() };
       finalStored = await writeFinalTask(task);
       if (!finalStored) logUnstored();
     };
@@ -1092,6 +1093,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
         ...(metadata?.continues ? { continues: metadata.continues } : {}),
         ...(turn.reasoningEffort ? { reasoningEffort: turn.reasoningEffort } : {}),
         ...(metadata?.outputPriceBelow !== undefined ? { outputPriceBelow: metadata.outputPriceBelow } : {}),
+        ...(hasExplicitTimeout ? { requestedTimeoutMs: start.args.timeout_ms as number } : {}),
         timeoutMs: effectiveBudgetMs,
         timeoutBound,
       };

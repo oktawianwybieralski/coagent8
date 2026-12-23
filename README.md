@@ -330,11 +330,12 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   reasoning and raw tool output are never archived or returned.
 - Asynchronous `delegate` task records live in `<data>/delegations/` and store
   the original task text (up to 256 KiB), follow-up `send` messages (up to 64 KiB
-  each, 100 messages and 512 KiB combined with the task text), `scope`, `checks`
-  and task metadata even when `coagent8_HISTORY=off`. Finished records are pruned
+  each, 100 messages and 512 KiB combined with the task text), `scope`, `checks`,
+  the CLI's own session id and task metadata even when `coagent8_HISTORY=off`. Finished records are pruned
   after seven days (or, for `rate_limited` tasks with `resumeAfter`, after
-  `resumeAfter` capped at eight days plus two hours). Calling `session` with
-  `action: "close"` and `delete_history: true` removes the stored task text and
+  `resumeAfter` capped at eight days plus two hours). A later `send` uses that
+  id to continue the CLI's session after the session handle expired; closing the
+  session removes it. Calling `session` with `action: "close"` and `delete_history: true` removes the stored task text and
   follow-up messages from that session's finished task records (also when
   `coagent8_HISTORY=off`); a later `send` can then no longer seed a fresh
   session from those records.

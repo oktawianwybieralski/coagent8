@@ -447,6 +447,39 @@ test('a seed keeps root, depth, grace, model, effort and price limit, and its pr
   }
 });
 
+test('an expired session record continues the native session with the recorded timeout; a closed session never does', async () => {
+  const repo = fixtureRepo();
+  const first = await handleDelegate({ ...REQUEST, timeout_ms: 600_000 }, repo, null, null, approve);
+  const t1 = await finished(first.structuredContent.taskHandle);
+  const native = getSession(t1.sessionHandle).threadId;
+  assert.equal(t1.nativeSessionId, native);
+  const shown = await handleSession({ action: 'task', task_handle: t1.taskHandle }, repo);
+  assert.ok(!JSON.stringify(shown).includes(native), 'the native session id is internal');
+
+  const file = getSessionFilePath(t1.sessionHandle);
+  const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...record, lastUsedAt: new Date(Date.now() - DEFAULT_SESSION_TTL_MS - 60_000).toISOString() }));
+  const sent = await handleSession({ action: 'send', task_handle: t1.taskHandle, message: 'After the expiry' }, repo, approve);
+  const t2 = await finished(sent.structuredContent.taskHandle);
+  assert.equal(t2.state, 'completed');
+  assert.notEqual(t2.sessionHandle, t1.sessionHandle);
+  assert.equal(t2.nativeSessionId, native);
+  assert.equal(t2.rootHandle, t1.rootHandle);
+  assert.equal(t2.requestedTimeoutMs, 600_000);
+  assert.equal(t2.timeoutBound, 'timeout_ms');
+  const capture = readCapture();
+  assert.equal(capture.records.find(r => r.method === 'thread/resume').params.threadId, native);
+  assert.doesNotMatch(capture.prompt, /ORIGINAL TASK:/, 'the native session already knows the task');
+
+  // Closing forgets the native session, also once the session record itself is gone.
+  await handleSession({ action: 'close', session_handle: t2.sessionHandle }, repo);
+  assert.equal(readTask(t2.taskHandle).nativeSessionId, undefined);
+  fs.rmSync(getSessionFilePath(t2.sessionHandle));
+  const seeded = await handleSession({ action: 'send', task_handle: t2.taskHandle, message: 'After the close' }, repo, approve);
+  await finished(seeded.structuredContent.taskHandle);
+  assert.match(readCapture().prompt, /ORIGINAL TASK:/);
+});
+
 test('a turn ending SESSION_INVALID invalidates its session and a second send to that failed task seeds', async () => {
   const repo = fixtureRepo();
   const first = await handleDelegate(REQUEST, repo, null, null, approve);

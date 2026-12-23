@@ -1673,8 +1673,9 @@ carry `taskHandle`, `rootHandle`, optional `parentTask`, `depth`, `scope`, `sess
 actual backend and model, plus the continuation metadata added for `send` (`loop`, bounded
 `originalTask` up to 256 KiB for async `delegate` calls, follow-up `messages` up to 64 KiB
 each / 100 entries / 512 KiB combined with `originalTask`, `continues`, `continuedBy`,
-explicit `reasoningEffort`, and `outputPriceBelow`; `action: task` omits `originalTask`,
-`messages`, `checks`, and internal continuation claimer PID fields). Async task records keep
+explicit `reasoningEffort`, `requestedTimeoutMs`, `outputPriceBelow`, and the CLI's own
+`nativeSessionId` when the task ended); `action: task` omits `originalTask`, `messages`,
+`checks`, `nativeSessionId`, and internal continuation claimer PID fields). Async task records keep
 `originalTask` and `messages` even when `coagent8_HISTORY=off`, so seeding and looped reviews
 work; finished records are pruned after 7 days, except `rate_limited` records with
 `resumeAfter`, which are kept until bounded `resumeAfter` (capped at 8 days) plus the 2-hour
@@ -1705,9 +1706,10 @@ process may be taken over, while live claims block concurrent successors); `requ
 fingerprints only `task_handle` and `message`, so a repeat returns the existing continuation
 even across a switch to seeding. Native-session continuations pass the task's recorded model
 and explicit effort whenever they differ from the session's (and avoid inheriting a later
-turn's session effort when the task had none). When the earlier CoAgent8 session cannot be
-continued (closed, expired, invalidated or without a native thread), `send` seeds a fresh
-session on the same backend, model, effort and price limit with the original task, earlier
+turn's session effort when the task had none). When the session record has expired or is gone,
+a new record continues the CLI's session through the task's `nativeSessionId`; closing a
+session removes that id from its task records. When the earlier session cannot be continued
+(closed, invalidated or without a native session id), `send` seeds a fresh session on the same backend, model, effort and price limit with the original task, earlier
 messages, scope, checks, the new message and a notice to inspect the work tree with `git
 status` and `git diff` first. Seeded continuations preserve the recorded root, depth, parent
 and continuation grace by matching `continuesTask` in the root reservation (starting a new

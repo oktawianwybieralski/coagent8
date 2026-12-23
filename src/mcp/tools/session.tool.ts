@@ -26,6 +26,7 @@ import {
   finishedTaskText,
   presentedTaskRequest,
   readTask,
+  forgetNativeSession,
   stripSessionTaskTexts,
   type DelegationTask,
 } from '../../sessions/tasks.js';
@@ -127,6 +128,7 @@ export async function handleSession(
     const {
       checks: _checks,
       originalTask: _originalTask,
+      nativeSessionId: _nativeSessionId,
       messages: _messages,
       continuedBy: _continuedBy,
       continuedByPid: _continuedByPid,
@@ -568,6 +570,7 @@ export async function handleCloseSession(args: ToolArguments, workspace = resolv
   if (typeof args.session_handle !== 'string' || !args.session_handle)
     throw new ToolError('INPUT_LIMIT', 'Validation Error: session_handle is required for action "close".');
   const closed = await closeSession(args.session_handle, workspace);
+  await forgetNativeSession(args.session_handle);
   let skippedRunning: string[] = [];
   if (args.delete_history) {
     await deleteHistory(args.session_handle, workspace);
