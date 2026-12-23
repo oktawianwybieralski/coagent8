@@ -47,21 +47,49 @@ and release notes.
 
 ## Scope and current limitations
 
-Relevant reports include bypasses of execution or approval policies, unintended
-access across workspaces, disclosure of credentials or private session data, and
-unsafe process or installation behavior in CoAgent8.
+CoAgent8 runs the user's installed and signed-in coding CLIs, and any
+server-run `checks`, on the host computer with the user's account rights and
+without a sandbox. Every role can read and change files, run commands and use
+the network, and the underlying CLIs send prompts and workspace content to
+their model providers. Neither `scope` on a delegated task nor the instruction
+to `consult` and `review` to leave the workspace unchanged is enforced as a
+write boundary.
 
-The current runtime is a local MCP-to-CLI bridge with read-only execution
-profiles. It uses the user's installed coding CLIs and their authentication;
-these CLIs can send task content to their model providers. Read-only filesystem
-access does not imply that task content stays on the machine.
+Host execution consent, model and check approvals, nested-turn refusal,
+replaced CoAgent8 path variables and per-CLI tool and MCP limits guard against
+accidents and unintended runs. None is a boundary against a malicious agent: a
+turn runs with the user's rights and can edit `config.json`, change its
+environment or start programs directly.
 
-Backend protections differ. In particular, Antigravity inherits configured MCP
-servers and plugins that CoAgent8 cannot disable. Process cleanup also has
-documented platform limitations. Session records are stored locally even when
-history archives are disabled. Review the
-[backend profiles](../README.md#backends-and-read-only-profiles) and
-[known limitations](../README.md#known-limitations) before using sensitive data.
+Host execution is accepted once through an MCP approval form (which writes
+`"hostExecution": "accepted"` to `config.json`), by setting `"hostExecution":
+"accepted"` in `config.json`, or by starting the server with
+`COAGENT8_HOST_EXECUTION=accepted`. CoAgent8 accepts no host, model or check
+consent from a tool call's arguments.
+
+Per-backend defaults differ for the user. Codex and Claude Code turns start
+without the user's MCP servers. Their hooks are off too, with one exception:
+Claude Code runs the hooks of a project the user configured in `config.json`.
+Antigravity (`agy`) keeps its subagents; on Windows it runs with CoAgent8's own
+agy profile, while on macOS and Linux it also inherits the user's agy MCP
+servers and plugins.
+
+Relevant reports cover a safeguard above failing without tampering: a turn or
+server check running without the required consent or approval, a model running
+despite `governance.models.deny`, consent accepted from a tool call, a nested
+turn not refused while its marker is set, or an MCP server starting in a turn
+where CoAgent8 disables or refuses it. Other relevant reports include
+unrequested access or disclosure across workspaces, disclosure of credentials
+or private session data, and unsafe process or installation behavior in
+CoAgent8. An agent changing files, running commands or editing `config.json`
+with the user's rights is not by itself a security bypass. When in doubt,
+submit a private report.
+
+Process cleanup has documented platform limitations, and session and
+asynchronous task records are stored locally even when history archives are
+disabled. Review [Backends and execution](../README.md#backends-and-execution)
+and [Known limitations](../README.md#known-limitations) before using sensitive
+data.
 
 For vulnerabilities solely in an upstream CLI or model provider, use that
 vendor's security reporting channel. Report effects on CoAgent8's integration
