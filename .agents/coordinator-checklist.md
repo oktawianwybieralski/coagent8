@@ -20,25 +20,28 @@ command or script that a line names with `[script]` checks that part of it.
 
 ## Build
 
-4. A non-trivial change: a `consult` on its plan first. Then `delegate` with a
+4. Research, recorded on the issue, before any plan or code (rule 16
+   ["Research before a plan"](rules/16-repository-and-pull-requests.md#research-before-a-plan)).
+5. A non-trivial change: a `consult` on its plan first, with the findings
+   quoted. Then `delegate` with a
    filled template of [`task-specs/`](task-specs/), `workspace_path`, `scope` and
    the backend and model that `project.md` names. Independent tasks run in parallel.
-5. The cause before the fix; two findings in one area mean a redesign (rule 13
+6. The cause before the fix; two findings in one area mean a redesign (rule 13
    "Review and fix decisions").
-6. Read the whole diff and the list of changed and untracked files against the
+7. Read the whole diff and the list of changed and untracked files against the
    scope. Run the checks of the scope (core rule 04, rule 14); a new test passes
    locally before the push.
 
 ## Review
 
-7. The [comment-check](skills/comment-check/SKILL.md) skill, then the review of
+8. The [comment-check](skills/comment-check/SKILL.md) skill, then the review of
    the exact head by every required reviewer, the last one in a new session. The
    request quotes the acceptance criteria and states the severity split (core
    rule 03, rule 13).
-8. Fix confirmed P1 and P2 findings in one commit; list a P3 once on its area's
+9. Fix confirmed P1 and P2 findings in one commit; list a P3 once on its area's
    issue; answer a refuted finding with evidence.
-9. Judge the change yourself after READY: does it solve the issue, is it the
-   simplest fit, do the tests prove the acceptance criteria.
+10. Judge the change yourself after READY: does it solve the issue, is it the
+    simplest fit, do the tests prove the acceptance criteria.
 
 ## Questions
 
@@ -47,15 +50,15 @@ command or script that a line names with `[script]` checks that part of it.
 
 ## Merge
 
-10. `npm run changelog:check` (`[script]`), also with the PR title (rule 12 section 6). PR with
+11. `npm run changelog:check` (`[script]`), also with the PR title (rule 12 section 6). PR with
     the template, `Fixes #N` or `Refs #N`, the review lines, no AI attribution.
-11. The six CI jobs green on the head, one merge at a time, then watch the run of
+12. The six CI jobs green on the head, one merge at a time, then watch the run of
     the squash commit on `develop` until it is green (rule 16 "Red develop").
-12. Tick what the PR delivered on its issue; remove the worktree and its branch
+13. Tick what the PR delivered on its issue; remove the worktree and its branch
     (`node tooling/agents/check-worktrees.mjs` `[script]`).
-13. Tags, releases and publication stay with the owner
+14. Tags, releases and publication stay with the owner
     (`tooling/agents/agent-command-guard.mjs` `[script]`), and so do the
     repository settings.
-14. After a series of merges or at the end of the session: the note of the
+15. After a series of merges or at the end of the session: the note of the
     [session-retro](skills/session-retro/SKILL.md) skill. After five merged topic
     PRs: the code-quality audit (rule 13).

@@ -1,6 +1,6 @@
 ---
 trigger: model_decision
-description: Read before starting a task (issue first, update check, red develop), creating, planning or closing issues, recording a finding, fixing a bug, a review finding or a failing test, and before work on branches, commits, pushes, pull requests or a merge, also after the merge
+description: Read before starting a task (issue first, research, update check, red develop), creating, planning or closing issues, recording a finding, fixing a bug, a review finding or a failing test, and before work on branches, commits, pushes, pull requests or a merge, also after the merge
 ---
 
 # P0: Repository, issues, commits and pull requests
@@ -70,6 +70,30 @@ that leads to work, goes in this order:
 The issue records the search in one dated line, `Duplicate check: ...`, with the
 words searched and the related issues found, in its body or a comment, before
 the first commit of the work.
+
+## Research before a plan
+
+Owner decision 2026-12-23 (#399): research, with a check of the documentation,
+comes before the plan is consulted and before coding. Every change of code goes:
+research, record, plan, `consult` on the plan when the change is not trivial,
+code.
+
+- **What it covers.** The [primary sources](../project.md#primary-sources) at the
+  pinned or installed version
+  ([core rule 00](core/00-core-invariants.md#authoritative-sources-and-no-guessing));
+  the existing code, searched by purpose, and the
+  [ARCHITECTURE](../../docs/ARCHITECTURE.md) contracts that apply; for behavior a
+  user or a calling agent sees, how clients and other tools solve it. The search
+  made for the issue counts while it is still current. A defect adds its
+  reproduction and line history ("Before a fix").
+- **Record.** A dated comment on the issue starts `Research:` and gives each
+  finding with its source and version, what the sources do not settle, and what
+  that means for the plan. A small change needs one line, which may say that no
+  outside contract is touched. No personal data, local paths or private code.
+- **Gate.** Without the record there is no `consult` on the plan and no code, by
+  the coordinator or by a delegate. The `consult` request and the task spec quote
+  the findings. A finding that later contradicts the plan sends the work back to
+  this step.
 
 ## Before a fix
 
