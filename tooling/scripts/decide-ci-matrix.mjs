@@ -68,13 +68,20 @@ function decidePush({ sha, branch }, api) {
     return matrix(`pull request #${number} is not the only one found with the head ${head}`);
   }
 
-  const [newest] = api
+  const runs = api
     .runs(head)
-    .filter(run => run.event === 'pull_request' && run.head_sha === head)
+    .filter(run => run.head_sha === head)
     .sort((a, b) => b.run_number - a.run_number);
+  const newest = runs.find(run => run.event === 'pull_request');
   if (!newest) return matrix(`the head of pull request #${number} has no CI run`);
-  if (newest.status !== 'completed') return matrix(`the CI run of pull request #${number} is unfinished: ${runLink(newest)}`);
-  if (newest.conclusion !== 'success') return matrix(`the CI run of pull request #${number} is not green: ${runLink(newest)}`);
+  // A later run, for example a manual one, can contradict it. A cancelled one says
+  // nothing about the content.
+  const passes = run => run.conclusion === 'success' || (run !== newest && run.conclusion === 'cancelled');
+  const blocking = runs.slice(0, runs.indexOf(newest) + 1).find(run => run.status !== 'completed' || !passes(run));
+  if (blocking) {
+    const state = blocking.status === 'completed' ? 'not green' : 'unfinished';
+    return matrix(`a CI run on the head of pull request #${number} is ${state}: ${runLink(blocking)}`);
+  }
   return skip(`the content (tree ${pushed.tree}) is the head ${head} of pull request #${number}, tested green by ${runLink(newest)}`);
 }
 

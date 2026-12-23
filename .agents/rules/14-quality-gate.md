@@ -38,7 +38,8 @@ CI (`.github/workflows/ci.yml`) runs on GitHub-hosted runners (owner decision
 On a push to `develop` or a release line a short first job
 (`tooling/scripts/decide-ci-matrix.mjs`) skips them when this is the first
 attempt of the run, the content is identical to the head of the merged PR, that
-head was up to date with its target, its CI run is green and no other PR is
+head was up to date with its target, its newest PR run is green, no later run of
+it is unfinished or ended in anything but success or cancelled, and no other PR is
 found with that head; in every other case, also when the comparison fails, they
 run. Once a day
 they run on `develop` unless its head already had a full run: the daily run then

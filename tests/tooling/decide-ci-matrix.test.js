@@ -94,6 +94,31 @@ test('every other push runs the matrix', async () => {
   }
 });
 
+test('a later run of the pull request head that is red or unfinished keeps the matrix running', async t => {
+  const { decideMatrix } = await load();
+  const manual = { ...prRun, id: 71, run_number: 6, event: 'workflow_dispatch' };
+  const cases = [
+    ['a later red manual run', { ...manual, conclusion: 'failure' }, /not green: .*\/runs\/71$/],
+    ['a later unfinished manual run', { ...manual, status: 'in_progress', conclusion: null }, /unfinished: .*\/runs\/71$/],
+    ['a later green manual run', manual],
+    ['a later cancelled manual run', { ...manual, conclusion: 'cancelled' }],
+    ['an earlier red manual run', { ...manual, run_number: 4, conclusion: 'failure' }],
+  ];
+  for (const [label, other, blocked] of cases) {
+    await t.test(label, () => {
+      // The run number decides, not the order of the answer.
+      for (const runs of [
+        [prRun, other],
+        [other, prRun],
+      ]) {
+        const decision = decideMatrix(push, answers({ runs: () => runs }));
+        assert.equal(decision.skip, !blocked, decision.reason);
+        assert.match(decision.reason, blocked ?? /tested green by .*\/runs\/70$/);
+      }
+    });
+  }
+});
+
 test('other events, later attempts and an incomplete context run the matrix without asking GitHub', async () => {
   const { decideMatrix } = await load();
   const silent = { pullRequests: fail, commit: fail, behindBy: fail, runs: fail, jobs: fail };
