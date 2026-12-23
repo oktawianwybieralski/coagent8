@@ -931,6 +931,7 @@ test('config.schema.json and isValidProjectRef accept the same projects[].ref va
     'main\n',
     'x'.repeat(256),
     ` ${'x'.repeat(256)} `,
+    '\u{1F600}'.repeat(256),
   ];
   const refused = [
     '',
@@ -953,6 +954,8 @@ test('config.schema.json and isValidProjectRef accept the same projects[].ref va
     'a"b',
     "a'b",
     'x'.repeat(257),
+    '\u{1F600}'.repeat(257),
+    ' \na..b',
   ];
   for (const [refs, expected] of [
     [accepted, true],

@@ -8,6 +8,27 @@ import { createHash } from 'node:crypto';
 
 const PROJECT_INSTRUCTIONS_CLEARED_LINE = '[PROJECT INSTRUCTIONS] The earlier project instructions of this session no longer apply.';
 
+/**
+ * Stands for instructions the native thread may hold but nothing tells which (#363). No text has
+ * this hash, so {@link planProjectInstructions} sends the current instructions or says that earlier
+ * ones no longer apply.
+ */
+export const UNKNOWN_INSTRUCTIONS_HASH = '0'.repeat(64);
+
+/**
+ * The `projectInstructionsHash` for a session record that takes over a native thread.
+ *
+ * @param recorded - What each finished turn record of the thread says it held, oldest first: a
+ * hash, null for none, undefined for not known.
+ * @returns The latest known state. When the latest is not known: {@link UNKNOWN_INSTRUCTIONS_HASH}
+ * if any record names a hash, else none.
+ */
+export function carriedInstructionsHash(recorded: readonly (string | null | undefined)[]): string | undefined {
+  const latest = recorded.at(-1);
+  if (latest !== undefined) return latest ?? undefined;
+  return recorded.some(Boolean) ? UNKNOWN_INSTRUCTIONS_HASH : undefined;
+}
+
 /** Inputs to {@link planProjectInstructions}. */
 export interface ProjectInstructionPlanInput {
   /** Whether the launch starts a fresh native thread (`!session.threadId` or `freshNativeSession`). */

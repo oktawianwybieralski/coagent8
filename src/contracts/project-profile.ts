@@ -10,9 +10,6 @@ export const MAX_PROJECTS = 64;
 /** Maximum length of a configured `projects[].root` path. */
 export const MAX_PROJECT_ROOT_LENGTH = 1024;
 
-/** Maximum length of a configured `projects[].ref` Git ref. */
-export const MAX_PROJECT_REF_LENGTH = 256;
-
 /** One user-configured repository entry in `config.json` (`projects[]`). */
 export interface ProjectConfig {
   /** Absolute path or `~/` path of the repository (or one of its worktrees). */
@@ -61,15 +58,16 @@ export interface DoctorProjectStatus {
 }
 
 /**
- * What a `projects[].ref` may look like: no whitespace inside, no leading dash, no range (`..`) and
- * no shell characters. `config.schema.json` repeats this string, which a test compares (#363).
+ * What a `projects[].ref` may look like: at most 256 code points between surrounding whitespace, no
+ * whitespace inside, no leading dash, no range (`..`) and no shell characters. The `..` check stands
+ * first so that it runs once, not at every step back over leading whitespace. `config.schema.json`
+ * repeats this string, which a test compares (#363).
  */
-export const PROJECT_REF_PATTERN = '^\\s*(?!-)(?!.*\\.\\.)[^\\s;`$|<>&"\'\\u0000]{1,256}\\s*$';
+export const PROJECT_REF_PATTERN = '^(?![\\s\\S]*\\.\\.)\\s*(?!-)[^\\s;`$|<>&"\'\\u0000]{1,256}\\s*$';
 
 const PROJECT_REF = new RegExp(PROJECT_REF_PATTERN, 'u');
 
 /** Returns whether `value` is a safe Git ref string without range syntax or shell characters. */
 export function isValidProjectRef(value: unknown): value is string {
-  // The pattern counts code points; the length limit here counts UTF-16 units.
-  return typeof value === 'string' && PROJECT_REF.test(value) && value.trim().length <= MAX_PROJECT_REF_LENGTH;
+  return typeof value === 'string' && PROJECT_REF.test(value);
 }

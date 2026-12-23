@@ -1686,7 +1686,8 @@ actual backend and model, plus the continuation metadata added for `send` (`loop
 not-yet-delivered `queuedMessages` up to 64 KiB each / 100 entries / 512 KiB combined with
 `originalTask`, opaque `messageRequests` keys per accepted `request_id`, `continues`,
 `continuedBy`, explicit `reasoningEffort`, `requestedTimeoutMs`, `outputPriceBelow`, and the CLI's own
-`nativeSessionId` when the task ended, with the session record's `projectInstructionsHash`); `action: task` omits
+`nativeSessionId` when the task ended, with the `projectInstructionsHash` that session then holds, null
+for none); `action: task` omits
 `originalTask`, `messages`, `queuedMessages`, `messageRequests`, `checks`, `nativeSessionId`,
 `projectInstructionsHash`, and internal continuation claimer PID fields. Async task records keep `originalTask`, `messages` and
 `queuedMessages` even when `coagent8_HISTORY=off`, so seeding and looped reviews work; finished
@@ -1760,10 +1761,13 @@ and explicit effort whenever they differ from the session's (and avoid inheritin
 turn's session effort when the task had none). When the session record has expired or is gone,
 another record continues the CLI's session through the task's `nativeSessionId`: the live one that
 already holds that id (`SESSION_BUSY` while its turn runs), otherwise a new one. A new record takes
-`projectInstructionsHash` from the most recently finished `delegate` task record of the earlier session
-handle, so unchanged project instructions are not sent again and a removed project is reported once
-(#363; a record without the field gets the instructions again; a synchronous turn leaves no task
-record). Closing a session
+`projectInstructionsHash` from the most recently finished `delegate` task record of the same
+`nativeSessionId`, backend and workspace, whatever its session handle (#363); an interrupted record,
+which has no `nativeSessionId`, counts through its session handle or the task it continues. A hash or
+null in that record is carried over; without the field the state is not known, and when any of those
+records names a hash the new record holds one that no text has, so the current instructions are sent
+again, or the line that earlier ones no longer apply. A synchronous turn leaves no task record.
+Closing a session
 removes that id from every task record of the workspace. When the earlier session cannot be continued
 (closed, invalidated or without a native session id), `send` seeds a fresh session on the
 same backend, model, effort and price limit with the original task, earlier messages, scope,

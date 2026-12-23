@@ -18,6 +18,7 @@ import { loadConfig, resolveExecutionLimits } from '../../config.js';
 import { ToolError } from '../../contracts/index.js';
 import type { ExecutionRequest } from '../../execution/controller.js';
 import { sendToRunningTask } from '../../execution/delegation.js';
+import { carriedInstructionsHash } from '../../execution/project-instructions.js';
 import { isRecordedProcessAlive } from '../../sessions/activity.js';
 import { readRoot } from '../../sessions/roots.js';
 import { closeSession, createSession, getSession, listSessions, unavailableSessionState, updateSession } from '../../sessions/session.js';
@@ -25,9 +26,9 @@ import {
   activeContinuationOf,
   claimTaskContinuation,
   createTaskHandle,
-  findLatestFinishedDelegateTask,
   isRepeatedMessage,
   messageRequestKey,
+  nativeSessionTasks,
   readTask,
   releaseTaskContinuation,
   taskMessageRefusal,
@@ -233,8 +234,9 @@ export async function handleSendTaskMessage(
 
   if (resumesNative) {
     existingSession = createSession(prev.backend, verifiedWorkspace, nativeSessionId, 'workspace-write', 'delegate');
-    // A later task of the same session may have changed what the CLI's session holds (#363).
-    const { projectInstructionsHash } = findLatestFinishedDelegateTask(prev.sessionHandle, verifiedWorkspace) ?? prev;
+    // A later task may have changed what the CLI's session holds, also under another session record (#363).
+    const records = nativeSessionTasks(prev.backend, verifiedWorkspace, nativeSessionId!);
+    const projectInstructionsHash = carriedInstructionsHash(records.map(task => task.projectInstructionsHash));
     const carried = { ...(prev.model ? { model: prev.model } : {}), ...(projectInstructionsHash ? { projectInstructionsHash } : {}) };
     if (Object.keys(carried).length) {
       existingSession = (await updateSession(existingSession.sessionHandle, carried)) ?? existingSession;

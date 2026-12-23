@@ -1185,10 +1185,9 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     const finish = async (update: Pick<DelegationTask, 'state' | 'result' | 'sessionHandle' | 'review' | 'resumeAfter'>) => {
       if (!task) return;
       const session = start.role === 'delegate' ? getSession(update.sessionHandle) : null;
-      const native = {
-        ...(session?.threadId ? { nativeSessionId: session.threadId } : {}),
-        ...(session?.projectInstructionsHash ? { projectInstructionsHash: session.projectInstructionsHash } : {}),
-      };
+      const native = session?.threadId
+        ? { nativeSessionId: session.threadId, projectInstructionsHash: session.projectInstructionsHash ?? null }
+        : {};
       await store({ ...update, ...native, finishedAt: new Date().toISOString() }, async record => {
         finalStored = await writeFinalTask(record);
       });
