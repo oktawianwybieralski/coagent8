@@ -47,7 +47,7 @@ export interface RootTask {
   sessionHandle?: string;
   /** Additional worker sessions opened by this task (e.g. a review turn of its loop). */
   sessionHandles?: string[];
-  /** The task's writer record, where a worker that outlives the server shows. */
+  /** The task's writer record, where a worker that has not ended yet after its server shows. */
   writer?: { file: string; token: string };
   pid: number;
   pidIdentity?: string;
@@ -134,7 +134,7 @@ export function isRootTaskServerAlive(task: RootTask): boolean {
 
 /**
  * Whether a task may still be using its root: not ended, and its server lives or, on POSIX, a worker
- * of its dead server does (`CUR-011`).
+ * of its dead server does, for the seconds until it is stopped (#186).
  */
 export function isRootTaskActive(task: RootTask): boolean {
   if (task.endedAt) return false;

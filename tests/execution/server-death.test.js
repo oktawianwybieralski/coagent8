@@ -1,0 +1,267 @@
+const { describe, test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { setTimeout: delay } = require('node:timers/promises');
+const { connect } = require('../helpers/stdio.cjs');
+const { runCommand } = require('../../src/execution/process.ts');
+const { guardedCommand } = require('../../src/execution/runtime/server-death-guard.ts');
+const { isProcessAlive, isProcessGroupAlive } = require('../../src/sessions/activity.ts');
+
+// #186: a server that dies without its teardown leaves no process of a turn behind. The real server
+// runs over stdio with fixture CLIs; only process groups and descendants the fixtures report are read.
+
+const skip = process.platform === 'win32' ? 'POSIX process groups; on Windows the job helper ends the tree' : false;
+const FIXTURES = path.resolve(__dirname, '../fixtures');
+/** The guard's ten seconds for the CLI, with room for a loaded CI machine. */
+const GONE_WITHIN_MS = 15_000;
+
+const BACKENDS = {
+  codex: { variable: 'CODEX_PATH', cli: 'codex-cli/codex.cjs', model: 'gpt-6.1-sol', env: { CODEX_FIXTURE_MODE: 'interruptible' } },
+  claude: { variable: 'CLAUDE_PATH', cli: 'claude-cli/claude.cjs', env: { CLAUDE_FIXTURE_SCENARIO: 'interruptible' } },
+  agy: { variable: 'AGY_PATH', cli: 'agy-cli/agy.cjs', model: 'gemini-3.8-flash-high', env: { coagent8_FIXTURE_MODE: 'hang' } },
+};
+
+async function until(condition, timeoutMs, what) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = condition();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`Not within ${timeoutMs} ms: ${what()}`);
+    await delay(50);
+  }
+}
+
+const beatOf = turn => Number(fs.readFileSync(turn.beat, 'utf8')) || 0;
+
+/** A server with one backend, a Git work tree with a change to review, and the turns its CLI reports. */
+async function startServer(t, backend, env = {}) {
+  const { variable, cli, env: fixtureEnv } = BACKENDS[backend];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-server-death-'));
+  const repo = path.join(dir, 'repo');
+  const beats = path.join(dir, 'beats');
+  for (const folder of [repo, beats, path.join(repo, 'a'), path.join(repo, 'b')]) fs.mkdirSync(folder);
+  const git = (...args) => execFileSync('git', args, { cwd: repo });
+  git('init', '-q');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  fs.writeFileSync(path.join(repo, 'a', 'file.txt'), 'one\n');
+  fs.writeFileSync(path.join(repo, 'b', 'file.txt'), 'one\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  fs.writeFileSync(path.join(repo, 'a', 'file.txt'), 'two\n');
+  const c = connect(process.execPath, ['--require', 'tsx/cjs', path.resolve(__dirname, '../../src/index.ts')], {
+    timeoutMs: 60_000,
+    env: {
+      ...process.env,
+      ...fixtureEnv,
+      coagent8_DIR: path.join(dir, 'data'),
+      [variable]: path.join(FIXTURES, 'heartbeat-cli/cli.cjs'),
+      HEARTBEAT_CLI: path.join(FIXTURES, cli),
+      HEARTBEAT_DIR: beats,
+      ...env,
+    },
+  });
+  const turns = () =>
+    fs
+      .readdirSync(beats)
+      .filter(name => name.startsWith('turn-'))
+      .map(name => JSON.parse(fs.readFileSync(path.join(beats, name), 'utf8')));
+  t.after(async () => {
+    await c.cleanup();
+    // What a failed test left: the turn's own group, and a descendant the fixture put in its own session.
+    for (const turn of turns()) {
+      for (const group of [turn.pid, turn.descendant]) if (isProcessGroupAlive(group)) process.kill(-group, 'SIGKILL');
+    }
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  await c.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } });
+  c.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+  const call = async (name, args) => {
+    const { result } = await c.request('tools/call', { name, arguments: { workspace_path: repo, backend, mode: 'async', ...args } });
+    assert.ok(!result.isError, JSON.stringify(result));
+    return result;
+  };
+  const model = BACKENDS[backend].model ? { model: BACKENDS[backend].model } : {};
+  return {
+    c,
+    beats,
+    delegate: (args = {}) => call('delegate', { task: 'HEARTBEAT: change a file', ...model, ...args }),
+    review: () => call('review', { instructions: 'HEARTBEAT', ...model }),
+    turns: count =>
+      until(
+        () => turns().length >= count && turns(),
+        60_000,
+        () => `${count} turns, got ${turns().length}: ${c.getStderr()}`,
+      ),
+    async kill() {
+      c.proc.kill('SIGKILL');
+      await c.waitForExit(5000);
+    },
+  };
+}
+
+async function assertGone(turns) {
+  const groups = () => turns.filter(turn => isProcessGroupAlive(turn.pid));
+  await until(
+    () => !groups().length,
+    GONE_WITHIN_MS,
+    () =>
+      `the group of a turn ends after its server died; left: ${execFileSync('ps', ['-eo', 'pid,ppid,pgid,args'], { encoding: 'utf8' })
+        .split('\n')
+        .filter(line => groups().some(turn => Number(line.trim().split(/\s+/)[2]) === turn.pid))
+        .map(line => line.slice(0, 100))
+        .join(' | ')}`,
+  );
+  const last = turns.map(beatOf);
+  await delay(300);
+  assert.deepEqual(turns.map(beatOf), last, 'no descendant writes any more');
+}
+
+// Each case mostly waits for its own server, so they share the time.
+describe('server death', { concurrency: 4 }, () => {
+  for (const backend of Object.keys(BACKENDS)) {
+    for (const role of ['delegate', 'review']) {
+      test(`a server killed during a ${backend} ${role} turn leaves no process of it (#186)`, { skip }, async t => {
+        const server = await startServer(t, backend);
+        await server[role]();
+        const turns = await server.turns(1);
+        assert.ok(isProcessGroupAlive(turns[0].pid), 'the turn runs in its own group');
+        await server.kill();
+        await assertGone(turns);
+      });
+    }
+  }
+
+  test('a server killed with two parallel turns leaves neither (#186)', { skip }, async t => {
+    const server = await startServer(t, 'codex');
+    await server.delegate({ scope: ['a'] });
+    await server.delegate({ scope: ['b'] });
+    const turns = await server.turns(2);
+    await server.kill();
+    await assertGone(turns);
+  });
+
+  test('a stopped and continued server keeps its turn (#186)', { skip }, async t => {
+    const server = await startServer(t, 'agy');
+    await server.delegate();
+    const [turn] = await server.turns(1);
+    server.c.proc.kill('SIGSTOP');
+    await delay(3000);
+    const whileStopped = beatOf(turn);
+    server.c.proc.kill('SIGCONT');
+    await server.c.request('ping', {});
+    assert.ok(isProcessAlive(turn.pid), 'the CLI still runs');
+    await until(
+      () => beatOf(turn) > whileStopped,
+      5000,
+      () => 'the descendant still writes',
+    );
+  });
+
+  test('a CLI finishes three seconds of cleanup after its server died (#186)', { skip }, async t => {
+    const server = await startServer(t, 'agy', { HEARTBEAT_CLEANUP_MS: '3000' });
+    await server.delegate();
+    const turns = await server.turns(1);
+    await server.kill();
+    await assertGone(turns);
+    assert.ok(fs.existsSync(path.join(server.beats, `cleanup-${turns[0].pid}`)), 'the cleanup reached its end');
+  });
+
+  test('known limit: a descendant in its own session outlives the server (#186)', { skip }, async t => {
+    const server = await startServer(t, 'agy', { HEARTBEAT_OWN_SESSION: '1' });
+    await server.delegate();
+    const [turn] = await server.turns(1);
+    await server.kill();
+    await until(
+      () => !isProcessGroupAlive(turn.pid),
+      GONE_WITHIN_MS,
+      () => 'the group of the turn ends',
+    );
+    const before = beatOf(turn);
+    await until(
+      () => beatOf(turn) > before,
+      5000,
+      () => 'the descendant outside the group still writes',
+    );
+  });
+});
+
+const ended = async code => {
+  const result = await runCommand(process.execPath, ['-e', code]);
+  return [result.exitCode, result.signal];
+};
+
+test('the exit code and the signal of a guarded CLI are its own (#186)', { skip }, async () => {
+  assert.deepEqual(await ended('process.exit(7)'), [7, null]);
+  assert.deepEqual(await ended("process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 5000)"), [null, 'SIGTERM']);
+});
+
+test('a guarded CLI gets its arguments, its directory and every variable, and no extra descriptor (#186)', { skip }, async t => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8 launch-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // BASH_ENV and an exported function must neither run nor get lost.
+  const startup = path.join(dir, 'startup.sh');
+  fs.writeFileSync(startup, `echo ran > '${dir}/startup-ran'\n`);
+  const odd = {
+    'npm_config_//registry.example/:_authToken': 'fixture',
+    'a-b': 'one\ntwo',
+    'BASH_FUNC_exec%%': '() {  echo hijacked\n}',
+    BASH_ENV: startup,
+    ENV: startup,
+  };
+  const args = ['-x', 'a b', 'c\nd', '$HOME `id` "\'', '', '*'];
+  const print = 'console.log(JSON.stringify({ args: process.argv.slice(1), cwd: process.cwd(), env: process.env }))';
+  const result = await runCommand(process.execPath, ['-e', print, '--', ...args], { cwd: dir, env: { ...process.env, ...odd } });
+  assert.equal(result.status, 'completed', result.stderr);
+  const seen = JSON.parse(result.stdout);
+  assert.deepEqual(seen.args, args);
+  assert.equal(seen.cwd, dir);
+  for (const [name, value] of Object.entries(odd)) assert.equal(seen.env[name], value, name);
+  assert.equal(fs.existsSync(path.join(dir, 'startup-ran')), false, "the user's startup file did not run");
+  const descriptor = await runCommand('/bin/sh', ['-c', '(: <&3) 2>/dev/null && echo open || echo closed']);
+  assert.equal(descriptor.stdout.trim(), 'closed');
+});
+
+test('a CLI that cannot start is still a typed error that names it (#186)', { skip }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-launch-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cli = path.join(dir, 'cli');
+  fs.writeFileSync(cli, '#!/no/such/interpreter\n', { mode: 0o755 });
+  const noInterpreter = await runCommand(cli, []);
+  assert.equal(noInterpreter.error?.code, 'CLI_NOT_FOUND', JSON.stringify(noInterpreter));
+  assert.match(noInterpreter.error.message, /could not be started: .*cli/);
+  fs.writeFileSync(cli, `#!${dir}\n`);
+  const denied = await runCommand(cli, []);
+  assert.equal(denied.error?.code, 'PROCESS_ERROR', JSON.stringify(denied));
+  const noDirectory = await runCommand(process.execPath, [], { cwd: path.join(dir, 'absent') });
+  assert.ok(noDirectory.error.message.includes(path.basename(process.execPath)), noDirectory.error.message);
+  // The program's own 127 is no failed start.
+  assert.equal((await runCommand(process.execPath, ['-e', 'console.error("x: not found"); process.exit(127)'])).error, undefined);
+});
+
+test('a normal end leaves no guard and does not wait for one (#186)', { skip }, async () => {
+  const times = [];
+  for (let i = 0; i < 9; i++) {
+    const started = performance.now();
+    const result = await runCommand('/bin/sh', ['-c', 'echo $$']);
+    times.push(performance.now() - started);
+    assert.equal(result.status, 'completed', result.stderr);
+    assert.equal(isProcessGroupAlive(Number(result.stdout)), false, 'the group has no member left');
+  }
+  // An unreleased guard costs at least 250 ms on every launch.
+  assert.ok(times.sort((a, b) => a - b)[4] < 200, `median ${times[4]} ms`);
+});
+
+test('without bash an environment the shell would cut starts unguarded, and so does process 1 (#186)', { skip }, async t => {
+  assert.equal(guardedCommand('/cli', ['x'], { 'a-b': '1' }).args.at(-2), '/cli');
+  const exists = fs.existsSync;
+  t.mock.method(fs, 'existsSync', file => file !== '/bin/bash' && exists(file));
+  assert.equal(guardedCommand('/cli', [], { PATH: '/bin' }).command, '/bin/sh');
+  assert.equal(guardedCommand('/cli', [], { 'a-b': '1' }), undefined);
+  assert.equal((await runCommand(process.execPath, ['-e', 'process.exit(3)'])).exitCode, 3, 'and /bin/sh runs a CLI');
+  t.mock.property(process, 'pid', 1);
+  assert.equal(guardedCommand('/cli', [], { PATH: '/bin' }), undefined);
+});
