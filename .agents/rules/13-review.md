@@ -44,7 +44,9 @@ Besides the core review input, the instructions ask the reviewer to check:
    false before are an issue;
 6. no logic that already exists (core rule 00 "Scope"): a second implementation
    is a finding that names the existing function;
-7. the issue has its `Duplicate check:` line, and a defect its reproduction
+7. the issue has its `Duplicate check:` line, a change of code its `Research:`
+   record ([rule 16](16-repository-and-pull-requests.md#research-before-a-plan)),
+   and a defect its reproduction
    ([rule 16](16-repository-and-pull-requests.md#before-a-fix)).
 
 The request states the severity split of core rule 03: only a real problem is P1
