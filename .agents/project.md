@@ -64,9 +64,9 @@ publication tooling that holds registry credentials
 and `codex` review, and the coordinator checks its diff with extra care for
 the area's invariants. Every change gets the `codex` review (or its dated
 exception in "Reviewers") and the coordinator's own check of the diff after it.
-Native runs of the claude CLI,
-when evidence needs one, are done by the coordinator, since an agy turn sees
-CoAgent8's agy profile as `USERPROFILE` on Windows (#224).
+Native runs of the claude CLI, when evidence needs one, are done by the
+coordinator, since an agy turn sees CoAgent8's agy profile as `USERPROFILE` on
+Windows (#224).
 
 Parallel work (owner decision 2026-11-27): each task gets its own git worktree
 in `../coagent8-worktrees/<type>-<short-name>` from `origin/develop`, and its
@@ -99,8 +99,8 @@ criteria. A READY review alone never merges a change.
   own check of the change (Agent roles). The `agy` review is no longer
   required, since `agy` now implements the change.
 - Exception while the current `codex` usage limit is used up, until it resets
-  on 2026-12-28 (owner decision 2026-12-23: "instead of the codex review an
-  independent claude can be run, and possibly agy neon"): the required review
+  on 2026-12-28 (owner decision 2026-12-23: an independent claude instead of
+  the codex review, and optionally agy as well): the required review
   runs with backend `claude`, in a separate session, on every reviewed head; a
   second review with backend `agy` is optional and never replaces it. A later
   exhausted limit needs a new decision of the owner.
