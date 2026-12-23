@@ -60,8 +60,8 @@ export function getCanonicalReviewToolDefinition() {
  * Collects the Git review input, executes or reuses a review verdict, and formats the result.
  *
  * @remarks
- * When the collected snapshot, scope, instructions, backend and model match a completed review in a live
- * session of the same workspace, no model turn is started and the refusal footer retains the
+ * When the collected snapshot, scope, instructions, reviewer checks, backend, model and effective
+ * reasoning effort match a completed review in a live session of the same workspace, no model turn is started and the refusal footer retains the
  * workspace's valid `session_handle` so the caller can read history or continue after editing.
  * When `mode` is `'async'`, returns a task handle immediately once the turn starts and stores the
  * formatted review (including the server verdict) on the task record.

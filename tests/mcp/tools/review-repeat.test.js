@@ -97,10 +97,13 @@ test('an unchanged repeat review starts no model turn, refers to the earlier ver
   assert.match(
     repeat.answer,
     new RegExp(
-      `^No model turn: this request matches a completed review with complete coverage and input \\(same snapshot, scope, instructions, backend and model\\) in session ${first.sessionHandle}, completed `,
+      `^No model turn: this request matches a completed review with complete coverage and input \\(same snapshot, scope, instructions, reviewer checks, backend, model and reasoning effort\\) in session ${first.sessionHandle}, completed `,
     ),
   );
-  assert.match(repeat.answer, /Change the code, the scope or the instructions, or choose another backend or model, to review again/);
+  assert.match(
+    repeat.answer,
+    /Change the code, the scope, the instructions or the reasoning effort, or choose another backend or model, to review again/,
+  );
   assert.equal(repeat.verdict, first.verdict, 'the earlier server verdict is reported');
   assert.equal(repeat.reason, first.reason);
   assert.equal(repeat.sessionHandle, first.sessionHandle, 'retains the workspace session_handle in the refusal footer (FEEDBACK-060f4)');
@@ -893,4 +896,159 @@ test('pre-#296 lastReview without reviewerChecks never matches a new review requ
   const afterUpgrade = readResult(await handleReview('review', { reviewer_checks: 'none' }, repo, null, null, approve));
   assert.equal(turns.agy, 2, 'legacy record without reviewerChecks must not satisfy a new none request');
   assert.equal(afterUpgrade.verdict, 'READY');
+});
+
+test('changing explicit reasoning_effort starts a new review turn; same effort reuses verdict (#307)', async () => {
+  await saveConfig({ defaultBackend: 'codex', routing: { strategy: 'fixed', allowedBackends: ['codex'] }, backends: { codex: {} } });
+
+  const { repo } = fixtureRepo('effort-explicit-change');
+  const turns = installReviewers();
+  const lowFirst = readResult(await handleReview('review', { reasoning_effort: 'low' }, repo, null, null, approve));
+  assert.equal(turns.codex, 1, 'initial low effort review runs a turn');
+  assert.equal(lowFirst.verdict, 'READY');
+  assert.equal(getSession(lowFirst.sessionHandle, { workspace: repo })?.lastReview?.reasoningEffort, 'low');
+
+  // Repeating with the same explicit effort reuses the earlier verdict without a turn.
+  const lowRepeat = readResult(await handleReview('review', { reasoning_effort: 'low' }, repo, null, null, approve));
+  assert.equal(turns.codex, 1, 'same explicit effort starts no model turn');
+  assert.equal(lowRepeat.verdict, 'READY');
+  assert.equal(lowRepeat.sessionHandle, lowFirst.sessionHandle);
+  assert.match(lowRepeat.answer, /^No model turn/);
+
+  // Continuing the same session without passing reasoning_effort keeps the session effort and reuses.
+  const sessionRepeat = readResult(await handleReview('review', { session_handle: lowFirst.sessionHandle }, repo, null, null, approve));
+  assert.equal(turns.codex, 1, 'continuation keeping same session effort starts no model turn');
+  assert.equal(sessionRepeat.verdict, 'READY');
+
+  // Repeating with a higher explicit effort starts a new model turn.
+  const highTurn = readResult(await handleReview('review', { reasoning_effort: 'high' }, repo, null, null, approve));
+  assert.equal(turns.codex, 2, 'higher explicit reasoning_effort starts a new model turn');
+  assert.equal(highTurn.verdict, 'READY');
+  assert.equal(getSession(highTurn.sessionHandle, { workspace: repo })?.lastReview?.reasoningEffort, 'high');
+
+  // Repeating with the same higher effort reuses without a turn.
+  const highRepeat = readResult(await handleReview('review', { reasoning_effort: 'high' }, repo, null, null, approve));
+  assert.equal(turns.codex, 2, 'repeating high effort starts no model turn');
+  assert.equal(highRepeat.sessionHandle, highTurn.sessionHandle);
+  assert.match(highRepeat.answer, /^No model turn/);
+
+  // Repeating with no effort (null on this fixture probe) differs from low/high and starts a turn.
+  const noneTurn = readResult(await handleReview('review', {}, repo, null, null, approve));
+  assert.equal(turns.codex, 3, 'no effort differs from recorded low/high and starts a new model turn');
+  assert.equal(getSession(noneTurn.sessionHandle, { workspace: repo })?.lastReview?.reasoningEffort, null);
+
+  // Repeating with no effort reuses the null-effort verdict.
+  const noneRepeat = readResult(await handleReview('review', {}, repo, null, null, approve));
+  assert.equal(turns.codex, 3, 'repeating null effort starts no model turn');
+  assert.equal(noneRepeat.sessionHandle, noneTurn.sessionHandle);
+});
+
+test('changing backends.<id>.defaultEffort or Codex config.toml effort starts a new review turn (#307)', async () => {
+  const { repo } = fixtureRepo('effort-default-change');
+  let codexTurns = 0;
+  let probeDefaultEffort = 'low';
+  const installCodexWithCatalog = () => {
+    adapterRegistry.codex = {
+      id: 'codex',
+      name: 'fixture',
+      probe: async () => ({
+        installed: true,
+        executionSupported: true,
+        config: { defaultModel: 'fixture-model', defaultReasoningEffort: probeDefaultEffort },
+      }),
+      listModels: async () => ({
+        source: 'fixture',
+        models: [{ id: 'fixture-model', efforts: ['low', 'medium', 'high', 'xhigh'], isDefault: true }],
+      }),
+      execute: async (prompt, options) => {
+        codexTurns++;
+        return {
+          status: 'completed',
+          isError: false,
+          truncated: false,
+          continuationAvailable: true,
+          nativeSessionId: `codex-effort-thread-${codexTurns}`,
+          model: options.model,
+          output: [
+            'REVIEW: 1',
+            `SNAPSHOT: ${prompt.match(/^SNAPSHOT: (.+)$/m)?.[1] ?? 'server-owned'}`,
+            'COVERAGE: COMPLETE',
+            'VERDICT: READY',
+            'Reviewed: a.ts',
+            'CHECKS: typecheck=NOT_RUN; tests=NOT_RUN',
+            'END_REVIEW',
+          ].join('\n'),
+        };
+      },
+    };
+  };
+
+  installCodexWithCatalog();
+  await saveConfig({
+    defaultBackend: 'codex',
+    routing: { strategy: 'fixed', allowedBackends: ['codex'] },
+    backends: { codex: { defaultEffort: 'low' } },
+  });
+
+  const first = readResult(await handleReview('review', {}, repo, null, null, approve));
+  assert.equal(codexTurns, 1, 'initial review with defaultEffort=low runs a turn');
+  assert.equal(getSession(first.sessionHandle, { workspace: repo })?.lastReview?.reasoningEffort, 'low');
+
+  // Same configured default reuses without a turn.
+  const sameDefault = readResult(await handleReview('review', {}, repo, null, null, approve));
+  assert.equal(codexTurns, 1, 'repeat with unchanged defaultEffort=low starts no model turn');
+  assert.equal(sameDefault.sessionHandle, first.sessionHandle);
+
+  // Explicit reasoning_effort matching the effective configured default reuses without a turn.
+  const matchingExplicit = readResult(await handleReview('review', { reasoning_effort: 'low' }, repo, null, null, approve));
+  assert.equal(codexTurns, 1, 'explicit reasoning_effort matching stored defaultEffort starts no model turn');
+  assert.equal(matchingExplicit.sessionHandle, first.sessionHandle);
+
+  // Changing backends.codex.defaultEffort from low to high starts a new model turn.
+  await saveConfig({
+    defaultBackend: 'codex',
+    routing: { strategy: 'fixed', allowedBackends: ['codex'] },
+    backends: { codex: { defaultEffort: 'high' } },
+  });
+  const afterDefaultChange = readResult(await handleReview('review', {}, repo, null, null, approve));
+  assert.equal(codexTurns, 2, 'changing backends.codex.defaultEffort starts a new model turn');
+  assert.equal(getSession(afterDefaultChange.sessionHandle, { workspace: repo })?.lastReview?.reasoningEffort, 'high');
+
+  // Removing defaultEffort falls back to Codex config.toml effort (probeDefaultEffort = 'medium'), starting a new turn.
+  probeDefaultEffort = 'medium';
+  installCodexWithCatalog();
+  await saveConfig({
+    defaultBackend: 'codex',
+    routing: { strategy: 'fixed', allowedBackends: ['codex'] },
+    backends: { codex: {} },
+  });
+  const fromCodexConfig = readResult(await handleReview('review', {}, repo, null, null, approve));
+  assert.equal(codexTurns, 3, 'falling back to Codex config.toml medium effort starts a new model turn');
+  assert.equal(getSession(fromCodexConfig.sessionHandle, { workspace: repo })?.lastReview?.reasoningEffort, 'medium');
+
+  // Explicit medium matches the Codex config.toml medium effort and reuses without a turn.
+  const matchingCodexConfig = readResult(await handleReview('review', { reasoning_effort: 'medium' }, repo, null, null, approve));
+  assert.equal(codexTurns, 3, 'explicit effort matching Codex config.toml effort starts no model turn');
+  assert.equal(matchingCodexConfig.sessionHandle, fromCodexConfig.sessionHandle);
+});
+
+test('pre-#307 lastReview without reasoningEffort never matches a new review request', async () => {
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review: undefined });
+
+  const { repo } = fixtureRepo('legacy-no-reasoning-effort');
+  const turns = installReviewers();
+  const initial = readResult(await handleReview('review', {}, repo, null, null, approve));
+  assert.equal(turns.agy, 1);
+
+  // Strip reasoningEffort from the stored record to simulate a pre-#307 session file.
+  const recorded = getSession(initial.sessionHandle, { workspace: repo });
+  assert.ok(recorded?.lastReview);
+  assert.equal(recorded.lastReview.reasoningEffort, null);
+  const { reasoningEffort: _dropped, ...legacyReview } = recorded.lastReview;
+  await updateSession(initial.sessionHandle, { lastReview: legacyReview });
+
+  const afterUpgrade = readResult(await handleReview('review', {}, repo, null, null, approve));
+  assert.equal(turns.agy, 2, 'legacy record without reasoningEffort must not satisfy a new request');
+  assert.equal(afterUpgrade.verdict, 'READY');
+  assert.equal(getSession(afterUpgrade.sessionHandle, { workspace: repo })?.lastReview?.reasoningEffort, null);
 });

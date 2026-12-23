@@ -73,6 +73,11 @@ export interface ReviewIdentity {
    * which never match so a new review runs once after the upgrade.
    */
   reviewerChecks?: 'none' | 'run';
+  /**
+   * Effective reasoning effort in lower case, or `null` when none is resolved; absent in records
+   * written before #307, which never match so a new review runs once after the upgrade.
+   */
+  reasoningEffort?: string | null;
   /** Commit SHA of the active project profile when this review ran (`#335`). */
   projectProfileCommit?: string;
   /** Content hash of the active project profile when this review ran (`#335`). */

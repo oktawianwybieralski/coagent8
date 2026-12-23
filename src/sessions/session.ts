@@ -44,6 +44,12 @@ export function hashReviewInstructions(instructions?: string | null): string {
   return crypto.createHash('sha256').update(normalized).digest('hex');
 }
 const EMPTY_INSTRUCTIONS_HASH = hashReviewInstructions('');
+/** Normalizes a reasoning effort for review identity matching: trimmed lower case, or null when absent/blank (#307). */
+function normalizeReviewEffort(effort?: string | null): string | null {
+  if (typeof effort !== 'string') return null;
+  const normalized = effort.trim().toLowerCase();
+  return normalized || null;
+}
 /** A stored review outcome, or undefined when absent or malformed; a malformed one never invalidates the session. */
 function parseCompletedReview(raw: unknown): CompletedReview | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
@@ -53,6 +59,12 @@ function parseCompletedReview(raw: unknown): CompletedReview | undefined {
   if (r.instructionsHash !== undefined && (typeof r.instructionsHash !== 'string' || !/^[a-f0-9]{64}$/.test(r.instructionsHash)))
     return undefined;
   if (r.reviewerChecks !== undefined && r.reviewerChecks !== 'none' && r.reviewerChecks !== 'run') return undefined;
+  if (
+    r.reasoningEffort !== undefined &&
+    r.reasoningEffort !== null &&
+    (!boundedString(r.reasoningEffort, 64) || r.reasoningEffort.trim().length === 0)
+  )
+    return undefined;
   if (
     r.projectProfileCommit !== undefined &&
     (typeof r.projectProfileCommit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(r.projectProfileCommit))
@@ -70,6 +82,7 @@ function parseCompletedReview(raw: unknown): CompletedReview | undefined {
     model: r.model,
     ...(r.instructionsHash ? { instructionsHash: r.instructionsHash } : {}),
     ...(r.reviewerChecks ? { reviewerChecks: r.reviewerChecks } : {}),
+    ...(r.reasoningEffort !== undefined ? { reasoningEffort: normalizeReviewEffort(r.reasoningEffort) } : {}),
     ...(r.projectProfileCommit ? { projectProfileCommit: r.projectProfileCommit } : {}),
     ...(r.projectProfileHash ? { projectProfileHash: r.projectProfileHash } : {}),
     verdict: r.verdict,
@@ -696,18 +709,21 @@ export function findCompletedReview(
   let found: { sessionHandle: string; review: CompletedReview; continuationAvailable: boolean } | null = null;
   const requestedInstructionsHash = identity.instructionsHash || EMPTY_INSTRUCTIONS_HASH;
   const requestedReviewerChecks = identity.reviewerChecks ?? 'none';
+  const requestedReasoningEffort = normalizeReviewEffort(identity.reasoningEffort);
   for (const s of listSessions(workspace)) {
     const r = s.lastReview;
     if (
       !r ||
       !r.instructionsHash ||
       !r.reviewerChecks ||
+      r.reasoningEffort === undefined ||
       s.backend !== backend ||
       r.snapshot !== identity.snapshot ||
       r.scope !== identity.scope ||
       r.model !== identity.model ||
       r.instructionsHash !== requestedInstructionsHash ||
       r.reviewerChecks !== requestedReviewerChecks ||
+      r.reasoningEffort !== requestedReasoningEffort ||
       (r.projectProfileCommit ?? '') !== (identity.projectProfileCommit ?? '') ||
       (r.projectProfileHash ?? '') !== (identity.projectProfileHash ?? '')
     )

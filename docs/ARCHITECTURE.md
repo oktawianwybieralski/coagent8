@@ -623,12 +623,23 @@ judged, the earlier judged verdict (`BLOCKED` for `PARTIAL`) stands alongside th
 warning. `NOT_RUN` is never recorded as a completed review for repeat reuse, and the
 server-owned delegate loop treats it as a failed review round.
 A judged review (complete, untruncated envelope for the collected snapshot)
-stores its snapshot, scope, model and server verdict in its session record. A
-later request in the same workspace with the same snapshot, scope, resolved
-backend and model, while that session is live (2 h retention), starts no model
-turn, asks no consent and answers with a bounded reference to that session and
-its verdict. The record exists with history off; an unreadable sessions
-directory adds a warning and the review runs (AX-007c).
+stores its snapshot, scope, instructions hash, effective `reviewerChecks`,
+model, effective reasoning effort (`null` when none applies or when the adapter
+folds effort into the model name via `effortReplacesModelSuffix`, as agy does;
+otherwise explicit or session-kept effort, else applicable
+`backends.<id>.defaultEffort`, else for Codex `probe.config.defaultReasoningEffort`
+when present, else for Claude its inherited `CLAUDE_CODE_EFFORT_LEVEL` from the
+turn environment when present, which also applies instead of an effort Claude
+Code does not know, compared in lower case, #307), active project
+profile identity (when present, #335) and server verdict in its session record. A later request in the same workspace with the
+same snapshot, scope, instructions, effective `reviewerChecks`, resolved
+backend, model, effective reasoning effort and project profile, while that
+session is live (2 h retention), starts no model turn, asks no consent and
+answers with a bounded reference to that session and its verdict; records
+written before `instructionsHash`, `reviewerChecks` or `reasoningEffort`
+existed never match, so an upgraded server runs one fresh review. The record
+exists with history off; an unreadable sessions directory adds a warning and
+the review runs (AX-007c).
 The workspace is collected again after the turn; changes or failure block readiness.
 The gate itself does not prove the model's PASS claim, comprehensive scope or
 release artifact hashes; only `checks` the server ran before the turn (REVIEW-003,
