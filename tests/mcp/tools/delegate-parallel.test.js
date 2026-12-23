@@ -659,13 +659,16 @@ test('after the clock is set back, later work counts at its real length and is r
     Date.now = realNow;
   }
 
-  // Set back before a running task's first note: another task cannot get the time it may have run.
+  // Set back before a running task's first note, with no reading of the host's monotonic clock in the
+  // record (written before #235): another task cannot get the time it may have run.
   shift = 0;
   Date.now = () => realNow() + shift;
   try {
     const root = await createRoot({ maxMinutes: 1, graceMinutes: 0, maxConcurrent: 4, maxCalls: 10 });
     const first = `task_${'a'.repeat(32)}`;
     await reserveRootTask(root.rootHandle, { taskHandle: first });
+    const { hostClock: _reading, ...unread } = readRoot(root.rootHandle);
+    await atomicWrite(path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${root.rootHandle}.json`), JSON.stringify(unread));
     const startedAt = Date.parse(readRoot(root.rootHandle).tasks.at(-1).startedAt);
     shift += 50_000;
     shift -= 3600_000;

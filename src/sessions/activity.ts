@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getDataDir } from '../paths.js';
+import { readBootId } from './host-clock.js';
 import { sanitizeHandle } from './identity.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import type { SessionActivityChecker } from '../contracts/session.js';
@@ -56,7 +57,7 @@ function readLinuxIdentity(pid: number): string | null {
   // Ticks since boot with the boot's id: unlike a wall-clock time, no clock change moves them.
   const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
   const ticks = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
-  const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  const boot = readBootId();
   return ticks && boot ? `${boot}:${ticks}` : null;
 }
 
