@@ -1908,3 +1908,180 @@ test('#341: agy honors maxEventLineBytes on primary and recovery turns (default,
     delete process.env.coagent8_FIXTURE_RECOVER_RECORD_BYTES;
   }
 });
+
+test('#327: agy collector reads permission_mode from top-level or nested init and ignores malformed values', () => {
+  const sid = '11111111-aaaa-bbbb-cccc-123456789012';
+  const flat = createGeminiCollector();
+  flat.line(JSON.stringify({ event: 'init', conversation_id: sid, model: MODEL, permission_mode: 'always-proceed' }));
+  assert.equal(flat.snapshot().nativeSessionId, sid);
+  assert.equal(flat.snapshot().model, MODEL);
+  assert.equal(flat.snapshot().permissionMode, 'always-proceed');
+
+  // Real agy 1.6.3 shape: conversation_id at top level; model and permission_mode nested under init.
+  // Nested model must not replace the top-level model field.
+  const nested = createGeminiCollector();
+  nested.line(
+    JSON.stringify({
+      event: 'init',
+      conversation_id: sid,
+      init: { model: 'gemini-4-neon', cwd: tempDir, tools: ['read_file'], permission_mode: 'ask-every-time' },
+    }),
+  );
+  assert.equal(nested.snapshot().nativeSessionId, sid);
+  assert.equal(nested.snapshot().model, undefined);
+  assert.equal(nested.snapshot().permissionMode, 'ask-every-time');
+
+  const omitted = createGeminiCollector();
+  omitted.line(JSON.stringify({ event: 'init', conversation_id: sid, init: { model: 'gemini-4-neon', cwd: tempDir, tools: [] } }));
+  assert.equal(omitted.snapshot().permissionMode, undefined);
+
+  for (const bad of ['', 'ask every time', 'ask\nmode', 'C:\\path', '-leading', '1digit', 'a'.repeat(41), 123, null, true, {}, []]) {
+    for (const payload of [
+      { event: 'init', conversation_id: sid, model: MODEL, permission_mode: bad },
+      { event: 'init', conversation_id: sid, init: { model: 'gemini-4-neon', cwd: tempDir, tools: [], permission_mode: bad } },
+    ]) {
+      const c = createGeminiCollector();
+      c.line(JSON.stringify(payload));
+      assert.equal(c.snapshot().permissionMode, undefined, JSON.stringify(payload));
+    }
+  }
+
+  // Malformed nested id or model values do not fail a turn when top-level metadata is valid.
+  const ignoredNested = createGeminiCollector();
+  ignoredNested.line(
+    JSON.stringify({
+      event: 'init',
+      conversation_id: sid,
+      init: { conversation_id: 'not-a-uuid', model: 'bad\nmodel', permission_mode: 'always-proceed' },
+    }),
+  );
+  assert.equal(ignoredNested.snapshot().nativeSessionId, sid);
+  assert.equal(ignoredNested.snapshot().model, undefined);
+  assert.equal(ignoredNested.snapshot().permissionMode, 'always-proceed');
+});
+
+test('#327: agy warns once on unexpected permission_mode, also across recovery, and preserves denial reporting', async () => {
+  const clearFixtureEnv = () => {
+    for (const key of [
+      'coagent8_FIXTURE_MODE',
+      'coagent8_FIXTURE_PERMISSION_MODE',
+      'coagent8_FIXTURE_RETRY_PERMISSION_MODE',
+      'coagent8_FIXTURE_OMIT_PERMISSION_MODE',
+      'coagent8_FIXTURE_INIT_NESTED',
+    ]) {
+      delete process.env[key];
+    }
+  };
+  const collectWarnings = async (promptText = 'Check permission mode') => {
+    const warnings = [];
+    const result = await execute(promptText, {
+      model: MODEL,
+      cwd: tempDir,
+      onEvent: event => {
+        if (event.type === 'warning') warnings.push(event.message);
+      },
+    });
+    return { result, warnings };
+  };
+
+  try {
+    // 1. always-proceed gives no warning (both flat and nested init).
+    for (const nested of ['0', '1']) {
+      clearFixtureEnv();
+      process.env.coagent8_FIXTURE_PERMISSION_MODE = 'always-proceed';
+      process.env.coagent8_FIXTURE_INIT_NESTED = nested;
+      const { result, warnings } = await collectWarnings();
+      assert.equal(result.status, 'completed', JSON.stringify(result.error));
+      assert.deepEqual(warnings, [], `always-proceed with nested=${nested}`);
+    }
+
+    // 2. Another mode gives exactly one warning naming the mode and does not fail the turn (flat and nested).
+    for (const nested of ['0', '1']) {
+      clearFixtureEnv();
+      process.env.coagent8_FIXTURE_PERMISSION_MODE = 'ask-every-time';
+      process.env.coagent8_FIXTURE_INIT_NESTED = nested;
+      const { result, warnings } = await collectWarnings();
+      assert.equal(result.status, 'completed', JSON.stringify(result.error));
+      assert.equal(result.isError, false);
+      assert.equal(warnings.length, 1, `ask-every-time with nested=${nested}: ${JSON.stringify(warnings)}`);
+      assert.match(warnings[0], /ask-every-time/);
+      assert.match(warnings[0], /may refuse actions/);
+      assert.match(warnings[0], /incomplete/);
+    }
+
+    // 3. Another mode gives exactly one permission-mode warning also when the recovery turn runs,
+    // emitted after the denial warning so a warning cap never drops the denial.
+    clearFixtureEnv();
+    process.env.coagent8_FIXTURE_MODE = 'sandbox-denied-recover';
+    process.env.coagent8_FIXTURE_PERMISSION_MODE = 'ask-every-time';
+    process.env.coagent8_FIXTURE_INIT_NESTED = '1';
+    const recovered = await collectWarnings();
+    assert.equal(recovered.result.status, 'completed', JSON.stringify(recovered.result.error));
+    assert.equal(recovered.result.output, 'Recovered answer from read_file without shell commands.');
+    assert.equal(
+      recovered.warnings.filter(w => /permission mode 'ask-every-time'/.test(w)).length,
+      1,
+      `expected one permission-mode warning across recovery: ${JSON.stringify(recovered.warnings)}`,
+    );
+    assert.equal(
+      recovered.warnings.filter(w => /headless mode denied/.test(w)).length,
+      1,
+      `expected denial warning alongside permission-mode warning: ${JSON.stringify(recovered.warnings)}`,
+    );
+    assert.ok(
+      recovered.warnings.findIndex(w => /headless mode denied/.test(w)) <
+        recovered.warnings.findIndex(w => /permission mode 'ask-every-time'/.test(w)),
+      `denial warning must precede permission-mode warning: ${JSON.stringify(recovered.warnings)}`,
+    );
+
+    // 4. First turn always-proceed, recovery turn reports another mode -> still gives one warning.
+    clearFixtureEnv();
+    process.env.coagent8_FIXTURE_MODE = 'sandbox-denied-recover';
+    process.env.coagent8_FIXTURE_PERMISSION_MODE = 'always-proceed';
+    process.env.coagent8_FIXTURE_RETRY_PERMISSION_MODE = 'review-driven';
+    const retryOnly = await collectWarnings();
+    assert.equal(retryOnly.result.status, 'completed', JSON.stringify(retryOnly.result.error));
+    assert.equal(retryOnly.warnings.filter(w => /permission mode 'review-driven'/.test(w)).length, 1);
+
+    // 5. Missing mode (older agy) gives no warning.
+    clearFixtureEnv();
+    process.env.coagent8_FIXTURE_OMIT_PERMISSION_MODE = '1';
+    const missing = await collectWarnings();
+    assert.equal(missing.result.status, 'completed', JSON.stringify(missing.result.error));
+    assert.deepEqual(missing.warnings, []);
+
+    // 6. Malformed mode gives no warning and does not fail the turn.
+    for (const malformed of ['', 'bad mode with spaces', 'a'.repeat(41)]) {
+      clearFixtureEnv();
+      process.env.coagent8_FIXTURE_PERMISSION_MODE = malformed;
+      process.env.coagent8_FIXTURE_INIT_NESTED = '1';
+      const bad = await collectWarnings();
+      assert.equal(bad.result.status, 'completed', JSON.stringify(bad.result.error));
+      assert.deepEqual(bad.warnings, [], `malformed=${JSON.stringify(malformed)}`);
+    }
+
+    // 7. A result with denied_actions still gives the denial warning (both with always-proceed and another mode).
+    clearFixtureEnv();
+    process.env.coagent8_FIXTURE_MODE = 'sandbox-denied';
+    process.env.coagent8_FIXTURE_PERMISSION_MODE = 'always-proceed';
+    const deniedExpected = await collectWarnings();
+    assert.equal(deniedExpected.result.status, 'completed');
+    assert.equal(deniedExpected.warnings.filter(w => /permission mode/.test(w)).length, 0);
+    assert.equal(deniedExpected.warnings.filter(w => /headless mode denied/.test(w)).length, 1);
+
+    clearFixtureEnv();
+    process.env.coagent8_FIXTURE_MODE = 'sandbox-denied';
+    process.env.coagent8_FIXTURE_PERMISSION_MODE = 'ask-every-time';
+    const deniedOther = await collectWarnings();
+    assert.equal(deniedOther.result.status, 'completed');
+    assert.equal(deniedOther.warnings.filter(w => /permission mode 'ask-every-time'/.test(w)).length, 1);
+    assert.equal(deniedOther.warnings.filter(w => /headless mode denied/.test(w)).length, 1);
+    assert.ok(
+      deniedOther.warnings.findIndex(w => /headless mode denied/.test(w)) <
+        deniedOther.warnings.findIndex(w => /permission mode 'ask-every-time'/.test(w)),
+      `denial warning must precede permission-mode warning: ${JSON.stringify(deniedOther.warnings)}`,
+    );
+  } finally {
+    clearFixtureEnv();
+  }
+});
