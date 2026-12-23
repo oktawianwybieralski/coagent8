@@ -136,11 +136,7 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
       if (isValidModelIdentifier(e.model)) model = e.model;
       const initObj = e.init && typeof e.init === 'object' && !Array.isArray(e.init) ? (e.init as Record<string, unknown>) : undefined;
       const rawPermissionMode = initObj && Object.hasOwn(initObj, 'permission_mode') ? initObj.permission_mode : e.permission_mode;
-      if (typeof rawPermissionMode === 'string' && PERMISSION_MODE.test(rawPermissionMode)) {
-        permissionMode = rawPermissionMode;
-      } else if (rawPermissionMode !== undefined) {
-        permissionMode = undefined;
-      }
+      if (typeof rawPermissionMode === 'string' && PERMISSION_MODE.test(rawPermissionMode)) permissionMode = rawPermissionMode;
       return;
     }
 

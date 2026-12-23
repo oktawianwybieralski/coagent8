@@ -754,14 +754,6 @@ export async function execute(
         ? `agy headless mode ${deniedSummary(s.deniedActions)} during the change; the answer may be incomplete.`
         : `agy headless mode ${deniedSummary(s.deniedActions)}; the answer may be incomplete.`,
     });
-  // agy 1.6.3 changelog: fixed a startup race where `--dangerously-skip-permissions` could
-  // override already-loaded admin controls or a later admin policy refresh could clear
-  // `--sandbox` (#327). Emitted after any denial warning so the warning cap never drops a denial.
-  if (unexpectedPermissionMode)
-    options.onEvent?.({
-      type: 'warning',
-      message: `agy reported permission mode '${unexpectedPermissionMode}' instead of '${EXPECTED_PERMISSION_MODE}'; agy may refuse actions, so the answer may be incomplete.`,
-    });
   const expectedSessionId = retriedAfterDenial ? first.snapshot.nativeSessionId : native;
   const sessionMismatch = Boolean(expectedSessionId && s.nativeSessionId && s.nativeSessionId !== expectedSessionId);
   let error: ExecutionError | undefined = sessionMismatch
@@ -815,6 +807,14 @@ export async function execute(
     });
     error = undefined;
   }
+  // agy 1.6.3 changelog: fixed a startup race where `--dangerously-skip-permissions` could
+  // override already-loaded admin controls or a later admin policy refresh could clear
+  // `--sandbox` (#327). Last of the turn's warnings, so the warning cap drops it before a more specific one.
+  if (unexpectedPermissionMode)
+    options.onEvent?.({
+      type: 'warning',
+      message: `agy reported permission mode '${unexpectedPermissionMode}' instead of '${EXPECTED_PERMISSION_MODE}'; agy may refuse actions, so the answer may be incomplete.`,
+    });
   if (!error && (!s.terminal || (!s.nativeSessionId && !expectedSessionId))) {
     error = { code: 'PROTOCOL_ERROR', message: 'Gemini omitted its terminal result or init metadata.', retryable: false };
   }
