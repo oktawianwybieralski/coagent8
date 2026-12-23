@@ -1,3 +1,9 @@
+---
+trigger: glob
+globs: "src/**, extensions/**, native/**, tooling/**, tests/**, .github/workflows/**"
+description: CI matrix, hidden Windows launches, process teardown, buffer bounds and the Node 24 build, for code, tests, native code and workflows
+---
+
 # P2: Cross-platform and CI matrix
 
 CoAgent8 project rule. It adds requirements to the core rules in

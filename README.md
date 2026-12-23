@@ -1081,7 +1081,8 @@ release. Restart a running MCP server after rebuilding.
 | Planned work and priorities | [Issues](https://github.com/oktawianwybieralski/coagent8/issues), [Roadmap](docs/ROADMAP.md) |
 | Contracts, limitations and design | [Architecture](docs/ARCHITECTURE.md) |
 | Contributor rules | [AGENTS.md](AGENTS.md) |
-| Branches, pull requests and releases | [Git workflow](.agents/rules/12-release-workflow.md) |
+| Branches and pull requests | [Git workflow](.agents/rules/16-repository-and-pull-requests.md) |
+| Releases | [Release workflow](.agents/rules/12-release-workflow.md) |
 | Checks by scope | [Quality gate](.agents/rules/14-quality-gate.md) |
 | Release history | [Changelog](CHANGELOG.md) |
 | Documentation site: this README, the project documents and the source API | [oktawianwybieralski.github.io/coagent8](https://oktawianwybieralski.github.io/coagent8/) |

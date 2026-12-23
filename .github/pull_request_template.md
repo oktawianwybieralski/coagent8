@@ -1,5 +1,5 @@
-<!-- Follow .agents/rules/core/02-git-workflow.md and section 3 of
-.agents/rules/12-release-workflow.md. Title: Conventional Commit.
+<!-- Follow .agents/rules/core/02-git-workflow.md and "Pull requests" in
+.agents/rules/16-repository-and-pull-requests.md. Title: Conventional Commit.
 Replace the comments, mark sections that do not apply N/A. -->
 
 ## Summary
@@ -8,7 +8,8 @@ Replace the comments, mark sections that do not apply N/A. -->
 
 ## Links
 
-<!-- Fixes #N / Refs #N, ARCHITECTURE decision. None if nothing applies. -->
+<!-- Fixes #N / Refs #N, ARCHITECTURE decision. None if nothing applies.
+For a defect: Reproduction (#N): <comment url> -->
 
 ## Changes
 
@@ -24,6 +25,8 @@ Independent review: NOT_RUN; pending review of the current head.
 
 <!-- One line per required reviewer (.agents/project.md), core rule 03:
 Independent review (<backend>): READY | BLOCKED; head <sha>; base <sha>; scope <base>..<head>; coverage COMPLETE | PARTIAL; unresolved P1/P2: <n>
+A fallback (project.md "Reviewers"): Independent review (<fallback> in place of <backend>): ...; reason: <why>
+Comment check: <checked> checked, <false> false, all corrected; head <sha>
 A consult is advisory and does not satisfy independent review. -->
 
 ## Risk and rollback

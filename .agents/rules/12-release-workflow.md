@@ -1,34 +1,21 @@
 ---
-title: Git workflow
+title: Release workflow
+trigger: model_decision
+description: Read before a version change, a release or release candidate, a tag, release notes, npm or marketplace publication, a changelog check or edit, and before a push or a pull request title (the changelog check of section 6)
 ---
 
-# P0: Branch model, versioning and release process
+# P0: Versioning, release process and changelog
 
-CoAgent8 project rule. It adds the project's branch model, versioning, releases
-and issue handling to [core rule 02](core/02-git-workflow.md) and never relaxes
-it. Direct pushes and force pushes to `develop` or to a release line (`X.Y.x`)
-are forbidden.
+CoAgent8 project rule. It adds versioning, releases and the changelog to
+[core rule 02](core/02-git-workflow.md) and never relaxes it. Branches, commits,
+pull requests and issues are in [rule 16](16-repository-and-pull-requests.md); the
+repository settings and the history recovery are in
+[rule 17](17-repository-settings.md). Sections 4 to 6 keep the numbers they had
+when this file held all of it.
 
-The process follows widely used conventions:
-[Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html),
-[Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/) and a
-`develop` plus release-line branch model (owner decision 2026-10-10):
-a permanent integration branch, one branch per maintained `X.Y` line, releases as
-tags on those branches, and squash-merged pull requests.
+## Who does what
 
-Every commit on `develop` and on a line is a squash commit that GitHub created
-from one pull request: `<PR title> (#N)`, signed by GitHub and therefore shown as
-**Verified**. Nothing reaches these branches any other way. Each coherent
-result - feature, fix, release or backport - travels as one topic branch and PR.
-Implementation subtasks are not automatically separate pull requests.
-
-## 0. Who does what
-
-[Core rule 02](core/02-git-workflow.md#who-does-what) is the table; the
-standing go-ahead for pushing and opening PRs is in
-[`.agents/project.md`](../project.md#standing-go-aheads). The author does not
-leave routine PR preparation, check selection or evidence collection for the
-owner (owner clarification 2026-10-12). The release steps add:
+These rows add to the [core table](core/02-git-workflow.md#who-does-what):
 
 | Action | Agent | Owner |
 | --- | --- | --- |
@@ -44,212 +31,6 @@ published by a workflow when the GitHub Release is published (npm, the VS Code
 Marketplace, Open VSX and the official MCP Registry); publishing the release is
 the approval for all of them, and an agent may re-run a publish workflow for an
 already published release.
-
----
-
-## 1. Branching Model
-
-| Branch | Purpose | Created from | Merges into | Lifetime |
-| --- | --- | --- | --- | --- |
-| `develop` | Default branch. Integration of the next version; betas are tagged here | - | - | Permanent |
-| `X.Y.x` (for example `1.0.x`) | Release line of version X.Y: its release candidates (for 1.0 the previews after feature freeze, such as `0.8.0` and `0.9.0`), the final `X.Y.0` and patches `X.Y.Z` | `develop` at feature freeze (the release commit of the first release candidate) | - (receives backports) | Until the line's end of support |
-| Topic branch | One change | `develop` (a backport branch: the line) | Its source branch | Until merged |
-
-* There is **no `main` branch** (owner decision 2026-10-10). The repository's
-  front page is `develop`; released states are tags and GitHub Releases.
-* Release stages are **tags**, never branches, named `vX.Y.Z` after the version
-  (section 4): betas `v0.6.0` -> `v0.7.0` (on `develop`) -> release candidates
-  `v0.8.0` -> `v0.9.0` -> `v1.0.0` -> `v1.0.1` (on `1.0.x`). How many betas and
-  release candidates there are follows the roadmap's release acceptance; each
-  preview takes the next minor. A tag freezes the exact state of a stage forever.
-* The first release is `v0.6.0` (prepared as 1.0.0-beta.2), the first squash
-  commit of that work on `develop`. The npm name placeholder `1.0.0-beta.1` holds
-  the place of `0.5.0`: the owner withdraws it from npm, and it has no tag, GitHub
-  Release or changelog entry (owner decision 2026-10-11, REPO-003).
-* **Feature freeze** creates the line: the owner branches `X.Y.x` from `develop`
-  at the release commit of its first release candidate (for 1.0: the first
-  preview tagged on `1.0.x`). From then on `develop` carries the next version's
-  features and `X.Y.x` takes only release-blocking fixes and, after `X.Y.0`,
-  patch fixes.
-* **Fixes for a line** land on `develop` first. A fix that a maintained line
-  also needs is then **backported**: a branch `backport/<N>-<desc>` from the line
-  with `git cherry-pick -x <develop-sha>`, and a PR into the line titled like the
-  original with the suffix `(backport #N)`, squash-merged. Only a fix that does
-  not apply to `develop` (code already gone there) targets the line directly.
-* **No merge commits.** `develop` and the lines have linear history of squash
-  commits only. A line is never merged into `develop`; the changelog of each
-  branch is generated on that branch (section 6).
-* Branch names never equal tag names: lines are `X.Y.x`, tags are `vX.Y.Z...`.
-
-### Topic branch names
-
-Names and prefixes follow [core rule 02](core/02-git-workflow.md#branches),
-including the explicit force-push lease (owner decision 2026-10-18,
-`PROPOSALS-001k`). This project adds two prefixes:
-
-| Prefix | Use |
-| --- | --- |
-| `release/` | A release PR (section 5): `release/v0.7.0` |
-| `backport/` | A cherry-pick of a merged `develop` fix into a line (above) |
-
----
-
-## 2. Commit Messages (Conventional Commits)
-
-Every commit that lands on `develop` or a line - in practice, every
-squash-merge commit - must follow Conventional Commits 1.0.0:
-
-```text
-<type>(<scope>)!: <subject>
-
-<body>
-
-<footers>
-```
-
-* **type** (lowercase): `feat`, `fix`, `perf`, `refactor`, `docs`, `test`,
-  `build`, `ci`, `chore`, `revert`. `feat` and `fix` appear in release notes;
-  `feat` implies a minor version bump after 1.0.0, `fix` a patch bump.
-* **scope** (optional, lowercase): the owning module or area, for example
-  `process`, `history`, `sessions`, `redaction`, `routing`, `adapters`, `server`,
-  `setup`, `vscode`, `rules`, `release`, `deps`.
-* **`!`** before the colon, together with a `BREAKING CHANGE:` footer, marks an
-  incompatible change to the MCP tool contract, configuration, stored data or CLI.
-* **subject**: imperative mood ("add", not "added"), no trailing period, at most
-  72 characters including type and scope, English (see
-  [core rule 05](core/05-language-and-style.md)).
-* **body** (required unless trivial): wrapped at 72 characters; explain *why* the
-  change is needed and what behavior changes, not a file list.
-* **footers** (one per line):
-  * `Fixes #123` / `Refs #123` - linked GitHub issue;
-  * `Refs: AUD-P0-1` - audit finding;
-  * `BREAKING CHANGE: <description and migration>`;
-* No AI attribution ([core rule 02](core/02-git-workflow.md#commits-and-pull-requests))
-  also covers changelogs and release notes; the owner is the sole author and
-  copyright holder, and the reviewer rejects a commit or PR that carries it.
-
-Examples:
-
-```text
-fix(process)!: identify Windows descendants by PID and creation time
-
-The CIM sweep matched processes by ParentProcessId alone, so a reused PID
-could select unrelated user processes. Tree selection now runs in a pure
-function that rejects children created before their parent.
-
-BREAKING CHANGE: terminateProcessTree no longer accepts extraPids.
-Fixes #42
-Refs: AUD-P0-1
-```
-
-```text
-docs(rules): define release lines, tags and PR process
-```
-
-Commits on topic branches disappear in the squash, but their headers must still
-be valid Conventional Commits: the changelog check that runs before every push
-(section 6) rejects any other subject. The pull request title and description
-become the final commit, so they must meet this section.
-
----
-
-## 3. Pull Requests
-
-### Opening
-
-* Target `develop`; a backport targets its line (section 1). A release PR
-  targets the branch that will carry the tag (section 5). Push the branch only
-  within the go-ahead in section 0; GitHub needs it to open the PR.
-* **Title**: a valid Conventional Commit header (section 2). It becomes the
-  squash-merge subject and the changelog entry. Preview that entry with the
-  changelog check (section 6) before opening the PR and whenever the title
-  changes. Never put the PR number in the title: GitHub appends ` (#N)` on
-  squash, so a title ending in `(#N)` lands as `(#N) (#N)`.
-* Open as **draft** while work or verification is incomplete.
-* One coherent result per PR. Keep its implementation, regression tests and
-  related documentation together; use commits and a checklist for subtasks.
-  Several issues may share a PR when they implement the same result.
-* Split when a part has independent value, risk or rollback, needs a separate
-  owner decision, or the combined scope cannot be reviewed effectively. Do not
-  split by line count, file, client, task ID or test count, and do not batch
-  unrelated fixes just to reduce the number of PRs. Never separate a fix from
-  its tests or leave an incomplete migration. Release PRs and backports stay
-  separate.
-* Changes to rules, AGENTS.md or the workflow are their own result and travel
-  in their own PR, so the history and the changelog show them.
-* The evidence of a delivery stays in its PR and the issue it closes or
-  advances; no separate record is written (owner decision 2026-11-05).
-* For a grouped PR, record all included task IDs and acceptance checks. Internal
-  dependencies are completed in order on the same branch; external dependencies
-  must be satisfied before starting. Review and required CI cover the combined
-  current head, using the union of affected verification scopes (rule 14).
-* **Description** (English) follows the
-  [PR template](../../.github/pull_request_template.md) and has these sections.
-  Scale detail to the change's risk; a small prose PR can use a sentence per
-  section. The template is a writing aid, not another source of requirements.
-  1. **Summary** - the concrete problem and resulting behavior, suitable for
-     the squash commit body. Keep verification and process notes below.
-  2. **Links** - `Fixes #...` / `Refs #...` and audit finding IDs.
-     Link referenced documents and headings; write `None` if none apply.
-  3. **Changes** - notable behavior, contract or migration effects, and the
-     `pending` changelog entry from the title preview (section 6), or explain
-     why the generator omits it. Highlight architectural decisions the owner
-     should assess. Do not narrate commit organization or repeat the file list.
-     Screenshots and before/after examples are useful only when they help
-     evaluate the affected behavior.
-  4. **Verification** - the commands run, platform and Node version, and each
-     result as PASS, FAIL or NOT_RUN with a reason, selected per
-     [rule 14](14-quality-gate.md). Never report an unexecuted check as PASS.
-     Identify the checked snapshot (commit SHA, or explicitly a local dirty
-     diff). Separately record independent review per
-     [core rule 03](core/03-review.md#evidence-in-the-pr), including
-     pending review honestly. GitHub Checks is the record of remote CI on the
-     current head; do not duplicate its status in a checkbox or paste its logs.
-     Link a relevant run or failure when it helps assess the change.
-  5. **Risk and rollback** - what could break and how to revert.
-     Documentation can establish policy, so assess its accuracy and impact
-     rather than assuming prose has no risk.
-  6. **Checklist** - docs, runtime contract and issue status updated where
-     behavior changed; `CHANGELOG.md` unchanged outside a release PR
-     (section 6); the title preview passed;
-     no secrets, local paths or personal data in the diff.
-     Include only Author-controlled preparation items. Mark inapplicable items
-     `N/A` with a reason; do not check them as completed. CI and review readiness
-     remain the merge gates below, not duplicated checklist items.
-* The Author maintains the body and checklist as work, findings and evidence
-  change, within the owner's authorization in section 0. Before requesting
-  owner review, provide a current description and clearly name unresolved
-  findings, missing checks and decisions needing the owner's judgment. Never
-  imply owner approval or mark independent review complete from a `consult`.
-
-### Review and merge
-
-* **Required before merge:**
-  * all required CI checks green on the PR's latest commit;
-  * an independent review by the Reviewer per
-    [rule 13](13-review.md), on the latest commit, with no
-    unresolved P1/P2 finding;
-  * all review conversations resolved;
-  * the branch up to date with its target.
-* The Author never approves their own PR. When GitHub approvals require a second
-  account that does not exist, record the Reviewer's verdict in the PR instead.
-* Address findings with new commits; do not rewrite history during review unless
-  the Reviewer agrees. Rebasing a branch whose review is complete (READY, no
-  open finding or conversation) onto its target is an update, not a rewrite
-  during review; it supersedes the review evidence, and the rebased head needs
-  a new independent review ([core rule 03](core/03-review.md#evidence-in-the-pr)).
-* **Merge method:** Squash and Merge; the repository deletes the merged topic
-  branch itself:
-  ```bash
-  gh pr merge <number> --squash
-  ```
-  Before confirming, edit the squash message so that it complies with section 2
-  (keep footers such as `Fixes #...` and `BREAKING CHANGE:`; remove any AI
-  attribution). There is no other merge method: the rulesets allow only squash.
-  An agent merging PRs that the owner listed follows the
-  [pr-merge skill](../skills/pr-merge/SKILL.md) step by step.
-
----
 
 ## 4. Versioning
 
@@ -301,8 +82,6 @@ become the final commit, so they must meet this section.
   agent never dispatches it.
 * The `beta` dist-tag is retired (removed with 0.6.0).
 
----
-
 ## 5. Release Process
 
 A release is a tag on a commit that already passed every check. Nothing is
@@ -314,7 +93,7 @@ On the normal path publication is automated (RELEASE-001) and the owner only
 decides. The owner merges
 the release PR and pushes the tag; `release.yml` builds and verifies a draft. The
 owner creates the npm trusted publisher immediately before publishing the draft
-(section 8), which starts `npm-publish.yml` (publishes the npm tarball directly to
+([rule 17](17-repository-settings.md#repository-settings)), which starts `npm-publish.yml` (publishes the npm tarball directly to
 `latest` and moves `next` to it, owner decision 2026-12-04) and
 `marketplace-publish.yml` (publishes the VSIX). The owner then runs
 **Verify published**. Nothing is built or uploaded by hand on this path;
@@ -324,7 +103,7 @@ Owner decision 2026-11-30 (supersedes the manual Marketplace upload of
 2026-10-19): every channel is published by its workflow through trusted
 publishing; the owner uploads by hand only when a workflow fails.
 
-The **target** is the branch that carries the tag (section 1): `develop` for
+The **target** is the branch that carries the tag ([rule 16](16-repository-and-pull-requests.md#branches)): `develop` for
 betas and their patches; `X.Y.x` for release candidates, `X.Y.0` and later
 patches. Before the first release candidate the owner creates `X.Y.x` from
 `develop`. Every step below uses that target; `<repo>` is
@@ -333,19 +112,17 @@ patches. Before the first release candidate the owner creates `X.Y.x` from
 ### Between releases: every coherent result is one pull request
 
 1. Branch from the target (`git switch -c fix/<topic> origin/<target>`), one
-   concern per branch (section 1); a fix a line also needs lands on `develop`
+   concern per branch ([rule 16](16-repository-and-pull-requests.md#branches)); a fix a line also needs lands on `develop`
    first and is backported.
 2. Before pushing: the local checks of the change's scope
    ([rule 14](14-quality-gate.md)), `npm run changelog:check` (section 6) and,
    for code, an independent CoAgent8 review of the branch with `VERDICT: READY`
    ([rule 13](13-review.md)).
-3. Open the PR into the target (section 3). It merges when the six CI jobs are
+3. Open the PR into the target ([rule 16](16-repository-and-pull-requests.md#pull-requests)). It merges when the six CI jobs are
    green on its head and no P1/P2 finding is open; squash, and the repository
    deletes the merged branch.
-4. After each merge CI runs again on the target. When a job there fails, only
-   the PR that fixes it may merge next: find the cause and fix it with a test
-   that reproduces it. A job is re-run only when its cause is known and its fix
-   is in a PR; a green re-run alone is not evidence.
+4. After each merge CI runs again on the target; a red run is repaired first
+   ([rule 16](16-repository-and-pull-requests.md#red-develop)).
 5. A PR that meets the `Acceptance criteria` of a planned issue closes it.
 
 ### Phase A - prepare and accept the release candidate (agent may prepare)
@@ -449,7 +226,7 @@ patches. Before the first release candidate the owner creates `X.Y.x` from
 ### Phase E - publish (owner, in this order, from the Phase D folder)
 
 21. On release day, immediately before publishing the verified draft, create
-    the npm trusted publisher with the fields and permissions in section 8.
+    the npm trusted publisher with the fields and permissions in [rule 17](17-repository-settings.md#repository-settings).
     An unvalidated configuration expires after approximately 48 hours (owner
     decision 2026-10-19). Publish the draft as a normal release: this is the
     approval for every publishing workflow. This deploys the documentation site
@@ -471,10 +248,10 @@ patches. Before the first release candidate the owner creates `X.Y.x` from
 23. Marketplace: publishing the release also starts `marketplace-publish.yml`,
     which verifies the release VSIX's checksum, provenance, version and normal
     channel and publishes that exact file under `okidev` (`RELEASE-001d`). Without
-    it (section 8), publish the verified file by hand:
+    it ([rule 17](17-repository-settings.md#repository-settings)), publish the verified file by hand:
     `npx @vscode/vsce@4.0.0 publish --packagePath ./coagent8-mcp-X.Y.Z.vsix`.
     Open VSX: `openvsx-publish.yml` runs the same checks and publishes that
-    exact VSIX through trusted publishing (section 8). MCP Registry:
+    exact VSIX through trusted publishing ([rule 17](17-repository-settings.md#repository-settings)). MCP Registry:
     `mcp-registry-publish.yml` waits until npm serves the version, then
     publishes `server.json` with `mcp-publisher` through GitHub OIDC.
     Once the npm and Marketplace jobs finish, run the **Verify published** workflow
@@ -505,8 +282,6 @@ head. A pushed tag is never moved, deleted or reused.
   `COVERAGE: COMPLETE`, `VERDICT: READY` and no unresolved P1/P2 finding.
 * A line is supported until the owner announces its end; its branch then stays
   read-only (no deletion; the ruleset forbids it).
-
----
 
 ## 6. Changelog
 
@@ -578,106 +353,9 @@ The agent does this itself, without being asked.
      2.14.2 reports this case with a panic, exit code 101.)
    * A breaking change needs `!` in the title or a `BREAKING CHANGE:` footer in
      the squash message. A `!` on a branch commit alone is lost in the squash.
-   * Copy the `pending` entry into the PR description (section 3).
+   * Copy the `pending` entry into the PR description ([rule 16](16-repository-and-pull-requests.md#pull-requests)).
 3. **On a release branch** (section 5), regenerate with
    `npm run changelog -- --tag vX.Y.Z` before every push and keep the file in
    the release commit. A merge conflict in `CHANGELOG.md` there is never
    resolved by hand: take either side and regenerate.
 4. Report the results in the PR **Verification** section as PASS or FAIL.
-
----
-
-## 7. Issues and Tester Feedback
-
-* Bugs are reported as GitHub issues. Testers should include the output of the
-  `issue` tool (a sanitized report to paste into the form) and of `doctor`, the OS, Node
-  version, CoAgent8 version and backend CLI versions.
-* Triage labels follow the scheme in
-  [`.agents/project.md`](../project.md#findings-labels). Priority for bugs:
-  `priority: high` (safety, data loss, tool unusable, or an incorrect result or
-  contract violation), `priority: medium` (robustness or degraded behavior),
-  `priority: low` (cosmetic).
-* `priority: high` issues block the next stage tag. Every closed bug references
-  the PR that fixed it (`Fixes #...` in the PR).
-* Never paste credentials, configuration files or private code into issues;
-  maintainers redact any that appear.
-
----
-
-## 8. Repository Settings (GitHub rulesets)
-
-The owner maintains three branch and tag rulesets with no bypass actors except
-the tag-creation rule:
-
-| Ruleset | Targets | Rules |
-| --- | --- | --- |
-| `develop` | `refs/heads/develop` | PR required; squash only; linear history; required checks below, up to date; conversation resolution; signed commits; no deletion; no force push |
-| `release lines` | `refs/heads/*.*.x` | PR required; squash only; linear history; required checks below, up to date; conversation resolution; signed commits; no deletion; no force push |
-| `release tags` | `refs/tags/v*` | No update, deletion or force push (immutable); creation restricted to maintainers |
-
-* **Required checks** are the six CI jobs, exactly as `ci.yml` names them:
-  `Test on {ubuntu-latest, macos-latest, windows-latest} (Node {24.x, 26.x})`.
-  When the CI matrix changes, the ruleset changes in the same PR's follow-up;
-  a required check that no job reports blocks every merge.
-* `develop` is the default branch. GitHub signs every squash commit it creates
-  (the "Verified" badge), which satisfies the signed-commit rule; a locally made,
-  unsigned commit can never reach a protected branch.
-* **GitHub Pages:** source "GitHub Actions"; the `github-pages` environment allows
-  deployments from tags `v*` (a release event runs on the tag) and from
-  `develop` (manual runs). Site: https://oktawianwybieralski.github.io/coagent8/.
-* **npm trusted publishing** (RELEASE-001b): on npmjs.com the package `coagent8`
-  trusts publisher repository `oktawianwybieralski/coagent8`, workflow
-  `npm-publish.yml`, no environment. Owner decision 2026-12-04 (supersedes
-  2026-10-19): enable both **Allow npm publish** and **Allow npm dist-tag**.
-  The user field is `oktawianwybieralski`, repository `coagent8`; enter only the
-  workflow filename. An unvalidated configuration expires after approximately 48
-  hours, so the owner creates it on release day immediately before publishing the
-  verified draft, which is the publication approval. OIDC `npm dist-tag`
-  requires npm >=11.21.0 (Node 24 bundles 11.19, so `npm-publish.yml` installs
-  `npm@^11.21.0` first).
-  The repository variable `NPM_TRUSTED_PUBLISHING` is `true` and the package
-  disallows token publishing. Without the variable the publish job is skipped.
-  The owner removes the unused GitHub `npm` environment; `github-pages` stays
-  for `docs.yml`. No npm environment or npmjs.com 2FA approval is required.
-* **0.7.0 scope** (owner decision 2026-10-19): WSL acceptance (roadmap 2.18)
-  and Open VSX (5.5, `PROPOSALS-001b`) move to `0.8.0`. The Open VSX namespace
-  `okidev` is created; the [ownership request](https://github.com/EclipseFdn/open-vsx.org/issues/14422)
-  is recorded, with no Open VSX publication work for `0.7.0`.
-* **Marketplace trusted publishing** (owner decision 2026-11-30, which replaces
-  the manual upload of 2026-10-19): the `okidev` publisher has a Trusted
-  Publishing policy for repository `oktawianwybieralski/coagent8`, workflow
-  `marketplace-publish.yml`, no environment. The workflow publishes with
-  `vsce publish --oidc`; no token, secret or repository variable is needed.
-  Publishing the GitHub Release is the approval.
-* **Open VSX trusted publishing** (owner, 2026-11-30): the extension
-  `okidev.coagent8-mcp` trusts repository `oktawianwybieralski/coagent8`,
-  workflow `openvsx-publish.yml`, no environment. No token or repository
-  variable is needed. Open VSX accepts trusted publishing only for an extension
-  with an active version; while none is active, one publish with a token
-  (`ovsx publish --pat`) comes first.
-* **MCP Registry**: `mcp-registry-publish.yml` logs in with GitHub OIDC, which
-  owns the namespace `io.github.oktawianwybieralski/*` for this repository; no
-  secret is needed. `package.json` `mcpName` must equal `server.json` `name`.
-* No protection, required check or review gate may be disabled or bypassed
-  outside the recovery procedure below.
-
----
-
-## 9. History Recovery Protocol (Emergency Incident Exception)
-
-* [Core rule 02](core/02-git-workflow.md#branches) forbids force pushes to `develop`,
-  a release line and tags, and this rule does not relax it. Only the owner's
-  explicit instruction for one incident, which precedes the core rules
-  ([AGENTS.md](../../AGENTS.md)), can order a history rewrite; an agent never
-  proposes one as routine cleanup or performs one without that instruction.
-* The owner's instruction for a recovery must identify:
-  - The exact affected refs and expected old object IDs.
-  - The consolidated replacement tree SHA.
-  - Complete local validation evidence.
-  - An offline backup bundle (`git bundle create coagent8-backup.bundle --all`).
-* The recovery must use explicit atomic force-with-lease:
-  ```bash
-  git push --atomic --force-with-lease=refs/heads/<branch>:<old_sha> --force-with-lease=refs/tags/<tag>:<old_tag_obj> origin <new_sha>:refs/heads/<branch> refs/tags/<tag>:refs/tags/<tag>
-  ```
-* Immediately verify that discarded commit SHAs are absent from the branch lineage (`git merge-base --is-ancestor <bad_sha> origin/<branch>` returns exit code 1).
-* Restore branch protections and revoke temporary bypass permissions immediately following recovery.

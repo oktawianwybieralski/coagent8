@@ -1,0 +1,56 @@
+# Coordinator checklist
+
+The order of work for the agent that coordinates
+([`project.md` "Agent roles"](project.md#agent-roles)). The rules decide, and
+win over this summary; a line names the rule or file with the details.
+
+## Start
+
+1. `develop` green and the update check, both reported to the owner
+   ([rule 16 "Red develop"](rules/16-repository-and-pull-requests.md#red-develop),
+   [dependency-update](skills/dependency-update/SKILL.md)).
+2. Issue first: search open and closed issues, then the sources, then open one
+   only if none fits (rule 16 "Issue first"). A defect: its reproduction on
+   `origin/develop` and the line history on the issue before any code (rule 16
+   "Before a fix").
+3. A worktree on a topic branch; the main checkout stays on `develop` (rule 14
+   "Worktrees and local files").
+
+## Build
+
+4. A non-trivial change: a `consult` on its plan first. Then `delegate` with a
+   filled template of [`task-specs/`](task-specs/), `workspace_path`, `scope` and
+   the backend that `project.md` names. Independent tasks run in parallel.
+5. The cause before the fix; two findings in one area mean a redesign (rule 13
+   "Review and fix decisions").
+6. Read the whole diff and the list of changed and untracked files against the
+   scope. Run the checks of the scope (core rule 04, rule 14); a new test passes
+   locally before the push.
+
+## Review
+
+7. The [comment-check](skills/comment-check/SKILL.md) skill, then the review of
+   the exact head by every required reviewer, the last one in a new session. The
+   request quotes the acceptance criteria and states the severity split (core
+   rule 03, rule 13).
+8. Fix confirmed P1 and P2 findings in one commit; list a P3 once on its area's
+   issue; answer a refuted finding with evidence.
+9. Judge the change yourself after READY: does it solve the issue, is it the
+   simplest fit, do the tests prove the acceptance criteria.
+
+## Questions
+
+- A decision only the owner can make goes into the client's question form;
+  independent work is started first (core rule 00 "Questions to the owner").
+
+## Merge
+
+10. `npm run changelog:check`, also with the PR title (rule 12 section 6). PR with
+    the template, `Fixes #N` or `Refs #N`, the review lines, no AI attribution.
+11. The six CI jobs green on the head, one merge at a time, then watch the run of
+    the squash commit on `develop` until it is green (rule 16 "Red develop").
+12. Tick what the PR delivered on its issue; remove the worktree and its branch.
+13. Tags, releases, publication and repository settings stay with the owner.
+14. After a series of merges or at the end of the session: the note of the
+    [session-retro](skills/session-retro/SKILL.md) skill. After five merged topic
+    PRs: the code-quality audit (rule 13).

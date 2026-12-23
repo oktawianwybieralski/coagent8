@@ -1,6 +1,7 @@
 name: Bug report
 description: Report a CoAgent8 problem, including beta feedback.
 title: '[Bug]: '
+labels: ['type: bug', 'needs-triage']
 body:
   - type: markdown
     attributes:

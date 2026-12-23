@@ -1,11 +1,11 @@
 ---
 name: pr-merge
-description: Merge pull requests that the owner lists explicitly into develop of this repository. Use when the owner says "merge #15, #16" or similar. Rebases each PR onto develop, checks the commits, waits for the six CI jobs and squash-merges with a message that follows rule 12. Not for reviewing, fixing or creating pull requests, and not for release PRs.
+description: Merge pull requests that the owner lists explicitly into develop of this repository. Use when the owner says "merge #15, #16" or similar. Rebases each PR onto develop, checks the commits, waits for the six CI jobs and squash-merges with a message that follows rule 16. Not for reviewing, fixing or creating pull requests, and not for release PRs.
 ---
 
 # Merge pull requests into develop
 
-Merging is an owner action ([rule 12](../../rules/12-release-workflow.md)): run this
+Merging is an owner action ([rule 16](../../rules/16-repository-and-pull-requests.md)): run this
 only when the owner lists the PR numbers in the request, and merge only those,
 one at a time, in the order given (ascending if no order was given). Never touch
 any other PR. The owner's list also authorizes rebasing and force-pushing the
@@ -24,7 +24,7 @@ list for the agent's own clean topic PRs; it does not cover force-pushing.
   checks are pending (step 8).
 - Never open an editor: continue a rebase with
   `git -c core.editor=true rebase --continue`.
-- Never use `git stash`, `git worktree`, `git merge`, `git reset`,
+- Never use `git stash`, `git merge`, `git reset`,
   `git rebase --skip` or `git rebase --abort`. Merge commits break
   `npm run changelog:check`; branches are updated by rebase only.
 - Never push to `develop`. Push only a listed PR's branch, with a lease bound to
@@ -33,13 +33,16 @@ list for the agent's own clean topic PRs; it does not cover force-pushing.
 
 ## Before the first PR
 
-1. `git status --short` must be empty. If it is not, stop and report: the
-   files belong to someone else.
-2. Note the current branch (`git branch --show-current`) for the report.
+1. The main checkout stays on `develop` and is not changed
+   ([rule 14](../../rules/14-quality-gate.md#worktrees-and-local-files)): every
+   step that needs a PR's branch runs in that branch's worktree.
+2. `git worktree list` shows which branches already have one. A worktree with
+   uncommitted changes (`git status --short` in it) belongs to someone else: stop
+   and report.
 3. `git fetch origin`, then `git rev-parse origin/develop` gives the current
    `develop` commit; `gh run list --workflow CI --commit <that SHA>` must list
    a finished run with conclusion `success`. If it is red or missing, stop:
-   rule 12 allows no further merge until a fix restores green CI.
+   rule 16 allows no further merge until a fix restores green CI.
 
 ## For each PR number N
 
@@ -54,15 +57,17 @@ list for the agent's own clean topic PRs; it does not cover force-pushing.
      [core rule 03](../../rules/core/03-review.md#evidence-in-the-pr). If its
      reviewed head differs from `headRefOid`, step 9 reviews the head again.
    - Stop if the PR has an open review finding or unresolved conversation:
-     rebasing is allowed only after the review is complete (rule 12
-     section 3, "Review and merge").
+     rebasing is allowed only after the review is complete (rule 16
+     "Review and merge").
    - Remember `title`, `body`, `headRefName` (the branch) and `headRefOid`
      (the observed head).
 2. `gh pr checks N`: stop if any job failed; never rerun jobs.
 3. If `mergeStateStatus` is `CLEAN`, go to step 8.
 4. Update the branch (each must succeed):
    - `git fetch origin`
-   - `git checkout <branch>`
+   - from the main checkout, when the branch has no worktree yet:
+     `git worktree add ../coagent8-worktrees/<branch with - for /> <branch>`;
+     then `npm ci` in it. Run the rest there.
    - `git pull --ff-only`
    - `git rev-parse HEAD` must equal `headRefOid`; otherwise stop (someone
      else changed the branch, or the local copy has unpushed commits).
@@ -85,29 +90,30 @@ list for the agent's own clean topic PRs; it does not cover force-pushing.
      only a release PR changes the changelog; otherwise stop and report.
    - `npm run changelog:check -- --with-commit "<title>"`
    - `npm run typecheck`
-   - For each test file the PR changes
+   - For each `*.test.js` file the PR adds or changes
      (`git diff --name-only origin/develop -- tests`),
      `node tests/run.cjs <file>`, which must report `fail 0`.
 7. `git rev-parse HEAD` gives the new local head. Push with
    `git push --force-with-lease=<branch>:<headRefOid> --force-if-includes origin <branch>`
-   ([rule 12](../../rules/12-release-workflow.md) section 1), then
+   ([core rule 02](../../rules/core/02-git-workflow.md#branches)), then
    `gh pr view N --json headRefOid` must equal the new local head (otherwise
    stop: someone else pushed). From now on `headRefOid` is that SHA.
 8. CI on the current head: `gh pr view N --json headRefOid` must still equal
    `headRefOid`; run `gh pr checks N` every two minutes until no job is
-   pending. Exactly six jobs must be listed and all must be `pass`, also
-   when step 3 skipped the update. On a failure, stop and report the last 60
+   pending. The six `Test on ...` jobs must be listed and every listed check
+   must be `pass`, also when step 3 skipped the update. On a failure, stop and report the last 60
    lines of `gh run view <run id> --log-failed`; never rerun jobs.
 9. Independent review of the current head (core rule 03, rule 13). A rebase or new commit
    supersedes earlier review evidence. Reuse the review recorded in the PR body
-   only if it names head `headRefOid`, scope `<base>...<head>` with base equal
+   only if it names head `headRefOid`, scope `<base>..<head>` with base equal
    to `git merge-base origin/develop <headRefOid>` (the whole PR, not one
    commit), coverage `COMPLETE` and 0 unresolved P1/P2, for every required
    reviewer in [`project.md`](../../project.md#reviewers). Otherwise,
    for each required reviewer without such a review:
-   - `git fetch origin`, `git checkout <branch>`, `git pull --ff-only`;
-     `git rev-parse HEAD` must equal `headRefOid`;
-   - run the CoAgent8 `review` tool with scope `origin/develop...<branch>`
+   - `git fetch origin`; in the branch's worktree (step 4) `git pull --ff-only`,
+     and `git rev-parse HEAD` must equal `headRefOid`;
+   - run the CoAgent8 `review` tool in that worktree (`workspace_path`) with scope
+     `origin/develop...<branch>`
      and that reviewer's backend (model as the owner named, else the default);
    - require `VERDICT: READY` and `COVERAGE: COMPLETE`; on `BLOCKED`, stop and
      report the findings (do not fix them: that is the Author's work);
@@ -116,17 +122,17 @@ list for the agent's own clean topic PRs; it does not cover force-pushing.
      snapshot: stop;
    - update the PR body's Verification section with `gh pr edit N --body-file
      <file>`: mark the old review line superseded and add the new one in the
-     core rule 03 format (verdict, head, base, scope, coverage, unresolved P1/P2,
-     session handle as evidence). Change nothing else in the body.
+     core rule 03 format (verdict, head, base, scope, coverage, unresolved P1/P2).
+     Change nothing else in the body.
 10. `gh pr view N --json mergeStateStatus` must be `CLEAN`; if it is
     `BEHIND` again, go back to step 4. `CLEAN` also means that the ruleset's
     conditions (resolved conversations, required checks) hold.
-11. Write the squash message body (rule 12 section 2) to a file outside the
+11. Write the squash message body (rule 16 "Commit messages") to a file outside the
     repository, for example in the system temp directory:
     - the text of the PR body's `## Summary` section (why the change is
       needed and what behavior changes), wrapped at 72 characters;
     - a blank line, then one footer per line, collected from the whole PR
-      body: `Fixes #123`, `Refs #123`, `Refs: <roadmap card>` and every
+      body: `Fixes #123`, `Refs #123` and every
       `BREAKING CHANGE:` footer;
     - nothing else: no Verification table, checklist, file list or AI
       attribution. Stop if the Summary is missing or a footer is ambiguous.
@@ -138,11 +144,11 @@ list for the agent's own clean topic PRs; it does not cover force-pushing.
     `gh run list --workflow CI --commit <mergeCommit.oid>` every two minutes
     until it lists a finished run, and require conclusion `success` before the
     next PR. If it is red, stop the batch and report: the
-    cause is found and fixed in a new PR before anything else is merged.
+    cause is found and fixed in a new PR before anything else is merged. When it
+    is green, remove the worktree this skill made and its local branch (rule 14).
 
 ## Report
 
 A table: PR, title, conflicts and how they were resolved, local checks
 (PASS/FAIL with the command), CI result, merged yes/no, `develop` CI after the
-merge. Name every step that was skipped and why, and the branch noted at the
-start.
+merge. Name every step that was skipped and why, and every worktree left behind.

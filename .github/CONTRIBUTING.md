@@ -56,13 +56,13 @@ Use isolated test profiles and preserve existing client registrations and data.
    submission. Documentation-only titles are omitted from the generated entries.
 7. Open a PR targeting `develop`, as a draft if work or verification is incomplete.
    Describe the problem, change, related issues, verification and risks using the
-   [required PR sections](../.agents/rules/12-release-workflow.md#3-pull-requests).
+   [required PR sections](../.agents/rules/16-repository-and-pull-requests.md#pull-requests).
 
 Required CI checks and independent review must pass before merge. The author
 cannot provide their own independent approval. The maintainer integrates changes
 through squash merges; release tagging and publication are owner actions.
-See the [Git workflow](../.agents/rules/12-release-workflow.md) for release lines,
-backports and the full process.
+See the [Git workflow](../.agents/rules/16-repository-and-pull-requests.md) for release
+lines and backports, and the [release process](../.agents/rules/12-release-workflow.md).
 
 ## Verification by scope
 

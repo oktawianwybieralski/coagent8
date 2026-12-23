@@ -1,3 +1,8 @@
+---
+trigger: model_decision
+description: Read before changing or reviewing how turns run on the host, consent, model prices and approval, delegate scopes and claims, server checks, project profiles, agy profiles, secret redaction, logs or issue reports
+---
+
 # P0: Security and execution profiles
 
 CoAgent8 project rule. It adds requirements to the core rules in
