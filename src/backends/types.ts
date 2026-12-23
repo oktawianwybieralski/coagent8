@@ -46,6 +46,11 @@ export interface ExecutionOptions extends SharedExecutionOptions {
    * back to `MAX_EVENT_LINE_BYTES`.
    */
   maxEventLineBytes?: number | null;
+  /**
+   * The version the backend's probe read from the CLI, so an adapter can choose arguments
+   * without another launch. Absent when no probe read it.
+   */
+  cliVersion?: string;
 }
 
 export { DEFAULT_PROBE_TIMEOUT_MS, DEFAULT_PROBE_RETRY_TIMEOUT_MS, DEFAULT_MODEL_LIST_TIMEOUT_MS } from '../contracts/index.js';

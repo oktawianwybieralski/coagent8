@@ -10,7 +10,7 @@ import { isValidModelIdentifier } from '../../models/identifier.js';
 const MAX_REPORTED_UNKNOWN_TYPES = 5;
 /** Distinct denied action names kept per turn; the names identify a tool, never its operands. */
 export const MAX_DENIED_ACTIONS = 5;
-/** A denied action name as agy reports it (`read_file`, `command`); anything else is not kept. */
+/** A denied action or tool name as agy reports it (`command`, `run_command`); anything else is not kept. */
 const DENIED_ACTION_NAME = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
 /** Effective permission mode identifier from agy's `init` event (`always-proceed`); anything else counts as not reported (#327). */
 const PERMISSION_MODE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
@@ -20,6 +20,21 @@ const PERMISSION_MODE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
  */
 const STDERR_DENIED_PERMISSION = /required the "([A-Za-z][A-Za-z0-9_]{0,39})" permission/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+
+/**
+ * Recognizes a denial in the error of a tool step, by the texts measured on agy 1.6.3 on Windows
+ * (2026-12-23, #327). A deny rule and a `PreToolUse` hook report no `denied_actions`, only this
+ * error; the headless permission check, measured on a command, reports both.
+ * @param message - `step_update.tool_info.error.message`.
+ * @returns What stopped the tool, or `undefined` for any other error.
+ */
+function stepDenial(message: unknown): 'rule-or-hook' | 'headless' | undefined {
+  if (typeof message !== 'string') return undefined;
+  if (message === 'tool call denied by pre-tool hook' || message.startsWith('tool call denied by pre-tool hook: ')) return 'rule-or-hook';
+  if (!message.startsWith('permission check failed for ')) return undefined;
+  if (message.endsWith('Matches user-configured deny rule.')) return 'rule-or-hook';
+  return message.includes(': user denied permission to run command:') ? 'headless' : undefined;
+}
 
 /**
  * Collects supported native event dialects into one bounded public result.
@@ -38,6 +53,11 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
   let terminalError: ExecutionError | undefined;
   let sandboxDenied = false;
   const deniedActions: string[] = [];
+  // The headless check names its action (`command`) in `denied_actions` or stderr, and its step names
+  // the tool (`run_command`): the step's name counts only when agy named none.
+  let reportNamedAction = false;
+  const headlessStepTools: string[] = [];
+  let subagentFailureReported = false;
   let lengthLimited = false;
   // The turn's last step was the agent's text, reported finished, with no tool started after it.
   let answeredLast = false;
@@ -48,15 +68,18 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
   let messageNumber = 1;
   let usage: TerminalExecutionResult['usage'];
 
-  function recordDeniedAction(name: unknown) {
-    if (typeof name !== 'string' || !DENIED_ACTION_NAME.test(name)) return;
-    if (!deniedActions.includes(name) && deniedActions.length < MAX_DENIED_ACTIONS) deniedActions.push(name);
+  function recordDeniedAction(name: unknown, names = deniedActions): boolean {
+    if (typeof name !== 'string' || !DENIED_ACTION_NAME.test(name)) return false;
+    if (!names.includes(name) && names.length < MAX_DENIED_ACTIONS) names.push(name);
+    return true;
   }
 
   function recordDeniedActions(list: unknown) {
     if (!Array.isArray(list) || list.length === 0) return;
     sandboxDenied = true;
-    for (const entry of list) recordDeniedAction((entry as Record<string, unknown> | null)?.action);
+    for (const entry of list) {
+      if (recordDeniedAction((entry as Record<string, unknown> | null)?.action)) reportNamedAction = true;
+    }
   }
 
   function checkMetadata(key: string, val: unknown) {
@@ -182,11 +205,27 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
             onEvent?.({ type: 'tool_started', toolId, name: toolName });
           }
         } else if (u.state === 'DONE' || u.state === 'ERROR') {
+          const info = u.tool_info as { error?: { message?: unknown } } | undefined;
+          const denial = u.state === 'ERROR' ? stepDenial(info?.error?.message) : undefined;
+          if (denial) {
+            sandboxDenied = true;
+            recordDeniedAction(toolName, denial === 'headless' ? headlessStepTools : deniedActions);
+          }
           if (reducer.recordTool(toolId, toolName, u.state === 'DONE' ? 'done' : 'error')) {
             onEvent?.({ type: 'tool_finished', toolId, name: toolName, success: u.state === 'DONE' });
           }
         }
         return;
+      }
+
+      // A subagent start that a hook denied carries no error text, only an emptied list (agy 1.6.3,
+      // 2026-12-23, #327), so it is reported as a failure and not as a denial.
+      if (u.step_type === 'subagent' && u.state === 'ERROR') {
+        const subagents = (u.subagent_info as { subagents?: unknown } | undefined)?.subagents;
+        if (!subagentFailureReported && Array.isArray(subagents) && subagents.length === 0) {
+          subagentFailureReported = true;
+          onEvent?.({ type: 'warning', message: 'agy could not start a subagent and gave no reason; the answer may be incomplete.' });
+        }
       }
       return;
     }
@@ -305,7 +344,9 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
       terminal,
       terminalError,
       sandboxDenied,
-      deniedActions: [...deniedActions],
+      deniedActions: reportNamedAction
+        ? [...deniedActions]
+        : [...new Set([...deniedActions, ...headlessStepTools])].slice(0, MAX_DENIED_ACTIONS),
       lengthLimited,
       answeredLast,
       usage,
@@ -317,7 +358,7 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
   function denySandbox(stderrLine?: string) {
     sandboxDenied = true;
     const permission = stderrLine ? STDERR_DENIED_PERMISSION.exec(stderrLine)?.[1] : undefined;
-    recordDeniedAction(permission);
+    if (recordDeniedAction(permission)) reportNamedAction = true;
   }
 
   return { line, snapshot, denySandbox };
