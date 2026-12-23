@@ -10,6 +10,7 @@ if (process.env.coagent8_FIXTURE_LAUNCH_LOG) {
       autoUpdate: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null,
       userProfile: process.env.USERPROFILE ?? null,
       home: process.env.HOME ?? null,
+      localAppData: fs.existsSync(path.join(process.env.USERPROFILE ?? '', 'AppData', 'Local')),
     }) + '\n',
   );
 }

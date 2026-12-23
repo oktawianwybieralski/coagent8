@@ -1114,6 +1114,34 @@ test(
 );
 
 test(
+  'agy profile (#346): a turn finds AppData\\Local in a new and in an existing profile',
+  { skip: process.platform !== 'win32' && 'the profile is used on Windows only' },
+  async () => {
+    await withFreshProfile(async ({ dataDir }) => {
+      const log = process.env.coagent8_FIXTURE_LAUNCH_LOG;
+      for (const state of ['new', 'existing']) {
+        fs.rmSync(path.join(dataDir, 'agy-profile', 'AppData'), { recursive: true, force: true });
+        fs.rmSync(log, { force: true });
+        const result = await execute(state, { model: MODEL, cwd: tempDir });
+        assert.equal(result.status, 'completed', JSON.stringify(result));
+        // The fixture records whether the directory exists when agy starts.
+        const turns = fs
+          .readFileSync(log, 'utf8')
+          .trim()
+          .split('\n')
+          .map(line => JSON.parse(line))
+          .filter(launch => isTurn(launch.args));
+        assert.deepEqual(
+          turns.map(launch => launch.localAppData),
+          [true],
+          state,
+        );
+      }
+    });
+  },
+);
+
+test(
   'agy profile (#224): a profile directory that cannot be created refuses the turn and names it',
   { skip: process.platform !== 'win32' && 'the profile is used on Windows only' },
   async () => {
