@@ -333,7 +333,7 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
 - Cancellation and deadlines interrupt Codex and Claude Code through their own
   protocol, then stop only the process CoAgent8 started (Windows: its handle;
   POSIX: its process group). Nothing is selected by process ID or name.
-- Output is bounded: 512 KiB per backend stream, 1 MiB per answer.
+- Output is bounded: 512 KiB per collected backend answer (16 MiB per event-stream line), 1 MiB per response.
 - `timeout_ms` (minimum 100 ms) covers Git, preparation, approval, the turn and
   teardown, with progress notifications. Synchronous calls (`consult`, `review`,
   and `delegate` with `mode: "sync"`) default to 15 minutes and are capped at

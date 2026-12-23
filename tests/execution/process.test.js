@@ -196,6 +196,40 @@ test('F08: protocol overflow stops execution; file and diagnostic budgets cannot
   });
   assert.equal(result.error.code, 'BUFFER_LIMIT');
   assert.ok(Buffer.byteLength(result.stdout) <= 40);
+
+  // Non-turn commands keep the 512 KiB default line bound, while MAX_EVENT_LINE_BYTES allows 16 MiB lines
+  // and keeps runCommand's own stdout copy bounded to 512 KiB.
+  const defaultBound = await runCommand(
+    process.execPath,
+    ['-e', "process.stdout.write(JSON.stringify({type:'user',data:'x'.repeat(600*1024)})+'\\n')"],
+    {
+      onStdoutLine() {},
+    },
+  );
+  assert.equal(defaultBound.error?.code, 'BUFFER_LIMIT');
+  assert.match(defaultBound.error.message, /512 KiB/);
+  assert.match(defaultBound.error.message, /\btype user\b/);
+
+  const { MAX_EVENT_LINE_BYTES } = require('../../src/execution/process.ts');
+  const seen = [];
+  const largeTurn = await runCommand(
+    process.execPath,
+    [
+      '-e',
+      "const line = JSON.stringify({type:'user',data:'x'.repeat(10*1024*1024)})+'\\n'; for (let i=0;i<line.length;i+=65536) process.stdout.write(line.slice(i,i+65536));",
+    ],
+    {
+      maxLineBytes: MAX_EVENT_LINE_BYTES,
+      onStdoutLine(line) {
+        seen.push(line.length);
+      },
+    },
+  );
+  assert.equal(largeTurn.status, 'completed', largeTurn.stderr);
+  assert.equal(seen.length, 1);
+  assert.ok(seen[0] > 10 * 1024 * 1024);
+  assert.ok(largeTurn.isTruncated);
+  assert.ok(Buffer.byteLength(largeTurn.stdout) <= 512 * 1024);
   const diag = await runCommand(process.execPath, ['-e', "process.stderr.write('😀'.repeat(500))"], { maxBufferBytes: 39 });
   assert.ok(Buffer.byteLength(diag.stderr) <= 39);
   assert.ok(!diag.stderr.includes('�'));

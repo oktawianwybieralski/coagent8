@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { runCommand, type StdinChannel, type StdinSession } from '../../execution/process.js';
+import { MAX_EVENT_LINE_BYTES, runCommand, type StdinChannel, type StdinSession } from '../../execution/process.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 import { createClaudeStreamCollector } from './collector.js';
@@ -557,7 +557,7 @@ export async function executeClaude(prompt: string, options: ExecutionOptions = 
     abortSignal: options.abortSignal,
     timeoutMs: options.timeoutMs,
     maxBufferBytes: 512 * 1024,
-    maxLineBytes: 512 * 1024,
+    maxLineBytes: MAX_EVENT_LINE_BYTES,
     onStdoutLine,
   });
   const snapshot = collector.snapshot();
@@ -595,7 +595,7 @@ export async function executeClaude(prompt: string, options: ExecutionOptions = 
   const continuationAvailable =
     !!nativeSessionId &&
     (status === 'completed' || (Boolean(snapshot.hasAssistantMessage) && !nonResumableCodes.includes(error?.code || '')));
-  const stopped = status === 'cancelled' || status === 'timed_out';
+  const stopped = status === 'cancelled' || status === 'timed_out' || result.error?.code === 'BUFFER_LIMIT';
   return {
     status,
     isError: status !== 'completed',

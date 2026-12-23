@@ -874,3 +874,50 @@ test('#231 #233 #245: Claude waits for background notification turns, sums usage
     assert.ok(!preEvents.some(e => e.type === 'assistant_message' || e.type === 'assistant_delta'));
     assert.equal(activeProcesses.size, 0);
   }));
+
+test('#331: Claude completes a turn whose stream-json carries a 2 MiB tool_result record', () =>
+  withFixture(async ({ dir }) => {
+    process.env.CLAUDE_FIXTURE_SCENARIO = 'large-tool-result';
+    const result = await executeClaude('Read the large file', { cwd: dir, model: MODEL });
+    assert.equal(result.status, 'completed', result.error?.message);
+    assert.equal(result.isError, false);
+    assert.equal(result.output, 'OK');
+    assert.equal(result.truncated, false);
+  }));
+
+test('#334: Claude returns partial progress and BUFFER_LIMIT naming the limit and record type on a >16 MiB record', () =>
+  withFixture(async ({ dir }) => {
+    const { executeTask } = require('../../../src/execution/controller.ts');
+    const { formatExecutionResult } = require('../../../src/mcp/result.ts');
+    const { saveConfig } = require('../../../src/config.ts');
+    const { readResult } = require('../../helpers/result.cjs');
+    const prevDir = process.env.coagent8_DIR;
+    process.env.coagent8_DIR = dir;
+    try {
+      await saveConfig({ defaultBackend: 'claude', routing: { strategy: 'fixed', allowedBackends: ['claude'] } });
+      process.env.CLAUDE_FIXTURE_SCENARIO = 'oversized-record';
+      const result = await executeClaude('Read huge file', { cwd: dir, model: MODEL });
+      assert.equal(result.status, 'failed');
+      assert.equal(result.isError, true);
+      assert.equal(result.truncated, true);
+      assert.equal(result.error?.code, 'BUFFER_LIMIT');
+      assert.match(result.error.message, /16 MiB/);
+      assert.match(result.error.message, /\buser\b/);
+      assert.match(result.output, /^\[Partial progress: .*\]\n\nOK$/);
+
+      const outcome = await executeTask('review prompt', 'public', { backend: 'claude', model: MODEL }, dir, null, null, {
+        requireEnvelope: true,
+        reviewContext: { expectedSnapshot: 'head-1', requiredChecks: ['typecheck'], inputComplete: true },
+      });
+      assert.equal(outcome.isError, true);
+      assert.equal(outcome.review?.verdict, 'NOT_RUN');
+      assert.equal(outcome.review?.reason, 'output limit');
+      const parsed = readResult(formatExecutionResult(outcome));
+      assert.equal(parsed.error?.code, 'BUFFER_LIMIT');
+      assert.equal(parsed.verdict, 'NOT_RUN');
+      assert.equal(parsed.truncated, true);
+      assert.match(parsed.answer, /^\[Partial progress: .*\]\n\nOK$/);
+    } finally {
+      process.env.coagent8_DIR = prevDir;
+    }
+  }));
