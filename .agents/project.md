@@ -62,8 +62,9 @@ isolation of turns from the user's own tools, files and MCP servers, and the
 publication tooling that holds registry credentials
 ([rule 12](rules/12-release-workflow.md))) gets the same `agy` implementation
 and `codex` review, and the coordinator checks its diff with extra care for
-the area's invariants. Every change gets the `codex` review and the
-coordinator's own check of the diff after it. Native runs of the claude CLI,
+the area's invariants. Every change gets the `codex` review (or its dated
+exception in "Reviewers") and the coordinator's own check of the diff after it.
+Native runs of the claude CLI,
 when evidence needs one, are done by the coordinator, since an agy turn sees
 CoAgent8's agy profile as `USERPROFILE` on Windows (#224).
 
@@ -97,10 +98,12 @@ criteria. A READY review alone never merges a change.
   (owner instructions 2026-11-26 and 2026-11-27), followed by the coordinator's
   own check of the change (Agent roles). The `agy` review is no longer
   required, since `agy` now implements the change.
-- While the `codex` usage limit is used up (owner decision 2026-12-23): the
-  required review runs with backend `claude`, in a separate session, on every
-  reviewed head; a second review with backend `agy` is optional and never
-  replaces it. Once `codex` is available again, the item above applies.
+- Exception while the current `codex` usage limit is used up, until it resets
+  on 2026-12-28 (owner decision 2026-12-23: "instead of the codex review an
+  independent claude can be run, and possibly agy neon"): the required review
+  runs with backend `claude`, in a separate session, on every reviewed head; a
+  second review with backend `agy` is optional and never replaces it. A later
+  exhausted limit needs a new decision of the owner.
 - P2 deferral: allowed with the owner's dated decision.
 
 Owner decision 2026-11-21 (#208, #211): reviewers run on the host without a
