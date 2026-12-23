@@ -10,6 +10,10 @@ Acceptance criteria and dated decisions, quoted:
 
 <<FILL: acceptance criteria and decisions>>
 
+Research findings (rule 16 "Research before a plan"):
+
+<<FILL: research findings with source and version>>
+
 Design and pattern to follow: <<FILL: design, files and symbols to follow, or "the rules only">>
 
 Change only these paths, and stop and report when the task needs another path or
