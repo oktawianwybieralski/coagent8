@@ -59,8 +59,10 @@ function decidePush({ sha, branch }, api) {
     return matrix(`the head of pull request #${number} was not up to date with its target`);
   }
 
-  // A run does not say which pull request it belongs to. One into another branch
-  // tested the merge of the same head with another base.
+  // A run's pull_requests field does not reliably name the pull request after the
+  // merge. A pull request into another branch can test the same head with another base.
+  // GitHub lists only merged and open pull requests for a commit, so a closed unmerged
+  // one with the same head is not found.
   const sharing = api.pullRequests(head).filter(pr => pr.head === head);
   if (sharing.length !== 1 || sharing[0].number !== number) {
     return matrix(`pull request #${number} is not the only one found with the head ${head}`);
