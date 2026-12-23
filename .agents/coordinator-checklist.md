@@ -50,7 +50,8 @@ command or script that a line names with `[script]` checks that part of it.
 10. `npm run changelog:check` (`[script]`), also with the PR title (rule 12 section 6). PR with
     the template, `Fixes #N` or `Refs #N`, the review lines, no AI attribution.
 11. The six CI jobs green on the head, one merge at a time, then watch the run of
-    the squash commit on `develop` until it is green (rule 16 "Red develop").
+    the squash commit on `develop` until it is green: the short one when its content
+    was tested on the PR, the full one otherwise (rule 16 "Red develop").
 12. Tick what the PR delivered on its issue; remove the worktree and its branch
     (`node tooling/agents/check-worktrees.mjs` `[script]`).
 13. Tags, releases and publication stay with the owner

@@ -8,14 +8,51 @@ on:
     branches: [develop, '[0-9]+.[0-9]+.x']
   pull_request:
     branches: [develop, '[0-9]+.[0-9]+.x']
+  # The daily full run of develop, the default branch (#392, owner decision 2026-12-23).
+  # GitHub delays scheduled runs most at the start of an hour.
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
 
-# The jobs only read the repository; artifact upload uses its own runtime token.
+# The test jobs only read the repository; artifact upload uses its own runtime token.
 permissions:
   contents: read
 
 jobs:
+  # Content that a green run already tested is not tested again (#392). A pull request
+  # and a manual run always run the tests, so they do not ask.
+  decide:
+    name: Decide whether the tests run
+    if: github.event_name == 'push' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      skip: ${{ steps.decision.outputs.skip }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+
+      - name: Look for a run that tested this content
+        id: decision
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node tooling/scripts/decide-ci-matrix.mjs
+
   test:
     name: Test on ${{ matrix.os }} (Node ${{ matrix.node-version }})
+    # Only an explicit answer skips the tests. Without a status function GitHub would skip
+    # them whenever the first job failed or was skipped, and a skipped job counts as passed.
+    needs: decide
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.decide.outputs.skip != 'true') }}
     runs-on: ${{ matrix.os }}
     # A complete job takes a few minutes; a hung test must not hold a runner for six hours.
     timeout-minutes: 30

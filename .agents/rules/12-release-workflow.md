@@ -121,7 +121,7 @@ patches. Before the first release candidate the owner creates `X.Y.x` from
 3. Open the PR into the target ([rule 16](16-repository-and-pull-requests.md#pull-requests)). It merges when the six CI jobs are
    green on its head and no P1/P2 finding is open; squash, and the repository
    deletes the merged branch.
-4. After each merge CI runs again on the target; a red run is repaired first
+4. After each merge CI runs on the target ([rule 14](14-quality-gate.md#ci)); a red run is repaired first
    ([rule 16](16-repository-and-pull-requests.md#red-develop)).
 5. A PR that meets the `Acceptance criteria` of a planned issue closes it.
 
