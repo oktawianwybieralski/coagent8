@@ -15,7 +15,10 @@ CHANGELOG.md
 # Verbatim Claude Code CLI output recorded for the fixtures.
 tests/fixtures/claude-cli/recordings/
 
+# Generated Claude Code wrappers (written by `npm run rules:sync`).
+.claude/rules/
+.claude/skills/
+
 # Local editor and agent settings, which are not tracked.
 .vscode/
-.claude/
 .local/

@@ -1,4 +1,17 @@
 {
   "schemaVersion": 1,
-  "instructions": [".agents/delegates/instructions.md"]
+  "instructions": [".agents/delegates/instructions.md"],
+  "claude": {
+    "settings": ".agents/delegates/claude-settings.json"
+  },
+  "files": [
+    "tooling/agents/agent-command-folders.mjs",
+    "tooling/agents/agent-command-gh.mjs",
+    "tooling/agents/agent-command-guard.mjs",
+    "tooling/agents/agent-command-push.mjs",
+    "tooling/agents/agent-command-verdicts.mjs",
+    "tooling/agents/agent-command-words.mjs",
+    "tooling/agents/agent-hook-input.mjs",
+    "tooling/agents/repository-identity.mjs"
+  ]
 }

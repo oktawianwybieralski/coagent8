@@ -68,7 +68,12 @@ before the push, since a pass on an existing build is not evidence for it.
   `.artifacts/` and `.task/`, or whose HEAD is neither on a branch of `origin` nor the head
   of a merged PR; a worktree another session uses; and a folder Git does not
   know that the agent did not just remove itself. These go to the owner with
-  what they hold.
+  what they hold. `node tooling/agents/check-worktrees.mjs` lists the leftovers
+  with the command for each, or says to ask the owner; it deletes nothing.
+- The command guard (`tooling/agents/agent-command-guard.mjs`), a hook in Claude
+  Code, refuses a branch switch of the main checkout and a worktree in the wrong
+  place, besides the pushes and publications that rules 12 and 16 forbid. It stops
+  mistakes and is no sandbox; a refusal is not worked around.
 - The coordinator's working notes (task specs, check reports, review texts, a
   handoff for a restart) live in the worktree's `.task/` folder, which
   `.gitignore` lists. No personal data, secrets or transcripts. The folder goes
