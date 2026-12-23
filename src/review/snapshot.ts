@@ -64,7 +64,7 @@ export const SNAPSHOT_OWNER_FILE = '.coagent8-owner.json';
 const SNAPSHOT_REF_PREFIX = 'refs/coagent8/review/';
 const CHECKOUT_CONFIG_PATTERN = '^core\\.(autocrlf|eol|symlinks|ignorecase)$';
 const DIFF_BINARY_CONFIG_PATTERN = '^diff\\..*\\.binary$';
-const MAX_ATTRIBUTE_FILE_BYTES = 1024 * 1024;
+const MAX_WATCHED_FILE_BYTES = 1024 * 1024;
 const LSTAT_CONCURRENCY = 64;
 const STALE_UNOWNED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -110,15 +110,17 @@ export interface ReviewSnapshot {
   attributesFilePath?: string;
   /** SHA-256 of {@link attributesFilePath} at materialization, or `null` when absent. */
   attributesFileDigest?: string | null;
+  /** SHA-256 of `<copy>/.git/config` at materialization. */
+  gitConfigDigest?: string;
 }
 
-type AttributeDigestResult = { ok: true; digest: string | null } | { ok: false };
+type FileDigestResult = { ok: true; digest: string | null } | { ok: false };
 
 /**
- * Hashes an attribute file with a 1 MiB cap, failing closed on symlinks, directories, oversized
+ * Hashes a regular file with a 1 MiB cap, failing closed on symlinks, directories, oversized
  * files, or any error other than `ENOENT`.
  */
-function readAttributeDigest(file: string): AttributeDigestResult {
+function readFileDigest(file: string): FileDigestResult {
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(file);
@@ -126,10 +128,10 @@ function readAttributeDigest(file: string): AttributeDigestResult {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, digest: null };
     return { ok: false };
   }
-  if (!stat.isFile() || stat.size > MAX_ATTRIBUTE_FILE_BYTES) return { ok: false };
+  if (!stat.isFile() || stat.size > MAX_WATCHED_FILE_BYTES) return { ok: false };
   try {
     const content = fs.readFileSync(file);
-    if (content.byteLength > MAX_ATTRIBUTE_FILE_BYTES) return { ok: false };
+    if (content.byteLength > MAX_WATCHED_FILE_BYTES) return { ok: false };
     return { ok: true, digest: crypto.createHash('sha256').update(content).digest('hex') };
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, digest: null };
@@ -204,24 +206,35 @@ async function patchDirectories(
 
 /**
  * Why a snapshot no longer shows the reviewed state after a turn, if it does not: its HEAD moved
- * off the reviewed commit, index flags were set, a tracked file changed, or `.gitattributes` /
- * `info/attributes` / the snapshot's `core.attributesFile` was added or modified. An ignored
- * `.gitattributes` counts when it appears in a directory of the reviewed patch
- * ({@link ReviewSnapshot.attributeFreeDirs}, #306); elsewhere (such as installed packages in
- * `node_modules`) it cannot affect the patch and does not count, like ordinary new untracked files
- * (such as test or build outputs).
+ * off the reviewed commit, its local Git configuration changed, index flags were set, a tracked
+ * file changed, or `.gitattributes` / `info/attributes` / the snapshot's `core.attributesFile` was
+ * added or modified. An ignored `.gitattributes` counts when it appears in a directory of the
+ * reviewed patch ({@link ReviewSnapshot.attributeFreeDirs}, #306); elsewhere (such as installed
+ * packages in `node_modules`) it cannot affect the patch and does not count, like ordinary new
+ * untracked files (such as test or build outputs).
  * @param snapshot - The snapshot the reviewer ran in.
  * @param context - The call's read context.
  * @returns The reason, or undefined when the snapshot is as it was made.
  */
 export async function snapshotChanged(snapshot: ReviewSnapshot, context?: BackendReadContext): Promise<string | undefined> {
+  if (snapshot.gitConfigDigest !== undefined) {
+    const currentConfig = readFileDigest(path.join(snapshot.path, '.git', 'config'));
+    if (!currentConfig.ok || currentConfig.digest !== snapshot.gitConfigDigest) {
+      return 'The reviewer changed Git configuration in the snapshot of the reviewed state';
+    }
+  }
   const copyEnv = isolatedCopyGitEnv();
-  const git = (args: string[]) => runGit(args, snapshot.path, context, reviewGitTimeout(context), undefined, undefined, copyEnv);
+  const git = (args: string[], onLine?: (line: string) => void) =>
+    runGit(args, snapshot.path, context, reviewGitTimeout(context), undefined, undefined, copyEnv, onLine);
   const head = (await git(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
   if (head !== snapshot.commit) return 'The reviewer moved the snapshot off the reviewed commit';
   // Index flags would hide an edit from status: a snapshot is made without any, so one is a change.
-  const flags = await git(['ls-files', '-v', '-z']);
-  if (flags.split('\0').some(entry => /^[a-zS] /.test(entry))) return 'The reviewer set index flags in the snapshot of the reviewed state';
+  // Stream line by line so a large index is not cut at the buffered output bound (#345).
+  let hasIndexFlags = false;
+  await git(['-c', 'core.quotePath=true', 'ls-files', '-v'], line => {
+    if (/^[a-zS] /.test(line)) hasIndexFlags = true;
+  });
+  if (hasIndexFlags) return 'The reviewer set index flags in the snapshot of the reviewed state';
   const status = await git(['status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=none']);
   if (status.length > 0) return 'The reviewer changed files in the snapshot of the reviewed state';
   // A new `.gitattributes`, or a modified `info/attributes` or `core.attributesFile`, alters how Git
@@ -234,13 +247,13 @@ export async function snapshotChanged(snapshot: ReviewSnapshot, context?: Backen
     return 'The reviewer changed attributes in the snapshot of the reviewed state';
   }
   const gitDir = (await git(['rev-parse', '--git-dir'])).trim();
-  const currentInfo = readAttributeDigest(path.resolve(snapshot.path, gitDir, 'info', 'attributes'));
+  const currentInfo = readFileDigest(path.resolve(snapshot.path, gitDir, 'info', 'attributes'));
   const expectedInfoDigest = snapshot.infoAttributesDigest === undefined ? null : snapshot.infoAttributesDigest;
   if (!currentInfo.ok || currentInfo.digest !== expectedInfoDigest) {
     return 'The reviewer changed attributes in the snapshot of the reviewed state';
   }
   if (snapshot.attributesFilePath) {
-    const currentAttrs = readAttributeDigest(snapshot.attributesFilePath);
+    const currentAttrs = readFileDigest(snapshot.attributesFilePath);
     const expectedAttrsDigest = snapshot.attributesFileDigest === undefined ? null : snapshot.attributesFileDigest;
     if (!currentAttrs.ok || currentAttrs.digest !== expectedAttrsDigest) {
       return 'The reviewer changed attributes in the snapshot of the reviewed state';
@@ -684,7 +697,7 @@ async function materialize(
   } else {
     fs.writeFileSync(attrsFile, '', { flag: 'wx' });
   }
-  const attrsDigestResult = readAttributeDigest(attrsFile);
+  const attrsDigestResult = readFileDigest(attrsFile);
   if (!attrsDigestResult.ok) {
     throw new Error('snapshot attributes file could not be verified');
   }
@@ -736,7 +749,7 @@ async function materialize(
     fs.mkdirSync(path.dirname(cloneInfoAttributes), { recursive: true });
     fs.copyFileSync(sourceInfoAttributes, cloneInfoAttributes);
   }
-  const infoDigestResult = readAttributeDigest(cloneInfoAttributes);
+  const infoDigestResult = readFileDigest(cloneInfoAttributes);
   if (!infoDigestResult.ok) {
     throw new Error('snapshot info/attributes could not be verified');
   }
@@ -763,6 +776,10 @@ async function materialize(
   if (prefix && !fs.statSync(path.join(repoDir, prefix), { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error('the reviewed revision has no such subdirectory');
   }
+  const configDigestResult = readFileDigest(path.join(cloneGitDir, 'config'));
+  if (!configDigestResult.ok || configDigestResult.digest === null) {
+    throw new Error('snapshot Git configuration could not be verified');
+  }
   const attributes = await partitionAttributeDirs(
     repoDir,
     await patchDirectories(eachLine, [commit, ...(info.base ? [info.base] : [])]),
@@ -779,6 +796,7 @@ async function materialize(
     infoAttributesDigest: infoDigestResult.digest,
     attributesFilePath: attrsFile,
     attributesFileDigest: attrsDigestResult.digest,
+    gitConfigDigest: configDigestResult.digest,
   };
 }
 

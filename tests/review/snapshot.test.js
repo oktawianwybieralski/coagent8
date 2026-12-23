@@ -2025,3 +2025,132 @@ test('Codex follow-up in a new snapshot resumes the same thread and updates snap
     adapterRegistry.claude = originalClaude;
   }
 });
+
+test('snapshotChanged blocks on local Git configuration changes while ordinary read commands stay allowed (#345)', async () => {
+  const { dir } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
+
+  await inSnapshot(dir, 'uncommitted', async snapshot => {
+    assert.ok(snapshot);
+    const inCopy = (...args) => execFileSync('git', args, { cwd: snapshot.path, encoding: 'utf8', windowsHide: true });
+
+    // Ordinary read commands a reviewer runs do not rewrite local Git configuration.
+    for (const cmd of [
+      ['status'],
+      ['status', '--porcelain=v1', '-z'],
+      ['diff', 'HEAD~1', 'HEAD'],
+      ['log', '-n', '5'],
+      ['show', 'HEAD'],
+      ['ls-files', '-v'],
+    ]) {
+      inCopy(...cmd);
+    }
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    const configPath = path.join(snapshot.path, '.git', 'config');
+    const originalConfig = fs.readFileSync(configPath);
+
+    // Changing core.attributesFile alters git diff output and must block.
+    const evilAttrs = path.join(tempDir, `evil-attrs-${++count}`);
+    fs.writeFileSync(evilAttrs, '* -diff\n');
+    inCopy('config', 'core.attributesFile', evilAttrs);
+    assert.match(inCopy('diff', 'HEAD~1', 'HEAD'), /Binary files .* differ/);
+    assert.match(await snapshotChanged(snapshot), /changed Git configuration/);
+    fs.writeFileSync(configPath, originalConfig);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    // Changing diff.<driver>.binary or include.path or extensions.worktreeConfig must block.
+    inCopy('config', 'diff.fixture.binary', 'true');
+    assert.match(await snapshotChanged(snapshot), /changed Git configuration/);
+    fs.writeFileSync(configPath, originalConfig);
+
+    inCopy('config', 'include.path', evilAttrs);
+    assert.match(await snapshotChanged(snapshot), /changed Git configuration/);
+    fs.writeFileSync(configPath, originalConfig);
+
+    inCopy('config', 'extensions.worktreeConfig', 'true');
+    assert.match(await snapshotChanged(snapshot), /changed Git configuration/);
+    fs.writeFileSync(configPath, originalConfig);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    // Missing, oversized (> 1 MiB), or non-file .git/config fails closed.
+    fs.rmSync(configPath);
+    assert.match(await snapshotChanged(snapshot), /changed Git configuration/);
+
+    fs.mkdirSync(configPath);
+    assert.match(await snapshotChanged(snapshot), /changed Git configuration/);
+    fs.rmSync(configPath, { recursive: true, force: true });
+
+    fs.writeFileSync(configPath, Buffer.concat([originalConfig, Buffer.alloc(1024 * 1024 + 1, 0x20)]));
+    assert.match(await snapshotChanged(snapshot), /changed Git configuration/);
+
+    fs.writeFileSync(configPath, originalConfig);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+  });
+});
+
+test('snapshotChanged sees index flags past the 4 MiB listing bound and allows a large unchanged repository (#345)', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'zz.txt'), 'one\n');
+  git('add', 'zz.txt');
+  git('commit', '-qm', 'add zz');
+  const blob = git('hash-object', '-w', 'zz.txt');
+
+  // Nested 180-byte directory segments keep each path component under NAME_MAX (255) and full
+  // paths under macOS PATH_MAX (1024) while crossing 4 MiB with ~6,200 entries.
+  const seg = 'a'.repeat(180);
+  const prefix = `${seg}/${seg}/${seg}/`;
+  const lines = [];
+  for (let i = 0; i < 6200; i++) {
+    lines.push(`100644 ${blob}\t${prefix}f${String(i).padStart(5, '0')}${'x'.repeat(140)}`);
+  }
+  execFileSync('git', ['update-index', '--index-info'], {
+    cwd: dir,
+    input: `${lines.join('\n')}\n`,
+    windowsHide: true,
+  });
+  git('commit', '-qm', 'many');
+
+  await inSnapshot(dir, 'HEAD', async (snapshot, skipped) => {
+    assert.ok(snapshot, skipped);
+    const inCopy = (...args) => execFileSync('git', args, { cwd: snapshot.path, encoding: 'utf8', windowsHide: true, maxBuffer: 1 << 28 });
+
+    // Confirm the index listing itself exceeds the 4 MiB buffer bound.
+    const listingBytes = Buffer.byteLength(inCopy('ls-files', '-v'));
+    assert.ok(listingBytes > 4 * 1024 * 1024, `expected listing > 4 MiB, got ${listingBytes}`);
+
+    // Unchanged large repository must not be blocked.
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    // Flagging the last entry (zz.txt, past the 4 MiB mark) hides its edit from git status,
+    // but snapshotChanged must still detect the index flag.
+    inCopy('update-index', '--assume-unchanged', 'zz.txt');
+    fs.writeFileSync(path.join(snapshot.path, 'zz.txt'), 'tampered\n');
+    assert.equal(inCopy('status', '--porcelain=v1', '--untracked-files=no'), '');
+    assert.match(await snapshotChanged(snapshot), /index flags/);
+
+    inCopy('update-index', '--no-assume-unchanged', 'zz.txt');
+    inCopy('checkout', '--', 'zz.txt');
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    inCopy('update-index', '--skip-worktree', 'zz.txt');
+    assert.match(await snapshotChanged(snapshot), /index flags/);
+
+    inCopy('update-index', '--no-skip-worktree', 'zz.txt');
+    assert.equal(await snapshotChanged(snapshot), undefined);
+  });
+});
+
+test('snapshotChanged keeps quoted filenames with newlines on one line so they do not look like index flags (#345)', async t => {
+  if (process.platform === 'win32') return t.skip('Windows filenames cannot contain newlines');
+  const { dir, git } = repo();
+  const weird = 'ok\nh fake.txt';
+  fs.writeFileSync(path.join(dir, weird), 'one\n');
+  git('add', weird);
+  git('commit', '-qm', 'newline name');
+
+  await inSnapshot(dir, 'HEAD', async snapshot => {
+    assert.ok(snapshot);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+  });
+});
