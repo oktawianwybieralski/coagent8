@@ -21,7 +21,8 @@ const { sha256File, readTarballPackageJson, readVsixPackageJson, createSynthetic
 const { BACKENDS, resolveBackendCommands, scenarioBackendEnv } = require('./backends.cjs');
 const { runScenarios, NotRun } = require('./scenarios.cjs');
 
-const SCHEMA_VERSION = '1.1.0';
+const SCHEMA_VERSION = '1.2.0';
+const HOST_EXECUTION_FLAG = '--accept-host-execution';
 const npm = process.env.npm_execpath || path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
 /** Budget for subprocess output quoted in evidence, in bytes. */
 const DIAGNOSTIC_BYTES = 1024;
@@ -181,10 +182,27 @@ function resolveCodeCli(customCodePath, env = process.env) {
  * Top-level keys a signed-in backend CLI rewrites in a watched file of the real home even
  * though its `HOME` and `USERPROFILE` are isolated. Observed 2026-10-18: the native Claude
  * Code 2.1.301 binary resolves the profile through the operating system and refreshes its
- * feature-flag cache timestamp in `~/.claude.json`. Accepted only with
+ * feature-flag cache timestamp in `~/.claude.json`. Accepted only when scenarios run with
  * `--with-backend-auth`, which shares backend state by design; any other change still fails.
  */
 const BACKEND_CACHE_KEYS = { '.claude.json': ['cachedGrowthBookFeaturesAt'] };
+
+/**
+ * Writes `"hostExecution": "accepted"` to `<isolatedHome>/.coagent8/config.json` once
+ * (exclusive create, mode `0600` in a `0700` directory); fails if the file already exists (#364).
+ *
+ * @param isolatedHome - The isolated `HOME`/`USERPROFILE` directory.
+ */
+function writeIsolatedHostConsent(isolatedHome) {
+  const configDir = path.join(isolatedHome, '.coagent8');
+  const configFile = path.join(configDir, 'config.json');
+  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(configFile, JSON.stringify({ schemaVersion: 1, hostExecution: 'accepted' }, null, 2) + '\n', {
+    encoding: 'utf8',
+    flag: 'wx',
+    mode: 0o600,
+  });
+}
 
 /**
  * Returns the standard client registration file paths in a home directory.
@@ -380,6 +398,11 @@ async function runAcceptance(options = {}) {
     versionAgreement: false,
     bundleSha256: null,
   };
+  const hostExecutionData = {
+    accepted: false,
+    source: null,
+  };
+  let scenariosStarted = false;
   let failure = null;
 
   try {
@@ -524,7 +547,18 @@ async function runAcceptance(options = {}) {
       return { details: `VSIX installed into ${path.basename(isolated.vscodeExtensions)}` };
     });
 
-    // 6. Runtime probe
+    // 6. Host consent, before the installed runtime first starts: its doctor may create config.json
+    // to record a default model (#364), and keeps the fields it finds there.
+    if (!isDryRun && options.withBackendAuth && options.acceptHostExecution) {
+      await runStep('step_host_consent', 'Record host execution consent in isolated configuration', () => {
+        writeIsolatedHostConsent(isolated.home);
+        hostExecutionData.accepted = true;
+        hostExecutionData.source = HOST_EXECUTION_FLAG;
+        return { details: `Wrote hostExecution: "accepted" to isolated config.json (${HOST_EXECUTION_FLAG})` };
+      });
+    }
+
+    // 7. Runtime probe
     await runStep('step_runtime_probe', 'Start installed runtime and verify doctor server_version', async () => {
       const installedEntry = path.join(isolated.npmPrefix, 'node_modules', 'coagent8', 'dist', 'index.cjs');
       if (!fs.existsSync(installedEntry)) {
@@ -575,7 +609,7 @@ async function runAcceptance(options = {}) {
       return { details: `Runtime ${startedVersion} matches both manifests` };
     });
 
-    // 7. Scenarios N2-N4 through the installed runtime and the real backend CLIs
+    // 8. Scenarios N2-N4 through the installed runtime and the real backend CLIs
     if (isDryRun) {
       steps.push({
         id: 'step_scenarios',
@@ -592,6 +626,14 @@ async function runAcceptance(options = {}) {
         durationMs: 0,
         details: 'The real backends need their sign-in: pass --with-backend-auth.',
       });
+    } else if (!options.acceptHostExecution) {
+      steps.push({
+        id: 'step_scenarios',
+        name: 'Execute live scenarios N2-N4 through real CLIs',
+        status: 'NOT_RUN',
+        durationMs: 0,
+        details: `Model turns run on this computer with your rights, without a sandbox: pass ${HOST_EXECUTION_FLAG}.`,
+      });
     } else {
       const parentEnv = options.parentEnv || process.env;
       let commands = null;
@@ -601,6 +643,7 @@ async function runAcceptance(options = {}) {
           details: (options.backends || BACKENDS).map(id => `${id}: ${commands[id].command ? 'found' : commands[id].reason}`).join('; '),
         };
       });
+      scenariosStarted = true;
       await runScenarios({
         entry: path.join(isolated.npmPrefix, 'node_modules', 'coagent8', 'dist', 'index.cjs'),
         env: { ...isolated.childEnv, ...scenarioBackendEnv(commands, { withBackendAuth: true, parentEnv, realHome }) },
@@ -616,10 +659,10 @@ async function runAcceptance(options = {}) {
     failure = err;
   }
 
-  // 8. Home preservation verification, also after a failed step
+  // 9. Home preservation verification, also after a failed step
   try {
     await recordStep('step_home_preservation', 'Verify user home preservation and isolation', () => {
-      const backendWrites = verifyHomePreservation(homePreSnapshot, options.withBackendAuth && !isDryRun);
+      const backendWrites = verifyHomePreservation(homePreSnapshot, scenariosStarted);
       return {
         details: `Verified ${preservationWatchlist.length} real home registration paths: ${preservationWatchlist.map(p => path.basename(p)).join(', ')}; ${backendWrites.length ? `only backend cache keys changed: ${backendWrites.join('; ')}` : 'all untouched'}`,
       };
@@ -640,6 +683,7 @@ async function runAcceptance(options = {}) {
     durationMs: Date.now() - startTime,
     status,
     mode,
+    hostExecution: hostExecutionData,
     artifacts,
     host: hostData,
     runtime: runtimeData,

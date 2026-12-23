@@ -14,6 +14,7 @@ function parseArgs(argv) {
     codePath: null,
     keepTemp: false,
     withBackendAuth: false,
+    acceptHostExecution: false,
     backends: null,
     models: {},
     cheapest: false,
@@ -29,6 +30,8 @@ function parseArgs(argv) {
       options.cheapest = true;
     } else if (arg === '--with-backend-auth') {
       options.withBackendAuth = true;
+    } else if (arg === '--accept-host-execution') {
+      options.acceptHostExecution = true;
     } else if (arg === '--backends' && i + 1 < argv.length) {
       options.backends = argv[++i]
         .split(',')
@@ -51,12 +54,15 @@ function parseArgs(argv) {
       console.log(
         [
           'Usage: node tooling/acceptance/cli.cjs [--dry-run] [--tarball <path>] [--vsix <path>] [--evidence <path>]',
-          '         [--code-path <path>] [--keep-temp] [--with-backend-auth] [--backends codex,claude,agy] [--model <backend>=<model>] [--cheapest]',
+          '         [--code-path <path>] [--keep-temp] [--with-backend-auth] [--accept-host-execution] [--backends codex,claude,agy] [--model <backend>=<model>] [--cheapest]',
           '',
-          '--with-backend-auth  Let the scenario servers use your real Codex, Claude Code and agy sign-in in place',
-          '                     (shared writable backend state; credentials are never copied). Without it the',
-          '                     scenarios N2-N4 are NOT_RUN.',
-          '--cheapest           Use the lowest-priced model of each backend instead of its default (what users get).',
+          '--with-backend-auth      Let the scenario servers use your real Codex, Claude Code and agy sign-in in place',
+          '                         (shared writable backend state; credentials are never copied). Without it the',
+          '                         scenarios N2-N4 are NOT_RUN.',
+          '--accept-host-execution  Accept that agents run on this computer with your rights, without a sandbox,',
+          '                         and write "hostExecution": "accepted" to the isolated configuration. Required',
+          '                         with --with-backend-auth for scenarios N2-N4.',
+          '--cheapest               Use the lowest-priced model of each backend instead of its default (what users get).',
         ].join('\n'),
       );
       process.exit(0);
@@ -97,7 +103,11 @@ async function main() {
   }
 }
 
-main().catch(err => {
-  console.error(`Fatal acceptance error: ${err.message}`);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch(err => {
+    console.error(`Fatal acceptance error: ${err.message}`);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { parseArgs, main };
