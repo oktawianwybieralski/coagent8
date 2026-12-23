@@ -45,8 +45,8 @@ the GitHub Release (#267). `0.8.2` (milestone `0.8.2`: review as in a chat in it
 default effort per backend, build switching without a reload, the delegate
 `RESULT` section and the full reference) is released. `0.8.3` (milestone `0.8.3`:
 messages to a delegated task (#330), project instructions (#335), the limit of an
-event line (#331, #341) and fixes of reviews and agy turns) is being released from
-`develop`. It adds features under a patch number, since `0.9.0` is reserved for
+event line (#331, #341) and fixes of reviews and agy turns) is released
+(2026-12-23). It adds features under a patch number, since `0.9.0` is reserved for
 the release candidate. Agents merge a PR
 when its gate and CI pass and every required reviewer is READY on its head
 ([standing go-ahead](../.agents/project.md#standing-go-aheads) of 2026-11-02);
