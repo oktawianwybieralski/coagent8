@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { getEventListeners } = require('node:events');
@@ -301,6 +302,44 @@ test('missing command, async spawn failure, closed stdin and native executable a
   assert.equal(badCwd.status, 'failed');
   const result = await runCommand(process.execPath, ['-e', 'process.stdin.destroy();process.exit(0)'], { stdinInput: 'x'.repeat(65536) });
   assert.equal(result.status, 'completed', result.stderr);
+});
+
+test('stdin ECONNRESET completes the run while other stdin write errors fail with their code (#386)', async () => {
+  // Inject the write error because the closing-peer ECONNRESET race is macOS only.
+  const runWithStdinError = async code => {
+    const original = net.Socket.prototype._writeGeneric;
+    let injected = false;
+    net.Socket.prototype._writeGeneric = function (writev, data, encoding, cb) {
+      if (this === process.stdout || this === process.stderr) return original.call(this, writev, data, encoding, cb);
+      net.Socket.prototype._writeGeneric = original;
+      injected = true;
+      const err = new Error(code ? `write ${code}` : 'write failed');
+      if (code) err.code = code;
+      cb(err);
+    };
+    try {
+      const result = await runCommand(process.execPath, ['-e', 'console.log("ran")'], { stdinInput: 'input' });
+      assert.equal(injected, true, 'expected child stdin write to be intercepted');
+      return result;
+    } finally {
+      net.Socket.prototype._writeGeneric = original;
+    }
+  };
+
+  const reset = await runWithStdinError('ECONNRESET');
+  assert.equal(reset.status, 'completed', reset.stderr);
+  assert.equal(reset.exitCode, 0);
+  assert.equal(reset.stdout.trim(), 'ran');
+
+  const ioError = await runWithStdinError('EIO');
+  assert.equal(ioError.status, 'failed');
+  assert.equal(ioError.error.code, 'PROCESS_ERROR');
+  assert.equal(ioError.error.message, 'CLI stdin failed (EIO).');
+
+  const noCode = await runWithStdinError();
+  assert.equal(noCode.status, 'failed');
+  assert.equal(noCode.error.code, 'PROCESS_ERROR');
+  assert.equal(noCode.error.message, 'CLI stdin failed.');
 });
 
 test('layer 2: terminateProcessTree stops the owned root through its handle and is idempotent', async () => {
