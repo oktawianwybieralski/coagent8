@@ -70,7 +70,7 @@ The coordinator passes `model` by the kind of task (owner decision 2026-12-23):
 
 A task that turns out to be harder than its row moves up. The table names families,
 not versions: the coordinator takes the newest one `doctor` lists. It covers
-implementation only; the reviewer's model comes from the configuration ("Reviewers").
+delegated work; the reviewer's model comes from the configuration ("Reviewers").
 
 A change to a boundary where a mistake directly exposes the user (the consent to run
 on the host, model consent and cost governance
@@ -80,8 +80,8 @@ and tooling ([rule 17](rules/17-repository-settings.md))) is critical, and the
 coordinator checks its diff with extra care for the area's invariants. Every change
 gets the `codex` review (or its dated exception in "Reviewers") and the coordinator's
 own check of the diff after it. Native runs of CoAgent8 with a real backend, when
-evidence needs one, are done by the coordinator, since a delegate's turn cannot start
-another model turn (`src/execution/nested-turn.ts`).
+evidence needs one, are done by the coordinator, since a CoAgent8 started
+inside a delegate's turn refuses model turns (`src/execution/nested-turn.ts`).
 
 Parallel work (owner decision 2026-11-27): each task gets its own Git worktree
 ([rule 14](rules/14-quality-gate.md#worktrees-and-local-files)), and its delegate
@@ -97,7 +97,8 @@ pattern to follow and the rules that apply; the exact check commands
 (`checks`); and what to return: changed paths, assumptions, the search behind each
 new function, each check as PASS, FAIL or NOT_RUN with its reason, and a PR body
 draft. One delegate session per worktree at a time; the long suites run
-in a turn of their own (Haiku, above) and the coordinator reads their output. Besides the task text, a turn gets the instructions that
+in a turn of their own (Haiku, above) and the coordinator reads their output. Besides
+the task text, a turn gets the instructions that
 [`coagent8.json`](coagent8.json) names once the owner lists this repository under
 `projects` in `~/.coagent8/config.json` (#335).
 
@@ -120,8 +121,8 @@ criteria. A READY review alone never merges a change.
   stands in for `codex` while the current `codex` usage limit is used up, until
   it resets on 2026-12-28 (owner decision 2026-12-23). It runs in a separate
   session, never the implementer's, on every reviewed head and is recorded as
-  `Independent review (claude in place of codex): ...; reason: <why>`. A second review with backend `agy` is
-  optional and never replaces it. A later exhausted limit needs a new decision
+  `Independent review (claude in place of codex): ...; reason: <why>`. A
+  second review with backend `agy` is optional and never replaces it. A later exhausted limit needs a new decision
   of the owner.
 - Comments after review (core rule 03 "Evidence in the PR"): not allowed; no
   script of this project proves that only comments changed, so a new head is

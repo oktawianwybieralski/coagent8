@@ -25,8 +25,10 @@ The rules decide; this skill gives the order. The short form is the
    - A non-trivial plan gets a CoAgent8 `consult` first.
    - Fill [`task-specs/implement.md`](../../task-specs/implement.md): replace every
      `<<FILL: ...>>` and pass the whole text inline in `task`. Set
-     `workspace_path` to the worktree, `model` by the table in `project.md`, `scope`
-     to the allowed paths, `checks` to the exact commands and `mode: async`. Keep a copy in `.task/`.
+     `backend` to `claude` (without it the server may choose `agy`), `model` by the
+     table in `project.md`, `workspace_path` to the worktree, `scope` to the allowed
+     paths, `checks` to the exact commands and `mode: async`.
+     Keep a copy in `.task/`.
    - While it runs, prepare the next task. A correction to a running or ended
      task goes to its `task_handle` with `session` (`action: "send"`).
    - Read the whole diff and the changed and untracked files against the scope;
