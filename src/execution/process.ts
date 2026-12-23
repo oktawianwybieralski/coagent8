@@ -46,8 +46,8 @@ import { redactDiagnostic } from '../security/redaction.js';
 const MAX_BUFFER_BYTES = 512 * 1024;
 /**
  * Upper bound for a single line of a backend turn's event stream (16 MiB).
- * Accommodates large tool-result records and escaped 4 MiB prompts (6x JSON escaping
- * plus framing headroom), while capping single-record allocation (#57, #331).
+ * Accommodates large tool-result records (#331) and the longest accepted character prompt
+ * (1,048,576 characters) when JSON-escaped (#57), while capping one record's memory.
  */
 export const MAX_EVENT_LINE_BYTES = 16 * 1024 * 1024;
 /** Default execution deadline in milliseconds (15 minutes / 900,000 ms). */
