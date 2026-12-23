@@ -953,7 +953,7 @@ test('in a loop a message joins the worker turn and reaches the review; one sent
     const sent = await handleSession({ action: 'send', task_handle: taskHandle, message: 'DURING_WORK' }, repo, approve);
     assert.equal(sent.structuredContent.delivery, 'steered');
     hold.release();
-    const done = await finished(taskHandle, 20000);
+    const done = await finished(taskHandle);
     assert.match(done.result.text, /Loop by CoAgent8: passed/);
     assert.equal(during.structuredContent.delivery, 'queued');
     assert.match(prompts[0], /DURING_WORK/);
