@@ -521,3 +521,32 @@ test('#284: review errors report Verdict: NOT_RUN (<short reason>), while pre-ev
   assert.match(parsedPartial.answer, /^SNAPSHOT: s#1$/m);
   assert.match(partialOutcome.content[0].text, /^Verdict: BLOCKED \(Blocker issue \[P1\/P2\] reported; Review coverage is partial\)$/m);
 });
+
+test('formatExecutionResult renders Project: <ref> <short commit> without local root (#335)', () => {
+  const formatted = formatExecutionResult(
+    'claude',
+    {
+      status: 'completed',
+      isError: false,
+      output: 'ok',
+      model: 'claude-sonnet-4-6',
+      truncated: false,
+      continuationAvailable: false,
+    },
+    '',
+    null,
+    { turn: 1, toolCount: 0, durationMs: 100, historyAvailable: false },
+    {
+      projectProfile: {
+        root: '/secret/local/repo-path',
+        ref: 'origin/develop',
+        commit: '3dc19ef0123456789abcdef0123456789abcdef0',
+        shortCommit: '3dc19ef',
+      },
+    },
+  );
+  const text = formatted.content[0].text;
+  assert.match(text, /^Project: origin\/develop 3dc19ef$/m);
+  assert.doesNotMatch(text, /\/secret\/local\/repo-path/);
+  assert.equal(readResult(formatted).projectProfile, 'origin/develop 3dc19ef');
+});

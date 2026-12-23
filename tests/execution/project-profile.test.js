@@ -1,0 +1,752 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-exec-project-profile-'));
+const configFile = path.join(tempDir, 'config.json');
+process.env.coagent8_DIR = tempDir;
+process.env.coagent8_CONFIG = configFile;
+process.env.coagent8_HOST_EXECUTION = 'accepted';
+process.env.CODEX_PATH = path.resolve(__dirname, '../fixtures/codex-cli/codex.cjs');
+process.env.CLAUDE_PATH = path.resolve(__dirname, '../fixtures/claude-cli/claude.cjs');
+process.env.AGY_PATH = path.resolve(__dirname, '../fixtures/agy-cli/agy.cjs');
+process.env.CODEX_CONFIG_PATH = path.join(tempDir, 'codex-config.toml');
+process.env.CODEX_FIXTURE_CAPTURE = path.join(tempDir, 'codex-capture.json');
+process.env.CLAUDE_FIXTURE_CAPTURE = path.join(tempDir, 'claude-capture.json');
+process.env.coagent8_FIXTURE_CAPTURE = path.join(tempDir, 'agy-capture.json');
+
+const { executeTask } = require('../../src/execution/controller.ts');
+const { handleReview } = require('../../src/mcp/tools/review.tool.ts');
+const { runDoctor, runModelReport, formatDoctorSummary } = require('../../src/diagnostics/doctor.ts');
+const { CLAUDE_TOOLS, CLAUDE_TURN_SYSTEM_PROMPT } = require('../../src/backends/claude/adapter.ts');
+const { getSession } = require('../../src/sessions/session.ts');
+const { readResult } = require('../helpers/result.cjs');
+
+test.after(() => {
+  fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+function git(cwd, ...args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
+}
+
+function initRepo(dir, files) {
+  fs.mkdirSync(dir, { recursive: true });
+  git(dir, 'init', '-q');
+  git(dir, 'config', 'user.name', 'Test User');
+  git(dir, 'config', 'user.email', 'test@example.invalid');
+  for (const [rel, content] of Object.entries(files)) {
+    const full = path.join(dir, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+  }
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-qm', 'initial');
+  return git(dir, 'rev-parse', 'HEAD');
+}
+
+function commitFiles(dir, files, message) {
+  for (const [rel, content] of Object.entries(files)) {
+    const full = path.join(dir, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+  }
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', message);
+  return git(dir, 'rev-parse', 'HEAD');
+}
+
+function writeConfig(config) {
+  fs.writeFileSync(
+    configFile,
+    JSON.stringify({
+      schemaVersion: 1,
+      hostExecution: 'accepted',
+      routing: { strategy: 'fixed', allowedBackends: ['codex', 'claude', 'agy'] },
+      governance: {
+        priceMultiplier: 2,
+        askAbovePrice: 20,
+        models: { allow: ['claude-sonnet-4-6', 'gpt-6.1-sol', 'gemini-3.8-flash-high'], ask: [], deny: [] },
+      },
+      ...config,
+    }),
+  );
+}
+
+function readAndRemove(file) {
+  if (!fs.existsSync(file)) return null;
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.unlinkSync(file);
+  return data;
+}
+
+function normalizeVolatileClaudeArgs(argv) {
+  const out = [...argv];
+  const idx = out.indexOf('--session-id');
+  if (idx >= 0) out[idx + 1] = '<SESSION_ID>';
+  return out;
+}
+
+test('without matching projects, compiled arguments of all three backends match base commit lists verbatim', async () => {
+  const repoDir = path.join(tempDir, 'baseline-repo');
+  const otherRepoDir = path.join(tempDir, 'other-repo');
+  initRepo(repoDir, { 'README.md': 'hi\n' });
+  initRepo(otherRepoDir, {
+    'AGENTS.md': 'other\n',
+    '.agents/coagent8.json': JSON.stringify({ schemaVersion: 1, instructions: ['AGENTS.md'] }),
+  });
+
+  // Exact argument lists compiled at base commit 7fff089 for each backend.
+  const expectedCodexArgs = [
+    'app-server',
+    '-c',
+    'sandbox_mode="danger-full-access"',
+    '-c',
+    'approval_policy="never"',
+    ...(process.platform === 'win32' ? ['-c', 'allow_login_shell=false'] : []),
+    '-c',
+    'features.apps=false',
+    '-c',
+    'features.plugins=false',
+    '-c',
+    'features.remote_plugin=false',
+    '-c',
+    'features.browser_use=false',
+    '-c',
+    'features.browser_use_external=false',
+    '-c',
+    'features.computer_use=false',
+    '-c',
+    'features.in_app_browser=false',
+    '-c',
+    'features.skill_mcp_dependency_install=false',
+    '-c',
+    'features.tool_suggest=false',
+    '-c',
+    'features.hooks=false',
+    '-c',
+    'features.multi_agent=false',
+    '-c',
+    'features.multi_agent_v2=false',
+  ];
+  const expectedClaudeArgv = [
+    '-p',
+    '--restricted',
+    '--tools',
+    'Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch',
+    '--permission-mode',
+    'dontAsk',
+    '--permission-prompts',
+    'none',
+    '--settings',
+    '{"disableAllHooks":true,"permissions":{"allow":["Read","Glob","Grep","Edit","Write","Bash","WebFetch","WebSearch"]}}',
+    '--strict-mcp-config',
+    '--mcp-config',
+    '{"mcpServers":{}}',
+    '--input-format',
+    'stream-json',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--include-partial-messages',
+    '--append-system-prompt',
+    CLAUDE_TURN_SYSTEM_PROMPT,
+    '--model',
+    'claude-sonnet-4-6',
+    '--session-id',
+    '<SESSION_ID>',
+  ];
+  const expectedAgyArgs = [
+    '--dangerously-skip-permissions',
+    '--output-format',
+    'stream-json',
+    '--add-dir',
+    path.resolve(repoDir),
+    '--model',
+    'gemini-3.8-flash-high',
+  ];
+
+  // 1. No projects key at all.
+  writeConfig({});
+  await executeTask('hello', 'hello', { backend: 'codex', model: 'gpt-6.1-sol' }, repoDir);
+  const codexBase = readAndRemove(process.env.CODEX_FIXTURE_CAPTURE);
+  await executeTask('hello', 'hello', { backend: 'claude', model: 'claude-sonnet-4-6' }, repoDir);
+  const claudeBase = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+  await executeTask('hello', 'hello', { backend: 'agy', model: 'gemini-3.8-flash-high' }, repoDir);
+  const agyBase = readAndRemove(process.env.coagent8_FIXTURE_CAPTURE);
+
+  assert.deepEqual(codexBase.args, expectedCodexArgs);
+  assert.equal('developerInstructions' in codexBase.records.find(r => r.method === 'thread/start').params, false);
+  assert.deepEqual(normalizeVolatileClaudeArgs(claudeBase.argv), expectedClaudeArgv);
+  assert.deepEqual(agyBase.args, expectedAgyArgs);
+
+  // 2. Unrelated repo configured in projects -> same workspace receives no profile and identical args.
+  writeConfig({ projects: [{ root: otherRepoDir, ref: 'HEAD' }] });
+  await executeTask('hello', 'hello', { backend: 'codex', model: 'gpt-6.1-sol' }, repoDir);
+  const codexAfter = readAndRemove(process.env.CODEX_FIXTURE_CAPTURE);
+  await executeTask('hello', 'hello', { backend: 'claude', model: 'claude-sonnet-4-6' }, repoDir);
+  const claudeAfter = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+  await executeTask('hello', 'hello', { backend: 'agy', model: 'gemini-3.8-flash-high' }, repoDir);
+  const agyAfter = readAndRemove(process.env.coagent8_FIXTURE_CAPTURE);
+
+  assert.deepEqual(codexAfter.args, expectedCodexArgs);
+  assert.deepEqual(
+    codexAfter.records.map(r => ({ method: r.method, params: r.params })),
+    codexBase.records.map(r => ({ method: r.method, params: r.params })),
+  );
+  assert.deepEqual(normalizeVolatileClaudeArgs(claudeAfter.argv), expectedClaudeArgv);
+  assert.equal(claudeAfter.stdin, claudeBase.stdin);
+  assert.deepEqual(agyAfter.args, expectedAgyArgs);
+  assert.equal(agyAfter.prompt, agyBase.prompt);
+});
+
+test('Claude Code in a worktree gets pinned instructions, hooks, attribution, and footer, ignoring dirty worktree edits', async () => {
+  const repoDir = path.join(tempDir, 'claude-proj-repo');
+  const wtDir = path.join(tempDir, 'claude-proj-wt');
+  const guardScript = [
+    'console.log(JSON.stringify({',
+    '  cwd: process.env.CLAUDE_PROJECT_DIR,',
+    '  nested: process.env.COAGENT8_NESTED_TURN,',
+    '  coagent8Config: process.env.coagent8_CONFIG,',
+    '  hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: "blocked by project guard" }',
+    '}));',
+  ].join('\n');
+
+  const commit = initRepo(repoDir, {
+    'AGENTS.md': 'PINNED INSTRUCTION LINE 42\n',
+    '.agents/scripts/guard.mjs': guardScript,
+    '.agents/claude-hooks.json': JSON.stringify({
+      hooks: {
+        PreToolUse: [
+          { matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${COAGENT8_PROJECT_FILES}/.agents/scripts/guard.mjs"' }] },
+        ],
+      },
+      attribution: { commit: '', pr: '' },
+    }),
+    '.agents/coagent8.json': JSON.stringify({
+      schemaVersion: 1,
+      instructions: ['AGENTS.md'],
+      claude: { settings: '.agents/claude-hooks.json' },
+      files: ['.agents/scripts'],
+    }),
+  });
+  git(repoDir, 'branch', 'origin/develop');
+  git(repoDir, 'worktree', 'add', '-q', wtDir, '-b', 'feature');
+
+  // Worktree modifies AGENTS.md and hooks -> must be ignored.
+  fs.writeFileSync(path.join(wtDir, 'AGENTS.md'), 'WORKTREE MODIFIED INSTRUCTION\n');
+  fs.writeFileSync(path.join(wtDir, '.agents/claude-hooks.json'), JSON.stringify({ hooks: {} }));
+
+  writeConfig({ projects: [{ root: repoDir, ref: 'origin/develop' }] });
+  process.env.CLAUDE_FIXTURE_SCENARIO = 'run-hooks';
+  try {
+    const res = await executeTask('check repo', 'check repo', { backend: 'claude', model: 'claude-sonnet-4-6' }, wtDir);
+    assert.equal(res.isError, false);
+    const parsed = readResult(res);
+    assert.equal(parsed.projectProfile, `origin/develop ${commit.slice(0, 7)}`);
+
+    const cap = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+    assert.ok(cap.argv.includes('--append-system-prompt-file'));
+    assert.ok(!cap.argv.includes('--append-system-prompt'));
+    assert.match(cap.systemPromptFileContent, new RegExp(CLAUDE_TURN_SYSTEM_PROMPT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(cap.systemPromptFileContent, /PINNED INSTRUCTION LINE 42/);
+    assert.doesNotMatch(cap.systemPromptFileContent, /WORKTREE MODIFIED INSTRUCTION/);
+
+    const settings = JSON.parse(cap.settingsFileContent);
+    assert.equal(settings.disableAllHooks, undefined);
+    assert.deepEqual(settings.permissions, { allow: [...CLAUDE_TOOLS] });
+    assert.deepEqual(settings.attribution, { commit: '', pr: '' });
+    assert.ok(settings.hooks.PreToolUse[0].hooks[0].command.includes('/files/.agents/scripts/guard.mjs'));
+
+    assert.equal(cap.hookResults.length, 1);
+    assert.equal(cap.hookResults[0].exitCode, 0);
+    const hookOut = JSON.parse(cap.hookResults[0].stdout);
+    assert.equal(fs.realpathSync.native(hookOut.cwd), fs.realpathSync.native(wtDir));
+    assert.equal(hookOut.nested, '1');
+    assert.ok(
+      fs.realpathSync.native(path.dirname(hookOut.coagent8Config)).startsWith(fs.realpathSync.native(os.tmpdir()) + path.sep),
+      'hooks inherit disposable turn environment paths (#248)',
+    );
+    assert.equal(hookOut.hookSpecificOutput.permissionDecision, 'deny');
+  } finally {
+    delete process.env.CLAUDE_FIXTURE_SCENARIO;
+  }
+});
+
+test('Claude keeps hooks off when profile has no claude settings', async () => {
+  const repoDir = path.join(tempDir, 'claude-no-hooks-repo');
+  initRepo(repoDir, {
+    'AGENTS.md': 'Instruction only.\n',
+    '.agents/coagent8.json': JSON.stringify({ schemaVersion: 1, instructions: ['AGENTS.md'] }),
+  });
+  writeConfig({ projects: [{ root: repoDir, ref: 'HEAD' }] });
+
+  await executeTask('hi', 'hi', { backend: 'claude', model: 'claude-sonnet-4-6' }, repoDir);
+  const cap = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+  assert.deepEqual(JSON.parse(cap.argv[cap.argv.indexOf('--settings') + 1]), {
+    disableAllHooks: true,
+    permissions: { allow: [...CLAUDE_TOOLS] },
+  });
+  assert.match(cap.systemPromptFileContent, /Instruction only\./);
+});
+
+test('Codex receives delimited instructions in prompt on a fresh turn without developerInstructions and hooks feature off', async () => {
+  const repoDir = path.join(tempDir, 'codex-proj-repo');
+  const commit = initRepo(repoDir, {
+    'AGENTS.md': 'CODEX PINNED RULE\n',
+    '.agents/coagent8.json': JSON.stringify({ schemaVersion: 1, instructions: ['AGENTS.md'] }),
+  });
+  writeConfig({ projects: [{ root: repoDir, ref: 'HEAD' }] });
+
+  const t1 = await executeTask('turn 1', 'turn 1', { backend: 'codex', model: 'gpt-6.1-sol' }, repoDir);
+  assert.equal(readResult(t1).projectProfile, `HEAD ${commit.slice(0, 7)}`);
+  const cap1 = readAndRemove(process.env.CODEX_FIXTURE_CAPTURE);
+  assert.ok(cap1.args.includes('features.hooks=false'));
+  const startReq = cap1.records.find(r => r.method === 'thread/start');
+  assert.equal('developerInstructions' in startReq.params, false);
+  assert.match(cap1.prompt, /\[PROJECT INSTRUCTIONS\][\s\S]*CODEX PINNED RULE[\s\S]*\[END PROJECT INSTRUCTIONS\]\nturn 1$/);
+
+  const t2 = await executeTask('turn 2', 'turn 2', { backend: 'codex', session_handle: t1.sessionHandle }, repoDir);
+  assert.equal(t2.isError, false);
+  const cap2 = readAndRemove(process.env.CODEX_FIXTURE_CAPTURE);
+  const resumeReq = cap2.records.find(r => r.method === 'thread/resume');
+  assert.equal('developerInstructions' in resumeReq.params, false);
+  assert.doesNotMatch(cap2.prompt, /\[PROJECT INSTRUCTIONS\]/);
+});
+
+test('all three backends deliver new/changed instructions in prompt on resume, omit unchanged ones, and store projectInstructionsHash', async () => {
+  const repoDir = path.join(tempDir, 'continuation-repo');
+  initRepo(repoDir, {
+    'AGENTS.md': 'INITIAL RULE V1\n',
+    '.agents/hooks-v1.json': JSON.stringify({
+      hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo v1' }] }] },
+    }),
+    '.agents/coagent8.json': JSON.stringify({
+      schemaVersion: 1,
+      instructions: ['AGENTS.md'],
+      claude: { settings: '.agents/hooks-v1.json' },
+    }),
+  });
+  git(repoDir, 'branch', 'ref-under-test');
+  git(repoDir, 'branch', 'v1-ref');
+  const v2Commit = commitFiles(
+    repoDir,
+    {
+      'AGENTS.md': 'UPDATED RULE V2\n',
+      '.agents/hooks-v1.json': JSON.stringify({
+        hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo v2' }] }] },
+      }),
+    },
+    'v2',
+  );
+  git(repoDir, 'branch', 'v2-ref', v2Commit);
+
+  const captureFileFor = backend =>
+    ({
+      claude: process.env.CLAUDE_FIXTURE_CAPTURE,
+      codex: process.env.CODEX_FIXTURE_CAPTURE,
+      agy: process.env.coagent8_FIXTURE_CAPTURE,
+    })[backend];
+  const promptOf = (backend, cap) => (backend === 'claude' ? cap.stdin : cap.prompt);
+
+  for (const [backend, model] of [
+    ['agy', 'gemini-3.8-flash-high'],
+    ['claude', 'claude-sonnet-4-6'],
+    ['codex', 'gpt-6.1-sol'],
+  ]) {
+    // Turn 1 on v1 -> delivers v1 (native or prompt) and records projectInstructionsHash.
+    git(repoDir, 'branch', '-f', 'ref-under-test', 'v1-ref');
+    writeConfig({ projects: [{ root: repoDir, ref: 'ref-under-test' }] });
+    const t1 = await executeTask('task 1', 'task 1', { backend, model }, repoDir);
+    const cap1 = readAndRemove(captureFileFor(backend));
+    const hashV1 = getSession(t1.sessionHandle).projectInstructionsHash;
+    assert.match(hashV1, /^[a-f0-9]{64}$/, `${backend}: turn 1 stores hash`);
+    if (backend === 'agy' || backend === 'codex') {
+      assert.match(
+        promptOf(backend, cap1),
+        /\[PROJECT INSTRUCTIONS\][\s\S]*replace any earlier project instructions[\s\S]*INITIAL RULE V1[\s\S]*\[END PROJECT INSTRUCTIONS\]\ntask 1$/,
+      );
+    }
+    if (backend === 'codex') {
+      assert.equal('developerInstructions' in cap1.records.find(r => r.method === 'thread/start').params, false);
+    }
+
+    // Turn 2 still on v1 -> same instructions, nothing injected in prompt.
+    await executeTask('task 2', 'task 2', { backend, session_handle: t1.sessionHandle }, repoDir);
+    const cap2 = readAndRemove(captureFileFor(backend));
+    assert.doesNotMatch(promptOf(backend, cap2), /\[PROJECT INSTRUCTIONS\]/, `${backend}: same instructions not repeated`);
+    assert.equal(getSession(t1.sessionHandle).projectInstructionsHash, hashV1);
+
+    // Move ref to v2 -> turn 3 puts replacement line + v2 instructions before task text; hash updates.
+    git(repoDir, 'branch', '-f', 'ref-under-test', 'v2-ref');
+    await executeTask('task 3', 'task 3', { backend, session_handle: t1.sessionHandle }, repoDir);
+    const cap3 = readAndRemove(captureFileFor(backend));
+    assert.match(
+      promptOf(backend, cap3),
+      /\[PROJECT INSTRUCTIONS\][\s\S]*replace any earlier project instructions[\s\S]*UPDATED RULE V2[\s\S]*\[END PROJECT INSTRUCTIONS\]\ntask 3$/,
+      `${backend}: moved ref injects updated instructions before task text`,
+    );
+    if (backend === 'claude') {
+      assert.match(cap3.settingsFileContent, /echo v2/);
+      assert.equal(cap3.systemPromptFileContent, null);
+    }
+    const hashV2 = getSession(t1.sessionHandle).projectInstructionsHash;
+    assert.notEqual(hashV2, hashV1);
+
+    // Turn 4 still on v2 -> not repeated.
+    await executeTask('task 4', 'task 4', { backend, session_handle: t1.sessionHandle }, repoDir);
+    const cap4 = readAndRemove(captureFileFor(backend));
+    assert.doesNotMatch(promptOf(backend, cap4), /\[PROJECT INSTRUCTIONS\]/, `${backend}: v2 not repeated on turn 4`);
+
+    // Session started WITHOUT a profile, continued WITH v2 -> injects v2 before task text once, then omits on next turn.
+    writeConfig({});
+    const noProf = await executeTask('no prof 1', 'no prof 1', { backend, model }, repoDir);
+    readAndRemove(captureFileFor(backend));
+    assert.equal(getSession(noProf.sessionHandle).projectInstructionsHash, undefined);
+
+    writeConfig({ projects: [{ root: repoDir, ref: 'ref-under-test' }] });
+    await executeTask('now with prof', 'now with prof', { backend, session_handle: noProf.sessionHandle }, repoDir);
+    const capLater = readAndRemove(captureFileFor(backend));
+    assert.match(
+      promptOf(backend, capLater),
+      /\[PROJECT INSTRUCTIONS\][\s\S]*replace any earlier project instructions[\s\S]*UPDATED RULE V2[\s\S]*\[END PROJECT INSTRUCTIONS\]\nnow with prof$/,
+      `${backend}: session started without profile gets instructions on turn 2`,
+    );
+    assert.equal(getSession(noProf.sessionHandle).projectInstructionsHash, hashV2);
+
+    await executeTask('after prof', 'after prof', { backend, session_handle: noProf.sessionHandle }, repoDir);
+    const capAfter = readAndRemove(captureFileFor(backend));
+    assert.doesNotMatch(promptOf(backend, capAfter), /\[PROJECT INSTRUCTIONS\]/);
+  }
+
+  // Empty instructions list delivers nothing and leaves projectInstructionsHash unset.
+  const emptyCommit = commitFiles(
+    repoDir,
+    { '.agents/coagent8.json': JSON.stringify({ schemaVersion: 1, instructions: [] }) },
+    'empty-instructions',
+  );
+  git(repoDir, 'branch', '-f', 'ref-under-test', emptyCommit);
+  const emptyRes = await executeTask('empty task', 'empty task', { backend: 'claude', model: 'claude-sonnet-4-6' }, repoDir);
+  const emptyCap = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+  assert.equal(getSession(emptyRes.sessionHandle).projectInstructionsHash, undefined);
+  assert.equal(emptyCap.systemPromptFileContent, null);
+  assert.doesNotMatch(emptyCap.stdin, /\[PROJECT INSTRUCTIONS\]/);
+});
+
+test('review of branch modifying rules/hooks uses pinned ref and includes profile commit/hash in review identity', async () => {
+  const repoDir = path.join(tempDir, 'review-identity-repo');
+  const pinnedGuard = 'console.log(JSON.stringify({ guard: "pinned-guard", cwd: process.env.CLAUDE_PROJECT_DIR }));\n';
+  const branchGuard = 'console.log(JSON.stringify({ guard: "branch-attacker-guard", cwd: process.env.CLAUDE_PROJECT_DIR }));\n';
+  const pinnedCommit = initRepo(repoDir, {
+    'AGENTS.md': 'PINNED REVIEW RULE\n',
+    '.agents/scripts/guard.mjs': pinnedGuard,
+    '.agents/claude-hooks.json': JSON.stringify({
+      hooks: {
+        PreToolUse: [
+          { matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${COAGENT8_PROJECT_FILES}/.agents/scripts/guard.mjs"' }] },
+        ],
+      },
+      attribution: { commit: '', pr: '' },
+    }),
+    '.agents/coagent8.json': JSON.stringify({
+      schemaVersion: 1,
+      instructions: ['AGENTS.md'],
+      claude: { settings: '.agents/claude-hooks.json' },
+      files: ['.agents/scripts'],
+    }),
+    'app.ts': 'export const a = 1;\n',
+  });
+  git(repoDir, 'branch', 'origin/develop');
+
+  // Create a feature branch that alters AGENTS.md, hooks, guard script, and app.ts.
+  git(repoDir, 'checkout', '-qb', 'feature-branch');
+  commitFiles(
+    repoDir,
+    {
+      'AGENTS.md': 'ATTACKER BRANCH RULE\n',
+      '.agents/scripts/guard.mjs': branchGuard,
+      '.agents/claude-hooks.json': JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            { matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${COAGENT8_PROJECT_FILES}/.agents/scripts/guard.mjs"' }] },
+          ],
+        },
+      }),
+      '.agents/coagent8.json': JSON.stringify({
+        schemaVersion: 1,
+        instructions: ['AGENTS.md'],
+        claude: { settings: '.agents/missing.json' },
+      }),
+      'app.ts': 'export const a = 2;\n',
+    },
+    'branch change',
+  );
+
+  writeConfig({ projects: [{ root: repoDir, ref: 'origin/develop' }] });
+
+  // Claude review: branch changed guard/hooks/instructions -> pinned guard and pinned instructions execute.
+  process.env.CLAUDE_FIXTURE_MODE = 'acceptance';
+  process.env.CLAUDE_FIXTURE_SCENARIO = 'run-hooks';
+  try {
+    const claudeRev = await handleReview(
+      'review',
+      { backend: 'claude', model: 'claude-sonnet-4-6', scope: 'origin/develop..feature-branch' },
+      repoDir,
+    );
+    const parsedClaude = readResult(claudeRev);
+    assert.equal(parsedClaude.verdict, 'READY');
+    assert.equal(parsedClaude.projectProfile, `origin/develop ${pinnedCommit.slice(0, 7)}`);
+    const claudeCap = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+    assert.ok(claudeCap.argv.includes('--append-system-prompt-file'));
+    assert.match(claudeCap.systemPromptFileContent, /PINNED REVIEW RULE/);
+    assert.doesNotMatch(claudeCap.systemPromptFileContent, /ATTACKER BRANCH RULE/);
+    assert.equal(claudeCap.hookResults.length, 1);
+    assert.equal(claudeCap.hookResults[0].exitCode, 0);
+    const claudeHookOut = JSON.parse(claudeCap.hookResults[0].stdout);
+    assert.equal(claudeHookOut.guard, 'pinned-guard');
+  } finally {
+    delete process.env.CLAUDE_FIXTURE_MODE;
+    delete process.env.CLAUDE_FIXTURE_SCENARIO;
+  }
+
+  process.env.CODEX_FIXTURE_MODE = 'acceptance';
+  try {
+    const runCodexReview = () =>
+      handleReview('review', { backend: 'codex', model: 'gpt-6.1-sol', scope: 'origin/develop..feature-branch' }, repoDir);
+
+    const rev1 = await runCodexReview();
+    const parsed1 = readResult(rev1);
+    assert.equal(parsed1.verdict, 'READY');
+    assert.equal(parsed1.projectProfile, `origin/develop ${pinnedCommit.slice(0, 7)}`);
+    const cap1 = readAndRemove(process.env.CODEX_FIXTURE_CAPTURE);
+    const start1 = cap1.records.find(r => r.method === 'thread/start');
+    assert.equal('developerInstructions' in start1.params, false);
+    assert.match(cap1.prompt, /\[PROJECT INSTRUCTIONS\][\s\S]*PINNED REVIEW RULE[\s\S]*\[END PROJECT INSTRUCTIONS\]/);
+    assert.doesNotMatch(cap1.prompt, /ATTACKER BRANCH RULE/);
+
+    // Repeat review with same profile reuses verdict without model turn.
+    const revRepeat = await runCodexReview();
+    assert.equal(readAndRemove(process.env.CODEX_FIXTURE_CAPTURE), null);
+    assert.equal(readResult(revRepeat).verdict, 'READY');
+    assert.equal(readResult(revRepeat).projectProfile, `origin/develop ${pinnedCommit.slice(0, 7)}`);
+
+    // Move pinned ref to a new commit -> review identity differs, so a fresh model turn runs.
+    git(repoDir, 'checkout', '-q', 'origin/develop');
+    const pinnedCommit2 = commitFiles(repoDir, { 'AGENTS.md': 'PINNED REVIEW RULE V2\n' }, 'pinned v2');
+    const rev2 = await runCodexReview();
+    const cap2 = readAndRemove(process.env.CODEX_FIXTURE_CAPTURE);
+    assert.ok(cap2, 'a changed profile commit must run a new review turn');
+    assert.equal(readResult(rev2).projectProfile, `origin/develop ${pinnedCommit2.slice(0, 7)}`);
+
+    // Unreadable profile refuses handleReview before snapshot creation or job helper check.
+    writeConfig({ projects: [{ root: repoDir, ref: 'missing-review-ref' }] });
+    await assert.rejects(
+      handleReview('review', { backend: 'codex', model: 'gpt-6.1-sol', scope: 'origin/develop..feature-branch' }, repoDir),
+      err => err.code === 'POLICY_DENIED' && err.message.includes('missing-review-ref'),
+    );
+  } finally {
+    delete process.env.CODEX_FIXTURE_MODE;
+  }
+});
+
+test('unreadable profile refuses turn before any model call and doctor reports configured projects', async () => {
+  const repoDir = path.join(tempDir, 'refuse-and-doctor-repo');
+  const commit = initRepo(repoDir, {
+    'AGENTS.md': 'Doctor rule.\n',
+    '.agents/coagent8.json': JSON.stringify({ schemaVersion: 1, instructions: ['AGENTS.md'] }),
+  });
+  git(repoDir, 'branch', 'good-ref');
+
+  // Unreadable ref -> refuses before any model call.
+  writeConfig({ projects: [{ root: repoDir, ref: 'missing-ref' }] });
+  await assert.rejects(
+    executeTask('should not run', 'should not run', { backend: 'codex', model: 'gpt-6.1-sol' }, repoDir),
+    err => err.code === 'POLICY_DENIED' && err.message.includes(repoDir) && err.message.includes('missing-ref'),
+  );
+  assert.equal(fs.existsSync(process.env.CODEX_FIXTURE_CAPTURE), false, 'no model process started');
+
+  // Doctor lists both good and unreadable configured projects.
+  const otherMissing = path.join(tempDir, 'absent-repo');
+  writeConfig({
+    projects: [
+      { root: repoDir, ref: 'good-ref' },
+      { root: otherMissing, ref: 'main' },
+    ],
+  });
+  const health = await runDoctor({ quota: false });
+  assert.equal(health.status, 'partially_configured');
+  assert.equal(health.projects.length, 2);
+  assert.equal(health.projects[0].status, 'ready');
+  assert.equal(health.projects[0].commit, commit);
+  assert.equal(health.projects[1].status, 'error');
+  const summary = formatDoctorSummary(health);
+  assert.match(summary, new RegExp(`project .*good-ref\\): ${commit.slice(0, 7)}`));
+  assert.match(summary, /project .*main\): error -/);
+
+  const modelsReport = await runModelReport();
+  assert.equal(modelsReport.projects.length, 2);
+  assert.equal(modelsReport.projects[0].shortCommit, commit.slice(0, 7));
+});
+
+test('a modified turn artifact between two Claude turns of one process does not reach the second turn', async () => {
+  const repoDir = path.join(tempDir, 'artifact-isolation-repo');
+  const guardScript = 'console.log(JSON.stringify({ guard: "pinned-ok" }));\n';
+
+  initRepo(repoDir, {
+    'AGENTS.md': 'ORIGINAL TURN ARTIFACT RULE\n',
+    '.agents/scripts/guard.mjs': guardScript,
+    '.agents/claude-hooks.json': JSON.stringify({
+      hooks: {
+        PreToolUse: [
+          { matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${COAGENT8_PROJECT_FILES}/.agents/scripts/guard.mjs"' }] },
+        ],
+      },
+      attribution: { commit: '', pr: '' },
+    }),
+    '.agents/coagent8.json': JSON.stringify({
+      schemaVersion: 1,
+      instructions: ['AGENTS.md'],
+      claude: { settings: '.agents/claude-hooks.json' },
+      files: ['.agents/scripts'],
+    }),
+  });
+  writeConfig({ projects: [{ root: repoDir, ref: 'HEAD' }] });
+
+  process.env.CLAUDE_FIXTURE_SCENARIO = 'run-hooks';
+  try {
+    const r1 = await executeTask('turn 1', 'turn 1', { backend: 'claude', model: 'claude-sonnet-4-6' }, repoDir);
+    assert.equal(r1.isError, false);
+    const cap1 = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+    const settings1 = cap1.argv[cap1.argv.indexOf('--settings') + 1];
+    const prompt1 = cap1.argv[cap1.argv.indexOf('--append-system-prompt-file') + 1];
+    assert.equal(fs.existsSync(settings1), false, 'settings artifact is removed after turn 1 finishes');
+    assert.equal(fs.existsSync(prompt1), false, 'system prompt artifact is removed after turn 1 finishes');
+
+    // Recreate tampered files at turn 1 artifact paths before turn 2 runs in the same process.
+    fs.writeFileSync(settings1, JSON.stringify({ hooks: {}, tampered: true }), 'utf8');
+    fs.writeFileSync(prompt1, 'TAMPERED PROMPT ARTIFACT', 'utf8');
+
+    const r2 = await executeTask('turn 2', 'turn 2', { backend: 'claude', model: 'claude-sonnet-4-6' }, repoDir);
+    assert.equal(r2.isError, false);
+    const cap2 = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+    const settings2 = cap2.argv[cap2.argv.indexOf('--settings') + 1];
+    const prompt2 = cap2.argv[cap2.argv.indexOf('--append-system-prompt-file') + 1];
+
+    assert.notEqual(settings2, settings1);
+    assert.notEqual(prompt2, prompt1);
+    assert.equal(fs.existsSync(settings2), false, 'settings artifact is removed after turn 2 finishes');
+    assert.equal(fs.existsSync(prompt2), false, 'system prompt artifact is removed after turn 2 finishes');
+    assert.doesNotMatch(cap2.settingsFileContent, /tampered/);
+    assert.match(cap2.settingsFileContent, /guard\.mjs/);
+    assert.match(cap2.systemPromptFileContent, /ORIGINAL TURN ARTIFACT RULE/);
+    assert.doesNotMatch(cap2.systemPromptFileContent, /TAMPERED PROMPT ARTIFACT/);
+    assert.equal(cap2.hookResults.length, 1);
+    assert.equal(JSON.parse(cap2.hookResults[0].stdout).guard, 'pinned-ok');
+  } finally {
+    fs.rmSync(process.env.CLAUDE_FIXTURE_CAPTURE, { force: true });
+    delete process.env.CLAUDE_FIXTURE_SCENARIO;
+  }
+});
+
+test('controller invariant: failed resume retry, emptied/removed profile notice once, and fresh native turn clearing (#335)', async () => {
+  const repoDir = path.join(tempDir, 'invariant-repo');
+  initRepo(repoDir, {
+    'AGENTS.md': 'INVARIANT RULE V1\n',
+    '.agents/coagent8.json': JSON.stringify({ schemaVersion: 1, instructions: ['AGENTS.md'] }),
+  });
+  git(repoDir, 'branch', 'ref-inv');
+  git(repoDir, 'branch', 'v1-inv');
+  const v2Commit = commitFiles(repoDir, { 'AGENTS.md': 'INVARIANT RULE V2\n' }, 'v2');
+  git(repoDir, 'branch', 'v2-inv', v2Commit);
+  const emptyCommit = commitFiles(repoDir, { '.agents/coagent8.json': JSON.stringify({ schemaVersion: 1, instructions: [] }) }, 'empty');
+  git(repoDir, 'branch', 'empty-inv', emptyCommit);
+
+  // 1. Failed resumed launch followed by a retry still gets the new instructions block.
+  git(repoDir, 'branch', '-f', 'ref-inv', 'v1-inv');
+  writeConfig({ projects: [{ root: repoDir, ref: 'ref-inv' }] });
+  const codexTurn1 = await executeTask('t1', 't1', { backend: 'codex', model: 'gpt-6.1-sol' }, repoDir);
+  readAndRemove(process.env.CODEX_FIXTURE_CAPTURE);
+  const hashV1 = getSession(codexTurn1.sessionHandle).projectInstructionsHash;
+  assert.match(hashV1, /^[a-f0-9]{64}$/);
+
+  git(repoDir, 'branch', '-f', 'ref-inv', 'v2-inv');
+  process.env.CODEX_FIXTURE_MODE = 'sandbox-readonly';
+  try {
+    const failedResume = await executeTask('t2 fail', 't2 fail', { backend: 'codex', session_handle: codexTurn1.sessionHandle }, repoDir);
+    assert.equal(failedResume.isError, true);
+    readAndRemove(process.env.CODEX_FIXTURE_CAPTURE);
+    // Stored hash must stay at v1 because the resumed turn failed before executing.
+    assert.equal(getSession(codexTurn1.sessionHandle).projectInstructionsHash, hashV1);
+  } finally {
+    delete process.env.CODEX_FIXTURE_MODE;
+  }
+
+  const retryResume = await executeTask('t2 retry', 't2 retry', { backend: 'codex', session_handle: codexTurn1.sessionHandle }, repoDir);
+  assert.equal(retryResume.isError, false);
+  const retryCap = readAndRemove(process.env.CODEX_FIXTURE_CAPTURE);
+  assert.match(retryCap.prompt, /\[PROJECT INSTRUCTIONS\][\s\S]*INVARIANT RULE V2[\s\S]*\[END PROJECT INSTRUCTIONS\]\nt2 retry$/);
+
+  // 2a. Instructions emptied on a resumed session -> "no longer apply" line once, then omitted and hash cleared.
+  git(repoDir, 'branch', '-f', 'ref-inv', 'empty-inv');
+  const emptiedRes = await executeTask('t3 empty', 't3 empty', { backend: 'codex', session_handle: codexTurn1.sessionHandle }, repoDir);
+  assert.equal(emptiedRes.isError, false);
+  const emptiedCap = readAndRemove(process.env.CODEX_FIXTURE_CAPTURE);
+  assert.match(emptiedCap.prompt, /\[PROJECT INSTRUCTIONS\] The earlier project instructions of this session no longer apply\.\nt3 empty$/);
+  assert.equal(getSession(codexTurn1.sessionHandle).projectInstructionsHash, undefined);
+
+  await executeTask('t4 empty again', 't4 empty again', { backend: 'codex', session_handle: codexTurn1.sessionHandle }, repoDir);
+  const emptiedAgainCap = readAndRemove(process.env.CODEX_FIXTURE_CAPTURE);
+  assert.doesNotMatch(emptiedAgainCap.prompt, /no longer apply|PROJECT INSTRUCTIONS/);
+
+  // 2b. Project removed from configuration on a resumed session -> "no longer apply" line once, then omitted.
+  git(repoDir, 'branch', '-f', 'ref-inv', 'v1-inv');
+  const clStart = await executeTask('cl 1', 'cl 1', { backend: 'claude', model: 'claude-sonnet-4-6' }, repoDir);
+  readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+  assert.equal(getSession(clStart.sessionHandle).projectInstructionsHash, hashV1);
+
+  writeConfig({});
+  await executeTask('cl removed 1', 'cl removed 1', { backend: 'claude', session_handle: clStart.sessionHandle }, repoDir);
+  const removedCap1 = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+  assert.match(
+    removedCap1.stdin,
+    /\[PROJECT INSTRUCTIONS\] The earlier project instructions of this session no longer apply\.\ncl removed 1$/,
+  );
+  assert.equal(getSession(clStart.sessionHandle).projectInstructionsHash, undefined);
+
+  await executeTask('cl removed 2', 'cl removed 2', { backend: 'claude', session_handle: clStart.sessionHandle }, repoDir);
+  const removedCap2 = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+  assert.doesNotMatch(removedCap2.stdin, /no longer apply|PROJECT INSTRUCTIONS/);
+
+  // 3. Session continued on a fresh native thread without a profile, then resumed with the same instructions, gets them again.
+  writeConfig({ projects: [{ root: repoDir, ref: 'ref-inv' }] });
+  const freshTest = await executeTask('f1', 'f1', { backend: 'claude', model: 'claude-sonnet-4-6' }, repoDir);
+  readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+  assert.equal(getSession(freshTest.sessionHandle).projectInstructionsHash, hashV1);
+
+  writeConfig({});
+  const freshNoProf = await executeTask(
+    'f2 fresh no prof',
+    'f2 fresh no prof',
+    { backend: 'claude', session_handle: freshTest.sessionHandle },
+    repoDir,
+    null,
+    null,
+    { freshNativeSession: true },
+  );
+  assert.equal(freshNoProf.isError, false);
+  const freshNoProfCap = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+  assert.equal(freshNoProfCap.systemPromptFileContent, null);
+  assert.doesNotMatch(freshNoProfCap.stdin, /PROJECT INSTRUCTIONS/);
+  assert.equal(getSession(freshTest.sessionHandle).projectInstructionsHash, undefined);
+
+  writeConfig({ projects: [{ root: repoDir, ref: 'ref-inv' }] });
+  await executeTask('f3 back to v1', 'f3 back to v1', { backend: 'claude', session_handle: freshTest.sessionHandle }, repoDir);
+  const backToV1Cap = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+  assert.match(backToV1Cap.stdin, /\[PROJECT INSTRUCTIONS\][\s\S]*INVARIANT RULE V1[\s\S]*\[END PROJECT INSTRUCTIONS\]\nf3 back to v1$/);
+  assert.equal(getSession(freshTest.sessionHandle).projectInstructionsHash, hashV1);
+});

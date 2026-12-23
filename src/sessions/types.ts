@@ -48,6 +48,8 @@ export interface SessionRecord {
   lastReview?: CompletedReview;
   /** Snapshot allocation directory name (`<key>-<id>`) of the last snapshot review turn; snapshot directories are never reused, so a differing or workspace directory forces a fresh native session (#290). */
   snapshotName?: string;
+  /** SHA-256 hex digest of the project instructions the session's native thread holds; absent = none (#335). */
+  projectInstructionsHash?: string;
 }
 
 /**
@@ -71,6 +73,10 @@ export interface ReviewIdentity {
    * which never match so a new review runs once after the upgrade.
    */
   reviewerChecks?: 'none' | 'run';
+  /** Commit SHA of the active project profile when this review ran (`#335`). */
+  projectProfileCommit?: string;
+  /** Content hash of the active project profile when this review ran (`#335`). */
+  projectProfileHash?: string;
 }
 
 /** A completed review turn: its identity and the server verdict it received. */

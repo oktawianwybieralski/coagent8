@@ -15,10 +15,13 @@ import {
   DEFAULT_REVIEWER_CHECKS,
   DEFAULT_REVIEW_CONTINUATIONS,
   loadConfig,
+  loadConfigSnapshot,
   resolveExecutionLimits,
   resolveTurnTimeout,
   type ReviewerChecks,
 } from '../../config.js';
+import { getDataDir } from '../../paths.js';
+import { resolveProjectProfile } from '../../workspace/project-profile.js';
 import { startBackgroundTask } from '../../execution/delegation.js';
 import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode } from './async-task.js';
 import { snapshotChanged, withReviewSnapshot, type ReviewSnapshot } from '../../review/snapshot.js';
@@ -137,16 +140,19 @@ export async function executeReview(
 
   const gitHandle = tracker.startPhase('git_collection');
   const effectiveScope = args.scope || args.target;
-  const config = loadConfig();
+  const configSnapshot = loadConfigSnapshot();
+  const config = configSnapshot.config;
   const reviewerChecks = resolveReviewerChecks(args.reviewer_checks, config.review?.reviewerChecks);
   // Checks the user allowed run on the reviewed state before the turn; their results decide (REVIEW-003).
   const checkCommands = (Array.isArray((args as { checks?: unknown }).checks) ? ((args as { checks?: unknown[] }).checks ?? []) : [])
     .filter((check): check is string => typeof check === 'string' && check.trim().length > 0)
     .map(check => check.trim());
 
+  let resolvedProjectProfile: Awaited<ReturnType<typeof resolveProjectProfile>>;
   let scopeInfo: Awaited<ReturnType<typeof collectReviewInput>>['info'];
   let context: Awaited<ReturnType<typeof collectReviewInput>>['context'];
   try {
+    resolvedProjectProfile = await resolveProjectProfile(workspaceCwd, config.projects, getDataDir(), { context: reviewReadContext });
     const input = await collectReviewInput(effectiveScope, workspaceCwd, abortSignal, tracker, reviewReadContext);
     scopeInfo = input.info;
     context = input.context;
@@ -391,6 +397,7 @@ export async function executeReview(
       askConsent: options.askConsent,
       onTurnStart: options.onTurnStart,
       beforeExtraTurn: options.beforeExtraTurn,
+      resolvedProjectProfile: resolvedProjectProfile ?? null,
       reviewContext: context,
       // A repeat with checks runs again: a verdict reached with other check results must not return.
       ...(serverChecks?.length

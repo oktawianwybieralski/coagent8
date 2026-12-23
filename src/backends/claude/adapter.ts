@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,7 +25,7 @@ import {
   type ExecutionProfile,
 } from '../../contracts/index.js';
 import { MIN_CLAUDE_VERSION, supportsClaudeVersion } from './version.js';
-import { turnEnvironment } from '../../execution/nested-turn.js';
+import { turnEnvironment, writeTurnArtifact } from '../../execution/nested-turn.js';
 import { configuredBackendCommand } from '../executable.js';
 import { probeVersion } from '../probe.js';
 export const id = 'claude',
@@ -479,6 +480,32 @@ export async function executeClaude(prompt: string, options: ExecutionOptions = 
   const sessionId = (resumeId || randomUUID()).toLowerCase();
   // --restricted keeps OAuth/subscription auth (unlike --bare) and ignores user/project/local settings.
   const tools = CLAUDE_TOOLS;
+  const turnArtifacts: string[] = [];
+  const projectSettings = options.projectProfile?.claudeSettings;
+  let settingsArg: string;
+  if (projectSettings) {
+    settingsArg = writeTurnArtifact(
+      'claude-settings',
+      '.json',
+      JSON.stringify({
+        permissions: { allow: [...CLAUDE_TOOLS] },
+        ...(projectSettings.hooks !== undefined ? { hooks: projectSettings.hooks } : { disableAllHooks: true }),
+        ...(projectSettings.attribution !== undefined ? { attribution: projectSettings.attribution } : {}),
+      }),
+    );
+    turnArtifacts.push(settingsArg);
+  } else {
+    settingsArg = claudeTurnSettings();
+  }
+  const projectInstructions = !resumeId ? options.projectProfile?.instructionsText : undefined;
+  let systemPromptArgs: string[];
+  if (projectInstructions) {
+    const promptFile = writeTurnArtifact('claude-system-prompt', '.txt', `${CLAUDE_TURN_SYSTEM_PROMPT}\n\n${projectInstructions}`);
+    turnArtifacts.push(promptFile);
+    systemPromptArgs = ['--append-system-prompt-file', promptFile];
+  } else {
+    systemPromptArgs = ['--append-system-prompt', CLAUDE_TURN_SYSTEM_PROMPT];
+  }
   const args = [
     '-p',
     '--restricted',
@@ -489,7 +516,7 @@ export async function executeClaude(prompt: string, options: ExecutionOptions = 
     '--permission-prompts',
     'none',
     '--settings',
-    claudeTurnSettings(),
+    settingsArg,
     '--strict-mcp-config',
     '--mcp-config',
     '{"mcpServers":{}}',
@@ -499,8 +526,7 @@ export async function executeClaude(prompt: string, options: ExecutionOptions = 
     'stream-json',
     '--verbose',
     '--include-partial-messages',
-    '--append-system-prompt',
-    CLAUDE_TURN_SYSTEM_PROMPT,
+    ...systemPromptArgs,
     '--model',
     model,
   ];
@@ -547,19 +573,26 @@ export async function executeClaude(prompt: string, options: ExecutionOptions = 
       if (collector.canCloseStdin()) channel?.close();
     }
   };
-  const result = await runCommand(claudeCommand(), args, {
-    cwd: options.cwd,
-    // An inherited CLAUDE_CODE_EFFORT_LEVEL outranks --effort, so an applied effort sets it too;
-    // without one the inherited value (the CLI's default) stays.
-    env: { ...claudeTurnEnvironment(options.timeoutMs), ...(applied ? { [CLAUDE_EFFORT_ENV]: applied } : {}) },
-    stdinInput: prompt,
-    session,
-    abortSignal: options.abortSignal,
-    timeoutMs: options.timeoutMs,
-    maxBufferBytes: 512 * 1024,
-    maxLineBytes: MAX_EVENT_LINE_BYTES,
-    onStdoutLine,
-  });
+  let result: Awaited<ReturnType<typeof runCommand>>;
+  try {
+    result = await runCommand(claudeCommand(), args, {
+      cwd: options.cwd,
+      // An inherited CLAUDE_CODE_EFFORT_LEVEL outranks --effort, so an applied effort sets it too;
+      // without one the inherited value (the CLI's default) stays.
+      env: { ...claudeTurnEnvironment(options.timeoutMs), ...(applied ? { [CLAUDE_EFFORT_ENV]: applied } : {}) },
+      stdinInput: prompt,
+      session,
+      abortSignal: options.abortSignal,
+      timeoutMs: options.timeoutMs,
+      maxBufferBytes: 512 * 1024,
+      maxLineBytes: MAX_EVENT_LINE_BYTES,
+      onStdoutLine,
+    });
+  } finally {
+    for (const artifact of turnArtifacts) {
+      fs.rmSync(artifact, { force: true });
+    }
+  }
   const snapshot = collector.snapshot();
   let error = result.error || snapshot.error;
   if (!error && !snapshot.terminal) {
@@ -618,6 +651,7 @@ export const claudeAdapter: CliAdapter = {
   id,
   name,
   nativeSessionBoundToCwd: true,
+  projectInstructionsDelivery: 'native',
   probe,
   observeModel,
   listModels,

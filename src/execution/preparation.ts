@@ -16,6 +16,7 @@ import {
   type ExecutionBudget,
   type ExecutionProfile,
   type ListPrice,
+  type ResolvedProjectProfile,
 } from '../contracts/index.js';
 import type { BackendReadContext } from '../backends/types.js';
 import { effortVariant } from '../contracts/models.js';
@@ -25,6 +26,8 @@ import { combineSignals } from '../storage/lock.js';
 import type { SessionRecord } from '../sessions/types.js';
 import { assertNotNestedTurn } from './nested-turn.js';
 import { loadConfigSnapshot, rememberApprovedModel, type CoAgent8Config, type ConfigSnapshot } from '../config.js';
+import { getDataDir } from '../paths.js';
+import { resolveProjectProfile } from '../workspace/project-profile.js';
 import { resolveBackend, resolveBackendForModel, type ResolvedBackend } from './routing.js';
 import { effortRun, selectModel, type ModelSelection, type PriceConstraint } from './selection.js';
 import { readModelCatalog } from '../backends/probe-cache.js';
@@ -101,6 +104,11 @@ export interface PrepareTaskOptions {
   allowFreshNativeThread?: boolean;
   /** Execution profile of the call; a session started with the other profile is refused. */
   profile?: ExecutionProfile;
+  /**
+   * Pre-resolved project profile from the original workspace (`null` when already checked and
+   * none matched), preventing re-resolution against a review snapshot copy (#335).
+   */
+  resolvedProjectProfile?: ResolvedProjectProfile | null;
 }
 
 /**
@@ -142,6 +150,8 @@ export interface PreparedTask {
   readonly effortWarnings: string[];
   readonly previousSession: SessionRecord | null;
   readonly configSnapshot: ConfigSnapshot;
+  /** Immutable resolved project profile when a configured project matches this workspace (#335). */
+  readonly projectProfile?: ResolvedProjectProfile;
   readonly outputPriceBelow?: number;
   /** Pre-observed backend default model as the relative-price governance reference (`EXEC-001-T05b`). */
   readonly defaultModel?: string | null;
@@ -288,6 +298,15 @@ export async function prepareTask(args: ExecutionRequest, cwd: string, options: 
           timeoutMs: effectiveBudget ? effectiveBudget.remainingExecutionMs() : undefined,
         }
       : undefined;
+
+  const projectProfile =
+    options.resolvedProjectProfile !== undefined
+      ? (options.resolvedProjectProfile ?? undefined)
+      : await withTimeoutClassification(
+          resolveProjectProfile(cwd, configSnapshot.config.projects, getDataDir(), { context: readContext }),
+          'project profile resolution',
+        );
+  assertNotCancelledOrExpired('project profile resolution');
 
   const below = args.output_price_below;
   const constraint: PriceConstraint | undefined = below === undefined ? undefined : { below, effort: args.reasoning_effort };
@@ -635,6 +654,7 @@ export async function prepareTask(args: ExecutionRequest, cwd: string, options: 
     effortWarnings,
     previousSession,
     configSnapshot,
+    ...(projectProfile ? { projectProfile } : {}),
     outputPriceBelow: below,
     defaultModel,
     assertPriceLimit,

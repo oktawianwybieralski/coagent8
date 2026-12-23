@@ -287,6 +287,8 @@ export interface RunCommandOptions {
   maxLineBytes?: number;
   maxInputBytes?: number;
   onStdoutLine?: ((line: string) => void) | null;
+  /** Optional raw binary chunk callback for stdout; skips UTF-8 accumulation while enforcing `maxBufferBytes`. */
+  onStdoutChunk?: ((chunk: Buffer) => void) | null;
   onStderrLine?: ((line: string) => void) | null;
   onProgress?: ((info: { message?: string; percent?: number }) => void) | null;
 }
@@ -397,6 +399,7 @@ export function runCommand(command: string, args: string[], options: RunCommandO
       stdinClosed = false;
     let stdout = '',
       stderr = '',
+      stdoutBytes = 0,
       truncated = false,
       outTruncated = false,
       errTruncated = false;
@@ -451,6 +454,20 @@ export function runCommand(command: string, args: string[], options: RunCommandO
     function collect(chunk: Buffer, channelName: 'stdout' | 'stderr') {
       // A session keeps reading after a stop so it can observe the interrupted turn end.
       if (forced || (stopped && !session)) return;
+      if (channelName === 'stdout' && options.onStdoutChunk) {
+        stdoutBytes += chunk.byteLength;
+        if (stdoutBytes > limit) {
+          truncated = true;
+          stop('BUFFER_LIMIT', `Process stdout exceeded ${limit} bytes.`);
+          return;
+        }
+        try {
+          options.onStdoutChunk(chunk);
+        } catch (err) {
+          stop(callbackErrorCode(err), (err as Error).message);
+        }
+        return;
+      }
       const isStdout = channelName === 'stdout';
       const channelTruncated = isStdout ? outTruncated : errTruncated;
       if (!channelTruncated) {

@@ -57,6 +57,32 @@
         }
       }
     },
+    "projects": {
+      "type": "array",
+      "maxItems": 64,
+      "description": "Repositories whose instructions and Claude Code hooks CoAgent8 loads from a pinned Git commit into turns of that repository or any of its worktrees. User config.json only; cannot be set by a repository or tool argument.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["root", "ref"],
+        "properties": {
+          "root": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "anyOf": [{ "pattern": "^~[\\\\/]." }, { "pattern": "^([A-Za-z]:[\\\\/]|\\\\\\\\|/)" }],
+            "description": "Absolute path or ~/ path of the repository (or any worktree of it). Matched by Git common directory."
+          },
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[^-\\s;`$|<>&\"'\\u0000][^\\s;`$|<>&\"'\\u0000]*$",
+            "description": "Git ref (for example origin/develop) whose commit supplies .agents/coagent8.json, instructions, hooks and files."
+          }
+        }
+      }
+    },
     "rootLimits": {
       "type": "object",
       "additionalProperties": false,
