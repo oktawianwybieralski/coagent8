@@ -212,12 +212,14 @@ export function usesAgyProfile(platform: NodeJS.Platform = process.platform): bo
  * check that precedes a turn.
  * @returns Its path, or why it could not be created.
  * @remarks It has the data directory's permissions, like CoAgent8's sessions there: `mode` limits
- * it to the user on POSIX and sets no ACL on Windows.
+ * it to the user on POSIX and sets no ACL on Windows. Windows reports no local application data
+ * folder when `AppData\Local` is missing below `USERPROFILE`, and Windows PowerShell then writes its
+ * module cache into the workspace (#346).
  */
 function ensureAgyProfile(): string | { failure: string } {
   const dir = getAgyProfileDir();
   try {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.join(dir, 'AppData', 'Local'), { recursive: true, mode: 0o700 });
   } catch (err) {
     return { failure: `the profile directory could not be created: ${redactDiagnostic((err as Error).message, 256)}` };
   }
