@@ -35,7 +35,7 @@ export interface LoopSteps {
 
 /**
  * Runs a review on a backend that did not write the change, moving on from one that is out of
- * quota or refuses to start (`RATE_LIMITED`, `POLICY_DENIED`, `SANDBOX_UNAVAILABLE`).
+ * quota or ended without a review for a reason of its own (`RATE_LIMITED`, `POLICY_DENIED`, `SANDBOX_UNAVAILABLE`).
  * @param pick - The next backend outside `excluded`; throws when none remains.
  * @param run - One review on that backend.
  * @returns The first result that is no rate limit, or the last rate limit when no backend remains.

@@ -63,13 +63,12 @@ work tree or in separate Git worktrees, with an optional server-owned loop that
 runs your checks and an independent review and returns failures to the worker,
 alongside the `coagent8-coordinate` skill. Every role runs on your computer
 through one runner after a one-time consent (no per-backend sandbox profiles).
-Turns receive disposable `coagent8_*` path variables for CoAgent8 runtime
-config, sessions and caches, though setup, skills and runtime commands still
-use `~/.coagent8`, and a turn runs with your account's rights and can still
-change `~/.coagent8` or other files directly. Reviews run your checks before the turn, and from 0.8.2 the
-reviewer reads the whole change with its own tools in one turn, as you would ask
-it in a chat; a stable runtime launcher means
-future updates need one restart and no CLI chat configuration update (installing
+Turns receive disposable paths for CoAgent8's configuration, sessions and caches,
+which guards against accidents only: a turn has your account's rights and can
+still change `~/.coagent8` and other files. Reviews run your checks before the
+turn, and from 0.8.2 the reviewer reads the whole change with its own tools in
+one turn, as you would ask it in a chat; a stable runtime launcher means future
+updates need one restart and no CLI chat configuration update (installing
 `0.8.0` over `0.7.x` migrates registrations once and may still ask
 Restart > Update > Restart one last time). These sit on top of consultations,
 model selection by price with approval for expensive models, continuable
@@ -94,7 +93,8 @@ review runs in its own temporary copy of the repository, so it never adds a Git
 worktree, and a commit or range review without server `checks` runs while a
 delegate edits the work tree. A review that could not
 judge the change reports `NOT_RUN` instead of `BLOCKED`. By default the reviewer
-only reads (`reviewer_checks: "none"`) and relies on the checks the server runs;
+is told not to run project checks (`reviewer_checks: "none"`) and relies on those
+the server runs;
 `"run"` lets it run the project's checks itself. Each backend can have a default
 reasoning effort, set in VS Code with its default model; the extension switches
 to a newly installed build without a reload once running tasks finish; delegate
@@ -223,7 +223,7 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
 | Backend | Execution |
 | --- | --- |
 | **Codex** | `app-server` with `sandbox_mode="danger-full-access"` and `approval_policy="never"`; the thread's access is verified, every inherited MCP server is disabled and verified per thread, server approval requests are rejected, interrupt via `turn/interrupt` |
-| **Claude Code** (2.1.289+) | `-p --restricted --tools Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch --permission-mode dontAsk`, hooks disabled unless opted in per project under `projects` in `config.json` (which loads validated `command` hooks from the configured `ref` commit while personal hooks stay off), strict empty MCP configuration; startup tools, MCP and permission mode verified before any content; native session resume and control interrupt. Every turn still runs on the host with your account's rights. Background tasks are disabled for turns (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, with `BASH_DEFAULT_TIMEOUT_MS=600000` and `BASH_MAX_TIMEOUT_MS` bounded by the remaining turn time, at least 10 minutes), and any wait after the answer is bounded by the turn deadline before stopping the owned process tree. |
+| **Claude Code** (2.1.289+) | `-p --restricted --tools Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch --permission-mode dontAsk`, hooks disabled unless opted in per project under `projects` in `config.json` (which loads validated `command` hooks from the configured `ref` commit while personal hooks stay off), strict empty MCP configuration; startup tools, MCP and permission mode verified before any content; native session resume and control interrupt. Background tasks are disabled for turns (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, with `BASH_DEFAULT_TIMEOUT_MS=600000` and `BASH_MAX_TIMEOUT_MS` bounded by the remaining turn time, at least 10 minutes), and any wait after the answer is bounded by the turn deadline before stopping the owned process tree. |
 | **Antigravity** (`agy`) | Headless `--dangerously-skip-permissions --output-format stream-json`, prompt on stdin, explicit model, native `--conversation` resume; on Windows runs with CoAgent8's own agy profile and starts only when it has no MCP servers or plugins, elsewhere inherits yours (see [known limitations](#known-limitations)); nested model turns into CoAgent8 refused |
 
 ### Routing
@@ -704,7 +704,7 @@ save context budget; this section is the complete reference.
 
 ### consult
 
-Second opinion on a question, design, bug or plan. Does not edit files.
+Second opinion on a question, design, bug or plan. The agent is told not to edit files; nothing enforces that.
 
 - `proposal` (string, required): Self-contained question, design or plan; name files and symbols instead of pasting them.
 - `task_type` (`"architecture" | "debug" | "implementation"`, optional): Analysis focus. Omit for a plain question.
@@ -732,7 +732,7 @@ Independent review of Git changes with a server-derived `Verdict: READY | BLOCKE
 - `target` (string, optional): Accepted alias of `scope`; used when `scope` is omitted.
 - `instructions` (string, optional): Extra review focus (acceptance criteria or risky areas). Adds to the full review and never narrows it. Pass the text itself rather than a path to a local or Git-ignored note file: CoAgent8 warns without blocking when `instructions` references an existing file missing from the reviewer's copy. Default: `"Review correctness, security, edge cases and architecture."`.
 - `checks` (string[], optional): Commands the server runs on the reviewed state before the model turn (one command with arguments, no shell). Requires user approval via MCP form unless listed verbatim in `allowedChecks`. If a check modifies reviewed files, the review fails with `POLICY_DENIED` before any turn starts.
-- `reviewer_checks` (`"none" | "run"`, default from `review.reviewerChecks`, which defaults to `"none"`): Whether the reviewer may run project checks in its snapshot. `"none"`: reviewer reads Git, files and searches and may use the network, but runs no typecheck, tests, builds or other project commands (`CHECKS: not run by the reviewer`) and relies on server `checks`. `"run"`: reviewer may run project checks itself, though only server `checks` are gate evidence.
+- `reviewer_checks` (`"none" | "run"`, default from `review.reviewerChecks`, which defaults to `"none"`): Whether the reviewer may run project checks in its snapshot. `"none"`: the reviewer is told to read Git, files and searches, may use the network, and is told to run no typecheck, tests, builds or other project commands (`CHECKS: not run by the reviewer`) and relies on server `checks`. `"run"`: reviewer may run project checks itself, though only server `checks` are gate evidence.
 - Execution parameters: `backend` (`"auto"` follows the effective routing: when it does not fix one backend, which a concrete `defaultBackend` does unless `routing.strategy` is `"smart_quota"`, it prefers a CLI other than the caller's among the eligible backends; a model or price constraint can also move it away from an ineligible default), `model`, `reasoning_effort`, `output_price_below`, `session_handle` (re-reviews in the same session; a repeat of a completed review with complete coverage and input, the same snapshot, scope, instructions, effective `reviewer_checks`, backend, model and effective reasoning effort, and no server `checks` returns the earlier verdict without a model turn), `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
 
 Example:
@@ -994,11 +994,9 @@ Complete example `config.json`:
   an agy turn see that folder as their user profile (git and bash keep `HOME`).
   An agy session from before this change cannot be continued; start a new one.
   On macOS and Linux agy still gives the other agent your agy MCP servers and
-  plugins, which CoAgent8 cannot turn off; `doctor` lists them. Nested model
-  turns back into CoAgent8 (`consult`, `review`, `delegate`) are refused
-  (`COAGENT8_NESTED_TURN`), while non-turn tools such as `doctor`, `session`,
-  `cancel` and `issue` remain callable, and a turn still runs with your
-  account's rights and can change files or run commands.
+  plugins, which CoAgent8 cannot turn off; `doctor` lists them. A turn
+  that starts another model turn in CoAgent8 (`consult`, `review`, `delegate` or
+  `session` with `send`) is refused; its other tools can still be called.
 - **Antigravity readiness.** `agy` may report not ready in a cached check and
   still run a turn; `doctor` with `scope: "health"` rechecks readiness.
 - **Leftover agy processes on Windows.** Cancelling or timing out an agy turn

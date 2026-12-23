@@ -263,8 +263,7 @@ check the generated report for private data before submitting it.
   MCP servers and plugins (an agy session from before this change cannot be
   continued; start a new one). On macOS and Linux `agy` still gives the other
   agent your agy MCP servers and plugins, which CoAgent8 cannot turn off;
-  `doctor` lists them; nested model turns back into CoAgent8 are refused, while
-  non-turn tools such as `doctor`, `session`, `cancel` and `issue` remain callable.
+  `doctor` lists them. A turn that starts another model turn in CoAgent8 is refused.
 - **Antigravity readiness.** `agy` may report not ready in a cached check and
   still run a turn; `doctor` with `scope: "health"` rechecks readiness.
 - **Leftover agy processes on Windows.** Cancelling an agy turn stops agy, but a
