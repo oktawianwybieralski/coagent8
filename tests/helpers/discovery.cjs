@@ -1,6 +1,16 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const excluded = new Set(['fixtures', 'helpers', 'consumer', 'artifacts', 'node_modules']);
+const DEFAULT_TEST_CONCURRENCY = 2;
+// Measured 2026-12-23 on Node v24.19.0 (Windows, both `node --test` and `tsx/cli --test`):
+// `--test-timeout` applies to each `test()` (and any parent `test()` wrapping `t.test()`
+// subtests), not to a whole test file or `describe()` suite (a file with 5x300ms tests,
+// 3 sequential 1050ms files, and a 198s snapshot.test.js run all passed under a smaller
+// timeout, while a single hanging `test()` failed at ~507ms with `--test-timeout=500`).
+// 300,000 ms (5 min) leaves >5x headroom above the slowest observed single test (~55s in
+// tests/mcp/tools/review.test.js) on a loaded CI machine under coverage while ending a
+// hang well before the 30-minute CI job limit (#305).
+const DEFAULT_TEST_TIMEOUT_MS = 300_000;
 const FLAGS_WITH_ARG = new Set([
   '-r',
   '--require',
@@ -72,9 +82,13 @@ function resolveTestTargets(rawArgs = [], root = path.resolve(__dirname, '../..'
     testFiles = discoverTests(testsDir);
   }
 
-  const hasConcurrency = flags.some(f => f.startsWith('--test-concurrency'));
-  const effectiveFlags = hasConcurrency ? flags : ['--test-concurrency=2', ...flags];
+  const hasConcurrency = flags.some(f => f === '--test-concurrency' || f.startsWith('--test-concurrency='));
+  const hasTimeout = flags.some(f => f === '--test-timeout' || f.startsWith('--test-timeout='));
+  const defaults = [];
+  if (!hasConcurrency) defaults.push(`--test-concurrency=${DEFAULT_TEST_CONCURRENCY}`);
+  if (!hasTimeout) defaults.push(`--test-timeout=${DEFAULT_TEST_TIMEOUT_MS}`);
+  const effectiveFlags = [...defaults, ...flags];
 
   return { flags: effectiveFlags, testFiles };
 }
-module.exports = { discoverTests, resolveTestTargets };
+module.exports = { DEFAULT_TEST_CONCURRENCY, DEFAULT_TEST_TIMEOUT_MS, discoverTests, resolveTestTargets };

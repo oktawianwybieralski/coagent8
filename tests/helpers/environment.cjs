@@ -9,6 +9,24 @@ const path = require('node:path');
 
 const MARKER = 'COAGENT8_TEST_ENVIRONMENT';
 const fixtures = path.resolve(__dirname, '../fixtures');
+const GIT_FOR_WINDOWS_SUBDIRS = new Set(['mingw64', 'clangarm64', 'mingw32']);
+
+/**
+ * Resolves Git for Windows's `<root>\\cmd` when PATH finds `git.exe` under a subsystem bin
+ * directory (`mingw64\\bin`, `clangarm64\\bin`, `mingw32\\bin`). Starting from Git Bash puts
+ * the subsystem bin directory first on PATH, where `git.exe` without the rest of Git's PATH
+ * fails `git clone` with 0xC0000005 (measured 2026-12-23, Git 2.55.0.windows.4, #308).
+ */
+function resolveGitDir(dir, platform = process.platform) {
+  if (!dir || platform !== 'win32') return dir;
+  const normalized = path.normalize(dir).replace(/[\\/]+$/, '');
+  if (path.basename(normalized).toLowerCase() !== 'bin') return dir;
+  const sub = path.dirname(normalized);
+  if (!GIT_FOR_WINDOWS_SUBDIRS.has(path.basename(sub).toLowerCase())) return dir;
+  const cmdDir = path.join(path.dirname(sub), 'cmd');
+  if (fs.statSync(path.join(cmdDir, 'git.exe'), { throwIfNoEntry: false })?.isFile()) return cmdDir;
+  return dir;
+}
 
 function findOnPath(name, env) {
   const key = Object.keys(env).find(k => k.toLowerCase() === 'path');
@@ -44,7 +62,7 @@ function createTestEnvironment(base = process.env) {
     // the user's real config.json: every CoAgent8 path override is dropped, or a test rewrites it (#232).
     if (key.toLowerCase() !== 'path' && !/^coagent8_/i.test(key)) env[key] = value;
   }
-  const git = findOnPath('git', base);
+  const git = resolveGitDir(findOnPath('git', base));
   env.PATH = [...new Set([path.dirname(process.execPath), ...(git ? [git] : []), ...systemPath(base)])].join(path.delimiter);
   Object.assign(env, {
     [MARKER]: root,
@@ -73,4 +91,4 @@ function createTestEnvironment(base = process.env) {
   return { env, root };
 }
 
-module.exports = { MARKER, createTestEnvironment };
+module.exports = { MARKER, createTestEnvironment, resolveGitDir };

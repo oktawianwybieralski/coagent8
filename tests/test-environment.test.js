@@ -3,7 +3,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const { createTestEnvironment } = require('./helpers/environment.cjs');
+const os = require('node:os');
+const path = require('node:path');
+const { createTestEnvironment, resolveGitDir } = require('./helpers/environment.cjs');
 
 test('the test environment drops every CoAgent8 path override it inherits (#232)', () => {
   const inherited = {
@@ -22,5 +24,59 @@ test('the test environment drops every CoAgent8 path override it inherits (#232)
     assert.equal(env.KEEP_ME, 'yes');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Git for Windows subsystem bin directories resolve to sibling cmd without adding usr/bin (#308)', () => {
+  const layout = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-git-layout-'));
+  try {
+    const gitRoot = path.join(layout, 'Git');
+    const cmdDir = path.join(gitRoot, 'cmd');
+    const usrBin = path.join(gitRoot, 'usr', 'bin');
+    fs.mkdirSync(cmdDir, { recursive: true });
+    fs.mkdirSync(usrBin, { recursive: true });
+    fs.writeFileSync(path.join(cmdDir, 'git.exe'), '');
+    fs.writeFileSync(path.join(usrBin, 'sh.exe'), '');
+
+    for (const sub of ['mingw64', 'clangarm64', 'mingw32']) {
+      const subBin = path.join(gitRoot, sub, 'bin');
+      fs.mkdirSync(subBin, { recursive: true });
+      fs.writeFileSync(path.join(subBin, 'git.exe'), '');
+      assert.equal(resolveGitDir(subBin, 'win32'), cmdDir, `${sub}/bin resolves to cmd on win32`);
+      assert.equal(resolveGitDir(subBin + path.sep, 'win32'), cmdDir, `${sub}/bin with trailing separator resolves to cmd on win32`);
+      assert.equal(resolveGitDir(subBin, 'linux'), subBin, `${sub}/bin is unchanged off win32`);
+    }
+
+    // Without a sibling cmd/git.exe, keep the found directory unchanged.
+    const noCmdBin = path.join(layout, 'NoCmd', 'mingw64', 'bin');
+    fs.mkdirSync(noCmdBin, { recursive: true });
+    fs.writeFileSync(path.join(noCmdBin, 'git.exe'), '');
+    assert.equal(resolveGitDir(noCmdBin, 'win32'), noCmdBin);
+
+    // Non-subsystem directories (such as usr/bin or cmd itself) are left alone.
+    assert.equal(resolveGitDir(usrBin, 'win32'), usrBin);
+    assert.equal(resolveGitDir(cmdDir, 'win32'), cmdDir);
+    assert.equal(resolveGitDir(null, 'win32'), null);
+
+    // Full createTestEnvironment wiring with a Git Bash style PATH keeps PATH hermetic (no usr/bin).
+    const mingw64Bin = path.join(gitRoot, 'mingw64', 'bin');
+    if (process.platform !== 'win32') fs.writeFileSync(path.join(mingw64Bin, 'git'), '');
+    const { env, root } = createTestEnvironment({
+      PATH: [mingw64Bin, usrBin, cmdDir].join(path.delimiter),
+    });
+    try {
+      const entries = env.PATH.split(path.delimiter);
+      if (process.platform === 'win32') {
+        assert.ok(entries.includes(cmdDir), 'hermetic PATH uses Git cmd on Windows');
+        assert.ok(!entries.includes(mingw64Bin), 'hermetic PATH drops mingw64/bin on Windows');
+      } else {
+        assert.ok(entries.includes(mingw64Bin), 'hermetic PATH keeps found git dir off Windows');
+      }
+      assert.ok(!entries.includes(usrBin), 'hermetic PATH never adds usr/bin');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(layout, { recursive: true, force: true });
   }
 });

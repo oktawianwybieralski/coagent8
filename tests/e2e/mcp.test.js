@@ -5,6 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { connect: connectStdio } = require('../helpers/stdio.cjs');
 const { readResult } = require('../helpers/result.cjs');
+const { awaitBeforeCallSettles } = require('../helpers/wait.cjs');
+const { setTimeout: delay } = require('node:timers/promises');
 
 function connect(dir) {
   return connectStdio(process.execPath, ['--require', 'tsx/cjs', path.resolve(__dirname, '../../src/index.ts')], {
@@ -113,9 +115,18 @@ test('MCP active EOF cancels CLI and writes terminal history before exit', async
     .request('tools/call', { name: 'consult', arguments: { proposal: 'active cancellation', backend: 'agy', workspace_path: dir } })
     .catch(error => ({ error }));
   const started = Date.now();
-  while (!fs.existsSync(capture)) {
-    if (Date.now() - started > 30000) throw new Error('Fixture did not start');
-    await new Promise(resolve => setTimeout(resolve, 25));
+  const watchCapture = new AbortController();
+  const waitForCapture = (async () => {
+    while (!fs.existsSync(capture)) {
+      if (Date.now() - started > 30000) throw new Error('Fixture did not start');
+      await delay(25, undefined, { signal: watchCapture.signal });
+    }
+  })();
+  try {
+    await awaitBeforeCallSettles(waitForCapture, activeRequest, 'fixture capture');
+  } finally {
+    watchCapture.abort();
+    await waitForCapture.catch(() => {});
   }
   c.proc.stdin.end();
   await c.waitForExit(20000);
