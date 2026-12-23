@@ -61,8 +61,12 @@ export interface DelegationTask {
   loop?: boolean;
   /** Original task text of a `delegate` task, kept to seed a fresh session or brief a loop reviewer (#330). */
   originalTask?: string;
-  /** Follow-up messages sent to this task chain so far via `session` action `send` (#330). */
+  /** Follow-up messages delivered to this task chain so far via `session` action `send` (#330). */
   messages?: readonly string[];
+  /** Follow-up messages accepted for a running `delegate` task and not yet delivered (#330). */
+  queuedMessages?: readonly string[];
+  /** {@link messageRequestKey} of each message that came with a `request_id` while this task ran (#330). */
+  messageRequests?: readonly string[];
   /** Task handle of the ended task this task continues (#330). */
   continues?: string;
   /** Task handle of the single successor task that continued this task (#330). */
@@ -136,6 +140,21 @@ export function taskMessageRefusal(
   return bytes > MAX_STORED_TASK_CHAIN_BYTES
     ? `Task text and follow-up messages exceed the ${MAX_STORED_TASK_CHAIN_BYTES} byte limit; start a new delegate task instead.`
     : undefined;
+}
+
+/** Identifies one `send` call: a hash of its `request_id`, then the fingerprint of what it asked (#330). */
+export function messageRequestKey(requestId: string, fingerprint: string): string {
+  return `${crypto.createHash('sha256').update(requestId).digest('hex')}:${fingerprint}`;
+}
+
+/**
+ * Whether a `send` call was already accepted.
+ * @throws `INPUT_LIMIT` when its `request_id` stands for another message.
+ */
+export function isRepeatedMessage(accepted: readonly string[], key: string): boolean {
+  if (accepted.includes(key)) return true;
+  if (!accepted.some(other => other.startsWith(key.slice(0, key.indexOf(':') + 1)))) return false;
+  throw new ToolError('INPUT_LIMIT', 'This request_id was already used for a different message.');
 }
 
 function tasksDir(): string {
@@ -248,14 +267,6 @@ export async function writeTask(task: DelegationTask): Promise<void> {
   }
 }
 
-/** The refusal of a message to a task that has not ended (#330). */
-export function taskStillRunning(taskHandle: string): ToolError {
-  return new ToolError(
-    'SESSION_BUSY',
-    `Task ${taskHandle} is still running; sending messages to a running task is not supported yet. Wait for it to finish, or stop it with cancel before sending a message.`,
-  );
-}
-
 /**
  * Atomically marks an ended task as continued by `successorHandle` under the task file's lock,
  * enforcing at most one successor per task (#330). Allows takeover when a previous claim left no
@@ -269,7 +280,7 @@ export async function claimTaskContinuation(taskHandle: string, successorHandle:
     const current = readTask(taskHandle);
     if (!current) throw new ToolError('SESSION_INVALID', `No task ${taskHandle.slice(0, 80)}.`);
     if (current.state === 'running') {
-      throw taskStillRunning(taskHandle);
+      throw new ToolError('SESSION_BUSY', `Task ${taskHandle} is still running; wait for it to finish before continuing it.`);
     }
     const existing = activeContinuationOf(current);
     if (existing) {
@@ -386,7 +397,7 @@ export async function stripSessionTaskTexts(
     }
     if (!task || task.sessionHandle !== sessionHandle) continue;
     if (canonicalWorkspace && canonicalPath(task.workspace) !== canonicalWorkspace) continue;
-    if (task.originalTask === undefined && task.messages === undefined) continue;
+    if (task.originalTask === undefined && task.messages === undefined && task.queuedMessages === undefined) continue;
     if (!isTaskFinished(task.state)) {
       skippedRunning.push(task.taskHandle);
       continue;
@@ -396,12 +407,12 @@ export async function stripSessionTaskTexts(
       const current = readTask(handle);
       if (!current || current.sessionHandle !== sessionHandle) return;
       if (canonicalWorkspace && canonicalPath(current.workspace) !== canonicalWorkspace) return;
-      if (current.originalTask === undefined && current.messages === undefined) return;
+      if (current.originalTask === undefined && current.messages === undefined && current.queuedMessages === undefined) return;
       if (!isTaskFinished(current.state)) {
         skippedRunning.push(current.taskHandle);
         return;
       }
-      const { originalTask: _task, messages: _messages, ...rest } = current;
+      const { originalTask: _task, messages: _messages, queuedMessages: _queuedMessages, ...rest } = current;
       await atomicWrite(file, JSON.stringify(rest));
       stripped++;
     });
@@ -410,10 +421,13 @@ export async function stripSessionTaskTexts(
 }
 
 /**
- * Forgets the native session id in the task records of a closed session, so no message resumes it (#330).
- * A running task stores its id only when it ends, from a session that is then still open.
+ * Forgets a closed session's native id in every task record of its workspace, so no message resumes
+ * it (#330). Records of other CoAgent8 sessions count too: a session that expired is continued under
+ * a new handle with the same native id. A running task stores its id only when it ends, from a
+ * session that is then still open.
+ * @param nativeSessionId - The id the session record held before the close, if it still existed.
  */
-export async function forgetNativeSession(sessionHandle: string): Promise<void> {
+export async function forgetNativeSession(sessionHandle: string, workspace: string, nativeSessionId?: string | null): Promise<void> {
   let names: string[];
   try {
     names = fs.readdirSync(tasksDir());
@@ -421,23 +435,29 @@ export async function forgetNativeSession(sessionHandle: string): Promise<void> 
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw err;
   }
-  for (const name of names) {
-    const handle = name.slice(0, -'.json'.length);
-    if (!name.endsWith('.json') || !TASK_HANDLE.test(handle)) continue;
-    const file = taskFile(handle);
-    const holds = () => {
-      try {
-        const task = JSON.parse(readBoundedFileSync(file, MAX_TASK_BYTES)) as DelegationTask;
-        return task.sessionHandle === sessionHandle && task.nativeSessionId !== undefined ? task : undefined;
-      } catch {
-        return undefined;
-      }
-    };
-    if (!holds()) continue;
+  const canonicalWorkspace = canonicalPath(workspace);
+  const read = (file: string): DelegationTask | undefined => {
+    try {
+      const task = JSON.parse(readBoundedFileSync(file, MAX_TASK_BYTES)) as DelegationTask;
+      return task.nativeSessionId !== undefined && canonicalPath(task.workspace) === canonicalWorkspace ? task : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const files = names.filter(name => name.endsWith('.json') && TASK_HANDLE.test(name.slice(0, -'.json'.length)));
+  const holders = files.flatMap(name => {
+    const file = path.join(tasksDir(), name);
+    const task = read(file);
+    return task ? [{ file, task }] : [];
+  });
+  const closed = new Set(holders.filter(({ task }) => task.sessionHandle === sessionHandle).map(({ task }) => task.nativeSessionId));
+  if (nativeSessionId) closed.add(nativeSessionId);
+  for (const { file, task } of holders) {
+    if (!closed.has(task.nativeSessionId)) continue;
     await withFileLock(file, async () => {
-      const task = holds();
-      if (!task) return;
-      const { nativeSessionId: _removed, ...rest } = task;
+      const current = read(file);
+      if (!current || !closed.has(current.nativeSessionId)) return;
+      const { nativeSessionId: _removed, ...rest } = current;
       await atomicWrite(file, JSON.stringify(rest));
     });
   }
@@ -564,7 +584,7 @@ function writeEndNote(note: DelegationTask): boolean {
   const file = path.join(dir, endNoteName(note.taskHandle));
   const temporary = `${file}.${process.pid}.tmp`;
   // End notes only tell readers that a task ended; never copy stored task text or messages into tmpdir (#330).
-  const { originalTask: _originalTask, messages: _messages, ...compact } = note;
+  const { originalTask: _originalTask, messages: _messages, queuedMessages: _queuedMessages, ...compact } = note;
   try {
     fs.writeFileSync(temporary, JSON.stringify(compact), { mode: 0o600, flag: 'wx' });
     fs.renameSync(temporary, file);
@@ -640,8 +660,13 @@ export function readTask(handle: string): DelegationTask | null {
   const ended = readEndNote(handle, task.startedAt);
   // A note holds no task text ({@link writeEndNote}): the record it answers for still does.
   if (ended) {
-    const { originalTask, messages } = task;
-    return { ...ended, ...(originalTask !== undefined ? { originalTask } : {}), ...(messages !== undefined ? { messages } : {}) };
+    const { originalTask, messages, queuedMessages } = task;
+    return {
+      ...ended,
+      ...(originalTask !== undefined ? { originalTask } : {}),
+      ...(messages !== undefined ? { messages } : {}),
+      ...(queuedMessages !== undefined ? { queuedMessages } : {}),
+    };
   }
   return isRecordedProcessAlive(task.serverPid, task.serverIdentity) ? task : { ...task, state: 'interrupted' };
 }
@@ -659,9 +684,14 @@ export function finishedTaskText(task: DelegationTask): string {
   }
   if (task.state !== 'interrupted') return task.result?.text ?? 'The worker ended without a result.';
   const kind = task.role === 'review' ? 'review' : task.role === 'consult' ? 'consult' : 'delegation';
+  const queuedCount = Array.isArray(task.queuedMessages) ? task.queuedMessages.length : 0;
+  const queuedNote =
+    queuedCount > 0
+      ? ` ${queuedCount} accepted ${queuedCount === 1 ? 'message was' : 'messages were'} not delivered before the server ended.`
+      : '';
   const warning =
     kind === 'delegation'
-      ? `The server ended before this delegation finished. Its processes may still be running on Linux and macOS: check them, then inspect the work tree with git status before you edit or continue with session (action "send", task_handle=${task.taskHandle}).`
+      ? `The server ended before this delegation finished. Its processes may still be running on Linux and macOS: check them, then inspect the work tree with git status before you edit or continue with session (action "send", task_handle=${task.taskHandle}).${queuedNote}`
       : `The server ended before this ${kind} finished. Its processes may still be running on Linux and macOS: check them before you retry.`;
   return task.result ? `${warning}\n\nStored before the server ended, not final:\n\n${task.result.text}` : warning;
 }

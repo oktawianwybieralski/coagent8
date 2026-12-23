@@ -1,5 +1,5 @@
 import type { ToolArguments, ToolProgress } from '../arguments.js';
-import { closeSession, assertSessionWorkspace, cancelSession, listSessions } from '../../sessions/session.js';
+import { closeSession, assertSessionWorkspace, cancelSession, listSessions, getSession } from '../../sessions/session.js';
 import {
   cancelRootTasks,
   cancelTaskHandle,
@@ -38,7 +38,7 @@ export type { SendTaskMessageOptions };
 
 export const sessionToolDefinition = {
   name: CANONICAL_TOOL_NAMES.SESSION,
-  description: 'List/history/close sessions; read task/root; send to ended task.',
+  description: 'List/history/close sessions; read task/root; send to delegate task.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -82,8 +82,8 @@ export function publicSessionRecord(record: SessionRecord): SessionRecord {
 }
 
 /**
- * Lists, pages history, closes sessions, reads tasks/roots, or sends a follow-up message to an
- * ended `delegate` task.
+ * Lists, pages history, closes sessions, reads tasks/roots, or sends a follow-up message to a
+ * `delegate` task.
  * @param args - Validated session-tool arguments.
  * @param workspace - Workspace resolved by the server; direct callers default from the argument/cwd.
  * @param sendOptions - Execution options (budget, consent prompts, client name) used by action `send`.
@@ -124,12 +124,14 @@ export async function handleSession(
     const body = running ? 'The worker is still running.' : finishedTaskText(task);
     // The record keeps the checks as given; a check can carry a credential in a separate argument,
     // so they are only counted here, and scope paths are redacted. Stored task text, follow-up
-    // messages and internal continuation claimer PIDs are omitted here (#330).
+    // messages, queued messages, request keys and internal continuation claimer PIDs are omitted here (#330).
     const {
       checks: _checks,
       originalTask: _originalTask,
       nativeSessionId: _nativeSessionId,
       messages: _messages,
+      queuedMessages: _queuedMessages,
+      messageRequests: _messageRequests,
       continuedBy: _continuedBy,
       continuedByPid: _continuedByPid,
       continuedByIdentity: _continuedByIdentity,
@@ -569,8 +571,9 @@ export async function handleCancelSession(args: {
 export async function handleCloseSession(args: ToolArguments, workspace = resolveWorkspacePath(args.workspace_path)) {
   if (typeof args.session_handle !== 'string' || !args.session_handle)
     throw new ToolError('INPUT_LIMIT', 'Validation Error: session_handle is required for action "close".');
+  const nativeSessionId = getSession(args.session_handle, { workspace })?.threadId;
   const closed = await closeSession(args.session_handle, workspace);
-  await forgetNativeSession(args.session_handle);
+  await forgetNativeSession(args.session_handle, workspace, nativeSessionId);
   let skippedRunning: string[] = [];
   if (args.delete_history) {
     await deleteHistory(args.session_handle, workspace);

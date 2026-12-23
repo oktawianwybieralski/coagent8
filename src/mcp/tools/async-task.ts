@@ -49,16 +49,21 @@ const ROLE_LABELS: Readonly<Record<TaskRole, string>> = Object.freeze({
 });
 
 /**
- * Formats the immediate handle response returned when an asynchronous tool call starts.
+ * Formats the immediate handle response returned when an asynchronous tool call starts or queues a
+ * follow-up message on a running delegation.
  * @param task - Recorded task handle and metadata.
- * @param options - Role label, connected client name for wake-up guidance, and any start warnings.
+ * @param options - Role label, connected client name for wake-up guidance, start warnings and optional `send` delivery mode.
  */
-export function formatTaskStarted(task: DelegationTask, options: { role: TaskRole; clientName?: string; warnings?: readonly string[] }) {
+export function formatTaskStarted(
+  task: DelegationTask,
+  options: { role: TaskRole; clientName?: string; warnings?: readonly string[]; delivery?: 'queued' | 'continued' },
+) {
   const { argv, env } = waitCommand(task.taskHandle);
   const wakeup = BACKGROUND_WAKE_CLIENTS.test(options.clientName ?? '') ? 'background_wait' : 'none';
   const finished = isTaskFinished(task.state);
   const label = ROLE_LABELS[options.role];
   const warnings = options.warnings?.filter(Boolean) ?? [];
+  const delivery = options.delivery;
   const editWarning =
     options.role === 'delegate'
       ? ' Do not edit this work tree while the worker runs.'
@@ -69,9 +74,24 @@ export function formatTaskStarted(task: DelegationTask, options: { role: TaskRol
     task.timeoutMs !== undefined && task.timeoutBound
       ? `budget: ${task.timeoutMs} ms (${TIMEOUT_BOUND_LABELS[task.timeoutBound]})`
       : undefined;
+  const heading =
+    delivery === 'queued'
+      ? finished
+        ? 'Message was queued; delegation already finished.'
+        : 'Message queued for the running delegation.'
+      : `${label} ${finished ? 'already finished.' : 'started.'}`;
+  const footer =
+    delivery === 'queued' && !finished
+      ? `The message runs as the next turn after the current one completes. The same wait goes on; do not start another wait.${editWarning}`
+      : finished
+        ? 'Read the result with the session tool, action task.'
+        : wakeup === 'background_wait'
+          ? `Start wait_argv now as a background command: you are woken when it exits.${editWarning}`
+          : `Read the result later with the session tool, action task, or run wait_argv.${editWarning}`;
   const lines = [
-    `${label} ${finished ? 'already finished.' : 'started.'}`,
+    heading,
     `task_handle: ${task.taskHandle}`,
+    ...(delivery ? [`delivery: ${delivery}`] : []),
     ...(task.continues ? [`continues: ${task.continues}`] : []),
     ...(task.rootHandle ? [`root_handle: ${task.rootHandle}`] : []),
     `session_handle: ${task.sessionHandle}`,
@@ -82,12 +102,8 @@ export function formatTaskStarted(task: DelegationTask, options: { role: TaskRol
     ...(Object.keys(env).length ? [`wait_env: ${JSON.stringify(env)}`] : []),
     ...(warnings.length ? ['', ...warnings.map(warning => `Warning: ${warning}`)] : []),
     '',
-    finished
-      ? 'Read the result with the session tool, action task.'
-      : wakeup === 'background_wait'
-        ? `Start wait_argv now as a background command: you are woken when it exits.${editWarning}`
-        : `Read the result later with the session tool, action task, or run wait_argv.${editWarning}`,
-    ...(finished || !task.rootHandle || options.role !== 'delegate'
+    footer,
+    ...(finished || delivery === 'queued' || !task.rootHandle || options.role !== 'delegate'
       ? []
       : [
           'For more workers under the same limits pass root_handle; cancel with root_handle stops them all. A worker finishing does not accept the work: that stays yours.',
@@ -98,6 +114,7 @@ export function formatTaskStarted(task: DelegationTask, options: { role: TaskRol
     structuredContent: {
       schemaVersion: 1,
       taskHandle: task.taskHandle,
+      ...(delivery ? { delivery } : {}),
       ...(task.continues ? { continues: task.continues } : {}),
       ...(task.rootHandle ? { rootHandle: task.rootHandle } : {}),
       ...(task.parentTask ? { parentTask: task.parentTask } : {}),

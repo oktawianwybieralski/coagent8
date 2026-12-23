@@ -268,6 +268,7 @@ export function formatExecutionResult(
   let observedChanges: WorkspaceChanges | undefined;
   let loopReport: LoopReport | undefined;
   let resultSection: string | undefined;
+  let earlierOutput: string | undefined;
   let budgetBound: TaskBudgetBound | undefined;
   let projectProfile: ProjectProfileSummary | undefined;
   let fallbackText = '';
@@ -286,6 +287,7 @@ export function formatExecutionResult(
     observedChanges = outcome.changes;
     loopReport = outcome.loop;
     resultSection = outcome.resultSection;
+    earlierOutput = outcome.earlierOutput;
     budgetBound = outcome.budgetBound;
     projectProfile = outcome.projectProfile;
     fallbackText = typeof resOrDefaultText === 'string' ? resOrDefaultText : '';
@@ -302,7 +304,7 @@ export function formatExecutionResult(
 
   const error = res.error ? { ...res.error, message: redactDiagnostic(res.error.message) } : undefined;
   const warnings = rawWarnings.map(warning => redactDiagnostic(warning, 512));
-  const rawOutput = res.output || fallbackText;
+  const rawOutput = [earlierOutput, res.output].filter(Boolean).join('\n\n') || fallbackText;
   const cleaned = stripAnsi(rawOutput).trim();
 
   let verdict: ReviewVerdict;

@@ -145,7 +145,9 @@ test('a rate_limited task continues in the same native session with scope, check
     approve,
   );
   assert.equal(second.structuredContent.continues, t1.taskHandle);
+  assert.equal(second.structuredContent.delivery, 'continued');
   assert.equal(second.structuredContent.sessionHandle, t1.sessionHandle, 'reuses the same CoAgent8 session');
+  assert.match(second.content[0].text, /delivery: continued/);
   assert.match(second.content[0].text, new RegExp(`continues: ${t1.taskHandle}`));
   assert.ok(Array.isArray(second.structuredContent.waitArgv));
 
@@ -474,6 +476,7 @@ test('an expired session record continues the native session with the recorded t
   // Closing forgets the native session, also once the session record itself is gone.
   await handleSession({ action: 'close', session_handle: t2.sessionHandle }, repo);
   assert.equal(readTask(t2.taskHandle).nativeSessionId, undefined);
+  assert.equal(readTask(t1.taskHandle).nativeSessionId, undefined, 'also under the handle that expired');
   fs.rmSync(getSessionFilePath(t2.sessionHandle));
   const seeded = await handleSession({ action: 'send', task_handle: t2.taskHandle, message: 'After the close' }, repo, approve);
   await finished(seeded.structuredContent.taskHandle);
@@ -751,15 +754,21 @@ test('review task, running task, unknown handle, another workspace, empty messag
       err.code === 'INPUT_LIMIT' && err.message.includes('review') && err.message.includes(`session_handle=${reviewSession.sessionHandle}`),
   );
 
-  // 2. running task -> refused naming cancel and waiting
+  // 2. running task in this server -> queues the message on the same task; cancel stops before it runs
   process.env.CODEX_FIXTURE_MODE = 'interruptible';
   const running = await handleDelegate(REQUEST, repo, null, null, approve);
-  await assert.rejects(
-    handleSession({ action: 'send', task_handle: running.structuredContent.taskHandle, message: 'Steer it' }, repo, approve),
-    err => err.code === 'SESSION_BUSY' && /wait/i.test(err.message) && /cancel/i.test(err.message),
+  const queued = await handleSession(
+    { action: 'send', task_handle: running.structuredContent.taskHandle, message: 'Steer it' },
+    repo,
+    approve,
   );
+  assert.equal(queued.structuredContent.taskHandle, running.structuredContent.taskHandle);
+  assert.equal(queued.structuredContent.delivery, 'queued');
+  assert.match(queued.content[0].text, /delivery: queued/);
   await handleCancelSession({ task_handle: running.structuredContent.taskHandle, workspace_path: repo });
   const ended = await finished(running.structuredContent.taskHandle);
+  assert.equal(ended.state, 'cancelled');
+  assert.match(ended.result.text, /Message not delivered.*Steer it/);
   delete process.env.CODEX_FIXTURE_MODE;
 
   // 3. unknown handle

@@ -63,7 +63,14 @@ let threadId = null,
   turnRunning = false,
   pending = '';
 let threadCwd = null,
-  threadWrites = false;
+  threadWrites = false,
+  holdTimer = null;
+function clearHold() {
+  if (holdTimer) {
+    clearInterval(holdTimer);
+    holdTimer = null;
+  }
+}
 function featureEnabled(name) {
   if (mode === 'feature-enabled' && name === 'apps') return true;
   return !args.includes(`features.${name}=false`) && DEFAULT_ON.includes(name);
@@ -144,6 +151,7 @@ function capture() {
 }
 const item = (method, value) => notify(method, { threadId, turnId: TURN, item: value });
 function completeTurn(status, error = null) {
+  clearHold();
   turnRunning = false;
   notify('turn/completed', {
     threadId,
@@ -175,11 +183,31 @@ function runTurn() {
     aggregatedOutput: 'PRIVATE_TOOL_OUTPUT',
     exitCode: 0,
   });
+  // CODEX_FIXTURE_TURN_SCRIPT: optional JSON array of per-turn overrides shifted once per turn.
+  let turnSpec = null;
+  if (process.env.CODEX_FIXTURE_TURN_SCRIPT && fs.existsSync(process.env.CODEX_FIXTURE_TURN_SCRIPT)) {
+    const queue = JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_TURN_SCRIPT, 'utf8'));
+    if (Array.isArray(queue) && queue.length) {
+      turnSpec = queue.shift();
+      fs.writeFileSync(process.env.CODEX_FIXTURE_TURN_SCRIPT, JSON.stringify(queue));
+    }
+  }
+  if (process.env.CODEX_FIXTURE_TURN_LOG) {
+    fs.appendFileSync(
+      process.env.CODEX_FIXTURE_TURN_LOG,
+      JSON.stringify({
+        threadId,
+        resumed: records.some(r => r.method === 'thread/resume'),
+        prompt: userPrompt || '',
+      }) + '\n',
+    );
+  }
   // A delegate turn is the one whose prompt names what it may change.
   threadWrites = String(userPrompt).includes('Change only:');
-  // CODEX_FIXTURE_WRITES: on a delegate turn, files to write (relative path to text) or delete (null).
-  if (threadWrites && process.env.CODEX_FIXTURE_WRITES) {
-    for (const [file, text] of Object.entries(JSON.parse(process.env.CODEX_FIXTURE_WRITES))) {
+  // Files to write (relative path to text) or delete (null): CODEX_FIXTURE_WRITES on a delegate turn, turnSpec.writes on any scripted turn.
+  const writesSpec = turnSpec?.writes ?? (process.env.CODEX_FIXTURE_WRITES ? JSON.parse(process.env.CODEX_FIXTURE_WRITES) : null);
+  if (writesSpec && (threadWrites || turnSpec?.writes)) {
+    for (const [file, text] of Object.entries(writesSpec)) {
       const target = path.resolve(threadCwd, file);
       if (text === null) fs.rmSync(target, { force: true });
       else {
@@ -215,11 +243,14 @@ function runTurn() {
   const replies =
     !threadWrites && process.env.CODEX_FIXTURE_REPLIES ? JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_REPLIES, 'utf8')) : null;
   if (replies?.length) fs.writeFileSync(process.env.CODEX_FIXTURE_REPLIES, JSON.stringify(replies.slice(1)));
-  const text = replies?.length
-    ? replies[0]
-    : acceptance
-      ? acceptanceAnswer(userPrompt)
-      : 'Final **Markdown** 😀\n```js\nconst answer = 42;\n```\nsk-fixtureSecret1234567890abcdef';
+  const text =
+    typeof turnSpec?.reply === 'string'
+      ? turnSpec.reply
+      : replies?.length
+        ? replies[0]
+        : acceptance
+          ? acceptanceAnswer(userPrompt)
+          : 'Final **Markdown** 😀\n```js\nconst answer = 42;\n```\nsk-fixtureSecret1234567890abcdef';
   item('item/completed', { type: 'agentMessage', id: 'message-1', text, phase: 'final_answer' });
   item('item/completed', { type: 'agentMessage', id: 'message-1', text, phase: 'final_answer' });
   // `total` accumulates over the thread (100 input and 40 output tokens before this turn),
@@ -277,52 +308,70 @@ function runTurn() {
   }
   if (mode === 'server-request')
     send({ id: 'srv-1', method: 'item/commandExecution/requestApproval', params: { threadId, turnId: TURN, itemId: 'read-1' } });
-  if (workerHangs || mode === 'hang' || mode === 'interruptible' || mode === 'acceptance-slow') return;
-  if (mode === 'no-terminal') process.exit(0);
-  if (mode === 'auth') {
-    completeTurn('failed', {
-      message: 'Authentication required; api_key=fixtureSecret',
-      codexErrorInfo: 'unauthorized',
-      additionalDetails: null,
-    });
+  const turnMode = turnSpec?.mode || mode;
+  const finishTurn = () => {
+    if (workerHangs || turnMode === 'hang' || turnMode === 'interruptible' || turnMode === 'acceptance-slow') return;
+    if (turnMode === 'no-terminal') process.exit(0);
+    if (turnMode === 'auth') {
+      completeTurn('failed', {
+        message: 'Authentication required; api_key=fixtureSecret',
+        codexErrorInfo: 'unauthorized',
+        additionalDetails: null,
+      });
+      return;
+    }
+    if (turnMode === 'rate') {
+      completeTurn('failed', {
+        message: process.env.CODEX_FIXTURE_RATE_MESSAGE || 'HTTP 429 Too Many Requests',
+        codexErrorInfo: 'usageLimitExceeded',
+        additionalDetails: null,
+      });
+      return;
+    }
+    if (turnMode === 'http-failure') {
+      completeTurn('failed', {
+        message: 'stream failed',
+        codexErrorInfo: { responseStreamConnectionFailed: { httpStatusCode: 401 } },
+        additionalDetails: null,
+      });
+      return;
+    }
+    if (turnMode === 'error-exit-zero')
+      notify('error', {
+        error: { message: 'Provider failure', codexErrorInfo: 'other', additionalDetails: null },
+        willRetry: false,
+        threadId,
+        turnId: TURN,
+      });
+    if (turnMode === 'retry-warning')
+      notify('error', {
+        error: { message: 'Reconnecting', codexErrorInfo: null, additionalDetails: null },
+        willRetry: true,
+        threadId,
+        turnId: TURN,
+      });
+    completeTurn('completed');
+    if (turnMode === 'duplicate-terminal') completeTurn('completed');
+    if (turnMode === 'exit-failed') {
+      console.error('Process failed');
+      process.exitCode = 1;
+    }
+  };
+  if (turnSpec?.startedFile) fs.writeFileSync(turnSpec.startedFile, 'started\n');
+  if (turnSpec?.holdFile && fs.existsSync(turnSpec.holdFile)) {
+    holdTimer = setInterval(() => {
+      if (!turnRunning) {
+        clearHold();
+        return;
+      }
+      if (!fs.existsSync(turnSpec.holdFile)) {
+        clearHold();
+        finishTurn();
+      }
+    }, 15);
     return;
   }
-  if (mode === 'rate') {
-    completeTurn('failed', {
-      message: process.env.CODEX_FIXTURE_RATE_MESSAGE || 'HTTP 429 Too Many Requests',
-      codexErrorInfo: 'usageLimitExceeded',
-      additionalDetails: null,
-    });
-    return;
-  }
-  if (mode === 'http-failure') {
-    completeTurn('failed', {
-      message: 'stream failed',
-      codexErrorInfo: { responseStreamConnectionFailed: { httpStatusCode: 401 } },
-      additionalDetails: null,
-    });
-    return;
-  }
-  if (mode === 'error-exit-zero')
-    notify('error', {
-      error: { message: 'Provider failure', codexErrorInfo: 'other', additionalDetails: null },
-      willRetry: false,
-      threadId,
-      turnId: TURN,
-    });
-  if (mode === 'retry-warning')
-    notify('error', {
-      error: { message: 'Reconnecting', codexErrorInfo: null, additionalDetails: null },
-      willRetry: true,
-      threadId,
-      turnId: TURN,
-    });
-  completeTurn('completed');
-  if (mode === 'duplicate-terminal') completeTurn('completed');
-  if (mode === 'exit-failed') {
-    console.error('Process failed');
-    process.exitCode = 1;
-  }
+  finishTurn();
 }
 function handle(message) {
   const { id, method, params } = message;

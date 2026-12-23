@@ -25,6 +25,8 @@ export interface LoopSteps {
   signal: AbortSignal | null;
   /** Milliseconds left in the task's budget. */
   remainingMs: () => number;
+  /** Runs the messages sent to the worker meanwhile, so the checks and the review see their work (#330). */
+  runMessages?: (last: TaskExecutionResult) => Promise<TaskExecutionResult>;
   /** One more turn in the worker's session. */
   fix: (prompt: string) => Promise<TaskExecutionResult>;
   /** One review of the current change in a session of its own. */
@@ -109,6 +111,7 @@ export async function superviseChange(first: TaskExecutionResult, steps: LoopSte
   let last = first;
   const report: LoopReport = { outcome: 'passed', fixRounds: 0, checks: [] };
   for (let round = 0; ; round++) {
+    last = (await steps.runMessages?.(last)) ?? last;
     const status = last.result.status;
     if (status === 'cancelled' || status === 'timed_out') return ended(last, report, status);
     if (last.isError || status !== 'completed') return ended(last, report, 'worker_failed');

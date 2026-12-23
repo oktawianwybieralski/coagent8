@@ -253,17 +253,24 @@ export function formatLoopReviewTask(originalTask: string | undefined, messages:
 }
 
 /** The loop of one delegation: the review runs on another backend, in one session across rounds. */
-function loopSupervisor(task: string, checks: readonly string[], workspaceCwd: string, clock: TaskOptions['clock']): Supervise {
-  return (first, turn) => {
-    let reviewSession: string | undefined;
-    let reviewBackend: string | undefined;
-    return superviseChange(first, {
+function loopSupervisor(
+  reviewTask: (acceptedMessages: readonly string[]) => string,
+  checks: readonly string[],
+  workspaceCwd: string,
+  clock: TaskOptions['clock'],
+): Supervise {
+  let reviewSession: string | undefined;
+  let reviewBackend: string | undefined;
+  return (first, turn) =>
+    superviseChange(first, {
       checks,
       cwd: workspaceCwd,
       signal: turn.signal,
       remainingMs: () => turn.budget?.remainingExecutionMs() ?? Number.POSITIVE_INFINITY,
+      runMessages: turn.runMessages,
       fix: turn.fix,
       review: async () => {
+        const task = reviewTask(turn.messages());
         // The backend and its session stay across rounds, so a later round compares with the earlier one.
         const reviewed = await reviewOnAnotherBackend(
           first.provider,
@@ -301,7 +308,6 @@ function loopSupervisor(task: string, checks: readonly string[], workspaceCwd: s
         return reviewed;
       },
     });
-  };
 }
 
 /**
@@ -309,7 +315,7 @@ function loopSupervisor(task: string, checks: readonly string[], workspaceCwd: s
  * @throws `INPUT_LIMIT` for a check that cannot run: refused now, not after the worker's turn.
  */
 function loopParts(
-  reviewTask: string,
+  reviewTask: (acceptedMessages: readonly string[]) => string,
   checks: readonly string[],
   workspaceCwd: string,
   options: DelegateHandlerOptions,
@@ -335,8 +341,8 @@ export type DelegateHandlerOptions = Pick<TaskOptions, 'askConsent' | 'budget' |
 export interface AsyncDelegateRequest {
   prompt: string;
   publicInput: string;
-  /** Task summary passed to the loop reviewer (original task, plus any follow-up messages). */
-  reviewTask: string;
+  /** Returns the current task summary passed to the loop reviewer, including messages accepted while running (#330). */
+  reviewTask: (acceptedMessages: readonly string[]) => string;
   scope: readonly string[];
   checks: readonly string[];
   loop: boolean;
@@ -351,6 +357,8 @@ export interface AsyncDelegateRequest {
   rollbackLaunch?: DelegationStart['rollbackLaunch'];
   /** The model and effort are the ones an earlier task ran with (#330). */
   recordedSelection?: boolean;
+  /** Reported when `session` action `send` starts the task (#330). */
+  delivery?: 'continued';
   startWarnings?: readonly string[];
   options?: DelegateHandlerOptions;
 }
@@ -372,6 +380,7 @@ export async function startAsyncDelegate(input: AsyncDelegateRequest) {
     publicInput: input.publicInput,
     ...looped,
     exclusive: loop,
+    messagePrompt: messages => delegatePrompt(messages.join('\n\n'), scope, checks, loop, resultSection),
     root: {
       ...(input.root?.handle ? { handle: input.root.handle } : {}),
       ...(input.root?.parentTask ? { parentTask: input.root.parentTask } : {}),
@@ -404,6 +413,7 @@ export async function startAsyncDelegate(input: AsyncDelegateRequest) {
     role: 'delegate',
     clientName: options.clientName,
     warnings: input.startWarnings,
+    ...(input.delivery ? { delivery: input.delivery } : {}),
   });
 }
 
@@ -462,7 +472,7 @@ export async function handleDelegate(
       typeof request.session_handle === 'string' && request.session_handle.trim() ? request.session_handle.trim() : undefined;
     let storedOriginalTask: string | undefined;
     let storedMessages: readonly string[] | undefined;
-    let reviewTask = task;
+    let reviewTask: (acceptedMessages: readonly string[]) => string = accepted => formatLoopReviewTask(task, accepted);
     const startWarnings: string[] = [];
     if (continuingSession) {
       // Carry forward the original task and messages from the session's latest finished delegate
@@ -474,7 +484,9 @@ export async function handleDelegate(
       if (!refusal) {
         storedOriginalTask = earlier?.originalTask;
         storedMessages = [...earlierMessages, task];
-        reviewTask = formatLoopReviewTask(storedOriginalTask, storedMessages);
+        const baseOriginal = storedOriginalTask;
+        const baseMessages = storedMessages;
+        reviewTask = accepted => formatLoopReviewTask(baseOriginal, [...baseMessages, ...accepted]);
       } else {
         startWarnings.push(
           `The task text of this session is not kept with this task: ${refusal} ${loop ? 'The loop reviewer sees only this task text, and session' : 'Session'} action "send" cannot start a new session for it.`,
@@ -513,7 +525,7 @@ export async function handleDelegate(
       options,
     });
   }
-  const looped = loop ? loopParts(task, checks, workspaceCwd, options) : undefined;
+  const looped = loop ? loopParts(() => task, checks, workspaceCwd, options) : undefined;
   // A synchronous call has no task, so nothing could stop or count it under a root.
   if (rootHandle || parentTask) throw new ToolError('INPUT_LIMIT', 'root_handle and parent_task need mode async.');
   if (typeof request.session_handle === 'string' && findRootOfSession(request.session_handle)) {

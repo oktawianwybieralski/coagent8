@@ -1667,23 +1667,28 @@ scope never hides a change, the whole-tree record stays where it was, and a requ
 claimed before anything else happens.
 
 **Task contract.** Start is `delegate`, inspect is `session` with `action: task` or `root`,
-continue is `session` with `action: send` (for an ended `delegate` task, #330) or `delegate`
+continue or queue is `session` with `action: send` (for a running or ended `delegate` task, #330) or `delegate`
 with `session_handle`, and cancel is `cancel`. Task records live in `<data>/delegations/` and
 carry `taskHandle`, `rootHandle`, optional `parentTask`, `depth`, `scope`, `sessionHandle`,
 actual backend and model, plus the continuation metadata added for `send` (`loop`, bounded
-`originalTask` up to 256 KiB for async `delegate` calls, follow-up `messages` up to 64 KiB
-each / 100 entries / 512 KiB combined with `originalTask`, `continues`, `continuedBy`,
-explicit `reasoningEffort`, `requestedTimeoutMs`, `outputPriceBelow`, and the CLI's own
-`nativeSessionId` when the task ended); `action: task` omits `originalTask`, `messages`,
-`checks`, `nativeSessionId`, and internal continuation claimer PID fields). Async task records keep
-`originalTask` and `messages` even when `coagent8_HISTORY=off`, so seeding and looped reviews
-work; finished records are pruned after 7 days, except `rate_limited` records with
-`resumeAfter`, which are kept until bounded `resumeAfter` (capped at 8 days) plus the 2-hour
-session idle lifetime. Calling `session` with `action: "close"` and `delete_history: true`
-strips `originalTask` and `messages` from finished task records of that session (also when
-`coagent8_HISTORY=off`), after which a later `send` cannot seed from them. States stay those
-of the task records as built: `running`, `completed`, `failed`, `cancelled`, `timed_out`,
-`interrupted`, and `rate_limited` (#262): a turn whose final error is `RATE_LIMITED` ends
+`originalTask` up to 256 KiB for async `delegate` calls, delivered follow-up `messages` and
+not-yet-delivered `queuedMessages` up to 64 KiB each / 100 entries / 512 KiB combined with
+`originalTask`, opaque `messageRequests` keys per accepted `request_id`, `continues`,
+`continuedBy`, explicit `reasoningEffort`, `requestedTimeoutMs`, `outputPriceBelow`, and the CLI's own
+`nativeSessionId` when the task ended); `action: task` omits
+`originalTask`, `messages`, `queuedMessages`, `messageRequests`, `checks`, `nativeSessionId`, and internal
+continuation claimer PID fields). Async task records keep `originalTask`, `messages` and
+`queuedMessages` even when `coagent8_HISTORY=off`, so seeding and looped reviews work; finished
+records are pruned after 7 days, except `rate_limited` records with `resumeAfter`, which are
+kept until bounded `resumeAfter` (capped at 8 days) plus the 2-hour session idle lifetime.
+Calling `session` with `action: "close"` and `delete_history: true` strips `originalTask`,
+`messages` and `queuedMessages` from finished task records of that session (also when
+`coagent8_HISTORY=off`), after which a later `send` cannot seed from them. End notes omit
+`originalTask`, `messages` and `queuedMessages` (restored from the underlying task record on
+read); for an `interrupted` task with `queuedMessages`, `finishedTaskText` reports how many
+accepted messages were not delivered without exposing their text. States stay those of the task
+records as built: `running`, `completed`, `failed`, `cancelled`, `timed_out`, `interrupted`, and
+`rate_limited` (#262): a turn whose final error is `RATE_LIMITED` ends
 there, final like `failed`. Its record keeps `scope`, the `checks` of a `delegate` call and,
 when the provider's error gives the reset as a field, an absolute time or a relative "Resets
 in" form counted from the error, `resumeAfter`. A `rate_limited` task's session stays alive
@@ -1693,9 +1698,26 @@ start fails before the backend turn runs. The task text says when the limit rese
 and to continue a `delegate` task with `session` (`action: "send"` and `task_handle`), or to
 choose another backend; nothing resumes it automatically.
 
-`session` with `action: "send"` accepts only ended `delegate` tasks (running tasks are refused
-with advice to wait or `cancel`; `review` and `consult` tasks are refused naming their
-`session_handle`). It runs through the same server execution setup, consent, price limit,
+`session` with `action: "send"` accepts running or ended `delegate` tasks (`review` and
+`consult` tasks are refused naming their `session_handle`). A task that runs in this server gets
+the message on its in-memory list (`src/execution/message-queue.ts`), and the call returns the
+running task with `delivery: "queued"` once the record was written with it; a failed write only
+delays the text to the next write, as with the result. Waiting messages run together as the next
+turn of the worker's session, after a turn that completed: charged to the root like a fix round,
+within the rest of the task's budget, without a consent form. The task's result shows the answers
+of all turns in order; its `RESULT` section is the last turn's. In a loop, messages run before the
+checks of a round; one that arrives later, up to the end of the loop, gets its turn afterwards, and
+since that changes the reviewed work the loop starts again with fresh checks and review (`fixRounds`
+adds up). The review instructions name every accepted message; the reviewer's session gets none.
+When the turn of a message is refused before it starts, for whatever reason, the finished work stays
+the task's result and a warning names the message with the reason; so does the end of a task that
+failed, was cancelled or ran out of time with messages waiting. The task closes the list in the same
+tick in which it sees nothing waiting: a message that comes later waits for the task to end and is
+answered with `SESSION_BUSY`, starting nothing, so it cannot undo a `cancel`. A task of another live
+server process is refused with `SESSION_BUSY`.
+
+For an ended `delegate` task, `send` (`delivery: "continued"`) runs through the same server
+execution setup, consent, price limit,
 writer claim, nested-turn refusal, job helper requirement and shared async start (including
 `loop` supervision and check approval, briefing the loop reviewer with the original task and
 all follow-up messages) as `delegate`, and refuses a deleted workspace. Each ended task has at
@@ -1703,15 +1725,17 @@ most one successor (`continuedBy`, claimed with the claiming server's PID and pr
 under the task lock before the turn starts and rolled back if the start fails before a turn;
 a stale claim with no successor record whose claiming process died or released it in this
 process may be taken over, while live claims block concurrent successors); `request_id`
-fingerprints only `task_handle` and `message`, so a repeat returns the existing continuation
-even across a switch to seeding. Native-session continuations pass the task's recorded model
+fingerprints only `task_handle` and `message`, so a repeat returns the existing queued or
+continued task without queueing twice or starting a second continuation (also after the task
+ends or across a switch to seeding). Native-session continuations pass the task's recorded model
 and explicit effort whenever they differ from the session's (and avoid inheriting a later
 turn's session effort when the task had none). When the session record has expired or is gone,
-a new record continues the CLI's session through the task's `nativeSessionId`; closing a
-session removes that id from its task records. When the earlier session cannot be continued
-(closed, invalidated or without a native session id), `send` seeds a fresh session on the same backend, model, effort and price limit with the original task, earlier
-messages, scope, checks, the new message and a notice to inspect the work tree with `git
-status` and `git diff` first. Seeded continuations preserve the recorded root, depth, parent
+a new record continues the CLI's session through the task's `nativeSessionId`; closing a session
+removes that id from every task record of the workspace. When the earlier session cannot be continued
+(closed, invalidated or without a native session id), `send` seeds a fresh session on the
+same backend, model, effort and price limit with the original task, earlier messages, scope,
+checks, the new message and a notice to inspect the work tree with `git status` and `git diff`
+first. Seeded continuations preserve the recorded root, depth, parent
 and continuation grace by matching `continuesTask` in the root reservation (starting a new
 root with a warning if the earlier root was pruned, and refusing a cancelled root). Pre-change
 task records without `loop` continue with a warning (and refuse seeding if they lack stored

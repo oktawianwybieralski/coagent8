@@ -100,6 +100,8 @@ export interface TaskExecutionResult {
   provider: ProviderId | null;
   /** Raw adapter result; downstream presentation layers (e.g. MCP) are responsible for credential redaction before display. */
   result: TerminalExecutionResult;
+  /** Answers of the same task's earlier turns, when a message gave it a further one (#330). */
+  earlierOutput?: string;
   sessionHandle: string | null;
   meta: ExecutionMeta;
   warnings: string[];
