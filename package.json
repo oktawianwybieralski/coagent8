@@ -60,6 +60,8 @@
   },
   "scripts": {
     "lint:docs": "node tooling/documentation/node_modules/eslint/bin/eslint.js --config tooling/documentation/eslint.config.cjs src --max-warnings 0",
+    "lint:agents": "node tooling/agents/check-agent-instructions.mjs && node tooling/agents/claude-skills.mjs --check",
+    "rules:sync": "node tooling/agents/claude-rules.mjs --write && node tooling/agents/claude-skills.mjs --write",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "docs": "npm --prefix tooling/documentation run build",

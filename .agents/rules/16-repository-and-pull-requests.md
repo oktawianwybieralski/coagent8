@@ -35,8 +35,7 @@ as not reproduced ("Before a fix").
 
 - `develop` is red when its newest finished CI run that was not cancelled ended
   in anything but success. An agent checks it before it starts a task and at the
-  start of a session (`gh run list --workflow CI --branch develop --limit 5`)
-  and reports it to the owner with the update check.
+  start of a session (`node tooling/agents/check-develop-ci.mjs`) and reports it to the owner with the update check.
 - One merge at a time: the next merge waits until the `develop` run of the
   previous squash commit is green. After its own merge an agent watches that
   run to the end; starting the next task meanwhile is fine, leaving the run

@@ -190,3 +190,5 @@ numbers, not internal identifiers.
 | Package | `npm pack --dry-run`, `npm run test:consumer`, `npm run package:vscode` |
 | Changelog | `npm run changelog:check`, `npm run changelog:check -- --with-commit "<PR title>"` |
 | Agent standards | `node .agents/standards/agent-standards.mjs check`, `node .agents/standards/check-keyboard-characters.mjs` |
+| Agent instructions and wrappers | `npm run lint:agents`, `npm run rules:sync` |
+| Develop CI and worktree checks | `node tooling/agents/check-develop-ci.mjs`, `node tooling/agents/check-worktrees.mjs` |

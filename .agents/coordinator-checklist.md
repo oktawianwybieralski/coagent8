@@ -2,18 +2,20 @@
 
 The order of work for the agent that coordinates
 ([`project.md` "Agent roles"](project.md#agent-roles)). The rules decide, and
-win over this summary; a line names the rule or file with the details.
+win over this summary; a line names the rule or file with the details. The
+command or script that a line names with `[script]` checks that part of it.
 
 ## Start
 
-1. `develop` green and the update check, both reported to the owner
+1. `develop` green (`node tooling/agents/check-develop-ci.mjs` `[script]`) and the update check, both reported to the owner
    ([rule 16 "Red develop"](rules/16-repository-and-pull-requests.md#red-develop),
    [dependency-update](skills/dependency-update/SKILL.md)).
 2. Issue first: search open and closed issues, then the sources, then open one
    only if none fits (rule 16 "Issue first"). A defect: its reproduction on
    `origin/develop` and the line history on the issue before any code (rule 16
    "Before a fix").
-3. A worktree on a topic branch; the main checkout stays on `develop` (rule 14
+3. A worktree on a topic branch; the main checkout stays on `develop`
+   (`tooling/agents/agent-command-guard.mjs`, `node tooling/agents/check-worktrees.mjs` `[script]`, rule 14
    "Worktrees and local files").
 
 ## Build
@@ -45,12 +47,15 @@ win over this summary; a line names the rule or file with the details.
 
 ## Merge
 
-10. `npm run changelog:check`, also with the PR title (rule 12 section 6). PR with
+10. `npm run changelog:check` (`[script]`), also with the PR title (rule 12 section 6). PR with
     the template, `Fixes #N` or `Refs #N`, the review lines, no AI attribution.
 11. The six CI jobs green on the head, one merge at a time, then watch the run of
     the squash commit on `develop` until it is green (rule 16 "Red develop").
-12. Tick what the PR delivered on its issue; remove the worktree and its branch.
-13. Tags, releases, publication and repository settings stay with the owner.
+12. Tick what the PR delivered on its issue; remove the worktree and its branch
+    (`node tooling/agents/check-worktrees.mjs` `[script]`).
+13. Tags, releases and publication stay with the owner
+    (`tooling/agents/agent-command-guard.mjs` `[script]`), and so do the
+    repository settings.
 14. After a series of merges or at the end of the session: the note of the
     [session-retro](skills/session-retro/SKILL.md) skill. After five merged topic
     PRs: the code-quality audit (rule 13).
