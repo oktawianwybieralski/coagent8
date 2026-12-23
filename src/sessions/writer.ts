@@ -11,8 +11,8 @@
  * scheduling agreement and not a sandbox: a worker can still reach another worker's paths.
  * An ended writer of a claim stays as a tombstone until no writer of a claim is left, so that one
  * still running can name the paths others held during its run. A record whose server process is gone is taken over, unless a POSIX process group
- * of its worker still lives: nothing ends that group when the server dies, and it could still
- * write. A random token names the owning call, so a release never removes another call's record.
+ * of its worker still lives: that group ends some seconds after its server (#186), and until then it
+ * could still write. A random token names the owning call, so a release never removes another call's record.
  *
  * @packageDocumentation
  */
@@ -108,7 +108,7 @@ function unreadable(file: string): ToolError {
 }
 
 /**
- * Whether a writer record shows a worker that may outlive its ended server (`CUR-011`).
+ * Whether a writer record shows a worker that has not ended yet after its server did (#186).
  * @param file - The record, as a lease names it.
  * @param token - The lease's token: a later writer's record says nothing about this one.
  * @param groupAlive - Tests a recorded process group; replaceable by tests.
