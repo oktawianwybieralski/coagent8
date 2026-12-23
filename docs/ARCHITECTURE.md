@@ -1677,7 +1677,7 @@ not-yet-delivered `queuedMessages` up to 64 KiB each / 100 entries / 512 KiB com
 `continuedBy`, explicit `reasoningEffort`, `requestedTimeoutMs`, `outputPriceBelow`, and the CLI's own
 `nativeSessionId` when the task ended); `action: task` omits
 `originalTask`, `messages`, `queuedMessages`, `messageRequests`, `checks`, `nativeSessionId`, and internal
-continuation claimer PID fields). Async task records keep `originalTask`, `messages` and
+continuation claimer PID fields. Async task records keep `originalTask`, `messages` and
 `queuedMessages` even when `coagent8_HISTORY=off`, so seeding and looped reviews work; finished
 records are pruned after 7 days, except `rate_limited` records with `resumeAfter`, which are
 kept until bounded `resumeAfter` (capped at 8 days) plus the 2-hour session idle lifetime.
@@ -1701,21 +1701,38 @@ choose another backend; nothing resumes it automatically.
 `session` with `action: "send"` accepts running or ended `delegate` tasks (`review` and
 `consult` tasks are refused naming their `session_handle`). A task that runs in this server gets
 the message on its in-memory list (`src/execution/message-queue.ts`), and the call returns the
-running task with `delivery: "queued"` once the record was written with it; a failed write only
-delays the text to the next write, as with the result. Waiting messages run together as the next
-turn of the worker's session, after a turn that completed: charged to the root like a fix round,
-within the rest of the task's budget, without a consent form. From then on the task's result
-keeps the answers of all turns in order, fix rounds included; its `RESULT` section is the last turn's. In a
-loop, messages run before the checks of a round; one that arrives later, up to the end of the loop,
-gets its turn afterwards whatever the checks and the review said, unless the worker itself failed.
-That changes the reviewed work, so the loop starts again with fresh checks and review (`fixRounds`
-adds up). The review instructions name every accepted message; the reviewer's session gets none.
-When the turn of a message is refused before it starts, for whatever reason, the finished work stays
-the task's result and a warning names the message with the reason; so does the end of a task that
-failed, was cancelled or ran out of time with messages waiting. The task closes the list in the same
-tick in which it sees nothing waiting: a message that comes later waits for the task to end and is
-answered with `SESSION_BUSY`, starting nothing, so it cannot undo a `cancel`. A task of another live
-server process is refused with `SESSION_BUSY`.
+running task once the record was written with it; a failed write only delays the text to the next
+write, as with the result.
+
+An adapter whose CLI can add a message to a running turn hands the task a function for it
+(`onSteerable`), which only worker turns get, never a reviewer's. Codex does it with `turn/steer`,
+one request id and one `clientUserMessageId` per message; `delivery: "steered"` says that the
+server accepted it. That is no delivery: an accepted message counts as delivered, and enters the
+session history, when the server reports it as a user message of the turn (`item/started` with that
+`clientId`; measured on 0.162.0 and 0.180.0) and the model then starts another item, since Codex
+also records a message that comes while the turn ends, without asking the model again. Codex takes
+it with the next model request: after a running command, or at once while an answer streams, which
+cuts that answer off. A steered message costs no further call in the root. A refused one (another
+turn, a compaction, a Codex before 0.136, which does not report the client's id), one sent before
+the turn runs or between turns, and one behind a message that still waits, wait like on the other
+backends (`delivery: "queued"`), which is also the answer when the server says nothing for 10
+seconds; the turn may then still take the message. A refusal never fails the turn. A steered
+message the turn ended without taking waits as well.
+
+Waiting messages run together as the next turn of the worker's session, after a turn that
+completed: charged to the root like a fix round, within the rest of the task's budget, without a
+consent form. From then on the task's result keeps the answers of all turns in order, fix rounds
+included; its `RESULT` section is the last turn's. In a loop, messages run before the checks of a
+round; one that arrives later, up to the end of the loop, gets its turn afterwards whatever the
+checks and the review said, unless the worker itself failed. That changes the reviewed work, so the
+loop starts again with fresh checks and review (`fixRounds` adds up). The review instructions name
+every accepted message; the reviewer's session gets none. When the turn of a message is refused
+before it starts, for whatever reason, the finished work stays the task's result and a warning
+names the message with the reason; so does the end of a task that failed, was cancelled or ran out
+of time with messages waiting. The task closes the list in the same tick in which it sees nothing
+waiting: a message that comes later waits for the task to end and is answered with `SESSION_BUSY`,
+starting nothing, so it cannot undo a `cancel`. A task of another live server process is refused
+with `SESSION_BUSY`.
 
 For an ended `delegate` task, `send` (`delivery: "continued"`) runs through the same server
 execution setup, consent, price limit, writer claim, nested-turn refusal, job helper requirement
@@ -1725,8 +1742,8 @@ most one successor (`continuedBy`, claimed with the claiming server's PID and pr
 under the task lock before the turn starts and rolled back if the start fails before a turn;
 a stale claim with no successor record whose claiming process died or released it in this
 process may be taken over, while live claims block concurrent successors); `request_id`
-fingerprints only `task_handle` and `message`, so a repeat returns the existing queued or
-continued task without queueing twice or starting a second continuation (also after the task
+fingerprints only `task_handle` and `message`, so a repeat returns the existing task without
+delivering the message twice or starting a second continuation (also after the task
 ends or across a switch to seeding). Native-session continuations pass the task's recorded model
 and explicit effort whenever they differ from the session's (and avoid inheriting a later
 turn's session effort when the task had none). When the session record has expired or is gone,

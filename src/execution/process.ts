@@ -260,8 +260,8 @@ export async function shutdownProcessRunner(): Promise<void> {
 
 /** Write side of a CLI's stdin protocol channel. */
 export interface StdinChannel {
-  /** Sends one JSON record followed by a newline; ignored once stdin is closed. */
-  send(record: unknown): void;
+  /** Sends one JSON record followed by a newline; returns false, sending nothing, once stdin is closed. */
+  send(record: unknown): boolean;
   /** Closes stdin. Protocol CLIs exit after their terminal event once stdin is closed. */
   close(): void;
 }
@@ -444,8 +444,9 @@ export function runCommand(command: string, args: string[], options: RunCommandO
     let graceTimer: NodeJS.Timeout | undefined, drainTimer: NodeJS.Timeout | undefined;
     const channel: StdinChannel = {
       send(record) {
-        if (stdinClosed || !child.stdin?.writable) return;
+        if (stdinClosed || !child.stdin?.writable) return false;
         child.stdin.write(JSON.stringify(record) + '\n', 'utf8');
+        return true;
       },
       close() {
         if (stdinClosed) return;

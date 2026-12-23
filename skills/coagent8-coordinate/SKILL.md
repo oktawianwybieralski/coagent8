@@ -55,8 +55,8 @@ the user's authority.
    working note or file outside the workspace: the reviewer runs in a snapshot
    where ignored or uncommitted files may be missing. Send confirmed findings
    back to the implementer's `task_handle` with `session` (`action: "send"`,
-   keeping its scope, checks and model; queues for the next turn if still
-   running in this server, or continues if ended), quoting severity and
+   keeping its scope, checks and model; joins the running turn or runs as
+   the next one if still running in this server, or continues if ended), quoting severity and
    location, then review again with the review's `session_handle`. After two
    failed attempts on the same task, narrow the task or do it yourself.
 6. **Judge READY yourself.** A `Verdict: READY` review never merges or accepts a

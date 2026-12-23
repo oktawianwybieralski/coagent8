@@ -56,7 +56,7 @@ const ROLE_LABELS: Readonly<Record<TaskRole, string>> = Object.freeze({
  */
 export function formatTaskStarted(
   task: DelegationTask,
-  options: { role: TaskRole; clientName?: string; warnings?: readonly string[]; delivery?: 'queued' | 'continued' },
+  options: { role: TaskRole; clientName?: string; warnings?: readonly string[]; delivery?: 'steered' | 'queued' | 'continued' },
 ) {
   const { argv, env } = waitCommand(task.taskHandle);
   const wakeup = BACKGROUND_WAKE_CLIENTS.test(options.clientName ?? '') ? 'background_wait' : 'none';
@@ -74,15 +74,17 @@ export function formatTaskStarted(
     task.timeoutMs !== undefined && task.timeoutBound
       ? `budget: ${task.timeoutMs} ms (${TIMEOUT_BOUND_LABELS[task.timeoutBound]})`
       : undefined;
-  const heading =
-    delivery === 'queued'
-      ? finished
-        ? 'Message was queued; delegation already finished.'
+  const accepted = delivery === 'steered' || delivery === 'queued';
+  const heading = accepted
+    ? finished
+      ? 'Message was accepted; delegation already finished.'
+      : delivery === 'steered'
+        ? 'Message added to the running turn of the delegation.'
         : 'Message queued for the running delegation.'
-      : `${label} ${finished ? 'already finished.' : 'started.'}`;
+    : `${label} ${finished ? 'already finished.' : 'started.'}`;
   const footer =
-    delivery === 'queued' && !finished
-      ? `The message runs as the next turn after the current one completes. The same wait goes on; do not start another wait.${editWarning}`
+    accepted && !finished
+      ? `${delivery === 'steered' ? 'The worker gets the message with its next model request, or as the next turn if this one completes first.' : 'The message runs as the next turn after the current one completes.'} The same wait goes on; do not start another wait.${editWarning}`
       : finished
         ? 'Read the result with the session tool, action task.'
         : wakeup === 'background_wait'
@@ -103,7 +105,7 @@ export function formatTaskStarted(
     ...(warnings.length ? ['', ...warnings.map(warning => `Warning: ${warning}`)] : []),
     '',
     footer,
-    ...(finished || delivery === 'queued' || !task.rootHandle || options.role !== 'delegate'
+    ...(finished || accepted || !task.rootHandle || options.role !== 'delegate'
       ? []
       : [
           'For more workers under the same limits pass root_handle; cancel with root_handle stops them all. A worker finishing does not accept the work: that stays yours.',

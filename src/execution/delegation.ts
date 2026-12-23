@@ -100,7 +100,7 @@ function afterFurtherTurn(earlier: TaskExecutionResult, next: TaskExecutionResul
 
 /** One warning per accepted message the worker never got. */
 function undeliveredWarnings(messages: TaskMessages | undefined, state: DelegationTask['state']): string[] {
-  const reason = messages?.refusal ?? `the turn before it ended ${state}`;
+  const reason = messages?.refusal ?? (state === 'completed' ? 'the task ended first' : `the turn before it ended ${state}`);
   return (messages?.waiting() ?? []).map(message => undeliveredNotice(message.text, reason));
 }
 
@@ -207,9 +207,10 @@ export async function executeDelegation(
           ...turnOptions,
           // An adapter's own recovery turn is a backend turn too, in the first turn as in a later one.
           ...(beforeRound ? { beforeExtraTurn: beforeRound } : {}),
+          ...(messages ? { onSteerable: messages.setTurn } : {}),
           writeScope: scope,
         },
-      });
+      }).finally(() => messages?.setTurn(undefined));
     const runSupervised = async () => {
       const first = await turn(prompt, args, taskOptions);
       // Each later turn has its own bound within what is left of the task's budget.
@@ -402,8 +403,8 @@ type ActiveDelegationEntry = {
   workspace: string;
   /** Git state before the first turn of a write task, kept while it runs. */
   baseline?: TaskBaseline;
-  /** Accepts a message for a running `delegate` task; false once it takes none any more (#330). */
-  accept?: (text: string, requestKey?: string) => Promise<boolean>;
+  /** Accepts a message for a running `delegate` task; nothing once it takes none any more (#330). */
+  accept?: (text: string, requestKey?: string) => Promise<'steered' | 'queued' | undefined>;
 };
 
 /** Git state of a write task's workspace before its first turn. */
@@ -678,14 +679,20 @@ export function stopActiveDelegations(): Promise<unknown> {
 
 /**
  * Hands a message to a `delegate` task this server runs (#330).
- * @returns `queued`, `ended` once the task takes no more messages and its end is stored, or
+ * @returns `steered` when it joined the running turn, `queued` when it waits for the next one,
+ * `ended` once the task takes no more messages and its end is stored, or
  * `unknown` when this server runs no such task.
  * @throws `INPUT_LIMIT` when the task's texts would exceed their bounds.
  */
-export async function sendToRunningTask(taskHandle: string, text: string, requestKey?: string): Promise<'queued' | 'ended' | 'unknown'> {
+export async function sendToRunningTask(
+  taskHandle: string,
+  text: string,
+  requestKey?: string,
+): Promise<'steered' | 'queued' | 'ended' | 'unknown'> {
   const entry = delegationByTask.get(taskHandle);
   if (!entry?.accept) return 'unknown';
-  if (await entry.accept(text, requestKey)) return 'queued';
+  const accepted = await entry.accept(text, requestKey);
+  if (accepted) return accepted;
   await waitDelegationEntry(entry.settled);
   return 'ended';
 }
@@ -1237,16 +1244,20 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
         ? {
             accept: async (text: string, requestKey?: string) => {
               const requests = messages.all().flatMap(message => message.requestKey ?? []);
-              if (requestKey && isRepeatedMessage(requests, requestKey)) return true;
+              if (requestKey && isRepeatedMessage(requests, requestKey)) {
+                return messages.all().find(message => message.requestKey === requestKey)?.steered ? 'steered' : 'queued';
+              }
               const refusal = taskMessageRefusal(
                 start.taskMetadata?.originalTask,
                 [...(start.taskMetadata?.messages ?? []), ...messages.all().map(message => message.text)],
                 text,
               );
               if (refusal) throw new ToolError('INPUT_LIMIT', refusal);
-              if (!messages.push(text, requestKey)) return false;
+              const message = messages.push(text, requestKey);
+              if (!message) return undefined;
               await store().catch(logUnstored);
-              return true;
+              const steered = await messages.steer(message, () => void store().catch(logUnstored));
+              return steered ? 'steered' : 'queued';
             },
           }
         : {}),

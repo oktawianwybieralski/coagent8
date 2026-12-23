@@ -380,7 +380,15 @@ function handle(message) {
       process.stdout.write('{invalid\n');
       return;
     }
-    send({ id, result: { userAgent: 'codex-fixture/0.160.0', codexHome: '/fixture', platformFamily: 'windows', platformOs: 'windows' } });
+    send({
+      id,
+      result: {
+        userAgent: `codex-fixture/${process.env.CODEX_FIXTURE_STEER === 'old' ? '0.135.0' : '0.162.0'} (Fixture)`,
+        codexHome: '/fixture',
+        platformFamily: 'windows',
+        platformOs: 'windows',
+      },
+    });
   } else if (method === 'config/read' || method === 'experimentalFeature/list' || method === 'mcpServerStatus/list') {
     if (mode === 'no-isolation-api') {
       send({ id, error: { code: -32601, message: `unknown method ${method}` } });
@@ -502,6 +510,25 @@ function handle(message) {
   } else if (method === 'turn/start') {
     send({ id, result: { turn: { id: TURN, items: [], status: 'inProgress', error: null } } });
     runTurn();
+  } else if (method === 'turn/steer') {
+    // CODEX_FIXTURE_STEER (measured on 0.162 and 0.180): `accept` answers and reports the message as an item of the
+    // turn, `undelivered` only answers, `recorded` reports it without a further model item, `silent` does nothing, `old` is a
+    // server that reports no client id; otherwise the turn cannot be steered.
+    const steer = process.env.CODEX_FIXTURE_STEER;
+    if (steer === 'silent') return;
+    if (!turnRunning || params.expectedTurnId !== TURN || params.threadId !== threadId || !steer) {
+      send({ id, error: { code: -32600, message: 'cannot steer this turn' } });
+      return;
+    }
+    send({ id, result: { turnId: TURN } });
+    if (steer === 'undelivered') return;
+    const message = { type: 'userMessage', id: `user-${id}`, clientId: params.clientUserMessageId, content: params.input };
+    if (steer === 'old') delete message.clientId;
+    item('item/started', message);
+    item('item/completed', message);
+    if (steer === 'recorded') return;
+    item('item/started', { type: 'agentMessage', id: `answer-${id}`, text: '' });
+    item('item/completed', { type: 'agentMessage', id: `answer-${id}`, text: `STEERED ${params.input[0].text}`, phase: 'final_answer' });
   } else if (method === 'turn/interrupt') {
     if (!turnRunning || params.turnId !== TURN || params.threadId !== threadId) {
       send({ id, error: { code: -32600, message: 'no active turn' } });

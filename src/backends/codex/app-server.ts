@@ -7,7 +7,9 @@
  * closed unless the server reports full access ({@link CODEX_SANDBOX}) with `approvalPolicy: "never"`,
  * starts one turn and closes stdin when the turn completes, which ends the server. An
  * interrupt sends `turn/interrupt`; the server then completes the turn with
- * `status: "interrupted"`. Server-initiated requests (approvals, user input, tool calls)
+ * `status: "interrupted"`. A message for the running turn goes in with `turn/steer`; it counts as
+ * delivered when the server reports it as an item of the turn and the model starts another item
+ * after it (measured on 0.162 and 0.180), and a refused one never fails the turn. Server-initiated requests (approvals, user input, tool calls)
  * are answered with a JSON-RPC error: this client never grants anything.
  *
  * Inherited tools are removed before the turn (`CUR-002`). The server starts with the
@@ -20,9 +22,10 @@
  *
  * @packageDocumentation
  */
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { BRAND } from '../../brand.js';
-import { ToolError, validEventIdentifier, type AdapterEvent, type ExecutionError } from '../../contracts/index.js';
+import { ToolError, validEventIdentifier, type AdapterEvent, type ExecutionError, type SteerTurn } from '../../contracts/index.js';
 import type { StdinChannel, StdinSession } from '../../execution/process.js';
 import { classifyCodexTurnError } from './errors.js';
 import type { createCodexStreamCollector } from './collector.js';
@@ -117,9 +120,15 @@ export interface CodexAppSessionOptions {
   effort: string;
   cwd: string;
   onEvent?: (event: AdapterEvent) => void;
+  /** Told how to add a message to the turn, once the server started it. */
+  onSteerable?: (steer: SteerTurn) => void;
 }
 
 const REQUEST = { initialize: 1, thread: 2, turn: 3, interrupt: 4, config: 5, features: 6, mcpStatus: 7 } as const;
+/** Codex reports the client's id of a steered message since 0.136; before, its delivery cannot be known. */
+const MIN_STEER_MINOR = 136;
+/** The first `turn/steer` request; each further one counts up. */
+const FIRST_STEER_REQUEST = 100;
 /** Requests whose failure means the server cannot show that the turn runs without inherited tools. */
 const ISOLATION_REQUESTS: readonly unknown[] = [REQUEST.config, REQUEST.features, REQUEST.mcpStatus];
 
@@ -187,7 +196,8 @@ export function checkCodexMcpStatusPage(result: unknown): string | null {
 /**
  * Creates the stdin session and stdout line handler for one Codex app-server turn.
  * @param options - Collector, thread, model, effort and working directory of the turn.
- * @returns `session` for `runCommand` and `line` for its `onStdoutLine`.
+ * @returns `session` for `runCommand`, `line` for its `onStdoutLine`, `onUserMessage` for the
+ * collector and `end`, to be called once the process ended.
  * @throws From `line`: `SANDBOX_UNAVAILABLE` when the server does not confirm the sandbox
  * of {@link CODEX_SANDBOX}, `SESSION_INVALID` for an unknown thread, `PROTOCOL_ERROR` on malformed messages,
  * and typed provider errors for failed requests.
@@ -203,7 +213,14 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
   let threadId: string | undefined;
   let checkPages = 0;
 
-  const send = (message: Record<string, unknown>) => channel?.send(message);
+  /** Messages for the running turn the server has not answered yet, by request id. */
+  const steerAnswers = new Map<number, (accepted: boolean) => void>();
+  /** Messages the turn has not taken yet, by `clientUserMessageId`. */
+  const undelivered = new Map<string, () => void>();
+  let steerRequests = 0;
+  let canSteer = false;
+
+  const send = (message: Record<string, unknown>) => channel?.send(message) ?? false;
   // Every failure ends the server: no turn is left running after the run stops.
   const fail = (error: Error): never => {
     channel?.close();
@@ -224,7 +241,36 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
     send({ id: REQUEST.interrupt, method: 'turn/interrupt', params: { threadId, turnId } });
   }
 
-  function onInitialized() {
+  const steer: SteerTurn = (text, onDelivered) => {
+    const { threadId, turnId } = collector.snapshot();
+    if (interruptRequested || collector.isTerminal()) return Promise.resolve(false);
+    const id = FIRST_STEER_REQUEST + steerRequests++;
+    const clientUserMessageId = randomUUID();
+    const sent = send({
+      id,
+      method: 'turn/steer',
+      params: { threadId, expectedTurnId: turnId, clientUserMessageId, input: [{ type: 'text', text, text_elements: [] }] },
+    });
+    if (!sent) return Promise.resolve(false);
+    undelivered.set(clientUserMessageId, onDelivered);
+    return new Promise(resolve => steerAnswers.set(id, resolve));
+  };
+  /** The model works on a message this client added. */
+  function onUserMessage(clientId: string) {
+    const deliver = undelivered.get(clientId);
+    undelivered.delete(clientId);
+    deliver?.();
+  }
+  /** The turn is over: a message without an answer was not accepted. */
+  function end() {
+    for (const answer of steerAnswers.values()) answer(false);
+    steerAnswers.clear();
+  }
+
+  function onInitialized(result: Record<string, unknown>) {
+    // `<client>/<Codex version> (<system>)`
+    const version = /\/(\d+)\.(\d+)\./.exec(String(result.userAgent));
+    canSteer = !!version && (Number(version[1]) > 0 || Number(version[2]) >= MIN_STEER_MINOR);
     send({ method: 'initialized' });
     // The effective configuration for the turn's directory names every inherited MCP server.
     send({ id: REQUEST.config, method: 'config/read', params: { cwd: options.cwd } });
@@ -288,11 +334,18 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
     if (typeof id !== 'string') fail(typed('PROTOCOL_ERROR', 'Codex returned a turn without an ID.'));
     collector.beginTurn(id as string);
     if (interruptRequested) sendInterrupt();
+    else if (canSteer) options.onSteerable?.(steer);
   }
   function onResponse(id: unknown, message: Record<string, unknown>) {
     const error = record(message.error);
     if (id === REQUEST.interrupt) {
       // A turn that already ended rejects the interrupt; its completion is authoritative.
+      return;
+    }
+    if (typeof id === 'number' && id >= FIRST_STEER_REQUEST && id < FIRST_STEER_REQUEST + steerRequests) {
+      // Refused, for example during a compaction: the message waits for a turn of its own.
+      steerAnswers.get(id)?.(!error);
+      steerAnswers.delete(id);
       return;
     }
     if (error) {
@@ -306,7 +359,7 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
     }
     const result = record(message.result);
     if (!result) fail(typed('PROTOCOL_ERROR', 'Codex returned a response without a result.'));
-    if (id === REQUEST.initialize) onInitialized();
+    if (id === REQUEST.initialize) onInitialized(result as Record<string, unknown>);
     else if (id === REQUEST.config) onConfig(result);
     else if (id === REQUEST.thread) onThread(result as Record<string, unknown>);
     else if (id === REQUEST.features) onFeatures(result);
@@ -370,10 +423,13 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
       try {
         collector.notify(msg.method, msg.params);
       } finally {
-        if (collector.isTerminal()) channel?.close();
+        if (collector.isTerminal()) {
+          end();
+          channel?.close();
+        }
       }
     } else fail(typed('PROTOCOL_ERROR', 'Invalid Codex JSON-RPC message.'));
   }
 
-  return { session, line, resolvedModel: () => resolvedModel };
+  return { session, line, onUserMessage, end, resolvedModel: () => resolvedModel };
 }

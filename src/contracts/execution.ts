@@ -292,11 +292,20 @@ export interface TerminalExecutionResult extends ExecutionResult {
 }
 
 /**
+ * Adds a message to the turn that is running (#330).
+ * @param onDelivered - Called once the running turn took the message; being accepted is no delivery.
+ * @returns Whether the CLI accepted the message; false when it refused it or the turn is over.
+ */
+export type SteerTurn = (text: string, onDelivered: () => void) => Promise<boolean>;
+
+/**
  * Options configuring adapter execution.
  */
 export interface ExecutionOptions {
   /** Runs before a further turn the adapter itself starts; a refusal means that turn does not run. */
   beforeExtraTurn?: () => Promise<void>;
+  /** Told how to add a message to the turn, once it runs, by an adapter whose CLI can (#330). */
+  onSteerable?: (steer: SteerTurn) => void;
   /** Current working directory for CLI execution. */
   cwd?: string;
   /** Model override name. */
