@@ -2229,10 +2229,11 @@ user's home or in an operating system credential store. The scenarios N2-N4 need
 1. **Explicit opt-in**: scenarios run only when the operator passes both
    `--with-backend-auth` (real backend sign-in) and `--accept-host-execution`
    (accepting that agents run on this computer with the operator's rights, without a
-   sandbox). Without either flag a native run records the scenarios `NOT_RUN` (naming the
-   missing flag), starts no backend and ends `INCOMPLETE`. A dry run never starts a backend
-   and writes no consent. With both flags, after installation and the runtime probe, the
-   runner creates `<tempRoot>/home/.coagent8/config.json` once (`wx`, mode `0600` in a
+   sandbox). If either flag is missing, a native run records the scenarios `NOT_RUN` (naming a
+   missing flag), runs no scenario and ends `INCOMPLETE`. A dry run runs no scenario and
+   writes no consent. With both flags, after installation and before the runtime
+   probe, whose `doctor` may itself create `config.json` to record a default model, the
+   runner creates `<tempRoot>/home/.coagent8/config.json` (`wx`, mode `0600` in a
    `0700` directory) with `"hostExecution": "accepted"` and records the flag as the source
    in the evidence. Consent is never read from the operator's `~/.coagent8/config.json` or
    from `COAGENT8_HOST_EXECUTION` (dropped by the `coagent8_` prefix filter).
@@ -2410,7 +2411,7 @@ the host step. A dry run installs synthetic candidates, does not probe or instal
 `INCOMPLETE`, never `PASS`. Schema version `1.1.0` adds the scenario steps' `backend` and
 `package`; a native run with scenarios adds `step_backend_cli`. Schema version `1.2.0`
 adds `hostExecution` (`accepted` and `source`) and `step_host_consent` before
-`step_backend_cli` when scenarios run.
+`step_runtime_probe` when scenarios are requested with both flags.
 
 ## Code documentation and package evidence
 

@@ -512,6 +512,9 @@ test('a manifest without a version fails the artifact step and evidence keeps nu
 /**
  * Builds synthetic tarball and VSIX whose stub runtime answers `doctor --json` and a minimal
  * MCP stdio handshake while recording what the isolated server sees on disk and in its env.
+ *
+ * @param options.defaultModel - Model that the stub `doctor` records in `config.json`, keeping its other fields.
+ * @param options.backendCacheFile - JSON file whose `cachedGrowthBookFeaturesAt` the stub `doctor` changes.
  */
 function createMcpStubArtifacts(targetDir, options = {}) {
   const version = options.version || '0.6.1';
@@ -534,7 +537,19 @@ const args = process.argv.slice(2);
 const configFile = path.join(os.homedir(), '.coagent8', 'config.json');
 const probeLog = ${JSON.stringify(options.probeLog || null)};
 
+const defaultModel = ${JSON.stringify(options.defaultModel || null)};
+const backendCacheFile = ${JSON.stringify(options.backendCacheFile || null)};
+
 if (args[0] === 'doctor') {
+  if (defaultModel) {
+    const current = fs.existsSync(configFile) ? JSON.parse(fs.readFileSync(configFile, 'utf8')) : { schemaVersion: 1 };
+    fs.mkdirSync(path.dirname(configFile), { recursive: true });
+    fs.writeFileSync(configFile, JSON.stringify({ ...current, backends: { agy: { defaultModel } } }));
+  }
+  if (backendCacheFile) {
+    const cache = JSON.parse(fs.readFileSync(backendCacheFile, 'utf8'));
+    fs.writeFileSync(backendCacheFile, JSON.stringify({ ...cache, cachedGrowthBookFeaturesAt: 2 }));
+  }
   console.log(JSON.stringify({
     status: 'operational',
     server_version: ${JSON.stringify(version)},
@@ -765,4 +780,68 @@ test('with both flags, runner writes consent to isolated config, strips parent e
     assert.equal(probe.dirMode, 0o700, 'isolated .coagent8 directory must keep 0700 mode');
   }
   assert.equal(fs.readFileSync(realConfig, 'utf8'), seededRealConfig, 'real home config.json must stay untouched');
+});
+
+test('consent holds when the runtime probe records a default model in config.json (#364)', async t => {
+  const testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-runner-default-model-'));
+  t.after(() => fs.rmSync(testRoot, { recursive: true, force: true, maxRetries: 5 }));
+  const fakeHome = path.join(testRoot, 'fake-home');
+  fs.mkdirSync(fakeHome);
+  const probeLog = path.join(testRoot, 'mcp-probe.json');
+  const syn = createMcpStubArtifacts(path.join(testRoot, 'synthetic'), { probeLog, defaultModel: 'agy-default' });
+  const mockCode = path.join(testRoot, 'mock-code.cjs');
+  writeMockCode(mockCode, "if (args.includes('--version')) console.log('1.90.0');");
+
+  const result = await runAcceptance({
+    dryRun: false,
+    tarball: syn.tarballPath,
+    vsix: syn.vsixPath,
+    codePath: mockCode,
+    withBackendAuth: true,
+    acceptHostExecution: true,
+    backends: [],
+    parentEnv: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome },
+    evidencePath: path.join(testRoot, 'evidence.json'),
+    tempParent: path.join(testRoot, 'instance'),
+  });
+
+  assert.equal(result.status, 'INCOMPLETE', 'only n2_quiet stays NOT_RUN');
+  assert.deepEqual(JSON.parse(fs.readFileSync(probeLog, 'utf8')).configContent, {
+    schemaVersion: 1,
+    hostExecution: 'accepted',
+    backends: { agy: { defaultModel: 'agy-default' } },
+  });
+});
+
+test('a backend cache key may change in the real home only when scenarios run (#364)', async t => {
+  const testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-runner-cache-key-'));
+  t.after(() => fs.rmSync(testRoot, { recursive: true, force: true, maxRetries: 5 }));
+  const mockCode = path.join(testRoot, 'mock-code.cjs');
+  writeMockCode(mockCode, "if (args.includes('--version')) console.log('1.90.0');");
+
+  for (const [label, acceptHostExecution, expected] of [
+    ['sign-in-only', false, 'FAIL'],
+    ['both-flags', true, 'PASS'],
+  ]) {
+    const fakeHome = path.join(testRoot, `home-${label}`);
+    fs.mkdirSync(fakeHome);
+    const backendCacheFile = path.join(fakeHome, '.claude.json');
+    fs.writeFileSync(backendCacheFile, JSON.stringify({ mcpServers: {}, cachedGrowthBookFeaturesAt: 1 }));
+    const syn = createMcpStubArtifacts(path.join(testRoot, `synthetic-${label}`), { backendCacheFile });
+    const evidencePath = path.join(testRoot, `${label}.json`);
+    await runAcceptance({
+      dryRun: false,
+      tarball: syn.tarballPath,
+      vsix: syn.vsixPath,
+      codePath: mockCode,
+      withBackendAuth: true,
+      acceptHostExecution,
+      backends: [],
+      parentEnv: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome },
+      evidencePath,
+      tempParent: path.join(testRoot, `instance-${label}`),
+    });
+    const evidence = JSON.parse(fs.readFileSync(evidencePath, 'utf8'));
+    assert.equal(evidence.steps.find(s => s.id === 'step_home_preservation').status, expected, label);
+  }
 });

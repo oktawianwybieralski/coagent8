@@ -547,7 +547,18 @@ async function runAcceptance(options = {}) {
       return { details: `VSIX installed into ${path.basename(isolated.vscodeExtensions)}` };
     });
 
-    // 6. Runtime probe
+    // 6. Host consent, before the installed runtime first starts: its doctor may create config.json
+    // to record a default model (#364), and keeps the fields it finds there.
+    if (!isDryRun && options.withBackendAuth && options.acceptHostExecution) {
+      await runStep('step_host_consent', 'Record host execution consent in isolated configuration', () => {
+        writeIsolatedHostConsent(isolated.home);
+        hostExecutionData.accepted = true;
+        hostExecutionData.source = HOST_EXECUTION_FLAG;
+        return { details: `Wrote hostExecution: "accepted" to isolated config.json (${HOST_EXECUTION_FLAG})` };
+      });
+    }
+
+    // 7. Runtime probe
     await runStep('step_runtime_probe', 'Start installed runtime and verify doctor server_version', async () => {
       const installedEntry = path.join(isolated.npmPrefix, 'node_modules', 'coagent8', 'dist', 'index.cjs');
       if (!fs.existsSync(installedEntry)) {
@@ -598,7 +609,7 @@ async function runAcceptance(options = {}) {
       return { details: `Runtime ${startedVersion} matches both manifests` };
     });
 
-    // 7. Scenarios N2-N4 through the installed runtime and the real backend CLIs
+    // 8. Scenarios N2-N4 through the installed runtime and the real backend CLIs
     if (isDryRun) {
       steps.push({
         id: 'step_scenarios',
@@ -624,12 +635,6 @@ async function runAcceptance(options = {}) {
         details: `Model turns run on this computer with your rights, without a sandbox: pass ${HOST_EXECUTION_FLAG}.`,
       });
     } else {
-      await runStep('step_host_consent', 'Record host execution consent in isolated configuration', () => {
-        writeIsolatedHostConsent(isolated.home);
-        hostExecutionData.accepted = true;
-        hostExecutionData.source = HOST_EXECUTION_FLAG;
-        return { details: `Wrote hostExecution: "accepted" to isolated config.json (${HOST_EXECUTION_FLAG})` };
-      });
       const parentEnv = options.parentEnv || process.env;
       let commands = null;
       await runStep('step_backend_cli', 'Resolve backend CLIs in the parent context', () => {
@@ -654,7 +659,7 @@ async function runAcceptance(options = {}) {
     failure = err;
   }
 
-  // 8. Home preservation verification, also after a failed step
+  // 9. Home preservation verification, also after a failed step
   try {
     await recordStep('step_home_preservation', 'Verify user home preservation and isolation', () => {
       const backendWrites = verifyHomePreservation(homePreSnapshot, scenariosStarted);
