@@ -293,7 +293,8 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   after cancellation), and leftovers of a crashed server are swept in the background by a later
   review. Review Git commands run under the call's own budget rather than a fixed 15 s limit
   (#286), and ordinary untracked test or build outputs left in the copy do not block readiness
-  (#292), while a moved HEAD, index flags, tracked changes or changed attributes still block.
+  (#292), while a moved HEAD, index flags, tracked changes, changed attributes or a changed Git
+  configuration of the copy still block.
   Worktrees that earlier versions registered under the temporary `c8wt` directory are left
   alone; remove them with `git worktree remove`. When no copy can be made (Git filters such as
   LFS, or submodules), an uncommitted or staged review runs in your work tree with a warning,
