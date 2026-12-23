@@ -44,10 +44,10 @@ export const VALID_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 const EXPECTED_PERMISSION_MODE = 'always-proceed';
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 /**
- * Sent once on `--conversation <id>` when a turn ends without an answer because headless
- * mode denied an action (#20); turns skip permission prompts (#211), so this is rare.
+ * Sent once on `--conversation <id>` when a turn ends without an answer after a denial (#20): a
+ * deny rule, a `PreToolUse` hook or the headless permission check.
  */
-export const SANDBOX_DENIAL_RECOVERY_PROMPT =
+export const DENIAL_RECOVERY_PROMPT =
   'An action was denied and your previous turn ended without an answer. Answer the previous request now, in the format it asks for, without that action, and say what you could not check.';
 
 /**
@@ -643,7 +643,7 @@ export async function execute(
       onStdoutLine: collector.line,
       onStderrLine(line) {
         if (/jetski:.*auto-denied/i.test(line)) {
-          collector.denySandbox(line);
+          collector.denyFromStderr(line);
         }
       },
     });
@@ -681,7 +681,7 @@ export async function execute(
     s.terminal &&
     Boolean(s.nativeSessionId) &&
     (!native || s.nativeSessionId === native) &&
-    s.sandboxDenied &&
+    s.actionDenied &&
     !s.output.trim() &&
     !options.abortSignal?.aborted;
 
@@ -715,7 +715,7 @@ export async function execute(
             }
           }
         : undefined;
-      const recoveryPrompt = writes ? writeDenialRecoveryPrompt(resolvedCwd, s.deniedActions) : SANDBOX_DENIAL_RECOVERY_PROMPT;
+      const recoveryPrompt = writes ? writeDenialRecoveryPrompt(resolvedCwd, s.deniedActions) : DENIAL_RECOVERY_PROMPT;
       // The recovery is another agy launch: the first turn's commands may have added a server or
       // plugin to the profile, so it is verified again and not started when it refuses (#224).
       const recoveryRefusal = usesAgyProfile()
@@ -755,7 +755,7 @@ export async function execute(
         s = {
           ...s2,
           model: s2.model ?? s.model,
-          sandboxDenied: s.sandboxDenied || s2.sandboxDenied,
+          actionDenied: s.actionDenied || s2.actionDenied,
           deniedActions: [...new Set([...s.deniedActions, ...s2.deniedActions])].slice(0, MAX_DENIED_ACTIONS),
           truncated: s.truncated || s2.truncated,
           usage: mergeUsage(s.usage, s2.usage),
@@ -766,9 +766,11 @@ export async function execute(
 
   // A denial is a warning and keeps the answer, as with Claude permission denials.
   // The names reach the session history through this warning (#92).
-  if (s.sandboxDenied)
+  if (s.actionDenied)
     options.onEvent?.({
       type: 'warning',
+      // It comes after the stream's own warnings, which must not push it out of the result.
+      priority: true,
       message: writes
         ? `agy ${deniedSummary(s.deniedActions)} during the change; the answer may be incomplete.`
         : `agy ${deniedSummary(s.deniedActions)}; the answer may be incomplete.`,
@@ -840,7 +842,7 @@ export async function execute(
   // A more specific failure of the first turn stays when its recovery found no time (below).
   const firstTurnError = error;
   // A denial can leave the turn without an answer; an empty success is no answer.
-  if (!error && s.sandboxDenied && !s.output.trim()) {
+  if (!error && s.actionDenied && !s.output.trim()) {
     const retried = !retriedAfterDenial ? '' : `, including on automatic retry${writes ? ' inside the workspace' : ''}`;
     error = {
       code: 'POLICY_DENIED',

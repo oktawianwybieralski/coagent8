@@ -51,7 +51,7 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
   let permissionMode: string | undefined;
   let terminal = false;
   let terminalError: ExecutionError | undefined;
-  let sandboxDenied = false;
+  let actionDenied = false;
   const deniedActions: string[] = [];
   // The headless check names its action (`command`) in `denied_actions` or stderr, and its step names
   // the tool (`run_command`): the step's name counts only when agy named none.
@@ -76,7 +76,7 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
 
   function recordDeniedActions(list: unknown) {
     if (!Array.isArray(list) || list.length === 0) return;
-    sandboxDenied = true;
+    actionDenied = true;
     for (const entry of list) {
       if (recordDeniedAction((entry as Record<string, unknown> | null)?.action)) reportNamedAction = true;
     }
@@ -208,7 +208,7 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
           const info = u.tool_info as { error?: { message?: unknown } } | undefined;
           const denial = u.state === 'ERROR' ? stepDenial(info?.error?.message) : undefined;
           if (denial) {
-            sandboxDenied = true;
+            actionDenied = true;
             recordDeniedAction(toolName, denial === 'headless' ? headlessStepTools : deniedActions);
           }
           if (reducer.recordTool(toolId, toolName, u.state === 'DONE' ? 'done' : 'error')) {
@@ -343,7 +343,7 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
       permissionMode,
       terminal,
       terminalError,
-      sandboxDenied,
+      actionDenied,
       deniedActions: reportNamedAction
         ? [...deniedActions]
         : [...new Set([...deniedActions, ...headlessStepTools])].slice(0, MAX_DENIED_ACTIONS),
@@ -355,11 +355,11 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
   }
 
   /** Records a headless denial from stderr, with the permission it names when that is readable. */
-  function denySandbox(stderrLine?: string) {
-    sandboxDenied = true;
+  function denyFromStderr(stderrLine?: string) {
+    actionDenied = true;
     const permission = stderrLine ? STDERR_DENIED_PERMISSION.exec(stderrLine)?.[1] : undefined;
     if (recordDeniedAction(permission)) reportNamedAction = true;
   }
 
-  return { line, snapshot, denySandbox };
+  return { line, snapshot, denyFromStderr };
 }

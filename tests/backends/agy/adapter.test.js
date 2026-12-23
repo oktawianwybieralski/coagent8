@@ -138,7 +138,7 @@ test('Gemini protocol errors are authoritative at exit zero and failures have ty
       if (e.type === 'warning') warnings.push(e.message);
     },
   });
-  assert.equal(deniedRes.status, 'completed', 'a denial shows the sandbox works; the answer stays');
+  assert.equal(deniedRes.status, 'completed', 'a denial is a warning; the answer stays');
   assert.equal(deniedRes.output, 'Answer from the files agy could read.');
   assert.equal(deniedRes.continuationAvailable, true);
   assert.equal(warnings.filter(w => /^agy denied /.test(w)).length, 1);
@@ -342,10 +342,10 @@ test("#89: an answer cut off at agy's output token limit is a completed, length-
 
 test('#92: denied action names come from agy reports and stderr, bounded and without operands', () => {
   const collector = createGeminiCollector();
-  collector.denySandbox(
+  collector.denyFromStderr(
     'jetski: no output produced - a tool required the "read_file" permission that headless mode cannot prompt for, so it was auto-denied.',
   );
-  collector.denySandbox('jetski: RunCommand auto-denied by sandbox policy');
+  collector.denyFromStderr('jetski: RunCommand auto-denied by sandbox policy');
   collector.line(
     JSON.stringify({
       event: 'result',
@@ -366,7 +366,7 @@ test('#92: denied action names come from agy reports and stderr, bounded and wit
     }),
   );
   const snapshot = collector.snapshot();
-  assert.equal(snapshot.sandboxDenied, true);
+  assert.equal(snapshot.actionDenied, true);
   assert.deepEqual(
     snapshot.deniedActions,
     ['read_file', 'command', 'a1', 'a2', 'a3'],
@@ -460,6 +460,51 @@ test('#327: a failed subagent start without a reason is warned about and not cal
   assert.deepEqual(warnings, ['agy could not start a subagent and gave no reason; the answer may be incomplete.']);
 });
 
+test('#327: the denial warning stays in the result when earlier warnings reach the cap (fixture)', async () => {
+  const { executeTask } = require('../../../src/execution/controller.ts');
+  const { saveConfig } = require('../../../src/config.ts');
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  Object.assign(process.env, { coagent8_FIXTURE_MODE: 'step-rule', coagent8_FIXTURE_UNKNOWN_TYPES: '5' });
+  try {
+    const parsed = readResult(await executeTask('request', 'request', { backend: 'agy' }, tempDir));
+    assert.equal(parsed.status, 'completed', JSON.stringify(parsed));
+    assert.equal(parsed.warnings.length, 5, parsed.text);
+    assert.equal(
+      parsed.warnings[0],
+      'agy denied actions run_command, write_file (a deny rule, a hook or a missing permission); the answer may be incomplete.',
+    );
+    assert.equal(parsed.warnings.filter(w => /Ignored unknown Gemini event type/.test(w)).length, 4, parsed.text);
+  } finally {
+    delete process.env.coagent8_FIXTURE_MODE;
+    delete process.env.coagent8_FIXTURE_UNKNOWN_TYPES;
+  }
+});
+
+test("#327: a headless check's step tool is named only when neither denied_actions nor stderr named the action", () => {
+  const step = JSON.stringify({
+    event: 'step_update',
+    step_update: {
+      step_index: 1,
+      state: 'ERROR',
+      step_type: 'tool',
+      tool_name: 'run_command',
+      tool_info: {
+        error: { message: 'permission check failed for unsandboxed "x": user denied permission to run command:\nx' },
+      },
+    },
+  });
+  const named = 'jetski: a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.';
+  const names = events => {
+    const collector = createGeminiCollector();
+    for (const event of events) event === step ? collector.line(event) : collector.denyFromStderr(event);
+    return collector.snapshot().deniedActions;
+  };
+  assert.deepEqual(names([step]), ['run_command']);
+  assert.deepEqual(names([step, 'jetski: RunCommand auto-denied by sandbox policy']), ['run_command'], 'stderr that names nothing');
+  assert.deepEqual(names([step, named]), ['command']);
+  assert.deepEqual(names([named, step]), ['command']);
+});
+
 test('#327: only a failed step whose error starts and ends as a measured denial counts', () => {
   const rule =
     'permission check failed for write_file "/work/b.txt": Permission denied for write_file(/work/b.txt). Matches user-configured deny rule.';
@@ -485,11 +530,11 @@ test('#327: only a failed step whose error starts and ends as a measured denial 
     ['ERROR', { text: rule }],
   ]) {
     const snapshot = denied(state, message);
-    assert.equal(snapshot.sandboxDenied, false, String(message));
+    assert.equal(snapshot.actionDenied, false, String(message));
     assert.deepEqual(snapshot.deniedActions, [], String(message));
   }
   const unnamed = denied('ERROR', rule, 'rm -rf /');
-  assert.equal(unnamed.sandboxDenied, true, 'a denial without a usable name still counts');
+  assert.equal(unnamed.actionDenied, true, 'a denial without a usable name still counts');
   assert.deepEqual(unnamed.deniedActions, []);
 });
 
@@ -1617,7 +1662,7 @@ test('EXEC-001-T08e: stalled agy reads ended by budget expiration during run rej
   }
 });
 
-test('Issue #20: agy automatically resumes once when sandbox denies a command with an empty answer and preserves history across reused step_index', async () => {
+test('Issue #20: agy automatically resumes once when a command is denied with an empty answer and preserves history across reused step_index', async () => {
   const { executeTask } = require('../../../src/execution/controller.ts');
   const { sessionHistory } = require('../../../src/sessions/history/index.ts');
   const { saveConfig } = require('../../../src/config.ts');
@@ -1641,7 +1686,7 @@ test('Issue #20: agy automatically resumes once when sandbox denies a command wi
     assert.equal(
       warnings.filter(w => /^agy denied /.test(w)).length,
       1,
-      'sandbox warning emitted exactly once across initial and recovery turns',
+      'denial warning emitted exactly once across initial and recovery turns',
     );
 
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
@@ -1680,7 +1725,7 @@ test('Issue #20: agy automatically resumes once when sandbox denies a command wi
     assert.equal(stillEmpty.status, 'failed');
     assert.equal(stillEmpty.error.code, 'POLICY_DENIED');
     assert.match(stillEmpty.error.message, /\(a deny rule, a hook or a missing permission\), including on automatic retry\. Check/);
-    assert.equal(emptyWarnings.filter(w => /^agy denied /.test(w)).length, 1, 'sandbox warning emitted once even when retry also fails');
+    assert.equal(emptyWarnings.filter(w => /^agy denied /.test(w)).length, 1, 'denial warning emitted once even when retry also fails');
 
     // Verify retry ID mapper preserves 256-byte UTF-8 bound and distinctness for multibyte and long ASCII IDs
     const { createRetryIdMapper } = require('../../../src/backends/agy/adapter.ts');
@@ -2058,7 +2103,7 @@ test('#341: agy honors maxEventLineBytes on primary and recovery turns (default,
     assert.equal(nullOk.status, 'completed', nullOk.error?.message);
     assert.ok(nullOk.output.includes('const value = 42;'));
 
-    // Recovery turn after empty sandbox denial uses the same maxEventLineBytes bound.
+    // Recovery turn after an empty denial uses the same maxEventLineBytes bound.
     process.env.coagent8_FIXTURE_MODE = 'sandbox-denied-recover';
     delete process.env.coagent8_FIXTURE_RECORD_BYTES;
     process.env.coagent8_FIXTURE_RECOVER_RECORD_BYTES = String(2 * 1024 * 1024);

@@ -410,6 +410,8 @@ function run() {
       const error = end.error ? { error: { type: 'TOOL_ERROR', message: end.error } } : { output: end.output };
       step({ state: end.error ? 'ERROR' : 'DONE', ...head, tool_info: { name, parameters, ...error } });
     };
+    // coagent8_FIXTURE_UNKNOWN_TYPES: event types of a newer agy, sent before the steps.
+    for (let n = 0; n < Number(process.env.coagent8_FIXTURE_UNKNOWN_TYPES || 0); n++) send({ event: `future_event_${n}` });
     const command = { CommandLine: 'echo one > a.txt' };
     const file = { Path: '/work/b.txt' };
     const headless =
