@@ -48,7 +48,10 @@ export function assign(line, name, value) {
   else line.variables.set(key(name, line.shell), found);
 }
 
-/** Records a PowerShell `$name = value` or `$env:NAME = value` assignment. */
+/**
+ * Records a PowerShell `$name = value` or `$env:NAME = value` assignment of one
+ * word that looks like a path; any other value makes the variable unknown.
+ */
 export function assignPowerShell(line, words) {
   const found = /^\$((?:env:)?\w+)\s*=\s*(.*)$/i.exec(words.join(' '));
   if (!found) return;

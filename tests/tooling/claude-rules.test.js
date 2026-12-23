@@ -130,7 +130,7 @@ test('claude-rules reports and fixes missing, stale and orphan wrappers', async 
     assert.equal(cli(root, '--write').status, 0);
     assert.equal(cli(root).status, 0);
 
-    // Stale wrapper after trigger change and after hand edit
+    // Stale wrapper after trigger change
     put(root, '.agents/rules/10-always.md', SOURCES['.agents/rules/15-single.md']);
     failed = cli(root, '--check');
     assert.equal(failed.status, 1);

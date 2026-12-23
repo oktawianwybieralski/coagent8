@@ -18,7 +18,7 @@ function wildcardRegex(ref) {
 
 /**
  * Whether a destination ref is `develop`, a release line `X.Y.x`, or a wildcard
- * pattern that covers either.
+ * pattern that covers `develop` or `1.0.x`.
  *
  * @param {string} ref
  * @returns {boolean}

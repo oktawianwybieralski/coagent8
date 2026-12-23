@@ -11,7 +11,8 @@
 // - `git worktree add` outside `../coagent8-worktrees/`, detached, or without a
 //   branch, and switches/checkouts that move the main checkout off `develop`.
 //
-// An unreadable command is allowed: this guard stops mistakes and is no sandbox.
+// A command in which it reads no forbidden call is allowed: this guard stops
+// mistakes and is no sandbox.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -316,7 +317,7 @@ function walk(commands, context, depth) {
 
 /**
  * Classifies one shell command without network access. Commands acting on other
- * repositories, and commands the guard cannot read, are allowed.
+ * repositories, and commands in which it reads no forbidden call, are allowed.
  *
  * @param {string} command
  * @param {string} [cwd]

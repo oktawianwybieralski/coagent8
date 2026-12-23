@@ -61,8 +61,9 @@ operation. Historical plans and RFCs do not override this direction.
 A rule file stays under 24,000 bytes: Antigravity cuts a longer one. Its
 frontmatter (`trigger`, `description`, `globs`) tells Antigravity when to load it,
 and [`.agents/rules.json`](./.agents/rules.json) registers the core rules there;
-Codex reads the rules through this file, and Claude Code through generated
-wrappers in `.claude/rules/` and `.claude/skills/` (`npm run rules:sync`).
+Codex reads the rules through this file, and Claude Code reads the rules and
+skills through generated wrappers in `.claude/rules/` and `.claude/skills/`
+(`npm run rules:sync`).
 `npm run lint:agents` checks budgets, frontmatter, registration and wrappers
 (`tooling/agents/check-agent-instructions.mjs`, `claude-rules.mjs`,
 `claude-skills.mjs`). SessionStart hooks run `check-develop-ci.mjs` (rule 16

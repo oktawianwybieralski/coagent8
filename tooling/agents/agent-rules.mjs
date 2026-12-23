@@ -127,7 +127,7 @@ export function globPatterns(fields) {
 
 /**
  * Lists every `.md` file below `.agents/rules` of `root`, recursively, as
- * root-relative `/` paths, sorted.
+ * root-relative `/` paths, sorted within each folder.
  *
  * @param {string} root
  * @returns {string[]}
@@ -187,8 +187,9 @@ export function registryKeyProblems(data) {
 }
 
 /**
- * Checks `.agents/rules.json`: valid JSON with an `entries` list registering
- * every nested folder below `.agents/rules` that holds a rule.
+ * When a nested folder below `.agents/rules` holds a rule, checks that
+ * `.agents/rules.json` is valid JSON with an `entries` list registering each
+ * such folder.
  *
  * @param {string} root
  * @param {string[]} ruleFiles

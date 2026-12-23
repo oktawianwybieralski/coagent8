@@ -43,7 +43,8 @@ function notice(warnings) {
 
 /**
  * Per-tool hook contracts selected via `--tool` (defaults to `claude`):
- * - `claude`: `tool_input.command`, `cwd`; empty stdout allows, `hookSpecificOutput` denies.
+ * - `claude`: `tool_input.command`, `cwd`; `permissionDecision: "deny"` in
+ *   `hookSpecificOutput` denies, empty stdout or only `additionalContext` allows.
  * - `codex`: `tool_name === 'Bash'`, `tool_input.command`, `cwd` + optional `tool_input.workdir`.
  * - `antigravity`: `toolCall.name === 'run_command'`, `toolCall.args.CommandLine`, `cwd`;
  *   always replies with `{"decision": "allow" | "deny", "reason"?: ...}`.

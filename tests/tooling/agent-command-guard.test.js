@@ -31,7 +31,7 @@ test('command guard refuses protected pushes, tag pushes, unsafe force pushes an
     inspectCommand(cmd, opts.cwd ?? WORKTREE, opts.isOwn ?? (() => true), opts.repo ?? makeRepo(), opts.shell ?? 'bash');
 
   const denied = [
-    // Protected branches (develop and X.Y.x release lines)
+    // Protected branches (develop and X.Y.x release lines) and bulk pushes
     'git push origin develop',
     'git push origin refs/heads/develop',
     'git push origin feat/x:develop',
@@ -48,7 +48,7 @@ test('command guard refuses protected pushes, tag pushes, unsafe force pushes an
     'git push --mirror',
     'git push --branches origin',
     'git push --tags origin',
-    // v* tag pushes and deletions
+    // v* tag pushes and deletions, and --prune on tags
     'git push origin v0.9.0',
     'git push origin v1.0.0',
     'git push origin refs/tags/v0.9.0',
@@ -84,7 +84,7 @@ test('command guard refuses protected pushes, tag pushes, unsafe force pushes an
     'git tag -s v1.0.0 abcdef1',
     'git tag -s v1.0.0 -m "msg"',
     'git tag -f v0.9.0',
-    // Shell wrappers and substitutions
+    // Shell wrappers, compound commands and a push to a URL
     'bash -c "git push origin develop"',
     "sh -c 'git tag -a v0.9.0 -m x'",
     "pwsh -c 'git push --force origin feat/x'",
@@ -214,7 +214,7 @@ test('command guard enforces worktree placement, branch requirement and main che
   const inspectMain = cmd => inspectCommand(cmd, MAIN, () => true, makeRepo('develop', '', { isMain: true }), 'bash');
   const inspectWt = cmd => inspectCommand(cmd, WORKTREE, () => true, makeRepo('feat/x', '', { isMain: false }), 'bash');
 
-  // Allowed worktree creations (topic branch or existing branch inside ../coagent8-worktrees/)
+  // Allowed: a worktree on a branch inside ../coagent8-worktrees/, and list, remove and prune
   for (const cmd of [
     'git worktree add --no-track -b feat/new ../coagent8-worktrees/feat-new origin/develop',
     'git worktree add -b test/ci-check ../coagent8-worktrees/test-ci-check origin/develop',
@@ -314,7 +314,7 @@ test('command guard leaves other repositories and unreadable commands alone', as
     assert.equal(inspectCommand(cmd, WORKTREE, () => true, makeRepo()).kind, 'deny', cmd);
   }
 
-  // Unreadable commands are allowed (guard stops mistakes, not a sandbox)
+  // Commands in which the guard reads no forbidden call are allowed (it stops mistakes and is no sandbox)
   for (const cmd of [
     'git push origin "unclosed',
     'x=$(git push origin feat/x',
