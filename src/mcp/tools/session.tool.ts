@@ -479,9 +479,11 @@ function rootReport(handle: unknown) {
     '',
     'Finished workers do not make the root accepted: check and review the work yourself.',
   ];
+  // The host's clock reading, with the Linux boot_id, is internal to the time accounting.
+  const { hostClock: _hostClock, ...record } = root;
   return {
     content: [{ type: 'text' as const, text: lines.join('\n') }],
-    structuredContent: { ...root, tasks, runningMinutes: Math.floor(runningMinutes), graceMinutes: rootGraceMinutes(root) },
+    structuredContent: { ...record, tasks, runningMinutes: Math.floor(runningMinutes), graceMinutes: rootGraceMinutes(root) },
   };
 }
 

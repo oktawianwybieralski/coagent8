@@ -19,8 +19,8 @@
  * Times of a root are read on its own timeline: the clock plus `clockOffsetMs`, which a write raises
  * whenever the clock is behind that timeline. Every write also stores the host's monotonic clock
  * (`hostClock`), and on the same boot the timeline advances at least by what that clock measured since,
- * so a clock set back by any amount neither hides time nor adds any (#235). After a reboot, or without
- * a usable reading, the timeline goes on from the latest recorded time. A clock set forward counts the
+ * so a clock set back by any amount neither hides time nor adds any (#235). After a detected reboot, or
+ * without a usable reading, the timeline goes on from the latest recorded time. A clock set forward counts the
  * jump as running time, which fails closed. A task's own server passes its running time, measured on a
  * monotonic clock, with every note and its end, so also without a usable reading it loses no time.
  *

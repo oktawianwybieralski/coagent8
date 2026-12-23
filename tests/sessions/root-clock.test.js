@@ -162,6 +162,19 @@ test('two readings are compared only within one boot', () => {
   assert.equal(hostClockElapsedMs({ monotonicMs: 'damaged' }, { monotonicMs: 7 }), undefined);
 });
 
+for (const damaged of [null, '0', 'NaN', false, []]) {
+  test(`a stored monotonic value of ${JSON.stringify(damaged)} is not used`, async t => {
+    const clock = clocks(t);
+    const root = await newRoot();
+    await reserveRootTask(root.rootHandle, { taskHandle: A });
+    rewrite(root, record => (record.hostClock.monotonicMs = damaged));
+    clock.run(1000);
+    assert.equal(used(root), 1000);
+    await reserveRootCall(root.rootHandle);
+    assert.equal(used(root), 1000);
+  });
+}
+
 test('two real processes read the same monotonic clock and boot', () => {
   const { readHostClock } = require('../../src/sessions/host-clock.ts');
   const source = path.resolve(__dirname, '../../src/sessions/host-clock.ts');

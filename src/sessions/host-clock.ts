@@ -48,7 +48,8 @@ export function readHostClock(): HostClockReading {
  * @returns Milliseconds, or undefined when the readings are known not to share a boot.
  */
 export function hostClockElapsedMs(earlier: HostClockReading, later: HostClockReading): number | undefined {
-  if (earlier.bootId !== later.bootId) return undefined;
+  // A subtraction would coerce a damaged value such as null or a numeric string.
+  if (earlier.bootId !== later.bootId || !Number.isFinite(earlier.monotonicMs)) return undefined;
   const elapsed = later.monotonicMs - earlier.monotonicMs;
   return Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : undefined;
 }
