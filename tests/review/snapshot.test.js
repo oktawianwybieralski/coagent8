@@ -1620,6 +1620,36 @@ test('snapshotChanged blocks on ignored .gitattributes in a renamed-away directo
   });
 });
 
+test('a budget that ends while the directories are read is a timeout, not a cancellation (#306)', async () => {
+  const { dir, git } = repo();
+  const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
+  // More directories than one batch of the scan, so that the deadline is looked at again.
+  for (let i = 0; i < 70; i++) {
+    fs.mkdirSync(path.join(dir, `d${i}`));
+    fs.writeFileSync(path.join(dir, `d${i}`, 'f.txt'), `${i}\n`);
+  }
+  git('add', '.');
+  git('commit', '-qm', 'directories');
+  const scope = await collectGitScope('uncommitted', dir);
+  let jump = 0;
+  const budget = createExecutionBudget({ totalBudgetMs: 600_000, clock: () => performance.now() + jump });
+  const lstat = fs.promises.lstat;
+  fs.promises.lstat = async (file, ...rest) => {
+    if (String(file).endsWith('.gitattributes')) jump = 1_000_000;
+    return lstat.call(fs.promises, file, ...rest);
+  };
+  try {
+    await assert.rejects(
+      withReviewSnapshot(scope, dir, { budget, abortSignal: budget.executionSignal }, async () => assert.fail('no turn starts')),
+      { code: 'TIMEOUT' },
+    );
+    assert.ok(jump, 'the scan ran');
+  } finally {
+    fs.promises.lstat = lstat;
+    budget.dispose();
+  }
+});
+
 test('snapshotChanged finds an ignored .gitattributes in a directory whose name is no valid UTF-8 (#306)', async t => {
   if (process.platform !== 'linux') return t.skip('only Linux file systems keep such a name');
   const { dir, git } = repo();

@@ -40,7 +40,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { combineSignals, isolatedCopyGitEnv, reviewGitEnv, reviewGitTimeout, runGit, type GitScopeInfo } from '../workspace/git.js';
+import {
+  assertNotExpired,
+  combineSignals,
+  isolatedCopyGitEnv,
+  reviewGitEnv,
+  reviewGitTimeout,
+  runGit,
+  type GitScopeInfo,
+} from '../workspace/git.js';
 import { canonicalPath } from '../workspace/identity.js';
 import type { BackendReadContext } from '../contracts/execution.js';
 import { ToolError } from '../contracts/error.js';
@@ -129,19 +137,19 @@ function readAttributeDigest(file: string): AttributeDigestResult {
 
 /**
  * Splits `dirs` by whether they hold a `.gitattributes`, asking the file system itself: ignore
- * rules, letter case, Unicode forms and nested repositories cannot hide one. Any error other than
- * a missing file counts as holding one.
+ * rules, letter case, Unicode forms and nested repositories cannot hide one.
+ * @returns The directories without one, with one, and those that could not be read.
  */
 async function partitionAttributeDirs(
   repoPath: string,
   dirs: readonly string[],
   context: BackendReadContext | undefined,
-): Promise<{ free: string[]; holding: string[] }> {
+): Promise<{ free: string[]; holding: string[]; unreadable: string[] }> {
   const free: string[] = [];
   const holding: string[] = [];
+  const unreadable: string[] = [];
   for (let i = 0; i < dirs.length; i += LSTAT_CONCURRENCY) {
-    if (context?.abortSignal?.aborted) throw new ToolError('ABORTED', 'Snapshot check cancelled.');
-    if (reviewGitTimeout(context) <= 0) throw new ToolError('TIMEOUT', 'Snapshot check deadline expired.');
+    assertNotExpired(context?.abortSignal, context, 'Snapshot check');
     await Promise.all(
       dirs.slice(i, i + LSTAT_CONCURRENCY).map(async dir => {
         const bytes = gitPathBytes(dir);
@@ -150,15 +158,15 @@ async function partitionAttributeDirs(
           process.platform === 'win32'
             ? path.join(repoPath, bytes.toString(), '.gitattributes')
             : Buffer.concat([Buffer.from(`${repoPath}/`), bytes, Buffer.from('/.gitattributes')]);
-        const missing = await fs.promises.lstat(file).then(
-          () => false,
-          (err: NodeJS.ErrnoException) => err.code === 'ENOENT' || err.code === 'ENOTDIR',
+        const found = await fs.promises.lstat(file).then(
+          () => holding,
+          (err: NodeJS.ErrnoException) => (err.code === 'ENOENT' || err.code === 'ENOTDIR' ? free : unreadable),
         );
-        (missing ? free : holding).push(dir);
+        found.push(dir);
       }),
     );
   }
-  return { free, holding };
+  return { free, holding, unreadable };
 }
 
 /** The bytes of a path Git printed without `-z`: quoted with C escapes when it is not plain ASCII. */
@@ -219,7 +227,8 @@ export async function snapshotChanged(snapshot: ReviewSnapshot, context?: Backen
   const attrPathspec =
     process.platform === 'win32' || process.platform === 'darwin' ? ':(top,glob,icase)**/.gitattributes' : ':(top,glob)**/.gitattributes';
   const untrackedAttrs = await git(['ls-files', '--others', '--exclude-standard', '-z', '--', attrPathspec]);
-  if (untrackedAttrs.length > 0 || (await partitionAttributeDirs(snapshot.path, snapshot.attributeFreeDirs, context)).holding.length > 0) {
+  const attributes = await partitionAttributeDirs(snapshot.path, snapshot.attributeFreeDirs, context);
+  if (untrackedAttrs.length > 0 || attributes.holding.length > 0 || attributes.unreadable.length > 0) {
     return 'The reviewer changed attributes in the snapshot of the reviewed state';
   }
   const gitDir = (await git(['rev-parse', '--git-dir'])).trim();
@@ -748,14 +757,18 @@ async function materialize(
   if (prefix && !fs.statSync(path.join(repoDir, prefix), { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error('the reviewed revision has no such subdirectory');
   }
+  const attributes = await partitionAttributeDirs(
+    repoDir,
+    await patchDirectories(eachLine, [commit, ...(info.base ? [info.base] : [])]),
+    context,
+  );
   return {
     name: state.name,
     path: repoDir,
     cwd: prefix ? path.join(repoDir, prefix) : repoDir,
     commit,
-    attributeFreeDirs: (
-      await partitionAttributeDirs(repoDir, await patchDirectories(eachLine, [commit, ...(info.base ? [info.base] : [])]), context)
-    ).free,
+    // One that could not be read stays watched: after the turn it must be readable and free.
+    attributeFreeDirs: [...attributes.free, ...attributes.unreadable],
     infoAttributesDigest: infoDigestResult.digest,
     attributesFilePath: attrsFile,
     attributesFileDigest: attrsDigestResult.digest,
