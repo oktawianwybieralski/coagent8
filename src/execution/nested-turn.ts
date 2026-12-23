@@ -12,6 +12,7 @@
  * @packageDocumentation
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -119,6 +120,24 @@ function getOrCreateTurnDir(): string {
   createdTurnDirs.add(dir);
   registerExitCleanup();
   return dir;
+}
+
+/**
+ * Writes a per-launch turn artifact (for example Claude Code settings or system prompt files)
+ * inside the disposable turn directory using a unique filename and exclusive creation (`wx`), so
+ * an earlier turn in the same process cannot alter another launch's artifact, and returns its path.
+ * Callers should remove the returned file after the launch completes so long-lived servers do not
+ * accumulate artifacts across turns.
+ * @param prefix - Filename prefix describing the artifact kind.
+ * @param extension - File extension including the leading dot (for example `.json` or `.txt`).
+ * @param content - UTF-8 file content.
+ * @returns Absolute path to the newly created file inside the process's disposable turn directory.
+ */
+export function writeTurnArtifact(prefix: string, extension: string, content: string): string {
+  const dir = getOrCreateTurnDir();
+  const file = path.join(dir, `${prefix}-${crypto.randomUUID()}${extension}`);
+  fs.writeFileSync(file, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+  return file;
 }
 
 /** Per-turn environment overrides applied when building a backend child process environment. */

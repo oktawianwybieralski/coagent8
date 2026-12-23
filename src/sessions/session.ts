@@ -53,6 +53,14 @@ function parseCompletedReview(raw: unknown): CompletedReview | undefined {
   if (r.instructionsHash !== undefined && (typeof r.instructionsHash !== 'string' || !/^[a-f0-9]{64}$/.test(r.instructionsHash)))
     return undefined;
   if (r.reviewerChecks !== undefined && r.reviewerChecks !== 'none' && r.reviewerChecks !== 'run') return undefined;
+  if (
+    r.projectProfileCommit !== undefined &&
+    (typeof r.projectProfileCommit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(r.projectProfileCommit))
+  )
+    return undefined;
+  if (r.projectProfileHash !== undefined && (typeof r.projectProfileHash !== 'string' || !/^[a-f0-9]{64}$/.test(r.projectProfileHash)))
+    return undefined;
+  if ((r.projectProfileCommit !== undefined) !== (r.projectProfileHash !== undefined)) return undefined;
   if ((r.verdict !== 'READY' && r.verdict !== 'BLOCKED') || !Number.isFinite(Date.parse(r.completedAt))) return undefined;
   if (r.reason !== undefined && !boundedString(r.reason, MAX_REVIEW_REASON_CHARS)) return undefined;
   if (r.coverage !== undefined && r.coverage !== 'COMPLETE' && r.coverage !== 'PARTIAL') return undefined;
@@ -62,6 +70,8 @@ function parseCompletedReview(raw: unknown): CompletedReview | undefined {
     model: r.model,
     ...(r.instructionsHash ? { instructionsHash: r.instructionsHash } : {}),
     ...(r.reviewerChecks ? { reviewerChecks: r.reviewerChecks } : {}),
+    ...(r.projectProfileCommit ? { projectProfileCommit: r.projectProfileCommit } : {}),
+    ...(r.projectProfileHash ? { projectProfileHash: r.projectProfileHash } : {}),
     verdict: r.verdict,
     ...(r.coverage ? { coverage: r.coverage } : {}),
     ...(r.reason ? { reason: r.reason } : {}),
@@ -105,11 +115,16 @@ function parseSession(raw: unknown, handle: string): SessionRecord | null {
     if (value != null && (typeof value !== 'string' || value.length > 256)) return null;
   if (s.snapshotName != null && (typeof s.snapshotName !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(s.snapshotName)))
     return null;
+  if (
+    s.projectInstructionsHash != null &&
+    (typeof s.projectInstructionsHash !== 'string' || !/^[a-f0-9]{64}$/.test(s.projectInstructionsHash))
+  )
+    return null;
   if (s.profile != null && s.profile !== 'workspace-write') return null;
   // A coordinator session (#164, removed in #212) stays readable as a read-only session without a role.
   if ((s.role as string | undefined) === 'coordinate' && s.profile == null) delete s.role;
   if (s.role != null && (!TASK_ROLES.includes(s.role) || (s.role === 'delegate') !== (s.profile === 'workspace-write'))) return null;
-  const { lastReview: rawReview, ...rest } = s;
+  const { lastReview: rawReview, projectInstructionsHash: rawProjectInstructionsHash, ...rest } = s;
   const lastReview = parseCompletedReview(rawReview);
   return {
     ...rest,
@@ -120,6 +135,7 @@ function parseSession(raw: unknown, handle: string): SessionRecord | null {
     threadId: s.threadId ?? null,
     turnToken: s.turnToken ?? null,
     turnCount: s.turnCount ?? 0,
+    ...(rawProjectInstructionsHash ? { projectInstructionsHash: rawProjectInstructionsHash } : {}),
     ...(lastReview ? { lastReview } : {}),
   };
 }
@@ -405,6 +421,7 @@ export async function updateSession(
       'state',
       'lastReview',
       'snapshotName',
+      'projectInstructionsHash',
     ] as const;
     for (const key of Object.keys(updates))
       if (!allowed.includes(key as (typeof allowed)[number])) throw new Error(`Immutable session field: ${key}`);
@@ -690,7 +707,9 @@ export function findCompletedReview(
       r.scope !== identity.scope ||
       r.model !== identity.model ||
       r.instructionsHash !== requestedInstructionsHash ||
-      r.reviewerChecks !== requestedReviewerChecks
+      r.reviewerChecks !== requestedReviewerChecks ||
+      (r.projectProfileCommit ?? '') !== (identity.projectProfileCommit ?? '') ||
+      (r.projectProfileHash ?? '') !== (identity.projectProfileHash ?? '')
     )
       continue;
     // Only a completed review with complete coverage and a judged verdict suppresses an unchanged repeat (FEEDBACK-061j, #284).

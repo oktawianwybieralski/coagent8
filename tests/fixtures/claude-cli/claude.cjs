@@ -2,6 +2,7 @@
 // CLAUDE_FIXTURE_SCENARIO selects a recording or a variant; the session ID from argv replaces the recorded one.
 const fs = require('node:fs');
 const path = require('node:path');
+const { execSync } = require('node:child_process');
 const argv = process.argv.slice(2);
 const env = process.env;
 if (argv.includes('--version')) {
@@ -100,6 +101,7 @@ const recordings = {
   'second-result': ['success-partial', 0],
   'large-tool-result': ['success-partial', 0],
   'oversized-record': ['success-partial', 0],
+  'run-hooks': ['success-partial', 0],
 };
 const [file, exitCode] = recordings[scenario] || [];
 if (!file) {
@@ -117,7 +119,17 @@ const send = event => process.stdout.write(JSON.stringify(event) + '\n');
 let pending = '',
   answered = false,
   interruptible = null,
-  activeNotificationOrigin = null;
+  activeNotificationOrigin = null,
+  hookResults = [];
+function readOptionalArgFile(flag) {
+  const value = valueOf(flag);
+  if (!value || value.startsWith('{') || !fs.existsSync(value)) return null;
+  try {
+    return fs.readFileSync(value, 'utf8');
+  } catch {
+    return null;
+  }
+}
 function capture() {
   if (!env.CLAUDE_FIXTURE_CAPTURE) return;
   const user = records.find(record => record.type === 'user');
@@ -127,6 +139,9 @@ function capture() {
       argv,
       stdin: user ? user.message.content : '',
       records,
+      settingsFileContent: readOptionalArgFile('--settings'),
+      systemPromptFileContent: readOptionalArgFile('--append-system-prompt-file'),
+      hookResults,
       nested: env.COAGENT8_NESTED_TURN ?? null,
       effortLevel: env.CLAUDE_CODE_EFFORT_LEVEL ?? null,
       env: {
@@ -213,15 +228,84 @@ function notificationTurn(task, text, index) {
     },
   ];
 }
+function runFixtureHooks() {
+  if (scenario !== 'run-hooks') return [];
+  const raw = readOptionalArgFile('--settings') || valueOf('--settings');
+  if (!raw) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  const hookResults = [];
+  const hooks = parsed && typeof parsed === 'object' ? parsed.hooks : null;
+  if (!hooks || typeof hooks !== 'object') return [];
+  for (const eventName of ['SessionStart', 'PreToolUse']) {
+    const matchers = Array.isArray(hooks[eventName]) ? hooks[eventName] : [];
+    for (const entry of matchers) {
+      const list = Array.isArray(entry?.hooks) ? entry.hooks : [];
+      for (const hook of list) {
+        if (typeof hook?.command !== 'string' || !hook.command) continue;
+        try {
+          const stdout = execSync(hook.command, {
+            cwd: process.cwd(),
+            env: { ...env, CLAUDE_PROJECT_DIR: process.cwd() },
+            encoding: 'utf8',
+            stdio: ['pipe', 'pipe', 'pipe'],
+            windowsHide: true,
+          });
+          hookResults.push({ eventName, command: hook.command, exitCode: 0, stdout: stdout.trim() });
+        } catch (err) {
+          hookResults.push({
+            eventName,
+            command: hook.command,
+            exitCode: typeof err.status === 'number' ? err.status : 1,
+            stdout: String(err.stdout || '').trim(),
+            stderr: String(err.stderr || '').trim(),
+          });
+        }
+      }
+    }
+  }
+  return hookResults;
+}
+function acceptanceAnswerText() {
+  const user = records.find(record => record.type === 'user');
+  const userPrompt = user?.message?.content || '';
+  if (
+    env.CLAUDE_FIXTURE_MODE === 'acceptance' &&
+    userPrompt &&
+    (userPrompt.includes('CHECKS: typecheck=<PASS|FAIL|NOT_RUN>') || userPrompt.includes('CHECKS: not run by the reviewer'))
+  ) {
+    return [
+      'REVIEW: 1',
+      'COVERAGE: COMPLETE',
+      'VERDICT: READY',
+      'Reviewed: fixture review of the diff.',
+      userPrompt.includes('CHECKS: not run by the reviewer')
+        ? 'CHECKS: not run by the reviewer'
+        : 'CHECKS: typecheck=NOT_RUN; tests=NOT_RUN',
+      'END_REVIEW',
+    ].join('\n');
+  }
+  return null;
+}
 function answer() {
   const lines = fs
     .readFileSync(path.join(__dirname, 'recordings', `${file}.jsonl`), 'utf8')
     .trim()
     .split('\n')
     .map(line => JSON.parse(line));
+  const reviewText = acceptanceAnswerText();
   const out = [];
   for (const event of lines) {
     if (sessionId && typeof event.session_id === 'string') event.session_id = sessionId;
+    if (reviewText !== null) {
+      if (event.type === 'stream_event' && event.event?.delta?.type === 'text_delta') event.event.delta.text = reviewText;
+      if (event.type === 'assistant' && event.message?.content?.[0]?.type === 'text') event.message.content[0].text = reviewText;
+      if (event.type === 'result') event.result = reviewText;
+    }
     if (scenario === 'missing-init' && event.subtype === 'init') continue;
     if (scenario === 'write-tools' && event.subtype === 'init') event.tools = [...event.tools, 'Task', 'NotebookEdit'];
     // Claude Code reports the tools a run requested (#211: every run requests the same ones).
@@ -419,6 +503,7 @@ process.stdin.on('data', chunk => {
     records.push(record);
     if (record.type === 'user' && !answered) {
       answered = true;
+      hookResults = runFixtureHooks();
       capture();
       answer();
     } else if (record.type === 'control_request' && record.request?.subtype === 'interrupt') {

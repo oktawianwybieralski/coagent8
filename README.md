@@ -633,6 +633,14 @@ default for `review`'s `reviewer_checks` parameter; `maxDiffLines` and
 `maxContinuations` bound review size and automatic `COVERAGE: PARTIAL`
 continuations.
 
+Set `"projects"` (`[{ "root": "<absolute or ~/ path>", "ref": "origin/develop" }]`)
+in `config.json` to load `.agents/coagent8.json` instructions and validated
+`command` hooks (Claude Code only) from a pinned commit for that repository or
+its worktrees. An unreadable configured `root` (or a workspace Git check failure
+other than not being in a Git repository) refuses every turn; `ref` and the
+profile are read and refuse when wrong only for the matching project. See the
+[architecture](docs/ARCHITECTURE.md) for delivery, caching and validation rules.
+
 | Variable | Effect |
 | --- | --- |
 | `coagent8_CONFIG` | Configuration file path |
@@ -831,6 +839,9 @@ All keys of `~/.coagent8/config.json` (schema in `extensions/vscode/schemas/conf
 | `review.maxDiffLines` | integer >= 1 | unset | Added plus removed lines above which `review` refuses before any model turn; unset means no limit. |
 | `review.maxContinuations` | integer >= 0 | `3` | Automatic continuation turns in the same session when a review answers `COVERAGE: PARTIAL`; `0` disables continuations. |
 | `review.reviewerChecks` | `"none" \| "run"` | `"none"` | Default for `review`'s `reviewer_checks` parameter when omitted. |
+| `projects` | `{ root, ref }[]` (max 64) | unset | User `config.json` only. Repositories whose `.agents/coagent8.json` instructions and Claude Code hooks/attribution load from a pinned Git commit into turns of that repository or its worktrees. Guards stop mistakes and are no sandbox; Codex and agy get instructions, not hooks. |
+| `projects[].root` | string (`1..1024`, absolute or `~/...`) | required | Repository or worktree path matched by `git rev-parse --git-common-dir` (worktrees match, separate clones do not). |
+| `projects[].ref` | string (`1..256`, Git ref) | required | Git ref (for example `origin/develop`) whose commit supplies `.agents/coagent8.json`, `instructions`, optional `claude.settings` (`hooks` and `attribution` only) and optional `files`. |
 | `rootLimits` | object | defaults below | Shared budget for all delegated tasks under one `root_handle`; a calling agent cannot raise these. |
 | `rootLimits.maxCalls` | integer `1..1000` | `64` | Total backend turns (first turns, fix rounds and loop reviews) in one root. |
 | `rootLimits.maxConcurrent` | integer `1..64` | `8` | Tasks running simultaneously in one root. |
@@ -973,6 +984,10 @@ Complete example `config.json`:
   own deadline; a headless agy client stopped calls after 180 seconds. Use
   `mode: "async"` on `consult` or `review` (the default for `delegate`) to
   return a task handle immediately.
+- **Project guards and instructions.** Hooks come from the configured `ref`
+  commit (never the working tree or a review snapshot) and apply only to
+  Claude Code; Codex and agy get instructions, not hooks. Guards stop mistakes
+  and are no sandbox.
 - **Sessions on disk.** Every call keeps a session record, even with archives
   turned off, and the session handle arrives with the result.
 - **Codex PowerShell on Windows.** CoAgent8 leaves the Microsoft Store's

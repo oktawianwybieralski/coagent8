@@ -72,6 +72,7 @@ function readResult(result) {
     error: null,
     answer: placeholder || /^Error \[/.test(body) ? body : answerOf(body),
     price: null,
+    projectProfile: null,
   };
   const error = /^Error \[/.test(body) ? ERROR.exec(body.split('\n\n')[0]) : null;
   if (error) {
@@ -87,6 +88,7 @@ function readResult(result) {
       parsed.reason = match[2] || null;
     } else if (line === 'Notice: Output reached buffer limit.') parsed.truncated = true;
     else if ((match = /^Price: (.+)$/.exec(line))) parsed.price = match[1];
+    else if ((match = /^Project: (.+)$/.exec(line))) parsed.projectProfile = match[1];
     else if ((match = /^Budget: (.+)$/.exec(line))) parsed.budget = match[1];
     else if ((match = /^Usage: (.+)$/.exec(line))) parsed.usage = match[1];
     else if ((match = /^Warning: (.*)$/.exec(line))) parsed.warnings.push(match[1]);

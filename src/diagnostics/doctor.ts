@@ -31,7 +31,8 @@ import { createExecutionBudget } from '../execution/runtime/budget.js';
 import { truncateToByteLength } from '../execution/runtime/stream.js';
 import { combineSignals } from '../storage/lock.js';
 import { BRAND } from '../brand.js';
-import { getAgyProfileDir, getRuntimeBuildDigest, getRuntimePath } from '../paths.js';
+import { getAgyProfileDir, getDataDir, getRuntimeBuildDigest, getRuntimePath } from '../paths.js';
+import { inspectConfiguredProjects } from '../workspace/project-profile.js';
 import { agyProfileExists, describeAgyProfileContents, usesAgyProfile } from '../backends/agy/adapter.js';
 import {
   DEFAULT_DIAGNOSTIC_TIMEOUT_MS,
@@ -42,6 +43,7 @@ import {
   type ExecutionBudget,
   type BackendReadContext,
 } from '../contracts/execution.js';
+import type { DoctorProjectStatus } from '../contracts/project-profile.js';
 
 /** Native per-window quota details reused by the exported doctor report. */
 export type ProbeQuotaBuckets = NonNullable<AdapterProbeResult['quota']>['buckets'];
@@ -130,6 +132,36 @@ export function formatConfiguredEfforts(efforts: ConfiguredEfforts | undefined):
     : '';
 }
 
+/**
+ * Reads the status of configured project profiles for diagnostics without mutating `<dataDir>/projects/`.
+ */
+async function readDoctorProjects(
+  config: CoAgent8Config,
+  context?: BackendReadContext,
+): Promise<{ projects?: DoctorProjectStatus[]; errors: string[] }> {
+  if (!config.projects?.length) return { errors: [] };
+  const raw = await inspectConfiguredProjects(config.projects, getDataDir(), { context });
+  const projects = raw.map(entry => ({
+    ...entry,
+    root: redactDiagnostic(entry.root, 256),
+    ...(entry.error ? { error: redactDiagnostic(entry.error, 512) } : {}),
+  }));
+  const errors = projects
+    .filter(project => project.status === 'error')
+    .map(project => `project ${project.root} (${project.ref}): ${project.error ?? 'cannot be read'}`);
+  return { projects, errors };
+}
+
+/** Formats configured project profile summary lines for doctor summaries (#335). */
+function formatDoctorProjects(projects: readonly DoctorProjectStatus[] | undefined): string[] {
+  if (!projects?.length) return [];
+  return projects.map(project =>
+    project.status === 'ready'
+      ? `project ${project.root} (${project.ref}): ${project.shortCommit}`
+      : `project ${project.root} (${project.ref}): error - ${project.error ?? 'cannot be read'}`,
+  );
+}
+
 /** The CLI drops an effort suffix and runs the passed effort's variant (agy). */
 function effortReplacesSuffix(id: ProviderId): boolean {
   return adapterRegistry[id]?.effortReplacesModelSuffix === true;
@@ -185,6 +217,8 @@ export interface DoctorReport {
   limits: ExecutionLimits;
   /** Configured default efforts (#294), from the same configuration snapshot as the models. */
   configuredEfforts?: ConfiguredEfforts;
+  /** Configured project profiles and their resolved commit or failure reason (#335). */
+  projects?: DoctorProjectStatus[];
   /**
    * MCP servers and plugins a backend's turns would offer the model (agy, `CUR-002`); only
    * backends that report any. On Windows agy's are those of CoAgent8's agy profile, see `agyProfile`.
@@ -314,10 +348,11 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     let catalogs: (ModelCatalog | undefined)[];
     let inherited: (InheritedTools | undefined)[];
     let prices: Awaited<ReturnType<typeof readPrices>>;
+    let projectResult: Awaited<ReturnType<typeof readDoctorProjects>>;
     // Read before the adapter: a read-only doctor never creates CoAgent8's agy profile (#224).
     const agyProfileExisted = usesAgyProfile() && agyProfileExists();
     try {
-      const [c, cats, inh] = await Promise.all([
+      const [c, cats, inh, proj] = await Promise.all([
         inspectQuotas(true, probes, {
           nativeQuota: options.quota !== false,
           only: selected,
@@ -331,10 +366,12 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
           ),
         ),
         Promise.all(selected.map(id => (probes[id]!.installed ? adapterRegistry[id].inheritedTools?.(readContext) : undefined))),
+        readDoctorProjects(config, readContext),
       ]);
       cached = c;
       catalogs = cats;
       inherited = inh;
+      projectResult = proj;
       // Prices of every listed and configured default model, read again when the list is a day old.
       const configuredDefaults = selected
         .filter(id => probes[id]!.installed)
@@ -422,6 +459,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
           "Remove them with 'agy mcp remove <name>' and 'agy plugin uninstall <name>' run with USERPROFILE set to that directory.",
       );
     }
+    recommendations.push(...projectResult.errors);
     // A known limitation, not a configuration problem: it leaves the status unchanged.
     const inheritedNotes = (Object.entries(inheritedTools) as [ProviderId, InheritedTools][])
       .filter(([id]) => !(id === 'agy' && agyProfile))
@@ -616,6 +654,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       configProvenance,
       limits,
       configuredEfforts: configuredEffortsOf(config, selected),
+      ...(projectResult.projects ? { projects: projectResult.projects } : {}),
       inheritedTools,
       ...(agyProfile ? { agyProfile } : {}),
       trace,
@@ -832,6 +871,7 @@ export function formatDoctorSummary(report: DoctorReport): string {
     }
     const efforts = formatConfiguredEfforts(report.configuredEfforts);
     if (efforts) lines.push(efforts);
+    lines.push(...formatDoctorProjects(report.projects));
     if (report.recommendations.length) lines.push(...report.recommendations.map(text => `- ${text}`));
     return lines.join('\n');
   });
@@ -871,6 +911,8 @@ export interface ModelReport {
   limits: ExecutionLimits;
   /** Configured default efforts (#294), from the same configuration snapshot as the models. */
   configuredEfforts?: ConfiguredEfforts;
+  /** Configured project profiles and their resolved commit or failure reason (#335). */
+  projects?: DoctorProjectStatus[];
   trace?: ExecutionTrace;
 }
 
@@ -969,13 +1011,18 @@ export async function runModelReport(options: DoctorOptions = {}): Promise<Model
     let catalogs: (ModelCatalog | undefined)[];
     let defaults: (ModelSelection | undefined)[];
     let prices: Awaited<ReturnType<typeof readPrices>>;
+    let projectResult: Awaited<ReturnType<typeof readDoctorProjects>>;
     const recommendations: string[] = configError ? [configError] : [];
     try {
-      catalogs = await Promise.all(
-        selected.map((id, index) =>
-          probes[index].installed ? readModelCatalog(id, { probe: probes[index], context: readContext }) : undefined,
+      [catalogs, projectResult] = await Promise.all([
+        Promise.all(
+          selected.map((id, index) =>
+            probes[index].installed ? readModelCatalog(id, { probe: probes[index], context: readContext }) : undefined,
+          ),
         ),
-      );
+        readDoctorProjects(config, readContext),
+      ]);
+      recommendations.push(...projectResult.errors);
       defaults = await Promise.all(
         selected.map(async (id, index): Promise<ModelSelection | undefined> => {
           if (!probes[index].installed || configError) return undefined;
@@ -1110,6 +1157,7 @@ export async function runModelReport(options: DoctorOptions = {}): Promise<Model
       configProvenance,
       limits,
       configuredEfforts: configuredEffortsOf(config, selected),
+      ...(projectResult.projects ? { projects: projectResult.projects } : {}),
       trace,
     };
   } finally {
@@ -1146,6 +1194,7 @@ export function formatModelSummary(report: ModelReport): string {
     }
     const efforts = formatConfiguredEfforts(report.configuredEfforts);
     if (efforts) lines.push(efforts);
+    lines.push(...formatDoctorProjects(report.projects));
     if (report.recommendations.length) lines.push(...report.recommendations.map(text => `- ${text}`));
     return lines.join('\n');
   });

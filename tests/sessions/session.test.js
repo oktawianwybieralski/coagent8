@@ -965,3 +965,19 @@ test('beginServerActivity retries renameSync on EPERM and EBUSY', t => {
     done();
   }
 });
+
+test('projectInstructionsHash sets, clears on undefined, and rejects non-SHA-256 values (#335)', async () => {
+  const ws = path.join(tempDir, 'project-instructions-hash');
+  const sess = createSession('claude', ws);
+  const validHash = 'a'.repeat(64);
+  const set = await updateSession(sess.sessionHandle, { projectInstructionsHash: validHash });
+  assert.equal(set.projectInstructionsHash, validHash);
+  assert.equal(getSession(sess.sessionHandle).projectInstructionsHash, validHash);
+
+  const cleared = await updateSession(sess.sessionHandle, { projectInstructionsHash: undefined });
+  assert.equal(cleared.projectInstructionsHash, undefined);
+  assert.equal('projectInstructionsHash' in cleared, false);
+  assert.equal(getSession(sess.sessionHandle).projectInstructionsHash, undefined);
+
+  await assert.rejects(() => updateSession(sess.sessionHandle, { projectInstructionsHash: 'not-a-hash' }), /Invalid session update/);
+});

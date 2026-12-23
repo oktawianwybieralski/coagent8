@@ -1044,6 +1044,7 @@ export const agyAdapter: CliAdapter = {
   name,
   effortReplacesModelSuffix: true,
   nativeSessionBoundToCwd: true,
+  projectInstructionsDelivery: 'prompt',
   probe,
   execute,
   inspectQuota,

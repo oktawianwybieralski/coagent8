@@ -23,6 +23,7 @@ import type {
   TimeoutBound,
   WorkspaceChanges,
 } from '../contracts/execution.js';
+import type { ProjectProfileSummary } from '../contracts/project-profile.js';
 import type { TokenUsage } from '../contracts/conversation.js';
 import { redactDiagnostic, redactCredentialFormats } from '../security/redaction.js';
 import { GITHUB_BUG_REPORT_TEMPLATE_URL } from '../diagnostics/issue.js';
@@ -163,6 +164,7 @@ export interface FormatExecutionOptions {
   warnings?: string[];
   reviewContext?: ReviewGateContext;
   price?: string;
+  projectProfile?: ProjectProfileSummary;
 }
 
 /**
@@ -267,6 +269,7 @@ export function formatExecutionResult(
   let loopReport: LoopReport | undefined;
   let resultSection: string | undefined;
   let budgetBound: TaskBudgetBound | undefined;
+  let projectProfile: ProjectProfileSummary | undefined;
   let fallbackText = '';
   let formatOpts = options;
 
@@ -284,6 +287,7 @@ export function formatExecutionResult(
     loopReport = outcome.loop;
     resultSection = outcome.resultSection;
     budgetBound = outcome.budgetBound;
+    projectProfile = outcome.projectProfile;
     fallbackText = typeof resOrDefaultText === 'string' ? resOrDefaultText : '';
   } else {
     provider = outcomeOrProvider as string | null;
@@ -292,6 +296,7 @@ export function formatExecutionResult(
     executionMeta = meta;
     rawWarnings = formatOpts.warnings || [];
     priceNote = formatOpts.price;
+    projectProfile = formatOpts.projectProfile;
     fallbackText = defaultText;
   }
 
@@ -371,6 +376,9 @@ export function formatExecutionResult(
   }
   if (budgetBound) {
     footerLines.push(`Budget: ${budgetBound.ms} ms (${TIMEOUT_BOUND_LABELS[budgetBound.bound]})`);
+  }
+  if (projectProfile) {
+    footerLines.push(`Project: ${projectProfile.ref} ${projectProfile.shortCommit}`);
   }
   if (res.denials && res.denials.length > 0) {
     for (const denial of res.denials) {

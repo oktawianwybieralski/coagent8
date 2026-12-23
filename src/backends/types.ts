@@ -118,6 +118,14 @@ export interface CliAdapter {
    * native session rather than passing the earlier `threadId`.
    */
   nativeSessionBoundToCwd?: boolean;
+  /**
+   * How the backend receives non-empty project profile instructions on a fresh native thread (#335):
+   * `'native'` (Claude Code `--append-system-prompt-file`) or `'prompt'` (default, Codex and
+   * agy: prepended to the task text; `codex-cli 0.180.0-alpha.5` let `thread/start` developer
+   * instructions outrank a later replacement, probe of 2026-12-23). Resumed threads get missing,
+   * changed or cleared instructions before the task text (`planProjectInstructions`).
+   */
+  projectInstructionsDelivery?: 'native' | 'prompt';
   /** Probes the environment to verify CLI presence, version, and auth status. */
   probe(context?: BackendReadContext): Promise<AdapterProbeResult>;
   /**

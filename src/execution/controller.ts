@@ -56,7 +56,16 @@ import { truncateToByteLength, BufferLimitError } from './runtime/stream.js';
 import { combineSignals } from '../storage/lock.js';
 import { isValidModelIdentifier } from '../models/identifier.js';
 import type { ExecutionOptions, ExecutionResult, TerminalExecutionResult } from '../backends/types.js';
-import { ToolError, errorCodeOf, type AdapterEvent, type ProviderId, type TaskRole } from '../contracts/index.js';
+import {
+  ToolError,
+  errorCodeOf,
+  type AdapterEvent,
+  type ProviderId,
+  type ResolvedProjectProfile,
+  type TaskRole,
+} from '../contracts/index.js';
+import { toProjectProfileSummary } from '../workspace/project-profile.js';
+import { planProjectInstructions, sessionInstructionHashUpdate } from './project-instructions.js';
 import { recordQuotaCooldown, resetQuotaCooldown } from '../backends/availability.js';
 import { recordTurnSuccess } from '../backends/probe-cache.js';
 import { createExecutionBudget } from './runtime/budget.js';
@@ -126,7 +135,19 @@ export interface TaskOptions {
    * and model they identify the request: an equal completed review in this workspace answers
    * without a model turn (`AX-007c`, `#268`).
    */
-  reviewIdentity?: { snapshot: string; scope: string; instructionsHash?: string; reviewerChecks?: 'none' | 'run' };
+  reviewIdentity?: {
+    snapshot: string;
+    scope: string;
+    instructionsHash?: string;
+    reviewerChecks?: 'none' | 'run';
+    projectProfileCommit?: string;
+    projectProfileHash?: string;
+  };
+  /**
+   * Pre-resolved project profile from the original workspace (`null` when already checked and
+   * none matched), passed by callers such as `review` before creating a snapshot copy (#335).
+   */
+  resolvedProjectProfile?: ResolvedProjectProfile | null;
   /** Optional observer callback receiving the timing trace, including on early errors. */
   onTiming?: TimingObserver;
   /** Optional custom monotonic clock for timing. */
@@ -367,6 +388,7 @@ async function executeTaskInternal(
       // A review prompt is self-contained: a failed review with no native thread is retried in its session.
       allowFreshNativeThread: Boolean(options.reviewIdentity),
       profile: roleProfile(options.role ?? 'consult'),
+      resolvedProjectProfile: options.resolvedProjectProfile,
     });
     prepHandle.end();
 
@@ -379,6 +401,12 @@ async function executeTaskInternal(
           instructionsHash: options.reviewIdentity.instructionsHash || hashReviewInstructions(''),
           reviewerChecks: options.reviewIdentity.reviewerChecks ?? 'none',
           model: prepared.model || null,
+          ...(prepared.projectProfile
+            ? {
+                projectProfileCommit: prepared.projectProfile.commit,
+                projectProfileHash: prepared.projectProfile.contentHash,
+              }
+            : {}),
         }
       : undefined;
     if (reviewIdentity) {
@@ -426,6 +454,7 @@ async function executeTaskInternal(
           meta: { turn: 0, toolCount: 0, durationMs: totalMs, totalMs, historyAvailable: false, phases: trace.phases },
           warnings: [...(options.warnings || []), ...(prepared.backend.warnings || [])],
           review: { verdict: previous.review.verdict, ...(previous.review.reason ? { reason: previous.review.reason } : {}) },
+          ...(prepared.projectProfile ? { projectProfile: toProjectProfileSummary(prepared.projectProfile) } : {}),
         };
       }
     }
@@ -585,6 +614,14 @@ async function executeTaskInternal(
       };
 
       let result: TerminalExecutionResult;
+      const effectiveThreadId = options.freshNativeSession ? null : session.threadId;
+      const isFreshNativeTurn = !effectiveThreadId;
+      const instructionPlan = planProjectInstructions({
+        isFreshNativeThread: isFreshNativeTurn,
+        storedInstructionsHash: session.projectInstructionsHash,
+        instructionsText: prepared.projectProfile?.instructionsText,
+        delivery: backend.adapter.projectInstructionsDelivery ?? 'prompt',
+      });
       const execHandle = startControllerPhase('execution');
       try {
         try {
@@ -630,7 +667,7 @@ async function executeTaskInternal(
           budgetAbortListenerAdded = true;
         }
 
-        const effectiveThreadId = options.freshNativeSession ? null : session.threadId;
+        const effectivePrompt = instructionPlan.promptPrefix ? `${instructionPlan.promptPrefix}\n${prompt}` : prompt;
         const executionOptions: ExecutionOptions = {
           cwd: options.executionCwd ?? cwd,
           model,
@@ -644,10 +681,11 @@ async function executeTaskInternal(
           ...(options.writeScope ? { writeScope: options.writeScope } : {}),
           ...(options.beforeExtraTurn ? { beforeExtraTurn: options.beforeExtraTurn } : {}),
           ...(options.requireEnvelope ? { requireCompleteTurn: true } : {}),
+          ...(prepared.projectProfile ? { projectProfile: prepared.projectProfile } : {}),
         };
         await options.onTurnStart?.({ sessionHandle: session.sessionHandle, backend: backend.id, model: model ?? null });
         const runAdapter = () =>
-          backend.adapter.execute(withAnswerLanguage(prompt, configSnapshot.config.answerLanguage), executionOptions);
+          backend.adapter.execute(withAnswerLanguage(effectivePrompt, configSnapshot.config.answerLanguage), executionOptions);
         const raw: ExecutionResult = options.isolateGitCopy
           ? await withTurnEnvironmentOptions({ isolateGitCopy: true }, runAdapter)
           : await runAdapter();
@@ -730,6 +768,7 @@ async function executeTaskInternal(
             {
               threadId: raw.nativeSessionId || raw.threadId || null,
               ...(turnSucceeded && (options.snapshotName || options.freshNativeSession) ? { snapshotName: options.snapshotName } : {}),
+              ...sessionInstructionHashUpdate(instructionPlan, isFreshNativeTurn, turnSucceeded),
               model: raw.model || model,
               reasoningEffort,
               cliVersion: backend.probe.version,
@@ -943,6 +982,7 @@ async function executeTaskInternal(
         price: priceNote,
         // A backend may run a resolved model other than the requested one: its price is unknown.
         ...(listPrice && (!result.model || result.model === listPrice.model) ? { listPrice } : {}),
+        ...(prepared.projectProfile ? { projectProfile: toProjectProfileSummary(prepared.projectProfile) } : {}),
         review,
       };
     } finally {

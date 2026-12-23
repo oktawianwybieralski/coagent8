@@ -9,7 +9,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { readBoundedFile } from '../storage/read.js';
 import { truncateToByteLength } from '../execution/runtime/stream.js';
-import { ToolError } from '../contracts/error.js';
+import { errorCodeOf, ToolError } from '../contracts/error.js';
 import { createHash } from 'node:crypto';
 import type { BackendReadContext } from '../contracts/execution.js';
 
@@ -273,6 +273,97 @@ function buildGitEnv(overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv | undefin
   return merged;
 }
 
+export type GitCommonDirResult = { ok: true; commonDir: string } | { ok: false; notAGitRepo: boolean; reason: string };
+
+async function hasDotGitEntryOrAccessError(dir: string): Promise<boolean> {
+  let current = path.resolve(dir);
+  for (let depth = 0; depth < 128; depth++) {
+    try {
+      await fs.lstat(path.join(current, '.git'));
+      return true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code && code !== 'ENOENT' && code !== 'ENOTDIR') {
+        return true;
+      }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return false;
+}
+
+/**
+ * Resolves `git rev-parse --git-common-dir` for `dir` under `LC_ALL=C`, distinguishing
+ * a folder outside any Git repository (`notAGitRepo: true`) from all other failures
+ * (timeout, missing `git`, dubious ownership, unreadable `.git`, etc.).
+ */
+export async function probeGitCommonDir(dir: string, context?: BackendReadContext): Promise<GitCommonDirResult> {
+  let stat: Awaited<ReturnType<typeof fs.stat>>;
+  try {
+    stat = await fs.stat(dir);
+  } catch (err) {
+    return { ok: false, notAGitRepo: false, reason: `directory is not accessible (${(err as Error).message})` };
+  }
+  if (!stat.isDirectory()) {
+    return { ok: false, notAGitRepo: false, reason: 'path is not a directory' };
+  }
+
+  const budgetSignal = context?.phase === 'teardown' ? context.budget?.teardownSignal : context?.budget?.executionSignal;
+  const effectiveSignal = combineSignals(context?.abortSignal, budgetSignal);
+  const effectiveTimeout = boundGitTimeout(context, 15000);
+
+  if (context?.abortSignal?.aborted && errorCodeOf(context.abortSignal.reason, 'ABORTED') !== 'TIMEOUT') {
+    throw new ToolError('ABORTED', 'Git operation cancelled before launch.');
+  }
+  if (effectiveTimeout <= 0 || effectiveSignal?.aborted) {
+    return { ok: false, notAGitRepo: false, reason: 'Git rev-parse timed out.' };
+  }
+
+  const result = await runCommand('git', ['rev-parse', '--git-common-dir'], {
+    cwd: dir,
+    env: buildGitEnv(isolatedCopyGitEnv({ LC_ALL: 'C', LANG: 'C', LANGUAGE: 'C' })),
+    abortSignal: effectiveSignal,
+    timeoutMs: effectiveTimeout,
+    maxBufferBytes: 64 * 1024,
+  });
+
+  if (result.status === 'cancelled' || result.error?.code === 'ABORTED') {
+    if (errorCodeOf(effectiveSignal?.reason, 'ABORTED') === 'TIMEOUT') {
+      return { ok: false, notAGitRepo: false, reason: result.error?.message || 'Git rev-parse timed out.' };
+    }
+    throw new ToolError('ABORTED', result.error?.message || 'Git operation cancelled.');
+  }
+  if (result.status === 'timed_out' || result.error?.code === 'TIMEOUT') {
+    return { ok: false, notAGitRepo: false, reason: result.error?.message || 'Git rev-parse timed out.' };
+  }
+  if (result.status !== 'completed') {
+    const stderr = result.stderr.trim();
+    const gitSaysNotRepo =
+      !result.error &&
+      result.exitCode === 128 &&
+      /^fatal: not a git repository \(or any (?:of the parent directories|parent up to mount point [^\n)]+)\): \.git$/i.test(stderr);
+    const dotGitPresent = gitSaysNotRepo ? await hasDotGitEntryOrAccessError(dir) : false;
+    return {
+      ok: false,
+      notAGitRepo: gitSaysNotRepo && !dotGitPresent,
+      reason:
+        dotGitPresent && gitSaysNotRepo
+          ? `unreadable or invalid .git repository in '${dir}'`
+          : result.error?.message || stderr || `Git exited with code ${result.exitCode}`,
+    };
+  }
+  if (result.isTruncated) {
+    return { ok: false, notAGitRepo: false, reason: 'git rev-parse --git-common-dir output exceeded buffer limit' };
+  }
+  const trimmed = result.stdout.trim();
+  if (!trimmed || trimmed.includes('\0')) {
+    return { ok: false, notAGitRepo: false, reason: 'git rev-parse --git-common-dir returned empty or invalid output' };
+  }
+  return { ok: true, commonDir: path.resolve(dir, trimmed) };
+}
+
 export async function runGit(
   args: string[],
   cwd = process.cwd(),
@@ -331,6 +422,81 @@ export async function runGit(
     return result.stdout + '\n\n[Warning: Git diff exceeded buffer limit (4MB) and was truncated.]';
   }
   return result.stdout;
+}
+
+/**
+ * Reads raw Git blob bytes for the given object IDs using a single bounded `git cat-file --batch`
+ * invocation without UTF-8 decoding or smudge filters.
+ * @param oids - Git blob object IDs to read.
+ * @param cwd - Working directory inside the Git repository.
+ * @param context - Optional cancellation and deadline context.
+ * @param maxBufferBytes - Upper bound for total protocol stdout bytes.
+ * @param env - Optional Git environment overrides (such as {@link isolatedCopyGitEnv}).
+ * @returns Map from each requested OID to its raw Buffer bytes.
+ */
+export async function readGitBlobs(
+  oids: readonly string[],
+  cwd = process.cwd(),
+  context?: BackendReadContext,
+  maxBufferBytes = 17 * 1024 * 1024,
+  env?: NodeJS.ProcessEnv,
+): Promise<Map<string, Buffer>> {
+  const uniqueOids = [...new Set(oids)];
+  const blobs = new Map<string, Buffer>();
+  if (!uniqueOids.length) return blobs;
+  const budgetSignal = context?.phase === 'teardown' ? context.budget?.teardownSignal : context?.budget?.executionSignal;
+  const effectiveSignal = combineSignals(context?.abortSignal, budgetSignal);
+  const effectiveTimeout = boundGitTimeout(context, 15000);
+  assertNotExpired(effectiveSignal, context, 'Git blob read', true);
+  if (effectiveTimeout <= 0) {
+    throw new ToolError('TIMEOUT', 'Git operation deadline expired.');
+  }
+  const chunks: Buffer[] = [];
+  const result = await runCommand('git', ['cat-file', '--batch'], {
+    cwd,
+    ...(env ? { env: buildGitEnv(env) } : {}),
+    stdinInput: `${uniqueOids.join('\n')}\n`,
+    maxInputBytes: uniqueOids.length * 80 + 1024,
+    abortSignal: effectiveSignal,
+    timeoutMs: effectiveTimeout,
+    maxBufferBytes,
+    onStdoutChunk: chunk => {
+      chunks.push(chunk);
+    },
+  });
+  if (result.status !== 'completed') {
+    if (result.status === 'cancelled' || result.error?.code === 'ABORTED' || effectiveSignal?.aborted) {
+      throw new ToolError('ABORTED', result.error?.message || 'Git blob read cancelled.');
+    }
+    if (result.status === 'timed_out' || result.error?.code === 'TIMEOUT') {
+      throw new ToolError('TIMEOUT', result.error?.message || 'Git blob read timed out.');
+    }
+    throw new Error(result.error?.message || result.stderr.trim() || `Git exited with code ${result.exitCode}`);
+  }
+  assertNotExpired(effectiveSignal, context, 'Git blob read');
+  const buf = Buffer.concat(chunks);
+  let cursor = 0;
+  for (const oid of uniqueOids) {
+    const nl = buf.indexOf(0x0a, cursor);
+    if (nl < 0) throw new Error(`Incomplete git cat-file header for object '${oid}'.`);
+    const header = buf.subarray(cursor, nl).toString('utf8');
+    const match = /^([0-9a-f]+) (blob|missing)(?: (\d+))?$/.exec(header);
+    if (!match || match[1] !== oid || match[2] !== 'blob' || match[3] === undefined) {
+      throw new Error(`Git object '${oid}' is missing or not a blob (${header}).`);
+    }
+    const size = Number(match[3]);
+    const start = nl + 1;
+    const end = start + size;
+    if (!Number.isSafeInteger(size) || end + 1 > buf.length || buf[end] !== 0x0a) {
+      throw new Error(`Truncated git cat-file payload for object '${oid}'.`);
+    }
+    blobs.set(oid, buf.subarray(start, end));
+    cursor = end + 1;
+  }
+  if (cursor !== buf.length) {
+    throw new Error('Unexpected trailing bytes in git cat-file output.');
+  }
+  return blobs;
 }
 
 export function sanitizeGitRef(ref: unknown): string {

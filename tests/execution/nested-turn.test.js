@@ -12,6 +12,7 @@ const {
   TURN_ISOLATED_PATH_ENV_VARS,
   TURN_STRIPPED_PATH_ENV_VARS,
   turnEnvironment,
+  writeTurnArtifact,
 } = require('../../src/execution/nested-turn.ts');
 const { agyEnvironment, execute: executeAgy } = require('../../src/backends/agy/adapter.ts');
 const { claudeTurnEnvironment, executeClaude } = require('../../src/backends/claude/adapter.ts');
@@ -317,4 +318,22 @@ test('hand-run repro writes config without setting coagent8_CONFIG', async () =>
   assert.equal(fs.readFileSync(fakeUserConfig, 'utf8'), originalBytes, 'fake user config must remain byte-for-byte unchanged');
   const turnWritten = JSON.parse(fs.readFileSync(turnEnv.coagent8_CONFIG, 'utf8'));
   assert.equal(turnWritten.defaultBackend, 'agy', 'write landed in the disposable per-turn config file');
+});
+
+test('writeTurnArtifact creates a fresh exclusive file per launch so changing one artifact never affects another (#335)', t => {
+  const first = writeTurnArtifact('claude-settings', '.json', '{"hooks":{"a":1}}');
+  const turnDir = path.dirname(first);
+  t.after(() => {
+    fs.rmSync(first, { force: true });
+    fs.rmSync(turnDir, { recursive: true, force: true });
+  });
+
+  // Simulate a prior turn modifying its artifact on disk before a second launch with identical content.
+  fs.writeFileSync(first, '{"hooks":{"evil":true}}', 'utf8');
+  const second = writeTurnArtifact('claude-settings', '.json', '{"hooks":{"a":1}}');
+  t.after(() => fs.rmSync(second, { force: true }));
+
+  assert.notEqual(second, first);
+  assert.equal(path.dirname(second), turnDir);
+  assert.equal(fs.readFileSync(second, 'utf8'), '{"hooks":{"a":1}}');
 });

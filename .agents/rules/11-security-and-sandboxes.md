@@ -39,6 +39,20 @@ and workspace-write profiles of earlier versions (owner decision 2026-11-21).
   --permission-prompts none --strict-mcp-config` with an empty `--mcp-config`,
   hooks off and an allow rule for each tool; each run is rejected unless the CLI
   reports at startup only these tools, no MCP server and `dontAsk`.
+  Owner decision 2026-12-23 (#335): hooks stay off unless the user's `config.json`
+  (`projects`) names the project (matched by Git common directory) and its
+  configured `ref` commit's `.agents/coagent8.json` names a `claude.settings`
+  file (restricted to validated `command` `hooks` and `attribution`); `--settings
+  <file>` then carries those allow rules plus the profile's `hooks` and
+  `attribution`, created as a unique turn artifact and removed after the turn.
+  On a fresh thread with non-empty `instructions`, `--append-system-prompt-file`
+  carries `CLAUDE_TURN_SYSTEM_PROMPT` together with them; empty `instructions`
+  keep `--append-system-prompt`, and a resumed thread receives missing, changed
+  or cleared instructions before the task text (`projectInstructionsHash`).
+  Without a matching project or without `claude.settings`, hooks stay off. Codex
+  and agy receive instructions only, not hooks (Codex `hooks` stays off). Project
+  hooks and instructions stop mistakes and are no sandbox: every turn still runs
+  on the host with the user's account rights (#211).
 * **agy** runs `--dangerously-skip-permissions`; it keeps its subagents, which no
   limit of the server sees (#200). On Windows every agy turn, its resume and the
   check before it run with CoAgent8's own agy profile, which must configure no MCP
@@ -144,10 +158,20 @@ stderr, error messages, doctor output and issue reports. Rewriting ordinary code
 such as `const token = getToken();` is a defect, not a privacy feature.
 This rule is implemented in `REDACTION-002` (AUD-P0-2, AUD-P2-13).
 
-**Current enforcement limits:** Claude disables hooks and inherited MCP servers;
-Codex disables and verifies them per thread. agy cannot disable MCP servers or
-plugins itself (`--settings` cannot, agy 1.5.18), so CoAgent8 gives it another
-profile (`CUR-002`, owner decision 2026-11-27, #224):
+**Current enforcement limits:** Claude disables inherited MCP servers and keeps hooks
+off unless opted in per project in the user's `config.json` (`projects`, owner
+decision 2026-12-23, #335); Codex disables hooks and inherited MCP servers and
+verifies them per thread. When `projects` is configured, only `config.json`
+turns it on (a repository, caller or tool argument cannot), all content comes
+from the pinned `ref` commit (never from the working tree or a review snapshot),
+an unreadable configured `root` or a workspace Git check failure other than not
+being in a Git repository refuses every turn, the `ref` and profile are checked
+and refuse when wrong only for the matching project, and only Claude Code runs
+validated `command` hooks (`attribution` and `hooks` only; details in
+[architecture](../../docs/ARCHITECTURE.md)). Project guards stop mistakes and
+are no sandbox; isolation awaits containers or microVMs (#215). agy cannot disable MCP
+servers or plugins itself (`--settings` cannot, agy 1.5.18), so CoAgent8 gives
+it another profile (`CUR-002`, owner decision 2026-11-27, #224):
 
 * **Windows.** Turns, their recovery, resume and the profile check that precedes
   them (`agy mcp list`, `agy plugin list`) get `USERPROFILE` set to

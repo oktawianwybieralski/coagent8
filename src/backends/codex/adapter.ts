@@ -251,6 +251,7 @@ export const codexAdapter: CliAdapter = {
   id,
   name,
   nativeSessionBoundToCwd: false,
+  projectInstructionsDelivery: 'prompt',
   probe,
   execute,
   listModels: (_probe?: AdapterProbeResult, context?: BackendReadContext) =>

@@ -21,10 +21,14 @@ import { COAGENT_SKILL_NAME, type SkillSelection } from './contracts/skills.js';
 import {
   DEFAULT_EXECUTION_LIMITS,
   EXECUTION_LIMIT_BOUNDS,
+  MAX_PROJECT_ROOT_LENGTH,
+  MAX_PROJECTS,
   ROOT_LIMIT_BOUNDS,
+  isValidProjectRef,
   type ExecutionLimits,
+  type ProjectConfig,
   type RootLimits,
-} from './contracts/execution.js';
+} from './contracts/index.js';
 
 /** Compatibility alias: config defaults may select a strategy, sessions may not. */
 export type BackendId = ProviderId | 'smart_quota';
@@ -83,6 +87,8 @@ export interface CoAgent8Config {
   };
   /** Review settings the user chose; unset means the reviewer gets the whole change (#282). */
   review?: ReviewSettings;
+  /** Repositories whose instructions and Claude Code hooks CoAgent8 loads from a pinned commit (#335). */
+  projects?: ProjectConfig[];
   routing: RoutingConfig;
   /** Per-backend settings; doctor records a default model here when it finds none. */
   backends: Partial<Record<ProviderId, BackendSettings>>;
@@ -176,6 +182,11 @@ const MAX_EXECUTABLE_LENGTH = 1024;
 function isValidExecutable(value: unknown): boolean {
   if (typeof value !== 'string' || !value || value.length > MAX_EXECUTABLE_LENGTH || value.includes('\0')) return false;
   return value === 'vscode-extension' || /^~[\\/]./.test(value) || path.isAbsolute(value);
+}
+
+function isValidProjectRootPath(value: unknown): value is string {
+  if (typeof value !== 'string' || !value.trim() || value.length > MAX_PROJECT_ROOT_LENGTH || value.includes('\0')) return false;
+  return /^~[\\/]./.test(value) || path.isAbsolute(value);
 }
 
 /** The calling agent relays a backend's answer in its user's language, so the backend need not use it. */
@@ -292,6 +303,36 @@ export function validateConfig(value: unknown): CoAgent8Config {
         );
       }
     }
+  }
+
+  let validatedProjects: ProjectConfig[] | undefined;
+  if (config.projects !== undefined) {
+    if (!Array.isArray(config.projects) || config.projects.length > MAX_PROJECTS) {
+      throw new Error(`Configuration Error: Invalid projects: expected a list of at most ${MAX_PROJECTS} project entries.`);
+    }
+    validatedProjects = config.projects.map((entry, index) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new Error(`Configuration Error: Invalid projects[${index}]: expected an object with root and ref.`);
+      }
+      const record = entry as Record<string, unknown>;
+      const unknown = Object.keys(record).filter(key => key !== 'root' && key !== 'ref');
+      if (unknown.length > 0) {
+        throw new Error(
+          `Configuration Error: Invalid projects[${index}]: unknown field '${unknown[0].slice(0, 40)}'; only root and ref are allowed.`,
+        );
+      }
+      if (!isValidProjectRootPath(record.root)) {
+        throw new Error(
+          `Configuration Error: Invalid projects[${index}].root: expected an absolute path or a path starting with ~/ (at most ${MAX_PROJECT_ROOT_LENGTH} characters).`,
+        );
+      }
+      if (!isValidProjectRef(record.ref)) {
+        throw new Error(
+          `Configuration Error: Invalid projects[${index}].ref: expected a valid Git ref without whitespace, ranges ('..') or shell characters.`,
+        );
+      }
+      return { root: record.root, ref: record.ref.trim() };
+    });
   }
 
   const limits = config.limits;
@@ -476,6 +517,7 @@ export function validateConfig(value: unknown): CoAgent8Config {
     ...(validatedLimits === undefined ? {} : { limits: validatedLimits }),
     ...(validatedDelegate === undefined ? {} : { delegate: validatedDelegate }),
     ...(review === undefined ? {} : { review: review as ReviewSettings }),
+    ...(validatedProjects === undefined ? {} : { projects: validatedProjects }),
     routing: {
       strategy,
       allowedBackends,
@@ -550,6 +592,7 @@ function collectSources(
   if (rawFile) {
     if (rawFile.defaultBackend !== undefined) sources.defaultBackend = 'file';
     if (rawFile.answerLanguage !== undefined) sources.answerLanguage = 'file';
+    if (rawFile.projects !== undefined) sources.projects = 'file';
     if (rawFile.routing && typeof rawFile.routing === 'object' && !Array.isArray(rawFile.routing)) {
       const r = rawFile.routing as Record<string, unknown>;
       if (r.strategy !== undefined) sources['routing.strategy'] = 'file';
@@ -598,6 +641,7 @@ function computeChangeIdentity(config: CoAgent8Config, provenance: ConfigProvena
     limits: config.limits,
     delegate: config.delegate,
     review: config.review,
+    projects: config.projects,
     routing: config.routing,
     backends: config.backends,
     governance: config.governance,

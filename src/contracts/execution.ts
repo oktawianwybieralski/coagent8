@@ -7,6 +7,7 @@
 import type { ProviderId } from './provider.js';
 import type { AdapterEvent, TerminalStatus, TokenUsage } from './conversation.js';
 import type { ExecutionError } from './error.js';
+import type { ProjectProfileSummary, ResolvedProjectProfile } from './project-profile.js';
 
 /**
  * Monotonic clock returning time in milliseconds.
@@ -119,6 +120,8 @@ export interface TaskExecutionResult {
   resultSection?: string;
   /** Effective turn budget and which bound selected it for an asynchronous task. */
   budgetBound?: TaskBudgetBound;
+  /** Active project profile resolved from the user's configuration (`#335`). */
+  projectProfile?: ProjectProfileSummary;
 }
 
 /** Which limit bounded an asynchronous task's effective turn budget (`#246`). */
@@ -313,6 +316,8 @@ export interface ExecutionOptions {
   requireCompleteTurn?: boolean;
   /** Paths a `workspace-write` turn may change, relative to the workspace; empty means all. */
   writeScope?: readonly string[];
+  /** Immutable resolved project profile from the user's configuration (`#335`). */
+  projectProfile?: ResolvedProjectProfile;
 }
 
 /**
