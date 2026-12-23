@@ -61,29 +61,31 @@ accidents and unintended runs. None is a boundary against a malicious agent: a
 turn runs with the user's rights and can edit `config.json`, change its
 environment or start programs directly.
 
-Host execution is accepted once through an MCP approval form (which writes
-`"hostExecution": "accepted"` to `config.json`), by setting `"hostExecution":
-"accepted"` in `config.json`, or by starting the server with
-`COAGENT8_HOST_EXECUTION=accepted`. CoAgent8 accepts no host, model or check
-consent from a tool call's arguments.
+Host execution is accepted once through an MCP approval form, which writes
+`"hostExecution": "accepted"` to `config.json`, or by setting
+`"hostExecution": "accepted"` in `config.json`. Either one records the consent
+once. `COAGENT8_HOST_EXECUTION=accepted` holds only for the server process
+started with it and is not recorded (see `src/execution/host-consent.ts`).
+CoAgent8 accepts no host, model or check consent from a tool call's arguments.
 
 Per-backend defaults differ for the user. Codex and Claude Code turns start
-without the user's MCP servers. The user's hooks are off too, with one exception:
-Claude Code runs the hooks of a project the user configured in `config.json`.
-Antigravity (`agy`) keeps its subagents; on Windows it runs with CoAgent8's own
-agy profile, while on macOS and Linux it also inherits the user's agy MCP
-servers and plugins.
+without the user's MCP servers. The user's hooks are always off in Codex and
+Claude Code turns. In Claude Code, the only hooks that run are those of a
+project the user listed under `projects` in `config.json`, taken from the
+configured `ref` commit. Antigravity (`agy`) keeps its subagents; on Windows it
+runs with CoAgent8's own agy profile, while on macOS and Linux it also inherits
+the user's agy MCP servers and plugins.
 
 Relevant reports cover a safeguard above failing without tampering, for example
-a turn or server check running without the required consent or approval, a model running
-despite `governance.models.deny`, consent accepted from a tool call, a nested
-turn not refused while its marker is set, or an MCP server starting in a turn
-where CoAgent8 disables or refuses it. Other relevant reports include
-unrequested access or disclosure across workspaces, disclosure of credentials
-or private session data, and unsafe process or installation behavior in
-CoAgent8. An agent changing files, running commands or editing `config.json`
-with the user's rights is not by itself a security bypass. When in doubt,
-submit a private report.
+a turn or server check running without the required consent or approval, a
+model running despite `governance.models.deny`, consent accepted from a tool
+call, a nested turn not refused while its marker is set, or an MCP server
+starting in a turn where CoAgent8 disables or refuses it. Other relevant
+reports include unrequested access or disclosure across workspaces, disclosure
+of credentials or private session data, and unsafe process or installation
+behavior in CoAgent8. An agent changing files, running commands or editing
+`config.json` with the user's rights is not by itself a security bypass. When
+in doubt, submit a private report.
 
 Process cleanup has documented platform limitations, and session and
 asynchronous task records are stored locally even when history archives are
