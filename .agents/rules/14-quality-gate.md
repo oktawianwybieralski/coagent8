@@ -36,9 +36,11 @@ so they apply to prose-only changes too.
 CI (`.github/workflows/ci.yml`) runs on GitHub-hosted runners (owner decision
 2026-12-23: this stays). Its six test jobs run on every PR, whatever paths changed.
 On a push to `develop` or a release line a short first job
-(`tooling/scripts/decide-ci-matrix.mjs`) skips them when the content is identical to
-the head of the merged PR, that head's CI run is green and no other PR is found with
-that head; in every other case, also when the comparison fails, they run. Once a day
+(`tooling/scripts/decide-ci-matrix.mjs`) skips them when this is the first
+attempt of the run, the content is identical to the head of the merged PR, that
+head was up to date with its target, its CI run is green and no other PR is
+found with that head; in every other case, also when the comparison fails, they
+run. Once a day
 they run on `develop` unless its head already had a full run: the daily run then
 ends as the newest full run did, green or red, without repeating the tests.
 `gh workflow run ci.yml --ref develop` starts them by hand
