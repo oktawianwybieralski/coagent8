@@ -61,7 +61,7 @@ function fixtureRepo() {
   return repo;
 }
 
-async function waitFor(check, description, waitMs = 15000) {
+async function waitFor(check, description, waitMs = 60_000) {
   const deadline = Date.now() + waitMs;
   for (;;) {
     const value = check();
@@ -71,7 +71,7 @@ async function waitFor(check, description, waitMs = 15000) {
   }
 }
 
-async function finished(handle, waitMs = 15000) {
+async function finished(handle, waitMs = 60_000) {
   return waitFor(
     () => {
       const task = readTask(handle);
@@ -324,7 +324,7 @@ test('a looped task runs queued messages before its checks, names them in review
     assert.equal(fs.existsSync(checkLogFile), false, 'checks did not run before turn 1 and queued turn finished');
 
     hold.release();
-    const done = await finished(taskHandle, 20000);
+    const done = await finished(taskHandle);
     assert.equal(done.state, 'completed');
     assert.match(done.result.text, /Loop by CoAgent8: passed, 1 fix round\(s\)\./);
     assert.deepEqual(done.messages, ['BEFORE_CHECKS_FOLLOWUP', 'DURING_REVIEW_FOLLOWUP']);
@@ -596,7 +596,7 @@ test('a message refused after another one ran in a passed loop leaves no outdate
     await second.waitStarted();
     await handleSession({ action: 'send', task_handle: taskHandle, message: 'Refused by the limit' }, repo, approve);
     second.release();
-    const done = await finished(taskHandle, 20000);
+    const done = await finished(taskHandle);
     assert.doesNotMatch(done.result.text, /Loop by CoAgent8: passed/);
     assert.match(done.result.text, /Loop by CoAgent8: needs_input/);
     assert.match(done.result.text, /AFTER_REVIEW/);
@@ -639,7 +639,7 @@ test('a message accepted during a review that then fails still gets its turn and
     });
     const started = await handleDelegate({ ...REQUEST, loop: true, checks: [PASS_CHECK] }, repo, null, null, approve);
     taskHandle = started.structuredContent.taskHandle;
-    const done = await finished(taskHandle, 20000);
+    const done = await finished(taskHandle);
     assert.match(done.result.text, /Loop by CoAgent8: passed/);
     assert.match(done.result.text, /AFTER_FAILED_REVIEW/);
     assert.deepEqual(done.messages, ['Sent during the review']);

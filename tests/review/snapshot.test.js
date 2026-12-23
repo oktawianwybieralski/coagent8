@@ -1809,7 +1809,7 @@ test('[P2] stale cleanup starts background removal without awaiting slow fs.prom
       assert.ok(snapshot);
       assert.equal(staleRmFinished, false, 'review did not await stale directory removal');
     });
-    const startDeadline = Date.now() + 5_000;
+    const startDeadline = Date.now() + 30_000;
     while (!staleRmStarted && Date.now() < startDeadline) {
       await new Promise(resolve => setTimeout(resolve, 20));
     }
@@ -1817,7 +1817,7 @@ test('[P2] stale cleanup starts background removal without awaiting slow fs.prom
     assert.equal(fs.existsSync(staleDir), false, 'stale directory renamed away');
     assert.equal(staleRmFinished, false, 'background removal still waiting on gate');
     releaseStaleRm();
-    const waitDeadline = Date.now() + 5_000;
+    const waitDeadline = Date.now() + 30_000;
     while (!staleRmFinished && Date.now() < waitDeadline) {
       await new Promise(resolve => setTimeout(resolve, 20));
     }

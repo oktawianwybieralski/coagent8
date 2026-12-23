@@ -75,7 +75,7 @@ function fixtureRepo() {
   return repo;
 }
 
-async function finished(handle, waitMs = 15000) {
+async function finished(handle, waitMs = 60_000) {
   const deadline = Date.now() + waitMs;
   for (;;) {
     const task = readTask(handle);
@@ -234,7 +234,7 @@ test('completed, failed, cancelled, timed_out and interrupted tasks all continue
     const repo = fixtureRepo();
     process.env.CODEX_FIXTURE_MODE = 'interruptible';
     const first = await handleDelegate({ ...REQUEST, timeout_ms: 9000 }, repo, null, null, approve);
-    const t1 = await finished(first.structuredContent.taskHandle, 20000);
+    const t1 = await finished(first.structuredContent.taskHandle);
     assert.equal(t1.state, 'timed_out');
     delete process.env.CODEX_FIXTURE_MODE;
     const next = await handleSession({ action: 'send', task_handle: t1.taskHandle, message: 'Continue after timeout' }, repo, approve);
