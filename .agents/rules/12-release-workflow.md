@@ -388,34 +388,13 @@ patches. Before the first release candidate the owner creates `X.Y.x` from
     `doctor` with `scope: "health"`, `consult` and `review` on each backend. A
     finding is fixed by its own PR into the target (step 1); then rebase the
     release branch, regenerate the changelog and repeat from step 8.
-12. **Rehearsal when release tooling changed.** If any PR since the previous
-    tag changed `.github/workflows/`, `package.json`, `package-lock.json` or
-    `tooling/`, rehearse with the release PR's
-    head in a throwaway public repository `<repo>-release-test` (for `0.6.1` the
-    owner skipped it and Phase D verified the tag's draft instead, owner decision
-    2026-10-13; that exception covers only `0.6.1`):
-    * push the head's parent as `develop` and make `develop` its default branch
-      (the workflow accepts tags only on `develop` or a line);
-    * push the release tags that exist in `<repo>` (each tag listed by
-      `git ls-remote --tags --refs origin 'v*'`, as
-      `git push <throwaway> refs/tags/<tag>:refs/tags/<tag>`; never local-only
-      tags), so the notes start at the previous version as they will in `<repo>`;
-    * push the head as a branch and merge it there by a squash PR whose description
-      holds the release notes (step 9), because `release.yml` reads them from the
-      PR of the tagged commit;
-    * push an annotated `vX.Y.Z` on that merge commit and verify the draft as in
-      Phase D with `<repo>` set to the throwaway repository;
-    * when `docs.yml` changed, enable Pages there and publish the draft: the
-      documentation must deploy;
-    * delete the repository afterwards.
-
-    Leave `NPM_TRUSTED_PUBLISHING` unset in the throwaway repository; the
-    Marketplace, Open VSX and MCP Registry jobs run only in
-    `oktawianwybieralski/coagent8`, so publishing its draft cannot publish
-    packages.
-    CI exercises `npm publish --dry-run` on every PR; it does not verify OIDC
-    credentials. A re-run uses the workflow at the tag; a failed publishing job
-    can use the verified-file fallback (step 22). A tag is never replaced.
+12. **Release tooling.** There is no rehearsal in a separate repository, also
+    when `.github/workflows/`, `package.json`, `package-lock.json` or `tooling/`
+    changed (owner decision 2026-12-23): Phase D verifies the draft built from the
+    tag before anything is published. CI exercises `npm publish --dry-run` on every
+    PR; it does not verify OIDC credentials. A re-run uses the workflow at the tag;
+    a failed publishing job can use the verified-file fallback (step 22). A tag is
+    never replaced.
 13. **Independent review** of `<previous tag>...release/vX.Y.Z`, bound to the
     base, candidate, tree and tarball hashes ([rule 13](13-review.md)).
 
