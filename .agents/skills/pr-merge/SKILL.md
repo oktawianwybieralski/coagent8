@@ -1,6 +1,6 @@
 ---
 name: pr-merge
-description: Merge pull requests that the owner lists explicitly into develop of this repository. Use when the owner says "merge #15, #16" or similar. Rebases each PR onto develop, checks the commits, waits for the six CI jobs and squash-merges with a message that follows rule 16. Not for reviewing, fixing or creating pull requests, and not for release PRs.
+description: "Merge pull requests that the owner lists explicitly into develop of this repository. Use when the owner says 'merge #15, #16' or similar. Rebases each PR onto develop, checks the commits, waits for the six CI jobs and squash-merges with a message that follows rule 16. Not for reviewing, fixing or creating pull requests, and not for release PRs."
 ---
 
 # Merge pull requests into develop
@@ -36,9 +36,9 @@ list for the agent's own clean topic PRs; it does not cover force-pushing.
 1. The main checkout stays on `develop` and is not changed
    ([rule 14](../../rules/14-quality-gate.md#worktrees-and-local-files)): every
    step that needs a PR's branch runs in that branch's worktree.
-2. `git worktree list` shows which branches already have one. A worktree with
-   uncommitted changes (`git status --short` in it) belongs to someone else: stop
-   and report.
+2. `git worktree list` shows which of the listed PRs' branches already have a
+   worktree. When one of those has uncommitted changes (`git status --short` in
+   it), stop and report. Leave every other worktree alone.
 3. `git fetch origin`, then `git rev-parse origin/develop` gives the current
    `develop` commit; `gh run list --workflow CI --commit <that SHA>` must list
    a finished run with conclusion `success`. If it is red or missing, stop:
@@ -67,8 +67,9 @@ list for the agent's own clean topic PRs; it does not cover force-pushing.
    - `git fetch origin`
    - from the main checkout, when the branch has no worktree yet:
      `git worktree add ../coagent8-worktrees/<branch with - for /> <branch>`;
-     then `npm ci` in it. Run the rest there.
-   - `git pull --ff-only`
+     then `npm ci` in it and, on Windows, the job helper the tests need
+     (CONTRIBUTING "Windows job helper"). Run the rest there.
+   - `git pull --ff-only origin <branch>`
    - `git rev-parse HEAD` must equal `headRefOid`; otherwise stop (someone
      else changed the branch, or the local copy has unpushed commits).
    - `git rebase origin/develop`
@@ -110,7 +111,8 @@ list for the agent's own clean topic PRs; it does not cover force-pushing.
    commit), coverage `COMPLETE` and 0 unresolved P1/P2, for every required
    reviewer in [`project.md`](../../project.md#reviewers). Otherwise,
    for each required reviewer without such a review:
-   - `git fetch origin`; in the branch's worktree (step 4) `git pull --ff-only`,
+   - `git fetch origin`; in the branch's worktree (step 4)
+     `git pull --ff-only origin <branch>`,
      and `git rev-parse HEAD` must equal `headRefOid`;
    - run the CoAgent8 `review` tool in that worktree (`workspace_path`) with scope
      `origin/develop...<branch>`

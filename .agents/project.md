@@ -146,12 +146,10 @@ tool's configuration, for CoAgent8 `~/.coagent8/config.json`.
 
 ## Issue types and labels
 
-- Types (core rule 02 "Backlog"): this repository belongs to a user account,
-  which has no GitHub issue types, so each issue carries one label:
-  `type: feature` (planned work), `type: bug` (a defect) or `type: task`
-  (maintenance, tech debt, chores). `question` marks a question of a user and
-  needs no type.
-- Findings: `tech-debt` (a `type: task` about dead code or cleanup),
+- Types (core rule 02 "Backlog"): GitHub's issue types `Feature` (planned work),
+  `Bug` (a defect) and `Task` (maintenance, tech debt, chores). Every issue has
+  one; labels do not repeat it. `question` marks a question of a user.
+- Findings: `tech-debt` (a `Task` about dead code or cleanup),
   `needs-triage` (a concern not yet proven), `cannot-reproduce` (closed as not
   planned after a reproduction did not show the defect).
 - Priority: `priority: high`, `priority: medium`, `priority: low`.
@@ -171,7 +169,7 @@ issue without a milestone is not scheduled. `docs/ROADMAP.md` is the direction d
 direction, the order of the milestones with links to their issues, and a table of the former card
 identifiers. A finding issue has a title that states the problem, then what is wrong or missing,
 `Evidence:` saying how it was verified and what was not, `Expected:` when it is not obvious, and
-`Acceptance criteria` with a condition that can be checked. It carries one type label and,
+`Acceptance criteria` with a condition that can be checked. It has one issue type and,
 except for questions, one priority label. A change to the `Acceptance criteria` of a planned
 issue needs the owner's dated decision, recorded in the issue. Whatever a change finds and does not fix becomes an
 issue, not a note in a PR. Issues, PRs and comments for people outside the project cite issue

@@ -20,8 +20,8 @@ No question to the owner and no PR.
 2. **File what cannot wait.** A defect becomes its own issue at once
    ([rule 16](../../rules/16-repository-and-pull-requests.md#issue-first)).
    Context about the owner goes to the agent's memory, not into the note.
-3. **Add one dated comment** to the open issue titled "Session notes for
-   retrospectives" (`gh issue list --search "Session notes for retrospectives in:title"`):
+3. **Add one dated comment** to the standing issue #370
+   (`gh issue comment 370 --body-file <file in the session scratch directory>`):
    the issues and PRs of the session, and for each item its fact, cause class and
    evidence. A session without such an item needs no note.
 
@@ -40,5 +40,5 @@ another project of the owner.
    defect. A core rule changes in agent-standards.
 5. Ask the owner through the question form, each cause with its count, evidence and
    proposed home. Act only on what the owner picks, starting with an issue.
-6. Comment on the notes issue which notes this retrospective covered. It stays
+6. Comment on #370 which notes this retrospective covered. It stays
    open.

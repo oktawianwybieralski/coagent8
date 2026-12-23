@@ -47,7 +47,8 @@ The rules decide; this skill gives the order. The short form is the
    Review the increment, then the final head once in a new session.
 8. **Judge** the READY change yourself against the criteria in `project.md`.
 9. **Pull request.** Run `npm run changelog:check`, then
-   `npm run changelog:check -- --with-commit "<PR title>"`. Push, and open the PR
+   `npm run changelog:check -- --with-commit "<PR title>"`. Push
+   (`git push -u origin <branch>`), and open the PR
    with the [template](../../../.github/pull_request_template.md) and one review
    line per required reviewer (core rule 03 "Evidence in the PR").
 10. **Merge** under the [standing go-aheads](../../project.md#standing-go-aheads)
