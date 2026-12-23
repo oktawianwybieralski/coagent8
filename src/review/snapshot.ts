@@ -95,6 +95,8 @@ export interface ReviewSnapshot {
   path: string;
   /** Where the reviewer runs: the workspace's place inside the snapshot copy. */
   cwd: string;
+  /** Top-level directory of the source repository whose copy {@link path} holds. */
+  sourceRoot?: string;
   /** The commit it shows. */
   commit: string;
   /**
@@ -561,6 +563,7 @@ async function materialize(
   // Independent reads at once: each Git start costs time, on Windows most of all.
   const [
     where,
+    topLevelRaw,
     untracked,
     head,
     targetCommit,
@@ -571,6 +574,7 @@ async function materialize(
     objectFormatRaw,
   ] = await Promise.all([
     git(['rev-parse', '--git-dir', '--show-prefix', '--git-path', 'info/attributes', '--git-path', 'objects', '--git-path', 'shallow']),
+    git(['rev-parse', '--show-toplevel']).catch(ignoreMissing),
     info.type === 'uncommitted' ? list(['ls-files', '--others', '--exclude-standard', '-z', '--', ':(top)']) : none,
     revision ? none : git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).catch(ignoreMissing),
     revision ? git(['rev-parse', '--verify', `${revision}^{commit}`]) : none,
@@ -583,6 +587,8 @@ async function materialize(
   ]);
   const [gitDirLine = '', prefixLine = '', infoAttributesLine = '', objectsDirLine = '', shallowFileLine = ''] = where.split(/\r?\n/);
   const gitDir = path.resolve(workspace, gitDirLine.trim());
+  const topLevelLine = topLevelRaw.replace(/\r?\n$/, '');
+  const sourceRoot = topLevelLine ? path.resolve(workspace, topLevelLine) : undefined;
   const sourceObjectsDir = path.resolve(workspace, objectsDirLine.trim());
   const sourceShallowFile = shallowFileLine.trim() ? path.resolve(workspace, shallowFileLine.trim()) : '';
   // Best-effort stale cleanup in the background so materialization starts at once; never fails the review.
@@ -766,6 +772,7 @@ async function materialize(
     name: state.name,
     path: repoDir,
     cwd: prefix ? path.join(repoDir, prefix) : repoDir,
+    ...(sourceRoot ? { sourceRoot } : {}),
     commit,
     // One that could not be read stays watched: after the turn it must be readable and free.
     attributeFreeDirs: [...attributes.free, ...attributes.unreadable],

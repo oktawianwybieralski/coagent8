@@ -541,7 +541,16 @@ untracked files, or `git --no-replace-objects diff --cached`). The commands show
 generated ones (lockfiles, source maps, `dist/`) are named as generated, for the reviewer to check
 that they agree with the rest of the change, and their contents bind working changes. The prompt always asks for a full, neutral review of every changed file; the caller's
 `instructions` add a focus to it and never narrow it, so a coordinator asking whether a fix closes a
-finding still gets the whole change reviewed. The reviewer
+finding still gets the whole change reviewed. Once the snapshot exists and before the turn, CoAgent8
+inspects up to 50 path-like words in the first 64 KiB of `instructions` (words are split at
+whitespace, so a path with a space is not recognized; up to 512 characters each, skipping URLs,
+`.env` files and paths in the reviewed diff) via async metadata probes under a 1 s overall deadline
+(`src/review/instruction-paths.ts`, rejecting Windows UNC/device paths after resolution,
+symlinks/junctions via `lstat`, and drives outside the workspace, repository and home directory)
+and adds a non-blocking warning naming at most three redacted paths as written when they refer to
+existing regular files absent from the reviewer's copy (mapped against the repository root in a
+snapshot, or against the workspace without a snapshot) so callers can pass the text inline when
+needed (#333). The reviewer
 reads the change and any other file with its own tools, in one turn and one session however large
 the change is; nothing splits it, and COVERAGE: PARTIAL still blocks. A reviewer may still stop
 before it has read everything (Codex did after 146 s on 83 files, 2026-12-02), so a turn that ends

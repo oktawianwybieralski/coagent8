@@ -25,6 +25,7 @@ import { resolveProjectProfile } from '../../workspace/project-profile.js';
 import { startBackgroundTask } from '../../execution/delegation.js';
 import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode } from './async-task.js';
 import { snapshotChanged, withReviewSnapshot, type ReviewSnapshot } from '../../review/snapshot.js';
+import { INSTRUCTION_PATHS_TIMEOUT_MS, warnMissingInstructionPaths } from '../../review/instruction-paths.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { getSession, hashReviewInstructions } from '../../sessions/session.js';
 import type { StateEnvelopeEvaluation } from '../../review/gate.js';
@@ -378,6 +379,13 @@ export async function executeReview(
         );
       }
     }
+    // Warn without blocking when instructions point to an existing file absent from the reviewer's copy (#333).
+    const instructionPathWarning = await warnMissingInstructionPaths(normalizedInstructions, workspaceCwd, {
+      snapshotRoot: workTree?.path,
+      repoRoot: workTree?.sourceRoot,
+      reviewedPaths: [...scopeInfo.changedPaths, ...scopeInfo.generatedPaths],
+      timeoutMs: Math.min(INSTRUCTION_PATHS_TIMEOUT_MS, Math.max(0, budget.remainingExecutionMs())),
+    });
     startedTurn = true;
     const turn = (continuing: TaskExecutionResult | null) =>
       runTask('review', {
@@ -476,6 +484,7 @@ export async function executeReview(
     }
     const notes = [
       ...(workTreeNote ? [workTreeNote] : []),
+      ...(instructionPathWarning ? [instructionPathWarning] : []),
       ...(continuationFailure ? [continuationFailure] : []),
       ...(continued
         ? [`The review continued ${continued} ${continued === 1 ? 'time' : 'times'} in its session after COVERAGE: PARTIAL.`]

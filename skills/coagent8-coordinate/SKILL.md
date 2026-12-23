@@ -39,16 +39,24 @@ the user's authority.
    - the exact check commands;
    - what to return: changed paths, assumptions, and `PASS`, `FAIL` or
      `NOT_RUN` (with reason) per check.
+
+   Keep working notes (delegate specs, check reports, review texts and a
+   handoff) in one Git-ignored folder inside the task's worktree (for example
+   `.task/`), not in a client temporary folder that restarts or cleanup can
+   clear; keep personal data, secrets and transcripts out of it, and let it go
+   away with the worktree.
 4. **Check the diff.** Read the whole diff and the changed/untracked file list
    against `scope` and the server's "Observed by CoAgent8" block; the
    implementer's summary is an index, not proof. Run the proof checks yourself
    when the server loop did not run them.
 5. **Review and fix rounds.** Run `review` in an independent session with the
-   acceptance criteria and observed check results in `instructions`. Send
-   confirmed findings back to the implementer's `session_handle`, quoting
-   severity and location, then review again with the review's `session_handle`.
-   After two failed attempts on the same task, narrow the task or do it
-   yourself.
+   acceptance criteria and observed check results in `instructions`. Pass the
+   full review instructions text inline in `instructions`, not a path to a
+   working note or file outside the workspace: the reviewer runs in a snapshot
+   where ignored or uncommitted files may be missing. Send confirmed findings
+   back to the implementer's `session_handle`, quoting severity and location,
+   then review again with the review's `session_handle`. After two failed
+   attempts on the same task, narrow the task or do it yourself.
 6. **Judge READY yourself.** A `Verdict: READY` review never merges or accepts a
    change alone. Before accepting, verify yourself that it solves the task,
    follows the pattern, is not overbuilt, and its tests prove the acceptance
