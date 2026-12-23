@@ -1,8 +1,7 @@
 // Reports whether CI on `develop` is green (rule 16 "Red develop", #368).
 //
-// The newest finished run of `ci.yml` on `develop` decides, whether a push, the
-// daily schedule or a person started it. Queued, in-progress and cancelled runs do
-// not decide. A run that skipped the tests counts: it ends green only for content
+// It is red while a red run of `ci.yml` there has no later green run that started after
+// it ended, whether a push, the daily schedule or a person started them. A run that skipped the tests counts: it ends green only for content
 // that a green run tested (#392).
 //
 // Usage:
@@ -11,6 +10,7 @@
 //   `node tooling/agents/check-develop-ci.mjs --hook session-start`
 //     prints Claude Code SessionStart JSON and exits 0
 
+import { standingRed } from './ci-run-state.mjs';
 import { isMainModule } from './is-main.mjs';
 import { REPOSITORY } from './repository-identity.mjs';
 import { GH_TIMEOUT_MS, runGh } from './run-gh.mjs';
@@ -27,13 +27,14 @@ const RED_ORDER =
  * Decides the CI state of `develop` from its newest-first runs and current branch
  * head commit. Pull request runs are ignored: a fork's branch can be named `develop`.
  *
- * @param {Array<{ event: string, status: string, conclusion: string, headSha: string, url: string }>} branchRuns
+ * @param {Array<import('./ci-run-state.mjs').CiRun & { event: string, headSha: string, url: string }>} branchRuns
  * @param {string} headSha
  * @returns {{ state: 'green' | 'red' | 'unknown', detail: string }}
  */
 export function decide(branchRuns, headSha) {
   const runs = branchRuns.filter(run => run.event !== 'pull_request');
-  const decided = runs.find(run => run.status === 'completed' && run.conclusion !== 'cancelled');
+  const red = standingRed(runs);
+  const decided = red ?? runs.find(run => run.conclusion === 'success');
   const latest = runs.find(run => run.headSha === headSha);
   const merge = `newest merge ${headSha.slice(0, 7)}`;
   const note =
@@ -49,9 +50,9 @@ export function decide(branchRuns, headSha) {
     };
   }
   const which = `commit ${decided.headSha.slice(0, 7)}, ${decided.url}`;
-  return decided.conclusion === 'success'
-    ? { state: 'green', detail: `CI of ${BRANCH} is green: ${which}${note}` }
-    : { state: 'red', detail: `CI of ${BRANCH} is ${decided.conclusion}: ${which}${note}` };
+  return red
+    ? { state: 'red', detail: `CI of ${BRANCH} is red (${red.conclusion || red.status}): ${which}${note}` }
+    : { state: 'green', detail: `CI of ${BRANCH} is green: ${which}${note}` };
 }
 
 /**
@@ -97,7 +98,7 @@ export function developRuns({ limit, timeout }) {
         '--limit',
         String(limit),
         '--json',
-        'event,status,conclusion,headSha,url',
+        'number,attempt,event,status,conclusion,startedAt,updatedAt,headSha,url',
       ],
       timeout,
     ),

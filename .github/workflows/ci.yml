@@ -21,7 +21,7 @@ permissions:
 jobs:
   # Content that a green run already tested is not tested again (#392). A pull request
   # and a manual run always run the tests, so they do not ask. The job fails when a daily
-  # run finds the newest full run of its commit red, so that develop stays red.
+  # run finds a red full run of its commit that still stands, so that develop stays red.
   decide:
     name: Decide whether the tests run
     if: github.event_name == 'push' || github.event_name == 'schedule'

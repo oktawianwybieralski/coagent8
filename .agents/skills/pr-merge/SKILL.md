@@ -147,8 +147,9 @@ list for the agent's own clean topic PRs; it does not cover force-pushing.
     remember `mergeCommit.oid`. Delete the message file.
 14. Wait for the CI run of that merge commit: run
     `gh run list --workflow CI --event push --commit <mergeCommit.oid>` every two
-    minutes until it lists a finished run, and require conclusion `success` before the
-    next PR. It is the short run when the content was tested on the PR, and the full
+    minutes until it lists a finished run, and require conclusion `success` and exit 0 of
+    `node tooling/agents/check-develop-ci.mjs` before the next PR: a daily or manual run
+    that overlapped the merge can end red after it. The run of the merge is the short run when the content was tested on the PR, and the full
     run otherwise (rule 16 "Red develop"). If it is red, stop the batch and report: the
     cause is found and fixed in a new PR before anything else is merged. When it
     is green, remove the worktree this skill made and its local branch (rule 14).

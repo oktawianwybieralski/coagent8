@@ -18,9 +18,12 @@ const PARENT = sha('c');
 const TREE = sha('d');
 
 const pullRequest = { number: 7, merged_at: '2026-12-23T00:00:00Z', merge_commit_sha: PUSHED, base: 'develop', head: HEAD };
+/** Number and times of a run; runs with successive numbers do not overlap. */
+const at = number => ({ number, startedAt: `2026-12-23T0${number}:00:00Z`, updatedAt: `2026-12-23T0${number}:30:00Z` });
 const prRun = {
   id: 70,
-  run_number: 5,
+  ...at(5),
+  attempt: 1,
   event: 'pull_request',
   head_sha: HEAD,
   head_branch: 'fix/x',
@@ -53,7 +56,7 @@ test('a push whose content its pull request tested green skips the matrix and na
 
   const line = { ...push, branch: '1.0.x' };
   assert.equal(decideMatrix(line, answers({ pullRequests: () => [{ ...pullRequest, base: '1.0.x' }] })).skip, true, 'release line');
-  const repeated = answers({ runs: () => [{ ...prRun, id: 69, run_number: 4, conclusion: 'failure' }, prRun] });
+  const repeated = answers({ runs: () => [{ ...prRun, id: 69, ...at(4), conclusion: 'failure' }, prRun] });
   assert.equal(decideMatrix(push, repeated).skip, true, 'the newest run of the head decides');
   const contained = { ...pullRequest, number: 8, head: sha('9') };
   const stacked = answers({ pullRequests: id => (id === PUSHED ? [pullRequest] : [contained, pullRequest]) });
@@ -83,7 +86,7 @@ test('every other push runs the matrix', async () => {
     ['an unfinished run', { runs: () => [{ ...prRun, status: 'in_progress', conclusion: null }] }, /unfinished/],
     ['a red run', { runs: () => [{ ...prRun, conclusion: 'failure' }] }, /not green/],
     ['a cancelled run', { runs: () => [{ ...prRun, conclusion: 'cancelled' }] }, /not green/],
-    ['a red run after a green one', { runs: () => [prRun, { ...prRun, run_number: 6, conclusion: 'failure' }] }, /not green/],
+    ['a red run after a green one', { runs: () => [prRun, { ...prRun, ...at(6), conclusion: 'failure' }] }, /not green/],
     ...['pullRequests', 'commit', 'behindBy', 'runs'].map(call => [`an API error in ${call}`, { [call]: fail }, /failed: HTTP 502/]),
   ];
   for (const [label, overrides, reason] of cases) {
@@ -94,19 +97,30 @@ test('every other push runs the matrix', async () => {
   }
 });
 
-test('a later run of the pull request head that is red or unfinished keeps the matrix running', async t => {
+test('another run of the pull request head that is red or unfinished keeps the matrix running', async t => {
   const { decideMatrix } = await load();
-  const manual = { ...prRun, id: 71, run_number: 6, event: 'workflow_dispatch' };
+  const manual = { ...prRun, id: 71, ...at(6), event: 'workflow_dispatch' };
   const cases = [
     ['a later red manual run', { ...manual, conclusion: 'failure' }, /not green: .*\/runs\/71$/],
     ['a later unfinished manual run', { ...manual, status: 'in_progress', conclusion: null }, /unfinished: .*\/runs\/71$/],
     ['a later green manual run', manual],
     ['a later cancelled manual run', { ...manual, conclusion: 'cancelled' }],
-    ['an earlier red manual run', { ...manual, run_number: 4, conclusion: 'failure' }],
+    ['an earlier red manual run', { ...manual, ...at(4), conclusion: 'failure' }],
+    [
+      'an earlier manual run that ended red after the pull request run started',
+      { ...manual, ...at(4), updatedAt: prRun.updatedAt, conclusion: 'failure' },
+      /not green: .*\/runs\/71$/,
+    ],
+    [
+      'an earlier manual run that a re-run turned red',
+      { ...manual, ...at(6), number: 4, attempt: 2, conclusion: 'failure' },
+      /not green: .*\/runs\/71$/,
+    ],
+    ['an earlier unfinished manual run', { ...manual, ...at(4), status: 'in_progress', conclusion: null }, /unfinished: .*\/runs\/71$/],
   ];
   for (const [label, other, blocked] of cases) {
     await t.test(label, () => {
-      // The run number decides, not the order of the answer.
+      // The order of the answer does not matter.
       for (const runs of [
         [prRun, other],
         [other, prRun],
@@ -169,19 +183,35 @@ test('the daily run skips the tests only after a finished full run, and is red w
     assert.equal(outcome(decision), expected, `${label}: ${decision.reason}`);
   }
 
-  // Each history is given in both orders: the run number decides, not the order of the answer.
-  const green = { ...run, id: 81, run_number: 6 };
-  const red = { ...run, id: 82, run_number: 7, conclusion: 'failure' };
+  // Each history is given in both orders: the order of the answer does not matter.
+  const green = { ...run, id: 81, ...at(6) };
+  const red = { ...run, id: 82, ...at(7), conclusion: 'failure' };
   const histories = [
     ['red after green', [green, red], { 81: ['success'], 82: ['failure'] }, 'red', 82],
-    ['green after red', [{ ...red, run_number: 5 }, green], { 81: ['success'], 82: ['failure'] }, 'skip', 81],
+    ['green after red', [{ ...red, ...at(5) }, green], { 81: ['success'], 82: ['failure'] }, 'skip', 81],
     [
       'a red daily run that skipped the tests of a red one',
-      [red, { ...red, id: 83, run_number: 8 }],
+      [red, { ...red, id: 83, ...at(8) }],
       { 82: ['failure'], 83: ['skipped'] },
       'red',
       82,
     ],
+    [
+      'an older green run that ends after a newer red one',
+      [{ ...green, updatedAt: '2026-12-23T07:45:00Z' }, red],
+      { 81: ['success'], 82: ['failure'] },
+      'red',
+      82,
+    ],
+    [
+      'an older run that ends red after a newer green one started',
+      [{ ...red, ...at(5), updatedAt: '2026-12-23T06:10:00Z' }, green],
+      { 81: ['success'], 82: ['failure'] },
+      'red',
+      82,
+    ],
+    ['a green re-run of a red run', [{ ...green, attempt: 2 }], { 81: ['success'] }, 'skip', 81],
+    ['a cancelled re-run', [green, { ...red, attempt: 2, conclusion: 'cancelled' }], { 81: ['success'], 82: ['cancelled'] }, 'red', 82],
     ['a failed run with a cancelled job after green', [green, red], { 81: ['success'], 82: ['failure', 'cancelled'] }, 'red', 82],
   ];
   for (const [label, runs, conclusions, expected, id] of histories) {

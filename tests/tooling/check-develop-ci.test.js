@@ -18,8 +18,16 @@ const run = (status, conclusion, id) => ({
   url: `https://example.invalid/${id}`,
 });
 
-test('check-develop-ci decides state from newest finished non-cancelled run', async () => {
-  const { decide } = await import('../../tooling/agents/check-develop-ci.mjs');
+/** Gives runs listed newest first a number and times, one after the other, where a case sets none. */
+const inTurn = runs =>
+  runs.map((entry, index) => {
+    const number = runs.length - index;
+    return { number, attempt: 1, startedAt: `2026-12-23T0${number}:00:00Z`, updatedAt: `2026-12-23T0${number}:30:00Z`, ...entry };
+  });
+
+test('check-develop-ci decides state from runs one after the other', async () => {
+  const { decide: decideRuns } = await import('../../tooling/agents/check-develop-ci.mjs');
+  const decide = (runs, head) => decideRuns(inTurn(runs), head);
   const cases = [
     ['in-progress run does not decide', [run('in_progress', '', 'b'), run('completed', 'failure', 'a')], 'red'],
     ['cancelled run does not decide', [run('completed', 'cancelled', 'b'), run('completed', 'success', 'a')], 'green'],
@@ -40,8 +48,9 @@ test('check-develop-ci decides state from newest finished non-cancelled run', as
   assert.doesNotMatch(decide([run('completed', 'success', 'a')], sha('a')).detail, /newest merge/);
 });
 
-test('check-develop-ci counts daily and manual runs, and the newest finished one decides', async () => {
-  const { decide } = await import('../../tooling/agents/check-develop-ci.mjs');
+test('check-develop-ci counts daily and manual runs, and a later green one clears a red one', async () => {
+  const { decide: decideRuns } = await import('../../tooling/agents/check-develop-ci.mjs');
+  const decide = (runs, head) => decideRuns(inTurn(runs), head);
   const on = (event, conclusion, id) => ({ ...run('completed', conclusion, id), event });
   const cases = [
     ['a red daily run after a green push', [on('schedule', 'failure', 'a'), on('push', 'success', 'a')], 'red'],
@@ -56,6 +65,72 @@ test('check-develop-ci counts daily and manual runs, and the newest finished one
   ];
   for (const [label, runs, expected] of cases) {
     assert.equal(decide(runs, runs[0].headSha).state, expected, label);
+  }
+});
+
+test('check-develop-ci judges overlapping runs and re-runs of develop', async t => {
+  const { decide } = await import('../../tooling/agents/check-develop-ci.mjs');
+  const at = (number, event, conclusion, id, start, end, attempt = 1) => ({
+    ...run(conclusion ? 'completed' : 'in_progress', conclusion, id),
+    number,
+    event,
+    attempt,
+    startedAt: `2026-12-23T${start}:00Z`,
+    updatedAt: `2026-12-23T${end}:00Z`,
+  });
+  const redPush = at(1, 'push', 'failure', 'a', '03:00', '03:20');
+  const cases = [
+    [
+      'a daily full run that ends red after the short run of a newer merge',
+      [at(2, 'push', 'success', 'b', '03:10', '03:11'), at(1, 'schedule', 'failure', 'a', '03:00', '03:20')],
+      'red',
+      1,
+    ],
+    [
+      'a slow older green run that ends after a newer red one',
+      [at(2, 'push', 'failure', 'b', '03:10', '03:20'), at(1, 'workflow_dispatch', 'success', 'a', '03:00', '03:40')],
+      'red',
+      2,
+    ],
+    [
+      'the next merge after an overlap',
+      [at(3, 'push', 'success', 'c', '03:30', '03:31'), at(2, 'push', 'success', 'b', '03:10', '03:11'), redPush],
+      'green',
+      3,
+    ],
+    ['a green re-run of the red run', [at(1, 'push', 'success', 'a', '04:00', '04:20', 2)], 'green', 1],
+    [
+      'a green re-run of an older run does not clear a newer red one',
+      [at(2, 'push', 'failure', 'b', '03:30', '03:50'), at(1, 'push', 'success', 'a', '04:00', '04:20', 2)],
+      'red',
+      2,
+    ],
+    [
+      'an older run that a re-run turned red after a newer green one',
+      [at(2, 'push', 'success', 'b', '03:30', '03:50'), at(1, 'push', 'failure', 'a', '04:00', '04:20', 2)],
+      'red',
+      1,
+    ],
+    [
+      'an unfinished re-run does not hide the result it replaced',
+      [at(2, 'push', '', 'b', '04:00', '04:01', 2), at(1, 'push', 'success', 'a', '03:00', '03:20')],
+      'red',
+      2,
+    ],
+    [
+      'a cancelled re-run does not hide the result it replaced',
+      [at(2, 'push', 'cancelled', 'b', '04:00', '04:01', 2), at(1, 'push', 'success', 'a', '03:00', '03:20')],
+      'red',
+      2,
+    ],
+  ];
+  for (const [label, runs, expected, number] of cases) {
+    await t.test(label, () => {
+      const { state, detail } = decide(runs, runs[0].headSha);
+      assert.equal(state, expected, detail);
+      const decided = runs.find(entry => entry.number === number);
+      assert.ok(detail.includes(`commit ${decided.headSha.slice(0, 7)}, ${decided.url}`), detail);
+    });
   }
 });
 

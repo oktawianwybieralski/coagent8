@@ -1,7 +1,7 @@
 // Decides whether a CI run needs the test matrix (#392, owner decision
 // 2026-12-23): content that a green run has already tested is not tested again.
 // A doubt or an error means that the matrix runs. A daily run does not repeat the
-// tests of a commit whose newest full run was not green either, but fails in its place.
+// tests of a commit with a red full run that no later one cleared, but fails in its place.
 //
 // Usage: `node tooling/scripts/decide-ci-matrix.mjs`, with the variables GitHub
 // Actions sets: GITHUB_EVENT_NAME, GITHUB_SHA, GITHUB_REF_NAME and
@@ -11,6 +11,7 @@
 // decision, after these are written, and 0 for any other.
 
 import { appendFileSync } from 'node:fs';
+import { clears, isRed, standingRed } from '../agents/ci-run-state.mjs';
 import { isMainModule } from '../agents/is-main.mjs';
 import { REPOSITORY, REPOSITORY_URL } from '../agents/repository-identity.mjs';
 import { runGh } from '../agents/run-gh.mjs';
@@ -39,7 +40,7 @@ export const githubApi = {
   runs: sha =>
     get(
       `actions/workflows/${WORKFLOW}/runs?head_sha=${sha}&per_page=100`,
-      '[.workflow_runs[] | {id, run_number, event, head_sha, head_branch, status, conclusion}]',
+      '[.workflow_runs[] | {id, number: .run_number, attempt: .run_attempt, event, head_sha, head_branch, status, conclusion, startedAt: .run_started_at, updatedAt: .updated_at}]',
     ),
   jobs: runId => get(`actions/runs/${runId}/jobs?per_page=100`, '[.jobs[] | {name, conclusion}]'),
 };
@@ -71,13 +72,12 @@ function decidePush({ sha, branch }, api) {
   const runs = api
     .runs(head)
     .filter(run => run.head_sha === head)
-    .sort((a, b) => b.run_number - a.run_number);
+    .sort((a, b) => b.number - a.number);
   const newest = runs.find(run => run.event === 'pull_request');
   if (!newest) return matrix(`the head of pull request #${number} has no CI run`);
-  // A later run, for example a manual one, can contradict it. A cancelled one says
-  // nothing about the content.
-  const passes = run => run.conclusion === 'success' || (run !== newest && run.conclusion === 'cancelled');
-  const blocking = runs.slice(0, runs.indexOf(newest) + 1).find(run => run.status !== 'completed' || !passes(run));
+  // Another run, for example a manual one, can contradict it.
+  const contradicts = run => run.status !== 'completed' || (isRed(run) && !clears(newest, run));
+  const blocking = newest.conclusion === 'cancelled' ? newest : runs.find(contradicts);
   if (blocking) {
     const state = blocking.status === 'completed' ? 'not green' : 'unfinished';
     return matrix(`a CI run on the head of pull request #${number} is ${state}: ${runLink(blocking)}`);
@@ -92,22 +92,24 @@ function ranMatrix(jobs) {
 }
 
 function decideDaily({ sha, branch }, api) {
+  // A re-run always runs the tests, also when it was cancelled before one ended.
   const full = api
     .runs(sha)
     .filter(run => BRANCH_EVENTS.includes(run.event) && run.head_sha === sha && run.head_branch === branch)
-    .filter(run => run.status === 'completed' && run.conclusion !== 'cancelled')
-    .sort((a, b) => b.run_number - a.run_number)
-    .find(run => ranMatrix(api.jobs(run.id)));
-  if (!full) return matrix('this commit has had no finished full run yet');
-  if (full.conclusion === 'success') return skip(`this commit already had a green full run: ${runLink(full)}`);
+    .filter(run => run.status === 'completed' && (run.conclusion === 'success' || isRed(run)))
+    .sort((a, b) => b.number - a.number)
+    .filter(run => run.attempt > 1 || ranMatrix(api.jobs(run.id)));
+  if (full.length === 0) return matrix('this commit has had no finished full run yet');
+  const red = standingRed(full);
   // An unexplained green retry is not a fix (core rule 04).
-  return stayRed(`the newest full run of this commit ended in ${full.conclusion}: ${runLink(full)}`);
+  if (red) return stayRed(`no later run cleared the full run of this commit that ended in ${red.conclusion}: ${runLink(red)}`);
+  return skip(`this commit already had a green full run: ${runLink(full[0])}`);
 }
 
 /**
  * Decides whether the test matrix can be skipped. An error of `api` is part of
  * the reason and never skips it. `red` is true when the tests are skipped although
- * the newest full run of the commit was not green: the run that asked must then fail.
+ * a red full run of the commit still stands: the run that asked must then fail.
  *
  * @param {{ event?: string, sha?: string, branch?: string, attempt?: string }} context
  * @param {typeof githubApi} api
