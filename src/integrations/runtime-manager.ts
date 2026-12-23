@@ -1591,6 +1591,16 @@ function sameOrInside(target: string, dir: string): boolean {
 }
 
 /**
+ * Delay in milliseconds before retrying unreferenced runtime directories that could not be removed
+ * on the first pass.
+ * @remarks On Windows, a scanner or indexer can briefly hold a newly written file and report the
+ * same error codes (`EPERM`, `EBUSY`, `EACCES`, `ENOTEMPTY`) as a running server. Waiting once
+ * after the loop does not block the event loop and holds the runtime lock (for which a launcher
+ * waits five seconds) for at most one 500 ms delay regardless of how many copies are locked.
+ */
+const TRANSIENT_LOCK_RETRY_DELAY_MS = 500;
+
+/**
  * Removes unused `<sha256>` runtime directories under `<root>/runtime/` using the shared lock
  * and per-process runtime leases.
  *
@@ -1888,6 +1898,7 @@ export async function cleanupUnreferencedRuntimes(
           const removed: string[] = [];
           const kept: string[] = [];
           const warnings: string[] = [];
+          const pendingRetry: Array<{ name: string; dirPath: string }> = [];
           if (fs.existsSync(runtimes)) {
             for (const name of fs.readdirSync(runtimes)) {
               const dirPath = path.join(runtimes, name);
@@ -1901,13 +1912,7 @@ export async function cleanupUnreferencedRuntimes(
                 } else if (removeRuntimeDirectory(dirPath)) {
                   removed.push(name);
                 } else {
-                  kept.push(name);
-                  warnings.push(
-                    redactDiagnostic(
-                      `Retained unreferenced runtime copy ${name.slice(0, 12)} because directory could not be removed (files in use).`,
-                      512,
-                    ),
-                  );
+                  pendingRetry.push({ name, dirPath });
                 }
               } else if (name === 'current' || name === 'dev') {
                 if (!referencedNamespaces.has(name)) {
@@ -1923,6 +1928,22 @@ export async function cleanupUnreferencedRuntimes(
                       ),
                     );
                   }
+                }
+              }
+            }
+            if (pendingRetry.length > 0) {
+              await new Promise(resolve => setTimeout(resolve, TRANSIENT_LOCK_RETRY_DELAY_MS));
+              for (const { name, dirPath } of pendingRetry) {
+                if (removeRuntimeDirectory(dirPath)) {
+                  removed.push(name);
+                } else {
+                  kept.push(name);
+                  warnings.push(
+                    redactDiagnostic(
+                      `Retained unreferenced runtime copy ${name.slice(0, 12)} because directory could not be removed (files in use).`,
+                      512,
+                    ),
+                  );
                 }
               }
             }
