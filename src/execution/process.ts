@@ -483,7 +483,10 @@ export function runCommand(command: string, args: string[], options: RunCommandO
     cancel = () => stop(...abortOutcome(options.abortSignal, 'Operation cancelled.'));
     child.on('error', (err: NodeJS.ErrnoException) => stop(err.code === 'ENOENT' ? 'CLI_NOT_FOUND' : 'PROCESS_ERROR', err.message));
     child.stdin?.on('error', (err: NodeJS.ErrnoException) => {
-      if (err.code !== 'EPIPE' && err.code !== 'ERR_STREAM_DESTROYED') stop('PROCESS_ERROR', 'CLI stdin failed.');
+      // On macOS, libuv translates EPROTOTYPE from a closing stdin peer to ECONNRESET (#386).
+      if (err.code !== 'EPIPE' && err.code !== 'ERR_STREAM_DESTROYED' && err.code !== 'ECONNRESET') {
+        stop('PROCESS_ERROR', err.code ? `CLI stdin failed (${err.code}).` : 'CLI stdin failed.');
+      }
     });
     function collect(chunk: Buffer, channelName: 'stdout' | 'stderr') {
       // A session keeps reading after a stop so it can observe the interrupted turn end.
