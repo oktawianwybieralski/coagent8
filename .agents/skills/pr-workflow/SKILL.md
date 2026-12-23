@@ -57,8 +57,9 @@ The rules decide; this skill gives the order. The short form is the
 10. **Merge** under the [standing go-aheads](../../project.md#standing-go-aheads)
     when the six CI jobs are green on the reviewed head and `develop` is green (or
     the PR repairs it):
-    squash, with a message as rule 16 says. Watch the run of the squash commit,
-    then remove the worktree and the branch.
+    squash, with a message as rule 16 says. Watch the run of the squash commit:
+    the short one when its content was tested on the PR, the full one otherwise. The
+    next merge waits for it (rule 16 "Red develop"). Then remove the worktree and the branch.
 
 Tags, GitHub Releases and npm ([rule 12](../../rules/12-release-workflow.md)) and
 repository settings ([rule 17](../../rules/17-repository-settings.md)) are the

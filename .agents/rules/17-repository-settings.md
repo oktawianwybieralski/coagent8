@@ -23,7 +23,9 @@ the tag-creation rule:
 * **Required checks** are the six CI jobs, exactly as `ci.yml` names them:
   `Test on {ubuntu-latest, macos-latest, windows-latest} (Node {24.x, 26.x})`.
   When the CI matrix changes, the ruleset changes in the same PR's follow-up;
-  a required check that no job reports blocks every merge.
+  a required check that no job reports blocks every merge. The job
+  `Decide whether the tests run` is not a required check: a PR skips it, and GitHub
+  counts a skipped job as passed.
 * `develop` is the default branch. GitHub signs every squash commit it creates
   (the "Verified" badge), which satisfies the signed-commit rule; a locally made,
   unsigned commit can never reach a protected branch.
