@@ -9,7 +9,36 @@ request that made the change: `#PR: description (by @author)`. This project
 adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 Release procedure: [.agents/rules/12-release-workflow.md](.agents/rules/12-release-workflow.md).
 
-## v0.8.2 - (2026-12-03)
+## v0.8.3 - (2026-12-23)
+
+- Antigravity (agy):
+  - Bug fix:
+    - [#350](https://github.com/oktawianwybieralski/coagent8/pull/350): Warn when agy runs in another permission mode than asked (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#349](https://github.com/oktawianwybieralski/coagent8/pull/349): Keep the PowerShell module cache out of the workspace (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Config:
+  - New feature:
+    - [#347](https://github.com/oktawianwybieralski/coagent8/pull/347): Let the user change or turn off the event line limit (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Execution:
+  - Bug fix:
+    - [#336](https://github.com/oktawianwybieralski/coagent8/pull/336): A long CLI record no longer ends a turn, and one above the limit keeps the partial text (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Integrations:
+  - Bug fix:
+    - [#339](https://github.com/oktawianwybieralski/coagent8/pull/339): Retry removing a runtime copy Windows holds briefly (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Projects:
+  - New feature:
+    - [#337](https://github.com/oktawianwybieralski/coagent8/pull/337): Load project instructions and Claude Code hooks (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Review:
+  - New feature:
+    - [#357](https://github.com/oktawianwybieralski/coagent8/pull/357): Warn when instructions name a file the reviewer cannot see (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+  - Bug fix:
+    - [#356](https://github.com/oktawianwybieralski/coagent8/pull/356): Block READY when the reviewer hides changes with an ignored .gitattributes (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#351](https://github.com/oktawianwybieralski/coagent8/pull/351): Run a repeated review again at another reasoning effort (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Session:
+  - New feature:
+    - [#360](https://github.com/oktawianwybieralski/coagent8/pull/360): Add a message to the running Codex turn of a delegate task (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#358](https://github.com/oktawianwybieralski/coagent8/pull/358): Send a message to a running or ended delegate task (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+
+## v0.8.2 - (2026-12-04)
 
 - Config:
   - New feature:
