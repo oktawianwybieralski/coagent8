@@ -854,7 +854,7 @@ All keys of `~/.coagent8/config.json` (schema in `extensions/vscode/schemas/conf
 | `limits.syncMaxMs` | integer `100..3600000` | `1800000` | Maximum `timeout_ms` for synchronous calls (30 minutes, >= `syncDefaultMs`). |
 | `limits.asyncDefaultMs` | integer `100..86400000` | `3600000` | Default `timeout_ms` for asynchronous tasks (60 minutes). |
 | `limits.asyncMaxMs` | integer `100..86400000` | `14400000` | Maximum `timeout_ms` for asynchronous tasks (4 hours, >= `asyncDefaultMs`). |
-| `limits.maxEventLineMiB` | integer `1..511` \| `null` | `16` | Maximum UTF-8 size in MiB for a single line of a backend turn's event stream (`codex`, `claude`, `agy`); `null` turns the bound off (Node.js string length limits still apply). Does not apply to non-turn reads (catalogs, `/usage`). |
+| `limits.maxEventLineMiB` | integer `1..511` \| `null` | `16` | Maximum UTF-8 size in MiB for a single line of a backend turn's event stream (`codex`, `claude`, `agy`); `null` turns the bound off (Node.js string length limits still apply). A line is held in the server's memory several times while it is read, so a limit of hundreds of MiB can exhaust it and end the whole server, not only the turn. Does not apply to non-turn reads (catalogs, `/usage`). |
 | `delegate` | object | unset | Settings for `delegate`. |
 | `delegate.resultSection` | boolean | `false` | Ask workers to end with a fixed `RESULT` section (`Changed`, `Check`, `Undone`), place it last before the footer and warn if missing or incomplete. |
 | `routing` | object | defaults below | Automatic backend selection settings. |

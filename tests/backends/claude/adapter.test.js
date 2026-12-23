@@ -931,7 +931,7 @@ test('#341: Claude honors maxEventLineBytes (default, lower, higher, null), cont
     const prevDir = process.env.coagent8_DIR;
     process.env.coagent8_DIR = dir;
     try {
-      // 2 MiB line fails at 1 MiB with partial progress and setting hint, and passes at default (16 MiB).
+      // A 2 MiB line fails at 1 MiB with partial progress and the setting hint.
       process.env.CLAUDE_FIXTURE_SCENARIO = 'large-tool-result';
       delete process.env.CLAUDE_FIXTURE_RECORD_BYTES;
       const lowerFail = await executeClaude('Read 2 MiB', { cwd: dir, model: MODEL, maxEventLineBytes: 1024 * 1024 });

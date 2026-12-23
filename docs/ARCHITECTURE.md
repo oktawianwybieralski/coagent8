@@ -709,7 +709,8 @@ bound off; owner decision 2026-12-23, #341). Only the user's configuration sets 
 snapshot and passes it through `ExecutionOptions.maxEventLineBytes` so adapters do
 not read configuration. With the bound off, `createLineDecoder` still refuses any
 line above `buffer.constants.MAX_STRING_LENGTH` characters before joining with a
-typed `BUFFER_LIMIT` error and partial text, never an uncaught exception. Lines
+typed `BUFFER_LIMIT` error and partial text instead of an uncaught exception;
+running out of heap below that ceiling is not caught. Lines
 exceeding a backend turn's configured bound include a remediation hint naming
 `limits.maxEventLineMiB`; non-turn reads (catalogs, `/usage`, probes) keep 512 KiB
 and never show that hint. Codex collector:
@@ -2039,6 +2040,7 @@ only with a new owner decision; details and evidence remain in Git history.
 | 2026-12-02 | Owner request (#284, #285): reviews that never ran or finished without judgement (errors, refusals before the turn, timeouts, cancellations, rate limits) report `Verdict: NOT_RUN (<short reason>)` instead of `BLOCKED`, while keeping the judged `BLOCKED` verdict when a continuation fails after an earlier judged turn; and the server owns the `SNAPSHOT:` envelope line (prompt omits it, gate ignores any model-written value, formatter writes `SNAPSHOT: <server snapshot>` while post-turn `verifyReviewSnapshot` / `snapshotChanged` still block). |
 | 2026-12-02 | Owner request (#294): a backend's default reasoning effort is a CoAgent8 setting, `backends.<id>.defaultEffort` (`none` to `max`) in config.json. A turn without an explicit or session `reasoning_effort` uses it ahead of the CLI's own default, governed by the user's model rules like an explicit effort (also in price-limited selection and in doctor's approval view); without either, the CLI default runs exactly as before; an effort the CLI's catalog does not list for the model is left out with a warning instead of failing the turn; agy, whose models carry the effort in their name, ignores it. Manage Model Approvals' "Set as Default" offers it for models with an optional effort, with "CLI default" to remove it. |
 | 2026-12-23 | Owner decision (#335): CoAgent8 may load project instructions and Claude Code hooks (`hooks` and `attribution` only, with hooks validated for structure and restricted to `command` hooks) per project when opted in by the user's `config.json` (`projects`), matched by Git common directory and read strictly from the pinned `ref` commit's `.agents/coagent8.json`, failing closed (`POLICY_DENIED`) on any unreadable configured `root` or invalid matching profile. Claude Code receives non-empty fresh-thread instructions via `--append-system-prompt-file` and hooks/attribution via `--settings <file>` (2.1.354, 2026-12-23); Codex and agy receive delimited prompt instructions (`'prompt'`, since `codex-cli 0.180.0-alpha.5` let `thread/start` developer instructions outrank a later replacement, probe of 2026-12-23) with hooks off; and resumed sessions across all backends receive missing, updated or cleared instructions before the task text via `projectInstructionsHash`. Guards stop mistakes and are no sandbox. |
+| 2026-12-23 | Owner decision (#341): the user decides whether a line of a backend turn's event stream is bounded and by how much: `limits.maxEventLineMiB` (`1..511`, default 16, `null` for no bound) in config.json only, never a tool argument. Non-turn reads keep 512 KiB. |
 
 ## Known limitations
 
