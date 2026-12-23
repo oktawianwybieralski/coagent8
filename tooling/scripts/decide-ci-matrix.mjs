@@ -1,12 +1,14 @@
 // Decides whether a CI run needs the test matrix (#392, owner decision
 // 2026-12-23): content that a green run has already tested is not tested again.
-// A doubt or an error means that the matrix runs.
+// A doubt or an error means that the matrix runs. A daily run does not repeat the
+// tests of a commit whose newest full run was not green either, but fails in its place.
 //
 // Usage: `node tooling/scripts/decide-ci-matrix.mjs`, with the variables GitHub
 // Actions sets: GITHUB_EVENT_NAME, GITHUB_SHA, GITHUB_REF_NAME and
 // GITHUB_RUN_ATTEMPT. It needs `gh` with read access and changes nothing on
 // GitHub. The decision goes to the log, to GITHUB_OUTPUT as `skip=true|false`
-// and to GITHUB_STEP_SUMMARY, where these are set.
+// and to GITHUB_STEP_SUMMARY, where these are set. The exit code is 1 for a red
+// decision, after these are written, and 0 for any other.
 
 import { appendFileSync } from 'node:fs';
 import { isMainModule } from '../agents/is-main.mjs';
@@ -21,8 +23,9 @@ const TESTED = ['success', 'failure', 'timed_out'];
 
 const isSha = value => /^[0-9a-f]{40}$/.test(value ?? '');
 const runLink = run => `${REPOSITORY_URL}/actions/runs/${run.id}`;
-const matrix = reason => ({ skip: false, reason });
-const skip = reason => ({ skip: true, reason });
+const matrix = reason => ({ skip: false, red: false, reason });
+const skip = reason => ({ skip: true, red: false, reason });
+const stayRed = reason => ({ skip: true, red: true, reason });
 
 // The projections leave out titles and other text that a contributor writes.
 const get = (endpoint, projection) => JSON.parse(runGh(['api', `repos/${REPOSITORY}/${endpoint}`, '--jq', projection]));
@@ -56,6 +59,13 @@ function decidePush({ sha, branch }, api) {
     return matrix(`the head of pull request #${number} was not up to date with its target`);
   }
 
+  // A run does not say which pull request it belongs to. One into another branch
+  // tested the merge of the same head with another base.
+  const sharing = api.pullRequests(head).filter(pr => pr.head === head);
+  if (sharing.length !== 1 || sharing[0].number !== number) {
+    return matrix(`pull request #${number} is not the only one found with the head ${head}`);
+  }
+
   const [newest] = api
     .runs(head)
     .filter(run => run.event === 'pull_request' && run.head_sha === head)
@@ -66,9 +76,10 @@ function decidePush({ sha, branch }, api) {
   return skip(`the content (tree ${pushed.tree}) is the head ${head} of pull request #${number}, tested green by ${runLink(newest)}`);
 }
 
+// One finished test job is enough: a run with a failed and a cancelled one is red, and
+// an older green run must not decide in its place.
 function ranMatrix(jobs) {
-  const tests = jobs.filter(job => job.name.startsWith(TEST_JOB_PREFIX));
-  return tests.length > 0 && tests.every(job => TESTED.includes(job.conclusion));
+  return jobs.some(job => job.name.startsWith(TEST_JOB_PREFIX) && TESTED.includes(job.conclusion));
 }
 
 function decideDaily({ sha, branch }, api) {
@@ -76,19 +87,22 @@ function decideDaily({ sha, branch }, api) {
     .runs(sha)
     .filter(run => BRANCH_EVENTS.includes(run.event) && run.head_sha === sha && run.head_branch === branch)
     .filter(run => run.status === 'completed' && run.conclusion !== 'cancelled')
+    .sort((a, b) => b.run_number - a.run_number)
     .find(run => ranMatrix(api.jobs(run.id)));
-  return full
-    ? skip(`this commit already had a full run, which ended in ${full.conclusion}: ${runLink(full)}`)
-    : matrix('this commit has had no finished full run yet');
+  if (!full) return matrix('this commit has had no finished full run yet');
+  if (full.conclusion === 'success') return skip(`this commit already had a green full run: ${runLink(full)}`);
+  // An unexplained green retry is not a fix (core rule 04).
+  return stayRed(`the newest full run of this commit ended in ${full.conclusion}: ${runLink(full)}`);
 }
 
 /**
  * Decides whether the test matrix can be skipped. An error of `api` is part of
- * the reason and never skips it.
+ * the reason and never skips it. `red` is true when the tests are skipped although
+ * the newest full run of the commit was not green: the run that asked must then fail.
  *
  * @param {{ event?: string, sha?: string, branch?: string, attempt?: string }} context
  * @param {typeof githubApi} api
- * @returns {{ skip: boolean, reason: string }}
+ * @returns {{ skip: boolean, red: boolean, reason: string }}
  */
 export function decideMatrix({ event, sha, branch, attempt }, api) {
   if (event !== 'push' && event !== 'schedule') return matrix(`a run of event ${event} always runs the tests`);
@@ -108,8 +122,10 @@ if (isMainModule(import.meta.url)) {
     { event: GITHUB_EVENT_NAME, sha: GITHUB_SHA, branch: GITHUB_REF_NAME, attempt: GITHUB_RUN_ATTEMPT },
     githubApi,
   );
-  const text = `${decision.skip ? 'Tests skipped' : 'Full test matrix'}: ${decision.reason}\n`;
+  const outcome = decision.red ? 'Red, tests not repeated' : decision.skip ? 'Tests skipped' : 'Full test matrix';
+  const text = `${outcome}: ${decision.reason}\n`;
   process.stdout.write(text);
   if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, text);
   if (GITHUB_OUTPUT) appendFileSync(GITHUB_OUTPUT, `skip=${decision.skip}\n`);
+  if (decision.red) process.exitCode = 1;
 }

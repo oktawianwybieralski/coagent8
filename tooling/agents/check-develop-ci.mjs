@@ -2,8 +2,8 @@
 //
 // The newest finished run of `ci.yml` on `develop` decides, whether a push, the
 // daily schedule or a person started it. Queued, in-progress and cancelled runs do
-// not decide. A push run that skipped the tests counts: its content was tested green
-// on its pull request (#392).
+// not decide. A run that skipped the tests counts: it ends green only for content
+// that a green run tested (#392).
 //
 // Usage:
 //   `node tooling/agents/check-develop-ci.mjs`
@@ -17,9 +17,6 @@ import { GH_TIMEOUT_MS, runGh } from './run-gh.mjs';
 
 const BRANCH = 'develop';
 const WORKFLOW = 'ci.yml';
-// One page of the API. The daily runs of an unchanged commit must not push its last
-// full run off the list; GitHub stops a schedule after 60 days without activity.
-const RUN_LIMIT = 100;
 
 const RED_ORDER =
   'Rule 16 "Red develop" (P0): the CI of develop is not green. ' +
@@ -36,16 +33,11 @@ const RED_ORDER =
  */
 export function decide(branchRuns, headSha) {
   const runs = branchRuns.filter(run => run.event !== 'pull_request');
-  const finished = runs.filter(run => run.status === 'completed' && run.conclusion !== 'cancelled');
-  // A daily run is also green when it skipped a commit whose full run was red, so a
-  // green one leaves the decision to an older finished run of the same commit.
-  const repeats = (run, index) =>
-    run.event === 'schedule' && run.conclusion === 'success' && finished.slice(index + 1).some(older => older.headSha === run.headSha);
-  const decided = finished.find((run, index) => !repeats(run, index));
+  const decided = runs.find(run => run.status === 'completed' && run.conclusion !== 'cancelled');
   const latest = runs.find(run => run.headSha === headSha);
   const merge = `newest merge ${headSha.slice(0, 7)}`;
   const note =
-    decided?.headSha === headSha
+    decided && latest === decided
       ? ''
       : latest
         ? `; ${merge} is ${latest.status === 'completed' ? latest.conclusion : latest.status}, ${latest.url}`
@@ -115,8 +107,8 @@ export function developRuns({ limit, timeout }) {
 function readDevelopState() {
   try {
     const headSha = runGh(['api', `repos/${REPOSITORY}/commits/${BRANCH}`, '--jq', '.sha']).trim();
-    // Two calls at this limit fit inside the 40 s timeout of the SessionStart hook.
-    return decide(developRuns({ limit: RUN_LIMIT, timeout: GH_TIMEOUT_MS }), headSha);
+    // Two calls with this timeout fit inside the 40 s timeout of the SessionStart hook.
+    return decide(developRuns({ limit: 20, timeout: GH_TIMEOUT_MS }), headSha);
   } catch (error) {
     return {
       state: 'unknown',

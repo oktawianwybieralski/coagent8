@@ -20,7 +20,8 @@ permissions:
 
 jobs:
   # Content that a green run already tested is not tested again (#392). A pull request
-  # and a manual run always run the tests, so they do not ask.
+  # and a manual run always run the tests, so they do not ask. The job fails when a daily
+  # run finds the newest full run of its commit red, so that develop stays red.
   decide:
     name: Decide whether the tests run
     if: github.event_name == 'push' || github.event_name == 'schedule'
@@ -51,6 +52,8 @@ jobs:
     name: Test on ${{ matrix.os }} (Node ${{ matrix.node-version }})
     # Only an explicit answer skips the tests. Without a status function GitHub would skip
     # them whenever the first job failed or was skipped, and a skipped job counts as passed.
+    # GitHub does not document whether the outputs of a failed job arrive here. Without
+    # them the tests run again, and the failed first job still makes the run red.
     needs: decide
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.decide.outputs.skip != 'true') }}
     runs-on: ${{ matrix.os }}

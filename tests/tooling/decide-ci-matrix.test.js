@@ -55,6 +55,9 @@ test('a push whose content its pull request tested green skips the matrix and na
   assert.equal(decideMatrix(line, answers({ pullRequests: () => [{ ...pullRequest, base: '1.0.x' }] })).skip, true, 'release line');
   const repeated = answers({ runs: () => [{ ...prRun, id: 69, run_number: 4, conclusion: 'failure' }, prRun] });
   assert.equal(decideMatrix(push, repeated).skip, true, 'the newest run of the head decides');
+  const contained = { ...pullRequest, number: 8, head: sha('9') };
+  const stacked = answers({ pullRequests: id => (id === PUSHED ? [pullRequest] : [contained, pullRequest]) });
+  assert.equal(decideMatrix(push, stacked).skip, true, 'a pull request that only contains the head has another head');
 });
 
 test('every other push runs the matrix', async () => {
@@ -67,6 +70,14 @@ test('every other push runs the matrix', async () => {
     ['an open pull request', { pullRequests: () => [{ ...pullRequest, merged_at: null }] }, /^0 merged/],
     ['a pull request merged as another commit', { pullRequests: () => [{ ...pullRequest, merge_commit_sha: sha('9') }] }, /^0 merged/],
     ['a pull request into another branch', { pullRequests: () => [{ ...pullRequest, base: '1.0.x' }] }, /^0 merged/],
+    [
+      'a second pull request with the same head into another branch',
+      {
+        pullRequests: id => (id === PUSHED ? [pullRequest] : [pullRequest, { ...pullRequest, number: 8, merged_at: null, base: '1.0.x' }]),
+      },
+      /#7 is not the only one/,
+    ],
+    ['a head that GitHub lists under no pull request', { pullRequests: id => (id === PUSHED ? [pullRequest] : []) }, /#7 is not the only/],
     ['no run', { runs: () => [] }, /has no CI run/],
     ['only a manual run on the head', { runs: () => [{ ...prRun, event: 'workflow_dispatch' }] }, /has no CI run/],
     ['an unfinished run', { runs: () => [{ ...prRun, status: 'in_progress', conclusion: null }] }, /unfinished/],
@@ -78,6 +89,7 @@ test('every other push runs the matrix', async () => {
   for (const [label, overrides, reason] of cases) {
     const decision = decideMatrix(push, answers(overrides));
     assert.equal(decision.skip, false, label);
+    assert.equal(decision.red, false, label);
     assert.match(decision.reason, reason, label);
   }
 });
@@ -102,7 +114,7 @@ test('other events, later attempts and an incomplete context run the matrix with
   }
 });
 
-test('the daily run is skipped only when the head already had a finished full run', async () => {
+test('the daily run skips the tests only after a finished full run, and is red when that run was not green', async () => {
   const { decideMatrix, TEST_JOB_PREFIX } = await load();
   const run = { ...prRun, id: 80, event: 'push', head_sha: PUSHED, head_branch: 'develop' };
   const tests =
@@ -112,42 +124,85 @@ test('the daily run is skipped only when the head already had a finished full ru
       ...conclusions.map((conclusion, i) => ({ name: `${TEST_JOB_PREFIX}os-${i}`, conclusion })),
     ];
   const cases = [
-    ['a green full run', { runs: () => [run], jobs: tests('success', 'success') }, true],
-    ['a red full run', { runs: () => [{ ...run, conclusion: 'failure' }], jobs: tests('success', 'failure') }, true],
-    ['a manual full run', { runs: () => [{ ...run, event: 'workflow_dispatch' }], jobs: tests('success') }, true],
-    ['a run that skipped the matrix', { runs: () => [run], jobs: tests('skipped') }, false],
-    ['a run without test jobs', { runs: () => [run], jobs: tests() }, false],
-    ['no run', { runs: () => [] }, false],
-    ['an unfinished run', { runs: () => [{ ...run, status: 'in_progress', conclusion: null }] }, false],
-    ['a cancelled run', { runs: () => [{ ...run, conclusion: 'cancelled' }] }, false],
-    ['a pull request run', { runs: () => [{ ...run, event: 'pull_request' }] }, false],
-    ['a run of another branch', { runs: () => [{ ...run, head_branch: '1.0.x' }] }, false],
-    ['an API error in runs', { runs: fail }, false],
-    ['an API error in jobs', { runs: () => [run] }, false],
+    ['a green full run', { runs: () => [run], jobs: tests('success', 'success') }, 'skip'],
+    ['a red full run', { runs: () => [{ ...run, conclusion: 'failure' }], jobs: tests('success', 'failure') }, 'red'],
+    ['a full run that timed out', { runs: () => [{ ...run, conclusion: 'timed_out' }], jobs: tests('timed_out') }, 'red'],
+    ['a manual full run', { runs: () => [{ ...run, event: 'workflow_dispatch' }], jobs: tests('success') }, 'skip'],
+    ['a run that skipped the matrix', { runs: () => [run], jobs: tests('skipped') }, 'matrix'],
+    ['a run without test jobs', { runs: () => [run], jobs: tests() }, 'matrix'],
+    ['no run', { runs: () => [] }, 'matrix'],
+    ['an unfinished run', { runs: () => [{ ...run, status: 'in_progress', conclusion: null }] }, 'matrix'],
+    ['a cancelled run', { runs: () => [{ ...run, conclusion: 'cancelled' }] }, 'matrix'],
+    ['a pull request run', { runs: () => [{ ...run, event: 'pull_request' }] }, 'matrix'],
+    ['a run of another branch', { runs: () => [{ ...run, head_branch: '1.0.x' }] }, 'matrix'],
+    ['an API error in runs', { runs: fail }, 'matrix'],
+    ['an API error in jobs', { runs: () => [run] }, 'matrix'],
   ];
+  const outcome = ({ skip, red }) => (red ? (skip ? 'red' : 'red without skip') : skip ? 'skip' : 'matrix');
   for (const [label, overrides, expected] of cases) {
     const decision = decideMatrix(daily, answers(overrides));
-    assert.equal(decision.skip, expected, `${label}: ${decision.reason}`);
+    assert.equal(outcome(decision), expected, `${label}: ${decision.reason}`);
   }
 
-  const skippedThenFull = {
-    runs: () => [run, { ...run, id: 81, conclusion: 'failure' }],
-    jobs: id => tests(id === 80 ? 'skipped' : 'failure')(),
-  };
-  assert.match(decideMatrix(daily, answers(skippedThenFull)).reason, /ended in failure: .*\/runs\/81$/, 'looks past a skipped run');
+  // Each history is given in both orders: the run number decides, not the order of the answer.
+  const green = { ...run, id: 81, run_number: 6 };
+  const red = { ...run, id: 82, run_number: 7, conclusion: 'failure' };
+  const histories = [
+    ['red after green', [green, red], { 81: ['success'], 82: ['failure'] }, 'red', 82],
+    ['green after red', [{ ...red, run_number: 5 }, green], { 81: ['success'], 82: ['failure'] }, 'skip', 81],
+    [
+      'a red daily run that skipped the tests of a red one',
+      [red, { ...red, id: 83, run_number: 8 }],
+      { 82: ['failure'], 83: ['skipped'] },
+      'red',
+      82,
+    ],
+    ['a failed run with a cancelled job after green', [green, red], { 81: ['success'], 82: ['failure', 'cancelled'] }, 'red', 82],
+  ];
+  for (const [label, runs, conclusions, expected, id] of histories) {
+    for (const order of [runs, [...runs].reverse()]) {
+      const decision = decideMatrix(daily, answers({ runs: () => order, jobs: runId => tests(...conclusions[runId])() }));
+      assert.equal(outcome(decision), expected, label);
+      assert.ok(decision.reason.endsWith(`/actions/runs/${id}`), `${label}: ${decision.reason}`);
+    }
+  }
 });
 
-test('the script writes skip=false and exits 0 when gh cannot start', () => {
+/**
+ * Runs the script as GitHub Actions does, with a PATH that has no `gh`. With `answers`,
+ * a preload starts a Node process in place of `gh` that answers each API path from them.
+ */
+function runScript(event, answers) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-ci-matrix-'));
   try {
     const output = path.join(dir, 'output');
     const summary = path.join(dir, 'summary');
+    const preload = [];
+    if (answers) {
+      const fakeGh = path.join(dir, 'gh.cjs');
+      fs.writeFileSync(
+        fakeGh,
+        `const answer = ${JSON.stringify(answers)}[process.argv[3].split('?')[0].replace(/^repos\\/[^/]+\\/[^/]+\\//, '')];
+if (process.argv[2] !== 'api' || !answer) throw new Error('unexpected call: ' + process.argv.slice(2));
+process.stdout.write(JSON.stringify(answer));`,
+      );
+      const file = path.join(dir, 'preload.cjs');
+      fs.writeFileSync(
+        file,
+        `const childProcess = require('node:child_process');
+const original = childProcess.execFileSync;
+childProcess.execFileSync = (command, args, options) =>
+  command === 'gh' ? original(process.execPath, [${JSON.stringify(fakeGh)}, ...args], options) : original(command, args, options);
+require('node:module').syncBuiltinESMExports();`,
+      );
+      preload.push('--require', file);
+    }
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path'));
-    const result = spawnSync(process.execPath, [SCRIPT], {
+    const result = spawnSync(process.execPath, [...preload, SCRIPT], {
       env: {
         ...env,
         PATH: dir,
-        GITHUB_EVENT_NAME: 'push',
+        GITHUB_EVENT_NAME: event,
         GITHUB_SHA: PUSHED,
         GITHUB_REF_NAME: 'develop',
         GITHUB_RUN_ATTEMPT: '1',
@@ -158,12 +213,36 @@ test('the script writes skip=false and exits 0 when gh cannot start', () => {
       timeout: 15000,
       windowsHide: true,
     });
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(fs.readFileSync(output, 'utf8'), 'skip=false\n');
-    assert.match(fs.readFileSync(summary, 'utf8'), /^Full test matrix: the comparison failed/);
+    return { ...result, output: fs.readFileSync(output, 'utf8'), summary: fs.readFileSync(summary, 'utf8') };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+test('the script writes skip=false and exits 0 when gh cannot start', () => {
+  for (const event of ['push', 'schedule']) {
+    const result = runScript(event);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.output, 'skip=false\n');
+    assert.match(result.summary, /^Full test matrix: the comparison failed/);
+  }
+});
+
+test('the script of a daily run exits 1 after a red full run, with its decision written, and 0 after a green one', () => {
+  const answersFor = conclusion => ({
+    'actions/workflows/ci.yml/runs': [{ ...prRun, id: 80, event: 'push', head_sha: PUSHED, head_branch: 'develop', conclusion }],
+    'actions/runs/80/jobs': [{ name: 'Test on ubuntu-latest (Node 24.x)', conclusion }],
+  });
+  const red = runScript('schedule', answersFor('failure'));
+  assert.equal(red.status, 1, red.stderr);
+  assert.equal(red.output, 'skip=true\n');
+  assert.match(red.summary, /^Red, tests not repeated: .* failure: .*\/actions\/runs\/80\n$/);
+  assert.equal(red.stdout, red.summary);
+
+  const green = runScript('schedule', answersFor('success'));
+  assert.equal(green.status, 0, green.stderr);
+  assert.equal(green.output, 'skip=true\n');
+  assert.match(green.summary, /^Tests skipped: .*\/actions\/runs\/80\n$/);
 });
 
 test('ci.yml keeps the required check names and runs the tests unless the script answered skip', async () => {
