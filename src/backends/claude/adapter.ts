@@ -69,6 +69,36 @@ export function claudeTurnEnvironment(timeoutMs?: number, base?: NodeJS.ProcessE
     BASH_MAX_TIMEOUT_MS: String(maxTimeoutMs),
   };
 }
+
+/**
+ * The effort a turn passes to Claude Code: the explicit one, else the CoAgent8 configured default.
+ * An explicit effort Claude Code does not know is dropped, and its own (inherited) effort applies.
+ */
+function appliedClaudeEffort(explicit?: string, configured?: string): string | undefined {
+  const effort = (explicit || configured)?.toLowerCase();
+  return effort && VALID_REASONING_EFFORTS.includes(effort) ? effort : undefined;
+}
+
+/** The effort a Claude Code turn really runs at, or `undefined` for the CLI's own default (#307). */
+export function effectiveClaudeEffort(explicit?: string, configured?: string): string | undefined {
+  return appliedClaudeEffort(explicit, configured) ?? claudeInheritedEffort();
+}
+
+/**
+ * Reads the inherited reasoning effort from the environment a Claude Code turn launches with
+ * ({@link CLAUDE_EFFORT_ENV}), normalized to lower case, or `undefined` when unset or blank (#307).
+ * @param base - Base environment to inspect; defaults to this process's environment.
+ * @returns The trimmed lower-case effort string, or `undefined` when absent or blank.
+ */
+function claudeInheritedEffort(base?: NodeJS.ProcessEnv): string | undefined {
+  const env = claudeTurnEnvironment(undefined, base);
+  const raw =
+    process.platform === 'win32'
+      ? Object.entries(env).find(([key]) => key.toUpperCase() === CLAUDE_EFFORT_ENV)?.[1]
+      : env[CLAUDE_EFFORT_ENV];
+  const trimmed = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return trimmed || undefined;
+}
 /** User settings, which can choose the default model; a change invalidates cached probes and observed models. */
 const claudeSettingsPath = () => path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json');
 
@@ -531,14 +561,7 @@ export async function executeClaude(prompt: string, options: ExecutionOptions = 
     model,
   ];
   const effort = options.reasoningEffort?.toLowerCase();
-  // Explicit effort, then the CoAgent8 configured default; without either, Claude Code's own.
-  const configured = options.defaultReasoningEffort?.toLowerCase();
-  const applied =
-    effort && VALID_REASONING_EFFORTS.includes(effort)
-      ? effort
-      : !effort && configured && VALID_REASONING_EFFORTS.includes(configured)
-        ? configured
-        : undefined;
+  const applied = appliedClaudeEffort(options.reasoningEffort, options.defaultReasoningEffort);
   if (applied) args.push('--effort', applied);
   else if (effort)
     options.onEvent?.({

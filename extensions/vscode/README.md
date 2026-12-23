@@ -86,9 +86,10 @@ backend when you want a specific agent.
 A review's verdict is derived by CoAgent8 from the other agent's findings: an
 incomplete review, a serious finding or a failed check makes it `BLOCKED`. It
 is still one agent's judgement, not a test run. Repeating a review of the same
-unchanged snapshot with the same scope, backend and model starts no new turn
-and returns the earlier verdict; a workspace change during a review is reported
-only when the snapshot or its completeness changed.
+unchanged snapshot with the same scope, instructions, effective
+`reviewer_checks`, backend, model and effective reasoning effort starts no new
+turn and returns the earlier verdict; a workspace change during a review is
+reported only when the snapshot or its completeness changed.
 
 ## Tools
 

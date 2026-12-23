@@ -743,6 +743,7 @@ test('lastReview instructionsHash validation and matching in session records (#2
       model: 'fixture-model',
       instructionsHash: hashA,
       reviewerChecks: 'none',
+      reasoningEffort: null,
       verdict: 'READY',
       coverage: 'COMPLETE',
       completedAt: now,
@@ -785,6 +786,7 @@ test('lastReview instructionsHash validation and matching in session records (#2
       scope: 'uncommitted',
       model: 'fixture-model',
       instructionsHash: hashA,
+      reasoningEffort: null,
       verdict: 'READY',
       coverage: 'COMPLETE',
       completedAt: now,
@@ -797,6 +799,7 @@ test('lastReview instructionsHash validation and matching in session records (#2
       model: 'fixture-model',
       instructionsHash: hashA,
       reviewerChecks: 'none',
+      reasoningEffort: null,
     }),
     null,
   );
@@ -807,9 +810,129 @@ test('lastReview instructionsHash validation and matching in session records (#2
       model: 'fixture-model',
       instructionsHash: hashA,
       reviewerChecks: 'run',
+      reasoningEffort: null,
     }),
     null,
   );
+
+  // Legacy lastReview without reasoningEffort never matches any request (#307)
+  const noEffortSess = createSession('agy', ws);
+  await updateSession(noEffortSess.sessionHandle, {
+    lastReview: {
+      snapshot: 'snap-no-effort',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      instructionsHash: hashA,
+      reviewerChecks: 'none',
+      verdict: 'READY',
+      coverage: 'COMPLETE',
+      completedAt: now,
+    },
+  });
+  assert.equal(
+    findCompletedReview(ws, 'agy', {
+      snapshot: 'snap-no-effort',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      instructionsHash: hashA,
+      reviewerChecks: 'none',
+      reasoningEffort: null,
+    }),
+    null,
+  );
+  assert.equal(
+    findCompletedReview(ws, 'agy', {
+      snapshot: 'snap-no-effort',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      instructionsHash: hashA,
+      reviewerChecks: 'none',
+      reasoningEffort: 'high',
+    }),
+    null,
+  );
+
+  // Explicit reasoningEffort matches case-insensitively and distinguishes null vs named efforts (#307)
+  const effortSess = createSession('agy', ws);
+  await updateSession(effortSess.sessionHandle, {
+    lastReview: {
+      snapshot: 'snap-effort',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      instructionsHash: hashA,
+      reviewerChecks: 'none',
+      reasoningEffort: 'High',
+      verdict: 'READY',
+      coverage: 'COMPLETE',
+      completedAt: now,
+    },
+  });
+  assert.equal(getSession(effortSess.sessionHandle).lastReview.reasoningEffort, 'high');
+  assert.ok(
+    findCompletedReview(ws, 'agy', {
+      snapshot: 'snap-effort',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      instructionsHash: hashA,
+      reviewerChecks: 'none',
+      reasoningEffort: 'HIGH',
+    }),
+  );
+  assert.equal(
+    findCompletedReview(ws, 'agy', {
+      snapshot: 'snap-effort',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      instructionsHash: hashA,
+      reviewerChecks: 'none',
+      reasoningEffort: 'low',
+    }),
+    null,
+  );
+  assert.equal(
+    findCompletedReview(ws, 'agy', {
+      snapshot: 'snap-effort',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      instructionsHash: hashA,
+      reviewerChecks: 'none',
+      reasoningEffort: null,
+    }),
+    null,
+  );
+  // Explicit null stored on sess does not match a named effort
+  assert.equal(
+    findCompletedReview(ws, 'agy', {
+      snapshot: 'snap-1',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      instructionsHash: hashA,
+      reviewerChecks: 'none',
+      reasoningEffort: 'low',
+    }),
+    null,
+  );
+
+  // Malformed reasoningEffort drops lastReview without invalidating the session record (#307)
+  const effortFile = getSessionFilePath(effortSess.sessionHandle);
+  for (const badEffort of ['', '   ', 42, true]) {
+    const rawEffort = JSON.parse(fs.readFileSync(effortFile, 'utf8'));
+    rawEffort.lastReview = {
+      snapshot: 'snap-effort',
+      scope: 'uncommitted',
+      model: 'fixture-model',
+      instructionsHash: hashA,
+      reviewerChecks: 'none',
+      reasoningEffort: badEffort,
+      verdict: 'READY',
+      coverage: 'COMPLETE',
+      completedAt: now,
+    };
+    fs.writeFileSync(effortFile, JSON.stringify(rawEffort), 'utf8');
+    const loadedEffort = getSession(effortSess.sessionHandle);
+    assert.ok(loadedEffort, `session stays valid for malformed reasoningEffort ${JSON.stringify(badEffort)}`);
+    assert.equal(loadedEffort.lastReview, undefined, `malformed reasoningEffort ${JSON.stringify(badEffort)} drops only lastReview`);
+  }
 
   // Malformed instructionsHash drops lastReview without invalidating the session record
   const file = getSessionFilePath(sess.sessionHandle);

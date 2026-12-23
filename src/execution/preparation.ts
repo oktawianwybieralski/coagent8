@@ -33,6 +33,7 @@ import { effortRun, selectModel, type ModelSelection, type PriceConstraint } fro
 import { readModelCatalog } from '../backends/probe-cache.js';
 import { checkModelSelection } from '../models/catalog.js';
 import { resolveConfiguredEffort } from '../backends/effort.js';
+import { effectiveClaudeEffort } from '../backends/claude/adapter.js';
 import { checkPriceLimit, findPrice, priceEvidence, readPrices } from '../models/prices.js';
 import { revalidateConsent } from './consent.js';
 import {
@@ -146,6 +147,15 @@ export interface PreparedTask {
    * catalog lists the model with it. The rules and consent already saw it.
    */
   readonly defaultReasoningEffort?: string;
+  /**
+   * Effective reasoning effort governing this turn in lower case, or `null` when none applies (#307).
+   * When the backend folds effort into the model name (`effortReplacesModelSuffix`, agy), the
+   * resolved `model` already identifies the effort variant, so this is always `null`. Otherwise:
+   * explicit or session-kept `reasoningEffort`, else `defaultReasoningEffort`, else for Codex the
+   * probe's `config.defaultReasoningEffort` when present, else for Claude its inherited effort
+   * environment variable when present, else `null`.
+   */
+  readonly effectiveReasoningEffort: string | null;
   /** Why a configured default effort was not applied, for the turn's warnings. */
   readonly effortWarnings: string[];
   readonly previousSession: SessionRecord | null;
@@ -398,6 +408,19 @@ export async function prepareTask(args: ExecutionRequest, cwd: string, options: 
     if (resolved.warning) effortWarnings.push(resolved.warning);
   }
   const run = effortRun(backend.id, reasoningEffort ?? defaultReasoningEffort);
+  // Effective effort for review identity (#307): when the adapter folds effort into the model name
+  // (`effortReplacesModelSuffix`, agy), the resolved `model` already names the effort variant, so
+  // `effectiveReasoningEffort` is always `null`. Otherwise: explicit/session effort, else the
+  // applicable configured default, else for Codex its config.toml effort when present, else for
+  // Claude its inherited effort variable when present, else none. Claude ignores an effort it does
+  // not know, so its adapter resolves the value.
+  const rawEffectiveEffort = replacesSuffix
+    ? undefined
+    : backend.id === 'claude'
+      ? effectiveClaudeEffort(reasoningEffort, defaultReasoningEffort)
+      : (reasoningEffort ?? defaultReasoningEffort ?? (backend.id === 'codex' ? backend.probe.config?.defaultReasoningEffort : undefined));
+  const effectiveReasoningEffort =
+    typeof rawEffectiveEffort === 'string' && rawEffectiveEffort.trim() ? rawEffectiveEffort.trim().toLowerCase() : null;
   // A CLI that replaces effort suffixes (agy) runs the passed effort's variant: the rules, the
   // approval, a remembered approval, the price and the session name that variant.
   const model = run.replacesSuffix && run.effort !== undefined ? effortVariant(selection.model, run.effort) : selection.model;
@@ -651,6 +674,7 @@ export async function prepareTask(args: ExecutionRequest, cwd: string, options: 
     model,
     reasoningEffort,
     ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+    effectiveReasoningEffort,
     effortWarnings,
     previousSession,
     configSnapshot,

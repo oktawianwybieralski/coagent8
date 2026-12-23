@@ -791,3 +791,173 @@ test('prepareTask reclassifies probe abortion from budget expiration as TIMEOUT'
     Object.assign(adapterRegistry, original);
   }
 });
+
+test('prepareTask computes effectiveReasoningEffort from explicit, session, configured default, Codex config.toml, Claude env, and agy suffix (#307)', async () => {
+  const original = { ...adapterRegistry };
+  const previousClaudeEffort = process.env.CLAUDE_CODE_EFFORT_LEVEL;
+  fs.rmSync(path.join(tempDir, 'models.json'), { force: true });
+  let codexProbeDefault = 'low';
+  const codexCatalog = {
+    source: 'fixture',
+    models: [
+      { id: 'gpt-6-luna', efforts: ['low', 'medium', 'high'], isDefault: true },
+      { id: 'gpt-6-other', efforts: ['low', 'high'] },
+    ],
+  };
+
+  adapterRegistry.codex = {
+    id: 'codex',
+    name: 'Codex CLI',
+    probe: async () => ({
+      installed: true,
+      executionSupported: true,
+      version: '307.0.0',
+      config: { defaultModel: 'gpt-6-luna', ...(codexProbeDefault ? { defaultReasoningEffort: codexProbeDefault } : {}) },
+    }),
+    listModels: async () => codexCatalog,
+    execute: async () => {
+      throw new Error('Must not execute');
+    },
+  };
+  adapterRegistry.claude = {
+    id: 'claude',
+    name: 'Claude CLI',
+    probe: async () => ({
+      installed: true,
+      executionSupported: true,
+      version: '307.0.0',
+      config: { defaultModel: 'claude-sonnet' },
+    }),
+    listModels: async () => ({
+      source: 'fixture',
+      models: [{ id: 'claude-sonnet', efforts: ['low', 'medium', 'high'], isDefault: true }],
+    }),
+    execute: async () => {
+      throw new Error('Must not execute');
+    },
+  };
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'agy CLI',
+    effortReplacesModelSuffix: true,
+    probe: async () => ({
+      installed: true,
+      executionSupported: true,
+      version: '307.0.0',
+      config: { defaultModel: 'gemini-3.8-flash-high' },
+    }),
+    listModels: async () => ({
+      source: 'fixture',
+      models: [{ id: 'gemini-3.8-flash', efforts: ['low', 'medium', 'high'], effortRequired: true, isDefault: true }],
+    }),
+    execute: async () => {
+      throw new Error('Must not execute');
+    },
+  };
+
+  try {
+    delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    await saveConfig({
+      defaultBackend: 'codex',
+      routing: { strategy: 'fixed', allowedBackends: ['codex', 'claude', 'agy'] },
+      backends: { codex: {}, claude: {}, agy: {} },
+    });
+
+    // 1. Explicit reasoning_effort wins and is lower-cased.
+    const explicit = await prepareTask({ backend: 'codex', reasoning_effort: 'HIGH' }, tempDir);
+    assert.equal(explicit.effectiveReasoningEffort, 'high');
+
+    // 2. Session-kept effort applies on same model, drops on different model (falling back to Codex config.toml).
+    createMockSession('syn_sess_eff_307', tempDir, 'codex', 'thread_eff', 'gpt-6-luna');
+    codexProbeDefault = 'medium';
+    adapterRegistry.codex = {
+      ...adapterRegistry.codex,
+      probe: async () => ({
+        installed: true,
+        executionSupported: true,
+        version: '307.0.0',
+        config: { defaultModel: 'gpt-6-luna', defaultReasoningEffort: codexProbeDefault },
+      }),
+    };
+    const fromSession = await prepareTask({ session_handle: 'syn_sess_eff_307' }, tempDir);
+    assert.equal(fromSession.effectiveReasoningEffort, 'low');
+    const switchedModel = await prepareTask({ session_handle: 'syn_sess_eff_307', model: 'gpt-6-other' }, tempDir);
+    assert.equal(switchedModel.effectiveReasoningEffort, 'medium');
+
+    // 3. Configured backends.<id>.defaultEffort applies when accepted by the catalog.
+    await saveConfig({
+      defaultBackend: 'codex',
+      routing: { strategy: 'fixed', allowedBackends: ['codex', 'claude', 'agy'] },
+      backends: { codex: { defaultEffort: 'high' }, claude: {}, agy: {} },
+    });
+    const configured = await prepareTask({ backend: 'codex' }, tempDir);
+    assert.equal(configured.effectiveReasoningEffort, 'high');
+
+    // 4. Configured defaultEffort not accepted by model falls back to Codex config.toml effort.
+    await saveConfig({
+      defaultBackend: 'codex',
+      routing: { strategy: 'fixed', allowedBackends: ['codex', 'claude', 'agy'] },
+      backends: { codex: { defaultEffort: 'xhigh' }, claude: {}, agy: {} },
+    });
+    const unsupportedConfigured = await prepareTask({ backend: 'codex' }, tempDir);
+    assert.equal(unsupportedConfigured.defaultReasoningEffort, undefined);
+    assert.equal(unsupportedConfigured.effectiveReasoningEffort, 'medium');
+
+    // 5. Codex probe without config.defaultReasoningEffort resolves to null when neither explicit nor configured applies.
+    codexProbeDefault = '';
+    adapterRegistry.codex = {
+      ...adapterRegistry.codex,
+      probe: async () => ({
+        installed: true,
+        executionSupported: true,
+        version: '307.0.0',
+        config: { defaultModel: 'gpt-6-luna' },
+      }),
+    };
+    await saveConfig({
+      defaultBackend: 'codex',
+      routing: { strategy: 'fixed', allowedBackends: ['codex', 'claude', 'agy'] },
+      backends: { codex: {}, claude: {}, agy: {} },
+    });
+    const codexNone = await prepareTask({ backend: 'codex' }, tempDir);
+    assert.equal(codexNone.effectiveReasoningEffort, null);
+
+    // 6. Claude without explicit, configured, or inherited env effort resolves to null;
+    //    with inherited CLAUDE_CODE_EFFORT_LEVEL it falls back to that value (lower-cased).
+    const claudeNone = await prepareTask({ backend: 'claude' }, tempDir);
+    assert.equal(claudeNone.effectiveReasoningEffort, null);
+
+    process.env.CLAUDE_CODE_EFFORT_LEVEL = 'MEDIUM';
+    const claudeInherited = await prepareTask({ backend: 'claude' }, tempDir);
+    assert.equal(claudeInherited.effectiveReasoningEffort, 'medium');
+
+    const claudeExplicitOverInherited = await prepareTask({ backend: 'claude', reasoning_effort: 'high' }, tempDir);
+    assert.equal(claudeExplicitOverInherited.effectiveReasoningEffort, 'high');
+
+    await saveConfig({
+      defaultBackend: 'claude',
+      routing: { strategy: 'fixed', allowedBackends: ['codex', 'claude', 'agy'] },
+      backends: { codex: {}, claude: { defaultEffort: 'low' }, agy: {} },
+    });
+    const claudeConfiguredOverInherited = await prepareTask({ backend: 'claude' }, tempDir);
+    assert.equal(claudeConfiguredOverInherited.effectiveReasoningEffort, 'low');
+
+    // 7. agy (effortReplacesModelSuffix) always stores null effectiveReasoningEffort because the
+    //    resolved model name already carries the effort variant.
+    const agySuffixed = await prepareTask({ backend: 'agy', model: 'gemini-3.8-flash-high' }, tempDir);
+    assert.equal(agySuffixed.model, 'gemini-3.8-flash-high');
+    assert.equal(agySuffixed.effectiveReasoningEffort, null);
+
+    const agySeparateEffort = await prepareTask({ backend: 'agy', model: 'gemini-3.8-flash', reasoning_effort: 'high' }, tempDir);
+    assert.equal(agySeparateEffort.model, 'gemini-3.8-flash-high');
+    assert.equal(agySeparateEffort.effectiveReasoningEffort, null);
+
+    const agyDifferentEffort = await prepareTask({ backend: 'agy', model: 'gemini-3.8-flash-high', reasoning_effort: 'low' }, tempDir);
+    assert.equal(agyDifferentEffort.model, 'gemini-3.8-flash-low');
+    assert.equal(agyDifferentEffort.effectiveReasoningEffort, null);
+  } finally {
+    if (previousClaudeEffort === undefined) delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    else process.env.CLAUDE_CODE_EFFORT_LEVEL = previousClaudeEffort;
+    Object.assign(adapterRegistry, original);
+  }
+});

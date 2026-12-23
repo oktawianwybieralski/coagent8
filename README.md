@@ -305,7 +305,8 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   judgement was reached (a refusal before the turn, timeout, cancellation,
   rate limit or execution error), it reports `NOT_RUN (reason)` instead of
   `BLOCKED`.
-- A review of unchanged code with the same scope, backend and model starts no
+- A review of unchanged code with the same scope, instructions, effective
+  `reviewer_checks`, backend, model and effective reasoning effort starts no
   new turn and returns the earlier verdict.
 - Staged, commit and range scopes are reviewed only when their files match the
   current workspace; otherwise review the uncommitted changes.
@@ -704,7 +705,7 @@ Independent review of Git changes with a server-derived `Verdict: READY | BLOCKE
 - `instructions` (string, optional): Extra review focus (acceptance criteria or risky areas). Adds to the full review and never narrows it. Default: `"Review correctness, security, edge cases and architecture."`.
 - `checks` (string[], optional): Commands the server runs on the reviewed state before the model turn (one command with arguments, no shell). Requires user approval via MCP form unless listed verbatim in `allowedChecks`. If a check modifies reviewed files, the review fails with `POLICY_DENIED` before any turn starts.
 - `reviewer_checks` (`"none" | "run"`, default from `review.reviewerChecks`, which defaults to `"none"`): Whether the reviewer may run project checks in its snapshot. `"none"`: reviewer reads Git, files and searches and may use the network, but runs no typecheck, tests, builds or other project commands (`CHECKS: not run by the reviewer`) and relies on server `checks`. `"run"`: reviewer may run project checks itself, though only server `checks` are gate evidence.
-- Execution parameters: `backend` (`"auto"` follows the effective routing: when it does not fix one backend, which a concrete `defaultBackend` does unless `routing.strategy` is `"smart_quota"`, it prefers a CLI other than the caller's among the eligible backends; a model or price constraint can also move it away from an ineligible default), `model`, `reasoning_effort`, `output_price_below`, `session_handle` (re-reviews in the same session; a repeat of a completed review with complete coverage and input, the same snapshot, scope, instructions, effective `reviewer_checks`, backend and model, and no server `checks` returns the earlier verdict without a model turn), `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
+- Execution parameters: `backend` (`"auto"` follows the effective routing: when it does not fix one backend, which a concrete `defaultBackend` does unless `routing.strategy` is `"smart_quota"`, it prefers a CLI other than the caller's among the eligible backends; a model or price constraint can also move it away from an ineligible default), `model`, `reasoning_effort`, `output_price_below`, `session_handle` (re-reviews in the same session; a repeat of a completed review with complete coverage and input, the same snapshot, scope, instructions, effective `reviewer_checks`, backend, model and effective reasoning effort, and no server `checks` returns the earlier verdict without a model turn), `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
 
 Example:
 
