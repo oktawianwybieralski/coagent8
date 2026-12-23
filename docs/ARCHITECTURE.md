@@ -1766,7 +1766,9 @@ already holds that id (`SESSION_BUSY` while its turn runs), otherwise a new one.
 which has no `nativeSessionId`, counts through its session handle or the task it continues. A hash or
 null in that record is carried over; without the field the state is not known, and when any of those
 records names a hash the new record holds one that no text has, so the current instructions are sent
-again, or the line that earlier ones no longer apply. A synchronous turn leaves no task record.
+again, or the line that earlier ones no longer apply. A synchronous turn leaves no task record, so
+instructions that only it delivered are not in the carried hash; once the session record has expired,
+a later change back to the earlier ones may not be sent again.
 Closing a session
 removes that id from every task record of the workspace. When the earlier session cannot be continued
 (closed, invalidated or without a native session id), `send` seeds a fresh session on the
