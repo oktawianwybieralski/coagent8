@@ -30,9 +30,7 @@ so they apply to prose-only changes too.
 
 `node tests/run.cjs <file>...` runs only the listed test files; with no file
 arguments it discovers the full inventory. Concurrency defaults to two test
-files and can be overridden with `--test-concurrency=N`. Each test defaults to a
-300,000 ms time limit (`--test-timeout=300000`), overridable with
-`--test-timeout`. CI runs the suite once,
+files and can be overridden with `--test-concurrency=N`. CI runs the suite once,
 under coverage. Never run the full suite concurrently with a CoAgent8 review.
 
 ## Source, bundle and artifact provenance

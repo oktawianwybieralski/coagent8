@@ -20,9 +20,7 @@ const JOB_HELPER_DIR = 'native/coagent8-job';
 function checkWindowsJobHelper({ platform = process.platform, lookup = jobHelperPath } = {}) {
   if (platform !== 'win32') return null;
   if (lookup()) return null;
-  return (
-    `Missing Windows job helper (${JOB_HELPER_NAME}). ` + `Build it first by running "${JOB_HELPER_BUILD_COMMAND}" in ${JOB_HELPER_DIR}.`
-  );
+  return `Missing Windows job helper (${JOB_HELPER_NAME}). Build it first by running "${JOB_HELPER_BUILD_COMMAND}" in ${JOB_HELPER_DIR}.`;
 }
 
 function main() {
