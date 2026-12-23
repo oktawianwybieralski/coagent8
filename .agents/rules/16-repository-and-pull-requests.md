@@ -34,8 +34,8 @@ as not reproduced ("Before a fix").
 ## Red develop
 
 - `develop` is red when its newest finished CI run that was not cancelled ended
-  in anything but success; the daily full run and one started by hand count like the
-  run of a push ([rule 14](14-quality-gate.md#ci)). An agent checks it before it starts a task and at the
+  in anything but success; the daily run and one started by hand count like the
+  run of a push, and a daily run that skips the tests of a red commit ends red ([rule 14](14-quality-gate.md#ci)). An agent checks it before it starts a task and at the
   start of a session (`node tooling/agents/check-develop-ci.mjs`) and reports it to the owner with the update check.
 - One merge at a time: the next merge waits until the `develop` run of the
   previous squash commit is green. That is the short run when the content was

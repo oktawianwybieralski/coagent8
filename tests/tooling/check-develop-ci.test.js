@@ -40,22 +40,14 @@ test('check-develop-ci decides state from newest finished non-cancelled run', as
   assert.doesNotMatch(decide([run('completed', 'success', 'a')], sha('a')).detail, /newest merge/);
 });
 
-test('check-develop-ci counts daily and manual runs, and a skipped daily run does not hide a red one', async () => {
+test('check-develop-ci counts daily and manual runs, and the newest finished one decides', async () => {
   const { decide } = await import('../../tooling/agents/check-develop-ci.mjs');
   const on = (event, conclusion, id) => ({ ...run('completed', conclusion, id), event });
   const cases = [
     ['a red daily run after a green push', [on('schedule', 'failure', 'a'), on('push', 'success', 'a')], 'red'],
     ['a red manual run after a green push', [on('workflow_dispatch', 'failure', 'a'), on('push', 'success', 'a')], 'red'],
-    [
-      'green daily runs that skipped a commit with a red full run',
-      [on('schedule', 'success', 'a'), on('schedule', 'success', 'a'), on('push', 'failure', 'a')],
-      'red',
-    ],
-    [
-      'a green daily run after a red daily run of the same commit',
-      [on('schedule', 'success', 'a'), on('schedule', 'failure', 'a'), on('push', 'success', 'a')],
-      'red',
-    ],
+    ['a red daily run after a red push', [on('schedule', 'failure', 'a'), on('push', 'failure', 'a')], 'red'],
+    ['a green daily run after a green push', [on('schedule', 'success', 'a'), on('push', 'success', 'a')], 'green'],
     ['a green manual run after a red push', [on('workflow_dispatch', 'success', 'a'), on('push', 'failure', 'a')], 'green'],
     ['a green daily run of a newer commit', [on('schedule', 'success', 'b'), on('push', 'failure', 'a')], 'green'],
     ['a green daily run after a cancelled push', [on('schedule', 'success', 'a'), on('push', 'cancelled', 'a')], 'green'],
@@ -65,12 +57,6 @@ test('check-develop-ci counts daily and manual runs, and a skipped daily run doe
   for (const [label, runs, expected] of cases) {
     assert.equal(decide(runs, runs[0].headSha).state, expected, label);
   }
-
-  const { detail } = decide(
-    [on('schedule', 'success', 'a'), { ...on('push', 'failure', 'a'), url: 'https://example.invalid/red' }],
-    sha('a'),
-  );
-  assert.match(detail, /is failure: commit a000000, https:\/\/example\.invalid\/red$/, 'names the red run, not the skipped one');
 });
 
 test('check-develop-ci formats SessionStart JSON and rejects stop hook', async () => {
