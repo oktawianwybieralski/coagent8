@@ -35,6 +35,7 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-snapshot-'));
 process.env.coagent8_DIR = path.join(tempDir, 'data');
 
 const { collectGitScope, REPOSITORY_LOCAL_GIT_ENV_VARS } = require('../../src/workspace/git.ts');
+const { commitLargeIndex } = require('../helpers/large-index.cjs');
 const { canonicalPath } = require('../../src/workspace/identity.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
 const { turnEnvironment } = require('../../src/execution/nested-turn.ts');
@@ -2091,25 +2092,7 @@ test('snapshotChanged blocks on local Git configuration changes while ordinary r
 
 test('snapshotChanged sees index flags past the 4 MiB listing bound and allows a large unchanged repository (#345)', async () => {
   const { dir, git } = repo();
-  fs.writeFileSync(path.join(dir, 'zz.txt'), 'one\n');
-  git('add', 'zz.txt');
-  git('commit', '-qm', 'add zz');
-  const blob = git('hash-object', '-w', 'zz.txt');
-
-  // Nested 180-byte directory segments keep each path component under NAME_MAX (255) and full
-  // paths under macOS PATH_MAX (1024) while crossing 4 MiB with ~6,200 entries.
-  const seg = 'a'.repeat(180);
-  const prefix = `${seg}/${seg}/${seg}/`;
-  const lines = [];
-  for (let i = 0; i < 6200; i++) {
-    lines.push(`100644 ${blob}\t${prefix}f${String(i).padStart(5, '0')}${'x'.repeat(140)}`);
-  }
-  execFileSync('git', ['update-index', '--index-info'], {
-    cwd: dir,
-    input: `${lines.join('\n')}\n`,
-    windowsHide: true,
-  });
-  git('commit', '-qm', 'many');
+  commitLargeIndex(dir);
 
   await inSnapshot(dir, 'HEAD', async (snapshot, skipped) => {
     assert.ok(snapshot, skipped);

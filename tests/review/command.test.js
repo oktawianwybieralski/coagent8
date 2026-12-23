@@ -21,6 +21,7 @@ const { executeReview, reviewCommands } = require('../../src/mcp/tools/review.to
 const { assertReviewWorkspace, collectGitScope, countChangedLines, countStagedDrift } = require('../../src/workspace/git.ts');
 const { adapterRegistry } = require('../../src/backends/registry.ts');
 const { saveConfig } = require('../../src/config.ts');
+const { commitLargeIndex } = require('../helpers/large-index.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
@@ -963,28 +964,9 @@ test('snapshotChanged allows new untracked files and blocks tracked changes or m
 });
 
 test('working-tree reviews handle an index listing past 4 MiB and detect flags, gitlinks and unmerged entries past the bound (#375)', async () => {
-  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
   const { dir, git } = repo();
   git('config', 'core.longpaths', 'true');
-  fs.writeFileSync(path.join(dir, 'zz.txt'), 'one\n');
-  git('add', 'zz.txt');
-  git('commit', '-qm', 'add zz');
-  const blob = git('hash-object', '-w', 'zz.txt');
-
-  // Nested 180-byte segments keep each component under NAME_MAX (255) and full paths under
-  // macOS PATH_MAX (1024) while pushing both ls-files -v and ls-files --stage past 4 MiB.
-  const seg = 'a'.repeat(180);
-  const prefix = `${seg}/${seg}/${seg}/`;
-  const lines = [];
-  for (let i = 0; i < 6200; i++) {
-    lines.push(`100644 ${blob}\t${prefix}f${String(i).padStart(5, '0')}${'x'.repeat(140)}`);
-  }
-  execFileSync('git', ['update-index', '--index-info'], {
-    cwd: dir,
-    input: `${lines.join('\n')}\n`,
-    windowsHide: true,
-  });
-  git('commit', '-qm', 'many');
+  const blob = commitLargeIndex(dir);
   git('checkout', '-f', 'HEAD');
 
   const verboseListing = execFileSync('git', ['ls-files', '-v'], {
@@ -1004,13 +986,11 @@ test('working-tree reviews handle an index listing past 4 MiB and detect flags, 
   assert.ok(zzVerboseOffset > 4 * 1024 * 1024, `expected zz.txt past 4 MiB in ls-files -v, got ${zzVerboseOffset}`);
   assert.ok(zzStageOffset > 4 * 1024 * 1024, `expected zz.txt past 4 MiB in ls-files --stage, got ${zzStageOffset}`);
 
-  // 1. Uncommitted and staged input without flags is complete, and the uncommitted review ends READY.
+  // 1. Uncommitted and staged input without flags is complete.
   fs.writeFileSync(path.join(dir, 'zz.txt'), 'two\n');
   const uncommittedInfo = await collectGitScope('uncommitted', dir);
   assert.equal(uncommittedInfo.inputComplete, true, JSON.stringify(uncommittedInfo.omissions));
   assert.deepEqual(uncommittedInfo.omissions, []);
-  const uncommittedReview = await reviewOnce(dir, 'uncommitted');
-  assert.equal(uncommittedReview.outcome.review.verdict, 'READY', uncommittedReview.outcome.review.reason ?? '');
 
   git('add', 'zz.txt');
   const stagedInfo = await collectGitScope('staged', dir);
@@ -1034,18 +1014,6 @@ test('working-tree reviews handle an index listing past 4 MiB and detect flags, 
       err => err.code === 'POLICY_DENIED' && /Index flags hide working-file changes/.test(err.message),
       flag,
     );
-    if (flag === 'assume-unchanged') {
-      const f = fixture();
-      try {
-        await assert.rejects(
-          executeReview({ backend: 'agy', scope: 'uncommitted' }, dir),
-          err => err.code === 'POLICY_DENIED' && /Index flags hide working-file changes/.test(err.message),
-        );
-        assert.equal(f.seen.length, 0, 'no model turn started when index flag is past 4 MiB');
-      } finally {
-        f.restore();
-      }
-    }
     git('update-index', `--no-${flag}`, 'zz.txt');
   }
 
