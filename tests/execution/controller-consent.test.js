@@ -28,6 +28,7 @@ const { prepareTask, confirmTaskConsent } = require('../../src/execution/prepara
 const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
 const { saveConfig, loadConfig } = require('../../src/config.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
+const { awaitBeforeCallSettles } = require('../helpers/wait.cjs');
 const { createServer } = require('../../src/mcp/server.ts');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
@@ -145,18 +146,19 @@ test('confirmConsent: pending callback that never resolves rejects immediately u
   const ac = new AbortController();
   const prepared = await prepareTask({ model: 'gpt-expensive' }, tempDir);
 
-  let callbackStarted = false;
+  let callbackStarted;
+  const startedPromise = new Promise(resolve => {
+    callbackStarted = resolve;
+  });
   const consentPromise = prepared.confirmConsent({
     abortSignal: ac.signal,
     askConsent: async () => {
-      callbackStarted = true;
+      callbackStarted();
       return new Promise(() => {}); // pending forever
     },
   });
 
-  while (!callbackStarted) {
-    await new Promise(r => setTimeout(r, 5));
-  }
+  await awaitBeforeCallSettles(startedPromise, consentPromise, 'askConsent callback');
 
   ac.abort();
 

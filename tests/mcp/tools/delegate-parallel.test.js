@@ -33,6 +33,7 @@ const {
 const { acquireWriterLease, WRITERS_DIRECTORY, WRITER_RECORD_FILE } = require('../../../src/sessions/writer.ts');
 const { claimsOverlap, resolveWriteClaim, readWorkspaceRepository } = require('../../../src/workspace/changes.ts');
 const { claudeTurnSettings } = require('../../../src/backends/claude/adapter.ts');
+const { awaitBeforeCallSettles } = require('../../helpers/wait.cjs');
 const { superviseChange } = require('../../../src/execution/loop.ts');
 const { ToolError } = require('../../../src/contracts/error.ts');
 const { atomicWrite } = require('../../../src/storage/lock.ts');
@@ -96,6 +97,10 @@ async function runningWorker(repo, args, writes) {
   const deadline = Date.now() + 15000;
   for (const [file, content] of Object.entries(writes ?? {})) {
     while (!fs.existsSync(path.join(repo, file)) || fs.readFileSync(path.join(repo, file), 'utf8') !== content) {
+      const task = readTask(started.structuredContent.taskHandle);
+      if (task && task.state !== 'running') {
+        assert.fail(`Worker task ${task.state} before writing ${file}: ${task.result?.text || JSON.stringify(task)}`);
+      }
       assert.ok(Date.now() < deadline, `the worker wrote ${file}`);
       await delay(25);
     }
@@ -769,9 +774,9 @@ test('a loop still refuses a scope that escapes, and a cancelled root closes an 
         formOpen();
       }),
   });
+  await awaitBeforeCallSettles(opened, start, 'askChecks form');
   // Observed before the cancel, which waits for the task and so sees it rejected first.
   const refused = assert.rejects(start, code('ABORTED'));
-  await opened;
   await handleCancelSession({ root_handle: root.rootHandle });
   await refused;
   assert.deepEqual(readRoot(root.rootHandle).tasks, [], 'no turn started, so the charge is back');

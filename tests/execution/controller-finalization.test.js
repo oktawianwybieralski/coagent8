@@ -28,6 +28,7 @@ process.env.coagent8_QUOTA_CACHE = quotaCache;
 
 const { adapterRegistry } = require('../../src/backends/registry.ts');
 const { executeTask, composeExecutionCancellation, waitForActiveExecutionTasks } = require('../../src/execution/controller.ts');
+const { awaitBeforeCallSettles } = require('../helpers/wait.cjs');
 const {
   createSession,
   getSession,
@@ -372,7 +373,7 @@ test('T06c: cancelSessionExecution during execution settles and releases turn le
 
   const taskPromise = executeTask('prompt', 'public', { backend: 'agy', session_handle: handle }, tempDir);
 
-  await enteredPromise;
+  await awaitBeforeCallSettles(enteredPromise, taskPromise, 'adapter execute');
 
   // Cancel via cancelSession (which calls cancelSessionExecution via executionCanceller)
   const cancelResult = await cancelSession(handle, tempDir);
@@ -463,7 +464,7 @@ test('T06c: cancelSessionExecution during finalization settles after cleanup and
     },
   });
 
-  await enterPromise;
+  await awaitBeforeCallSettles(enterPromise, taskPromise, 'updateSession finalization');
 
   // Cancel while updateSession is suspended in finalization
   let cancelSettled = false;
@@ -519,7 +520,7 @@ test('T06c: finishing turn does not delete replacement turn registration in acti
     },
   });
 
-  await turn1FinalizingPromise;
+  await awaitBeforeCallSettles(turn1FinalizingPromise, task1Promise, 'verifyReviewSnapshot finalization');
 
   // Turn 1 has released its lease, so Turn 2 can now execute and register its own abortEntry
   let turn2Entered;
@@ -546,7 +547,7 @@ test('T06c: finishing turn does not delete replacement turn registration in acti
   });
 
   const task2Promise = executeTask('prompt 2', 'public 2', { backend: 'agy', session_handle: handle }, tempDir);
-  await turn2EnteredPromise;
+  await awaitBeforeCallSettles(turn2EnteredPromise, task2Promise, 'turn 2 adapter execute');
 
   // Now allow Turn 1 to complete its finally block
   allowTurn1Complete();

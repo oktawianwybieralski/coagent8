@@ -19,6 +19,7 @@ const { LEGACY_ALIASES, handleLegacyAlias } = require('../../src/mcp/tools/legac
 const { handleRun, runToolDefinition } = require('../../src/mcp/tools/run.tool.ts');
 const { createSession } = require('../../src/sessions/session.ts');
 const { readResult } = require('../helpers/result.cjs');
+const { awaitBeforeCallSettles } = require('../helpers/wait.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
@@ -481,7 +482,7 @@ test('server activity registry writes no file at startup, tracks admitted tools/
       { method: 'tools/call', params: { name: 'consult', arguments: { workspace_path: tempDir, proposal: 'Check activity' } } },
       { signal: new AbortController().signal },
     );
-    await enteredPromise;
+    await awaitBeforeCallSettles(enteredPromise, pending, 'adapter execute');
 
     const filesDuringCall = fs.readdirSync(activityDir).filter(f => f.endsWith('.json'));
     assert.equal(filesDuringCall.length, 1, 'activity file exists while tool call runs');

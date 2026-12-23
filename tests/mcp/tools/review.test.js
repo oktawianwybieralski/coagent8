@@ -13,6 +13,7 @@ require('../../../src/execution/controller.ts').composeExecutionCancellation();
 const { handleReview } = require('../../../src/mcp/tools/review.tool.ts');
 const { saveConfig } = require('../../../src/config.ts');
 const { readResult } = require('../../helpers/result.cjs');
+const { awaitBeforeCallSettles } = require('../../helpers/wait.cjs');
 const { collectReviewInput } = require('../../../src/review/input.ts');
 const { createExecutionBudget } = require('../../../src/execution/runtime/budget.ts');
 const { ToolError } = require('../../../src/contracts/error.ts');
@@ -942,13 +943,13 @@ test('a large async review runs in one turn, is charged once, continues in its s
     },
   };
 
-  const waitTask = async taskHandle => {
+  const waitTask = async (taskHandle, signal) => {
     const deadline = Date.now() + 20_000;
     for (;;) {
       const task = readTask(taskHandle);
       if (task && task.state !== 'running') return task;
       assert.ok(Date.now() < deadline, 'async review finished in time');
-      await delay(25);
+      await delay(25, undefined, { signal });
     }
   };
 
@@ -1008,7 +1009,16 @@ test('a large async review runs in one turn, is charged once, continues in its s
       heldEnteredResolve = resolve;
     });
     const cancelBySessionStart = await handleReview('review', { mode: 'async', instructions: 'Cancel via session_handle' }, repo);
-    await turnEnteredA;
+    const watchA = new AbortController();
+    try {
+      await awaitBeforeCallSettles(
+        turnEnteredA,
+        waitTask(cancelBySessionStart.structuredContent.taskHandle, watchA.signal),
+        'review execute',
+      );
+    } finally {
+      watchA.abort();
+    }
     const cancelBySessionRes = await handleCancelSession({
       session_handle: cancelBySessionStart.structuredContent.sessionHandle,
       workspace_path: repo,
@@ -1027,7 +1037,12 @@ test('a large async review runs in one turn, is charged once, continues in its s
       heldEnteredResolve = resolve;
     });
     const cancelByTaskStart = await handleReview('review', { mode: 'async', instructions: 'Cancel via task_handle' }, repo);
-    await turnEnteredB;
+    const watchB = new AbortController();
+    try {
+      await awaitBeforeCallSettles(turnEnteredB, waitTask(cancelByTaskStart.structuredContent.taskHandle, watchB.signal), 'review execute');
+    } finally {
+      watchB.abort();
+    }
     const cancelByTaskRes = await handleCancelSession({
       task_handle: cancelByTaskStart.structuredContent.taskHandle,
       workspace_path: repo,
