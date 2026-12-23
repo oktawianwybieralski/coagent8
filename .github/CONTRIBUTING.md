@@ -68,7 +68,8 @@ lines and backports, and the [release process](../.agents/rules/12-release-workf
 
 The [quality gate](../.agents/rules/14-quality-gate.md) defines required checks.
 Markdown prose needs content and link review plus `git diff --check`, without
-runtime tests, builds or backend model calls solely for documentation edits.
+runtime tests or builds solely for documentation edits. Independent review applies
+to prose too.
 
 Runtime changes need type checking and focused behavioral tests. For example,
 `npm run typecheck` checks types and `node tests/run.cjs <file>...` runs the listed

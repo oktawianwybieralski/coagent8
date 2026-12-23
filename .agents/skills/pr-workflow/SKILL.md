@@ -52,7 +52,8 @@ The rules decide; this skill gives the order. The short form is the
    with the [template](../../../.github/pull_request_template.md) and one review
    line per required reviewer (core rule 03 "Evidence in the PR").
 10. **Merge** under the [standing go-aheads](../../project.md#standing-go-aheads)
-    when the six CI jobs are green on the reviewed head and `develop` is green:
+    when the six CI jobs are green on the reviewed head and `develop` is green (or
+    the PR repairs it):
     squash, with a message as rule 16 says. Watch the run of the squash commit,
     then remove the worktree and the branch.
 

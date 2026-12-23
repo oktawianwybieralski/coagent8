@@ -14,6 +14,7 @@ places with dependencies are the root, `tooling/documentation`, `tooling/vscode`
 ```bash
 git fetch origin && git log --oneline HEAD..origin/develop
 npm outdated; npm --prefix tooling/documentation outdated; npm --prefix tooling/vscode outdated
+(cd native/coagent8-job && cargo update --dry-run --verbose)
 npm audit; npm --prefix tooling/documentation audit; npm --prefix tooling/vscode audit
 gh api repos/oktawianwybieralski/coagent8/dependabot/alerts --jq '.[] | select(.state == "open") | .html_url'
 gh pr list --search "author:app/dependabot"
@@ -22,7 +23,8 @@ grep '"ref"' .agents/standards.lock.json
 ```
 
 `npm outdated` exits 1 when something is outdated; that is a result, not a
-failure. The versions of the backend CLIs come from CoAgent8 `doctor`
+failure. `cargo update --dry-run --verbose` changes nothing and also names a newer
+version outside the declared range; without Rust installed report it as NOT_RUN. The versions of the backend CLIs come from CoAgent8 `doctor`
 (`scope: "health"`); a newer CLI matters when its release notes touch the
 protocol, flags or output an adapter reads.
 

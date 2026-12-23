@@ -111,12 +111,12 @@ patches. Before the first release candidate the owner creates `X.Y.x` from
 
 ### Between releases: every coherent result is one pull request
 
-1. Branch from the target (`git switch -c fix/<topic> origin/<target>`), one
-   concern per branch ([rule 16](16-repository-and-pull-requests.md#branches)); a fix a line also needs lands on `develop`
-   first and is backported.
+1. A worktree on a topic branch from `origin/<target>`
+   ([rule 14](14-quality-gate.md#worktrees-and-local-files)), one concern per
+   branch ([rule 16](16-repository-and-pull-requests.md#branches)); a fix a line
+   also needs lands on `develop` first and is backported.
 2. Before pushing: the local checks of the change's scope
-   ([rule 14](14-quality-gate.md)), `npm run changelog:check` (section 6) and,
-   for code, an independent CoAgent8 review of the branch with `VERDICT: READY`
+   ([rule 14](14-quality-gate.md)), `npm run changelog:check` (section 6) and an independent CoAgent8 review of the branch with `VERDICT: READY`
    ([rule 13](13-review.md)).
 3. Open the PR into the target ([rule 16](16-repository-and-pull-requests.md#pull-requests)). It merges when the six CI jobs are
    green on its head and no P1/P2 finding is open; squash, and the repository
@@ -132,7 +132,8 @@ patches. Before the first release candidate the owner creates `X.Y.x` from
    release can close (candidate acceptance, release review, release-day steps), CI is green on the target's head, no P0/P1 issue
    is open, and README, extension README and known limitations describe the
    merged behavior.
-7. **Release branch.** `git switch -c release/vX.Y.Z origin/<target>` with one
+7. **Release branch.** `release/vX.Y.Z` from `origin/<target>`, in its worktree
+   ([rule 14](14-quality-gate.md#worktrees-and-local-files)), with one
    commit `chore(release): vX.Y.Z` that only:
    * sets the version with `npm version X.Y.Z --no-git-tag-version` (it updates
      `package.json` and `package-lock.json`) and in `plugin.json`,
