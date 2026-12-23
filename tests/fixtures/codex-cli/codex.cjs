@@ -253,6 +253,17 @@ function runTurn() {
   notify('thread/tokenUsage/updated', usage(add(before, first), first));
   notify('thread/tokenUsage/updated', usage(add(add(before, first), second), second));
   notify('thread/tokenUsage/updated', usage(add(add(before, first), second), second));
+  if (mode === 'oversized-record') {
+    item('item/completed', {
+      type: 'commandExecution',
+      id: 'read-oversized',
+      command: 'cat huge.bin',
+      status: 'completed',
+      aggregatedOutput: 'x'.repeat(16 * 1024 * 1024 + 1024),
+      exitCode: 0,
+    });
+    return;
+  }
   if (mode === 'server-request')
     send({ id: 'srv-1', method: 'item/commandExecution/requestApproval', params: { threadId, turnId: TURN, itemId: 'read-1' } });
   if (workerHangs || mode === 'hang' || mode === 'interruptible' || mode === 'acceptance-slow') return;

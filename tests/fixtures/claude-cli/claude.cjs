@@ -98,6 +98,8 @@ const recordings = {
   'resume-notification': ['success-partial', 0],
   'resume-notification-interruptible': ['success-partial', 0],
   'second-result': ['success-partial', 0],
+  'large-tool-result': ['success-partial', 0],
+  'oversized-record': ['success-partial', 0],
 };
 const [file, exitCode] = recordings[scenario] || [];
 if (!file) {
@@ -226,7 +228,11 @@ function answer() {
     else if (event.subtype === 'init' && valueOf('--tools')) event.tools = valueOf('--tools').split(',');
     // `max-tokens`: the answer stopped at the output length limit (ENVELOPE-001).
     if (scenario === 'max-tokens' && event.type === 'result') event.stop_reason = 'max_tokens';
-    if ((scenario === 'no-result' || scenario === 'interruptible' || scenario === 'ignore-interrupt') && event.type === 'result') continue;
+    if (
+      (scenario === 'no-result' || scenario === 'interruptible' || scenario === 'ignore-interrupt' || scenario === 'oversized-record') &&
+      event.type === 'result'
+    )
+      continue;
     if (scenario === 'streaming-interruptible') {
       if (event.subtype !== 'init') continue;
       out.push(
@@ -282,10 +288,32 @@ function answer() {
         { type: 'system', subtype: 'future_subtype' },
       );
     }
+    if (scenario === 'large-tool-result' && event.type === 'result') {
+      out.push({
+        type: 'user',
+        session_id: sessionId,
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'toolu_large_1', content: 'x'.repeat(2 * 1024 * 1024) }],
+        },
+      });
+    }
     out.push(event);
     if (scenario === 'second-result' && event.type === 'result') out.push({ ...event, result_index: 1 });
   }
   for (const event of out) send(event);
+  if (scenario === 'oversized-record') {
+    send({
+      type: 'user',
+      session_id: sessionId,
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'toolu_oversized_1', content: 'x'.repeat(16 * 1024 * 1024 + 1024) }],
+      },
+    });
+    interruptible = setInterval(() => {}, 1000);
+    return;
+  }
   if (scenario === 'background-task') {
     // Like 2.1.332 the process stays alive until the task ends, even after stdin is closed;
     // CLAUDE_FIXTURE_TASK_MS sets how long the task runs.

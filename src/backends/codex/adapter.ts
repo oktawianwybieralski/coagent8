@@ -1,7 +1,7 @@
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
-import { runCommand } from '../../execution/process.js';
+import { MAX_EVENT_LINE_BYTES, runCommand } from '../../execution/process.js';
 import {
   type AdapterProbeResult,
   type ExecutionOptions,
@@ -39,13 +39,6 @@ export const CODEX_MAX_INPUT_CHARS = 1024 * 1024;
 
 /** Bytes of the longest prompt, at 4 bytes per character, for the runner's input bound (4 MiB). */
 export const CODEX_MAX_PROMPT_BYTES = CODEX_MAX_INPUT_CHARS * 4;
-
-/**
- * Upper bound for a single Codex app-server JSON-RPC line (16 MiB).
- * Accommodates the longest prompt even with heavy escaping (6x for control characters
- * plus framing headroom), while capping serialized JSON lines (FEEDBACK-061g).
- */
-export const CODEX_MAX_LINE_BYTES = 16 * 1024 * 1024;
 
 export const VALID_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -214,7 +207,7 @@ export async function execute(prompt: string, options: ExecutionOptions = {}): P
     abortSignal: options.abortSignal,
     timeoutMs: options.timeoutMs,
     maxBufferBytes: 512 * 1024,
-    maxLineBytes: CODEX_MAX_LINE_BYTES,
+    maxLineBytes: MAX_EVENT_LINE_BYTES,
     maxInputBytes: CODEX_MAX_PROMPT_BYTES,
     onStdoutLine: app.line,
   });

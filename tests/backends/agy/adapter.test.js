@@ -1788,3 +1788,32 @@ test('#254/#263: probeVersion reports TIMEOUT when execution budget expires and 
     baseCallerBudget2.dispose();
   }
 });
+
+test('#331: agy completes a turn whose stream carries a 2 MiB tool_result record', async () => {
+  process.env.coagent8_FIXTURE_MODE = 'large-tool-result';
+  try {
+    const result = await execute('Read the large file', { model: MODEL, cwd: tempDir });
+    assert.equal(result.status, 'completed', result.error?.message);
+    assert.equal(result.isError, false);
+    assert.ok(result.output.includes('const value = 42;'));
+    assert.equal(result.truncated, false);
+  } finally {
+    delete process.env.coagent8_FIXTURE_MODE;
+  }
+});
+
+test('#334: agy returns collector text and BUFFER_LIMIT naming the limit and record type on a >16 MiB record', async () => {
+  process.env.coagent8_FIXTURE_MODE = 'oversized-record';
+  try {
+    const result = await execute('Read huge file', { model: MODEL, cwd: tempDir });
+    assert.equal(result.status, 'failed');
+    assert.equal(result.isError, true);
+    assert.equal(result.truncated, true);
+    assert.equal(result.error?.code, 'BUFFER_LIMIT');
+    assert.match(result.error.message, /16 MiB/);
+    assert.match(result.error.message, /\btool_result\b/);
+    assert.ok(result.output.includes('const value = 42;'));
+  } finally {
+    delete process.env.coagent8_FIXTURE_MODE;
+  }
+});

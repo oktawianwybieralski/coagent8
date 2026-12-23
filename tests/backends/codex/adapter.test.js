@@ -16,12 +16,11 @@ const {
   normalizeReasoningEffort,
   codexAdapter,
   CODEX_MAX_INPUT_CHARS,
-  CODEX_MAX_LINE_BYTES,
 } = require('../../../src/backends/codex/adapter.ts');
 const { executeTask } = require('../../../src/execution/controller.ts');
 const { sessionHistory } = require('../../../src/sessions/history/index.ts');
 const { getSession } = require('../../../src/sessions/session.ts');
-const { INTERRUPT_GRACE_MS } = require('../../../src/execution/process.ts');
+const { INTERRUPT_GRACE_MS, MAX_EVENT_LINE_BYTES } = require('../../../src/execution/process.ts');
 const { ToolError } = require('../../../src/contracts/index.ts');
 const { saveConfig } = require('../../../src/config.ts');
 const { readResult } = require('../../helpers/result.cjs');
@@ -790,4 +789,19 @@ test('#254/#263: codex probe retries slow --version with longer timeout and clas
   const failed = await codexAdapter.probe();
   assert.equal(failed.installed, false);
   assert.equal(failed.probeError, 'failed');
+});
+
+test('#331/#334: codex uses the shared 16 MiB line limit and returns collector output on BUFFER_LIMIT', async t => {
+  assert.equal(MAX_EVENT_LINE_BYTES, 16 * 1024 * 1024);
+  t.after(() => {
+    delete process.env.CODEX_FIXTURE_MODE;
+  });
+  process.env.CODEX_FIXTURE_MODE = 'oversized-record';
+  const result = await execute('Read huge output', options);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.isError, true);
+  assert.equal(result.truncated, true);
+  assert.equal(result.error?.code, 'BUFFER_LIMIT');
+  assert.match(result.error.message, /16 MiB/);
+  assert.ok(result.output.includes('const answer = 42;'));
 });

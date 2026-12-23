@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { DEFAULT_TIMEOUT_MS, runCommand } from '../../execution/process.js';
+import { DEFAULT_TIMEOUT_MS, MAX_EVENT_LINE_BYTES, runCommand } from '../../execution/process.js';
 import { summarizeQuotaWindows } from '../quota.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
@@ -616,7 +616,7 @@ export async function execute(
       // agy has no headless interrupt; on POSIX, SIGTERM lets it cancel its own commands first.
       signalGraceMs: AGY_SIGNAL_GRACE_MS,
       maxBufferBytes: 512 * 1024,
-      maxLineBytes: 512 * 1024,
+      maxLineBytes: MAX_EVENT_LINE_BYTES,
       onStdoutLine: collector.line,
       onStderrLine(line) {
         if (/jetski:.*auto-denied/i.test(line)) {

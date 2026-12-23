@@ -659,7 +659,8 @@ poll descendants. Unexpected POSIX parent-death cleanup remains open.
 
 Protocol grace is three seconds; POSIX forced cleanup follows 250 ms (agy two
 seconds); inherited pipes drain for at most two seconds after root exit.
-Process input is bounded to 4 MiB, diagnostics to 512 KiB. Codex collector:
+Process input is bounded to 4 MiB, diagnostics to 512 KiB, and backend turn
+event-stream lines to 16 MiB (non-turn reads such as catalogs and `/usage` keep 512 KiB). Codex collector:
 512 KiB total/per message, 50 messages; Claude: 512 KiB, 200 messages; agy:
 512 KiB total/256 KiB per message, 50 messages. History assembly has its own 1 MiB
 message bound. UTF-8 decoders preserve split characters. Codex final text replaces
@@ -1002,7 +1003,9 @@ Loaded lazily from `setup.cjs` (`src/integrations/setup-cli.ts`):
 - **Standard output (stdout)**:
   Reserved exclusively for command results (human-readable text or JSON) or MCP
   protocol messages. Total buffered stdout for CLI commands is bounded by
-  `maxBufferBytes` (512 KB) to prevent unbounded memory allocation. Output lines are
+  `maxBufferBytes` (512 KiB) to prevent unbounded memory allocation; `maxLineBytes`
+  bounds a single newline-terminated record before parsing (16 MiB for backend
+  turn event streams, 512 KiB by default for non-turn reads). Output lines are
   strictly newline-terminated.
 - **Standard error (stderr)**:
   Reserved for error messages, warnings, and diagnostic telemetry. All output written

@@ -22,7 +22,9 @@
  *
  * ## Bounds
  * UTF-8 decoding is split-safe (`StringDecoder`), stdout/stderr are capped
- * (`maxBufferBytes`, 512 KiB) and the prompt is capped (`maxInputBytes`, 4 MiB).
+ * (`maxBufferBytes`, 512 KiB), single event-stream lines are capped (`maxLineBytes`,
+ * 512 KiB default or {@link MAX_EVENT_LINE_BYTES} 16 MiB for backend turns), and the
+ * prompt is capped (`maxInputBytes`, 4 MiB).
  * After the root exits, a descendant that still holds stdout/stderr cannot delay the
  * result beyond {@link PIPE_DRAIN_MS}.
  *
@@ -42,6 +44,12 @@ import { redactDiagnostic } from '../security/redaction.js';
 
 /** Default buffer ceiling per output channel (stdout/stderr) in bytes (512 KiB). */
 const MAX_BUFFER_BYTES = 512 * 1024;
+/**
+ * Upper bound for a single line of a backend turn's event stream (16 MiB).
+ * Accommodates large tool-result records (#331) and the longest accepted character prompt
+ * (1,048,576 characters) when JSON-escaped (#57), while capping one record's memory.
+ */
+export const MAX_EVENT_LINE_BYTES = 16 * 1024 * 1024;
 /** Default execution deadline in milliseconds (15 minutes / 900,000 ms). */
 export const DEFAULT_TIMEOUT_MS = DEFAULT_EXECUTION_TIMEOUT_MS;
 /** Maximum allowable standard input payload size in bytes (4 MiB). */
@@ -389,11 +397,13 @@ export function runCommand(command: string, args: string[], options: RunCommandO
       stdinClosed = false;
     let stdout = '',
       stderr = '',
-      truncated = false;
+      truncated = false,
+      outTruncated = false,
+      errTruncated = false;
     const outDecoder = new StringDecoder('utf8'),
       errDecoder = new StringDecoder('utf8');
-    const outLines = options.onStdoutLine ? createLineDecoder(options.onStdoutLine, options.maxLineBytes) : null;
-    const errLines = options.onStderrLine ? createLineDecoder(options.onStderrLine, options.maxLineBytes) : null;
+    let outLines = options.onStdoutLine ? createLineDecoder(options.onStdoutLine, options.maxLineBytes) : null;
+    let errLines = options.onStderrLine ? createLineDecoder(options.onStderrLine, options.maxLineBytes) : null;
     let timer: NodeJS.Timeout;
     let graceTimer: NodeJS.Timeout | undefined, drainTimer: NodeJS.Timeout | undefined;
     const channel: StdinChannel = {
@@ -441,16 +451,32 @@ export function runCommand(command: string, args: string[], options: RunCommandO
     function collect(chunk: Buffer, channelName: 'stdout' | 'stderr') {
       // A session keeps reading after a stop so it can observe the interrupted turn end.
       if (forced || (stopped && !session)) return;
-      const decoder = channelName === 'stdout' ? outDecoder : errDecoder;
-      const current = channelName === 'stdout' ? stdout : stderr;
-      const text = decoder.write(chunk),
-        next = truncateToByteLength(current + text, limit);
-      if (Buffer.byteLength(current) + Buffer.byteLength(text) > limit) truncated = true;
-      if (channelName === 'stdout') stdout = next;
-      else stderr = next;
+      const isStdout = channelName === 'stdout';
+      const channelTruncated = isStdout ? outTruncated : errTruncated;
+      if (!channelTruncated) {
+        const decoder = isStdout ? outDecoder : errDecoder;
+        const current = isStdout ? stdout : stderr;
+        const text = decoder.write(chunk);
+        if (Buffer.byteLength(current) + Buffer.byteLength(text) > limit) {
+          if (isStdout) {
+            stdout = truncateToByteLength(current + text, limit);
+            outTruncated = true;
+          } else {
+            stderr = truncateToByteLength(current + text, limit);
+            errTruncated = true;
+          }
+          truncated = true;
+        } else {
+          if (isStdout) stdout = current + text;
+          else stderr = current + text;
+        }
+      }
       try {
-        (channelName === 'stdout' ? outLines : errLines)?.push(chunk);
+        if (isStdout) outLines?.push(chunk);
+        else errLines?.push(chunk);
       } catch (err) {
+        if (isStdout) outLines = null;
+        else errLines = null;
         stop(callbackErrorCode(err), (err as Error).message);
       }
     }
@@ -491,8 +517,10 @@ export function runCommand(command: string, args: string[], options: RunCommandO
       } catch (err) {
         stopped = failure(callbackErrorCode(err), (err as Error).message);
       }
-      stdout = truncateToByteLength(stdout + outDecoder.end(), limit);
-      stderr = truncateToByteLength(stderr + errDecoder.end(), limit);
+      if (!outTruncated) stdout = truncateToByteLength(stdout + outDecoder.end(), limit);
+      else outDecoder.end();
+      if (!errTruncated) stderr = truncateToByteLength(stderr + errDecoder.end(), limit);
+      else errDecoder.end();
       try {
         await terminateProcessTree(child, signalGrace);
       } catch {
