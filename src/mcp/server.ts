@@ -40,6 +40,7 @@ import { canonicalPath } from '../workspace/identity.js';
 import { sanitizeHandle } from '../sessions/identity.js';
 import { beginServerActivity } from '../sessions/activity.js';
 import { getHistory } from '../sessions/history/index.js';
+import { readTask } from '../sessions/tasks.js';
 import { composeExecutionCancellation, type ConsentPrompt } from '../execution/controller.js';
 import type { CheckApprovalPrompt } from '../execution/checks.js';
 import { providerForClient, setCallerProvider } from '../execution/routing.js';
@@ -177,6 +178,11 @@ export function validateToolArguments(value: unknown, schema: Schema, field = 'a
 const ROOTS_TIMEOUT_MS = 5000;
 /** Time the user has to answer a top-tier model approval request. */
 const CONSENT_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** The explicit timeout the task of a `send` call was started with. */
+function recordedTimeoutMs(taskHandle: string | undefined): number | undefined {
+  return taskHandle ? readTask(taskHandle)?.requestedTimeoutMs : undefined;
+}
 
 export function createServer(options?: { clock?: MonotonicClock }): Server {
   const serverClock = options?.clock;
@@ -474,7 +480,9 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
       }
       if ((executionNames.has(name) && !(name === CANONICAL_TOOL_NAMES.RUN && args.action === 'issue')) || isSessionSend) {
         const mode = isSessionSend ? 'async' : resolveExecutionMode(args.mode, name === CANONICAL_TOOL_NAMES.DELEGATE ? 'async' : 'sync');
-        const resolvedTimeoutMs = resolveTurnTimeout(mode, isSessionSend ? undefined : args.timeout_ms, resolveExecutionLimits());
+        // A continued task keeps the timeout it was started with, so this call's budget must not cut it (#330).
+        const requestedMs = isSessionSend ? recordedTimeoutMs((args as { task_handle?: string }).task_handle) : args.timeout_ms;
+        const resolvedTimeoutMs = resolveTurnTimeout(mode, requestedMs, resolveExecutionLimits());
         budget = createExecutionBudget({
           totalBudgetMs: resolvedTimeoutMs,
           parentSignal: extra.signal,

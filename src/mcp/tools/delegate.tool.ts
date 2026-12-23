@@ -304,7 +304,7 @@ function loopSupervisor(
           getCallerProvider(),
         );
         reviewBackend = reviewed.provider ?? reviewBackend;
-        reviewSession = reviewed.sessionHandle ?? reviewSession;
+        reviewSession = reviewed.result.error?.code === 'SESSION_INVALID' ? undefined : (reviewed.sessionHandle ?? reviewSession);
         return reviewed;
       },
     });

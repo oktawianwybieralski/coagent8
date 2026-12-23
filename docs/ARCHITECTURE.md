@@ -1682,8 +1682,8 @@ continuation claimer PID fields). Async task records keep `originalTask`, `messa
 records are pruned after 7 days, except `rate_limited` records with `resumeAfter`, which are
 kept until bounded `resumeAfter` (capped at 8 days) plus the 2-hour session idle lifetime.
 Calling `session` with `action: "close"` and `delete_history: true` strips `originalTask`,
-`messages` and `queuedMessages` from finished task records of that session (also when
-`coagent8_HISTORY=off`), after which a later `send` cannot seed from them. End notes omit
+`messages` and `queuedMessages` from finished task records of that session, with the message texts
+in their "not delivered" warnings (also when `coagent8_HISTORY=off`), after which a later `send` cannot seed from them. End notes omit
 `originalTask`, `messages`, `queuedMessages` (restored from the underlying task record on
 read) and `nativeSessionId`; for an `interrupted` task with `queuedMessages`, `finishedTaskText` reports how many
 accepted messages were not delivered without exposing their text. States stay those of the task

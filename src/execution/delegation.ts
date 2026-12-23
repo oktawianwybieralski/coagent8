@@ -34,6 +34,7 @@ import { beginServerActivity, isRecordedProcessAlive, ownProcessIdentity } from 
 import { cancelSession, getSession } from '../sessions/session.js';
 import { acquireWriterLease } from '../sessions/writer.js';
 import { createExecutionBudget } from './runtime/budget.js';
+import { truncateToByteLength } from './runtime/stream.js';
 import { jobHelperPath } from './job-helper.js';
 import { withRequiredJobHelper, withWorkerGroups } from './process.js';
 import {
@@ -43,6 +44,7 @@ import {
   pruneTasks,
   readTask,
   taskMessageRefusal,
+  undeliveredNotice,
   writeFinalTask,
   writeTask,
   type DelegationTask,
@@ -81,13 +83,16 @@ import { setTaskCanceller, type ExecutionRequest, type TaskOptions } from './con
 import { createTaskMessages, type TaskMessages } from './message-queue.js';
 import { runTask } from './task.js';
 
+/** Longest text of earlier answers in one result, so a task of many turns stays within its record's read limit. */
+const MAX_EARLIER_OUTPUT_BYTES = 1024 * 1024;
+
 /** The result after one more turn: its own, with the earlier answers, warnings and denials kept. */
 function afterFurtherTurn(earlier: TaskExecutionResult, next: TaskExecutionResult): TaskExecutionResult {
   const earlierOutput = [earlier.earlierOutput, earlier.result.output].filter(text => text?.trim()).join('\n\n');
   const denials = [...(earlier.result.denials ?? []), ...(next.result.denials ?? [])];
   return {
     ...next,
-    ...(earlierOutput ? { earlierOutput } : {}),
+    ...(earlierOutput ? { earlierOutput: truncateToByteLength(earlierOutput, MAX_EARLIER_OUTPUT_BYTES) } : {}),
     warnings: [...new Set([...earlier.warnings, ...next.warnings])],
     result: { ...next.result, ...(denials.length ? { denials } : {}) },
   };
@@ -95,12 +100,8 @@ function afterFurtherTurn(earlier: TaskExecutionResult, next: TaskExecutionResul
 
 /** One warning per accepted message the worker never got. */
 function undeliveredWarnings(messages: TaskMessages | undefined, state: DelegationTask['state']): string[] {
-  const reason = redactDiagnostic(messages?.refusal ?? `the turn before it ended ${state}`, 200);
-  return (messages?.waiting() ?? []).map(message => {
-    // Redacted before it is cut, so no part of a credential is left at the cut.
-    const text = redactDiagnostic(message.text, Number.POSITIVE_INFINITY).replace(/\s+/g, ' ').trim();
-    return `Message not delivered (${reason}): "${text.length > 200 ? `${text.slice(0, 200)}...` : text}"`;
-  });
+  const reason = messages?.refusal ?? `the turn before it ended ${state}`;
+  return (messages?.waiting() ?? []).map(message => undeliveredNotice(message.text, reason));
 }
 
 /** Why a loop stops or cannot pass when a worker's process tree was not confirmed ended. */
@@ -298,7 +299,7 @@ export async function executeDelegation(
       // so no loop starts on it and none passes after it (#211 review).
       const unconfirmed = (result: TaskExecutionResult): TaskExecutionResult => ({
         ...result,
-        loop: { ...(result.loop ?? { fixRounds: 0, checks: [] }), outcome: 'worker_failed', detail: UNCONFIRMED_WORKER_TREE },
+        loop: { ...(result.loop ?? { fixRounds, checks: [] }), outcome: 'worker_failed', detail: UNCONFIRMED_WORKER_TREE },
       });
       const inRound: Supervision['inRound'] = run => inBudget(loopTurnMs, run);
       let current = first;

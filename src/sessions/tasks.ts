@@ -413,11 +413,23 @@ export async function stripSessionTaskTexts(
         return;
       }
       const { originalTask: _task, messages: _messages, queuedMessages: _queued, nativeSessionId: _native, ...rest } = current;
-      await atomicWrite(file, JSON.stringify(rest));
+      await atomicWrite(file, JSON.stringify({ ...rest, result: withoutNoticeTexts(rest.result) }));
       stripped++;
     });
   }
   return { stripped, skippedRunning };
+}
+
+/** The warning in a task's result that names an accepted message the worker never got (#330). */
+export function undeliveredNotice(message: string, reason: string): string {
+  // Redacted before it is cut, so no part of a credential is left at the cut.
+  const text = redactDiagnostic(message, Number.POSITIVE_INFINITY).replace(/\s+/g, ' ').trim();
+  return `Message not delivered (${redactDiagnostic(reason, 200)}): "${text.length > 200 ? `${text.slice(0, 200)}...` : text}"`;
+}
+
+/** Removes the message texts, each up to the end of its line, of {@link undeliveredNotice} from a stored result. */
+function withoutNoticeTexts(result: DelegationTask['result']): DelegationTask['result'] {
+  return result && { ...result, text: result.text.replace(/(Message not delivered \([^\n]*?\)): "[^\n]*/g, '$1') };
 }
 
 /**

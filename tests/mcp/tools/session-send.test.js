@@ -940,7 +940,24 @@ test('MCP server gives session action send execution setup and refuses a deleted
   );
   assert.equal(sent.isError, undefined, sent.content[0].text);
   assert.equal(sent.structuredContent.continues, t1.taskHandle);
-  await finished(sent.structuredContent.taskHandle);
+  const continued = await finished(sent.structuredContent.taskHandle);
+  assert.equal(continued.timeoutBound, 'async_default');
+
+  // The recorded timeout holds also above the default of an asynchronous call.
+  await writeTask({ ...continued, requestedTimeoutMs: 7_200_000 });
+  const long = await call(
+    {
+      method: 'tools/call',
+      params: {
+        name: 'session',
+        arguments: { action: 'send', task_handle: continued.taskHandle, message: 'Longer', workspace_path: repo },
+      },
+    },
+    { signal: new AbortController().signal },
+  );
+  assert.ok(long.structuredContent.timeoutMs > 7_000_000, String(long.structuredContent.timeoutMs));
+  assert.equal(long.structuredContent.timeoutBound, 'timeout_ms');
+  await finished(long.structuredContent.taskHandle);
 
   // 2. Deleted workspace is refused for action "send", while action "list" still works.
   const deletedDir = path.join(tempDir, 'deleted-workspace');

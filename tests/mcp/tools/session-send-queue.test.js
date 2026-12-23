@@ -821,4 +821,19 @@ test('session action task hides queuedMessages and messageRequests; interrupted 
   await handleSession({ action: 'close', session_handle: done.sessionHandle, delete_history: true }, repo);
   assert.equal(readTask(interruptedHandle).queuedMessages, undefined);
   assert.equal(readTask(noteHandle).queuedMessages, undefined);
+
+  // 6. That close also takes the message texts out of a stored result, and leaves the answer.
+  setupTurnScript([{ reply: 'LIMIT_ANSWER', holdFile: createHold().holdFile, startedFile: hold.startedFile }]);
+  fs.rmSync(hold.startedFile, { force: true });
+  const cancelled = (await handleDelegate(REQUEST, repo, null, null, approve)).structuredContent.taskHandle;
+  await hold.waitStarted();
+  await handleSession({ action: 'send', task_handle: cancelled, message: `${'\u017c'.repeat(150)} LONG_PRIVATE` }, repo, approve);
+  await handleSession({ action: 'send', task_handle: cancelled, message: 'SHORT_PRIVATE' }, repo, approve);
+  await handleCancelSession({ task_handle: cancelled }, repo);
+  const ended = await finished(cancelled);
+  assert.match(ended.result.text, /SHORT_PRIVATE/);
+  await handleSession({ action: 'close', session_handle: ended.sessionHandle, delete_history: true }, repo);
+  const kept = readTask(cancelled);
+  assert.doesNotMatch(JSON.stringify(kept), /PRIVATE|\u017c/);
+  assert.equal(kept.result.text.match(/Message not delivered \(.*\)$/gm).length, 2);
 });
