@@ -86,8 +86,10 @@ test('check-worktrees-decisions classifies leftovers and protects work from dele
   const owner = /^ask the owner/;
 
   assert.match(fix(gone()), removal);
+  assert.doesNotMatch(fix(gone()), /--force/);
   assert.match(fix(gone()), /git branch -D 'fix\/1-a'( \})?$/);
   assert.match(fix({ ...gone({ unpushed: 1 }), mergedHeads: merged }), mergedRemoval);
+  assert.doesNotMatch(fix({ ...gone({ unpushed: 1 }), mergedHeads: merged }), /--force/);
   assert.match(
     fix({
       worktrees: [tree(inFolder('fix-1-a'), 'fix/1-a-local', { unpushed: 1 })],
@@ -104,7 +106,7 @@ test('check-worktrees-decisions classifies leftovers and protects work from dele
   assert.match(fix(gone({ dirty: null })), owner);
   assert.match(fix(gone({ ignoredWork: 1 })), owner);
   assert.match(fix(gone({ ignoredWork: null })), owner);
-  assert.match(fix(gone({ envFiles: 1 })), removal);
+  assert.match(fix(gone({ envFiles: 1 })), owner);
   assert.match(fix({ worktrees: [tree(path.join(parent, 'outside-wt'), null, { envFiles: 1 })] }), owner);
   assert.match(fix({ worktreeFolderEntries: ['unknown-dir'] }), owner);
   assert.match(fix({ worktrees: [tree(inFolder('x'), null, { prunable: true })] }), /^once no session still uses it: git worktree prune$/);
@@ -157,6 +159,13 @@ test('check-worktrees-decisions handles shell quoting, regenerable paths, .task/
   assert.deepEqual(countIgnored(null), { ignoredWork: null, envFiles: null });
 
   assert.equal(hookOutput('session-start', { findings: [] }), '');
+  const noteOnly = JSON.parse(
+    hookOutput('session-start', { findings: [], note: '2 sibling folder(s) beside the repository were not checked (time limit reached).' }),
+  );
+  assert.equal(
+    noteOnly.hookSpecificOutput.additionalContext,
+    '2 sibling folder(s) beside the repository were not checked (time limit reached).',
+  );
   const errOut = JSON.parse(hookOutput('session-start', { error: 'gh failed' }));
   assert.equal(errOut.hookSpecificOutput.hookEventName, 'SessionStart');
   assert.equal(errOut.hookSpecificOutput.additionalContext.includes('\n'), false);
@@ -166,7 +175,7 @@ test('check-worktrees-decisions handles shell quoting, regenerable paths, .task/
     findings: Array.from({ length: 80 }, (_, i) => ({
       path: path.join(parent, WORKTREE_FOLDER, `fix-${i}-long-branch-name`),
       problem: 'branch fix/x was merged',
-      fix: "once the squash commit's CI run on develop is green and no session still uses it: git worktree remove --force x",
+      fix: "once the squash commit's CI run on develop is green and no session still uses it: git worktree remove x",
     })),
   };
   const cut = JSON.parse(hookOutput('session-start', many)).hookSpecificOutput.additionalContext;
@@ -248,7 +257,8 @@ test('check-worktrees CLI exits 0 with one short line on session-start without g
   }
 });
 
-test('check-worktrees --offline ignores loose files, unrelated folders and broken links beside a clone', () => {
+test('check-worktrees --offline ignores loose files, unrelated folders and broken links beside a clone', async () => {
+  const { clonesRepository } = await import('../../tooling/agents/check-worktrees.mjs');
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-wt-siblings-'));
   try {
     const main = path.join(scratch, 'coagent8');
@@ -278,18 +288,49 @@ test('check-worktrees --offline ignores loose files, unrelated folders and broke
       ],
       { stdio: 'ignore', timeout: 10000, windowsHide: true },
     );
+    const rootCommit = execFileSync('git', ['-C', main, 'rev-list', '--max-parents=0', 'HEAD'], {
+      encoding: 'utf8',
+      timeout: 10000,
+      windowsHide: true,
+    }).trim();
 
     // Unrelated entries beside the clone must not be reported.
     fs.writeFileSync(path.join(scratch, 'notes.txt'), 'mine\n');
-    fs.mkdirSync(path.join(scratch, 'other-app'), { recursive: true });
-    fs.writeFileSync(path.join(scratch, 'other-app', 'package.json'), '{not-json');
+    const otherApp = path.join(scratch, 'other-app');
+    fs.mkdirSync(otherApp, { recursive: true });
+    fs.writeFileSync(path.join(otherApp, 'package.json'), '{not-json');
+    execFileSync('git', ['init', '-q', '-b', 'main', otherApp], { stdio: 'ignore', timeout: 10000, windowsHide: true });
+    execFileSync(
+      'git',
+      [
+        '-C',
+        otherApp,
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.invalid',
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '-q',
+        '--allow-empty',
+        '-m',
+        'unrelated',
+      ],
+      { stdio: 'ignore', timeout: 10000, windowsHide: true },
+    );
     fs.symlinkSync(path.join(scratch, 'missing-target'), path.join(scratch, 'broken-link'), 'junction');
 
-    // Only a copy of coagent8 is reported.
-    const copy = path.join(scratch, 'coagent8-copy');
-    fs.mkdirSync(copy, { recursive: true });
-    fs.writeFileSync(path.join(copy, 'package.json'), JSON.stringify({ name: 'coagent8' }));
+    // A clone detected via root-commit object check (even without matching package.json name).
+    const clone = path.join(scratch, 'coagent8-clone');
+    execFileSync('git', ['clone', '-q', main, clone], { stdio: 'ignore', timeout: 10000, windowsHide: true });
+    fs.writeFileSync(path.join(clone, 'package.json'), JSON.stringify({ name: 'renamed' }));
 
+    assert.equal(clonesRepository(clone, [rootCommit]), true);
+    assert.equal(clonesRepository(otherApp, [rootCommit]), false);
+    assert.equal(clonesRepository(path.join(scratch, 'missing'), [rootCommit]), false);
+
+    // Only the clone is reported.
     const res = spawnSync(process.execPath, [SCRIPT, '--offline'], {
       cwd: main,
       encoding: 'utf8',
@@ -297,7 +338,7 @@ test('check-worktrees --offline ignores loose files, unrelated folders and broke
       windowsHide: true,
     });
     assert.equal(res.status, 1, res.stderr);
-    assert.match(res.stdout, /coagent8-copy: copy of the repository that is not a worktree/);
+    assert.match(res.stdout, /coagent8-clone: copy of the repository that is not a worktree/);
     assert.doesNotMatch(res.stdout, /notes\.txt|other-app|broken-link/);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });

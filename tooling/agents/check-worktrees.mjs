@@ -11,7 +11,7 @@
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readdirSync, realpathSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import {
   audit,
   countIgnored,
@@ -22,10 +22,13 @@ import {
   TASK_NOTES,
   WORKTREE_FOLDER,
 } from './check-worktrees-decisions.mjs';
+import { isMainModule } from './is-main.mjs';
 import { REPOSITORY } from './repository-identity.mjs';
 
 const NETWORK_TIMEOUT_MS = 10000;
 const LOCAL_TIMEOUT_MS = 5000;
+const SIBLING_TIMEOUT_MS = 1000;
+const SIBLINGS_BUDGET_MS = 3000;
 const DEADLINE_MS = 30000;
 const HOOK_LIMIT_MS = 35000;
 const MERGED_PR_LIMIT = 5000;
@@ -142,20 +145,36 @@ function linksToRepository(dir, mainRoot) {
   return samePath(target).startsWith(samePath(path.join(mainRoot, '.git', 'worktrees')) + path.sep);
 }
 
-function clonesRepository(dir, roots) {
+/**
+ * Checks whether a sibling directory with a `.git` folder contains any of this
+ * repository's root commits via `git cat-file -e <root>^{commit}` within
+ * `timeoutMs`.
+ *
+ * @param {string} dir
+ * @param {Iterable<string>} roots
+ * @param {number} [timeoutMs]
+ * @returns {boolean}
+ */
+export function clonesRepository(dir, roots, timeoutMs = SIBLING_TIMEOUT_MS) {
   try {
-    budget(LOCAL_TIMEOUT_MS);
     if (!lstatSync(path.join(dir, '.git')).isDirectory()) return false;
-  } catch (error) {
-    return error.code === 'ENOENT' ? false : null;
-  }
-  try {
-    return git(['-C', dir, 'rev-list', '--max-parents=0', 'HEAD'])
-      .split('\n')
-      .some(root => roots.has(root));
   } catch {
-    return null;
+    return false;
   }
+  const perCall = Math.min(timeoutMs, Math.max(1, deadline - Date.now()));
+  for (const root of roots) {
+    try {
+      execFileSync('git', ['-C', dir, 'cat-file', '-e', `${root}^{commit}`], {
+        stdio: 'ignore',
+        timeout: perCall,
+        windowsHide: true,
+      });
+      return true;
+    } catch {
+      // Missing object, unreadable repository, or per-sibling timeout.
+    }
+  }
+  return false;
 }
 
 /**
@@ -273,15 +292,22 @@ function readState({ offline }) {
   });
 
   const roots = new Set(git(['rev-list', '--max-parents=0', 'HEAD']).split('\n').filter(Boolean));
+  const siblingsDeadline = Math.min(deadline, Date.now() + SIBLINGS_BUDGET_MS);
+  const siblingEntries = readdirSync(parent, { withFileTypes: true }).filter(d => d.name !== WORKTREE_FOLDER);
   const siblings = [];
-  for (const d of readdirSync(parent, { withFileTypes: true })) {
-    if (d.name === WORKTREE_FOLDER) continue;
+  let uncheckedSiblings = 0;
+  for (let i = 0; i < siblingEntries.length; i += 1) {
+    const remaining = siblingsDeadline - Date.now();
+    if (remaining <= 0) {
+      uncheckedSiblings = siblingEntries.length - i;
+      break;
+    }
+    const d = siblingEntries[i];
     const dir = path.join(parent, d.name);
     let isDirectory = d.isDirectory();
     let real = dir;
     if (d.isSymbolicLink()) {
       try {
-        budget(LOCAL_TIMEOUT_MS);
         real = realpathSync(dir);
         isDirectory = statSync(real).isDirectory();
       } catch {
@@ -289,14 +315,14 @@ function readState({ offline }) {
       }
     }
     if (!isDirectory) continue;
-    const clone = clonesRepository(real, roots);
-    const link = linksToRepository(real, mainRoot);
+    const link = linksToRepository(real, mainRoot) === true;
     const pkg = packageName(real);
-    if (pkg === PACKAGE_NAME || link === true || clone === true) {
+    const clone = !link && pkg !== PACKAGE_NAME ? clonesRepository(real, roots, Math.min(SIBLING_TIMEOUT_MS, remaining)) : false;
+    if (pkg === PACKAGE_NAME || link || clone) {
       siblings.push({
         name: d.name,
         packageName: pkg,
-        worktreeLink: link === true || clone === true,
+        worktreeLink: link || clone,
       });
     }
   }
@@ -316,12 +342,17 @@ function readState({ offline }) {
         .map(d => d.name)
     : [];
 
-  return { mainRoot, worktrees, upstreamTrack, mergedHeads, siblings, worktreeFolderEntries };
+  return { mainRoot, worktrees, upstreamTrack, mergedHeads, siblings, worktreeFolderEntries, uncheckedSiblings };
 }
 
 function run(offline) {
   try {
-    return { findings: audit(readState({ offline })) };
+    const state = readState({ offline });
+    const note =
+      state.uncheckedSiblings > 0
+        ? `${state.uncheckedSiblings} sibling folder(s) beside the repository were not checked (time limit reached).`
+        : '';
+    return note ? { findings: audit(state), note } : { findings: audit(state) };
   } catch (error) {
     return { error: String(error.message ?? error).split('\n')[0] };
   }
@@ -343,7 +374,7 @@ function runBounded(offline) {
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMainModule(import.meta.url)) {
   const hookIndex = process.argv.indexOf('--hook');
   const hook = hookIndex >= 0 ? process.argv[hookIndex + 1] : undefined;
   const offline = process.argv.includes('--offline');
@@ -361,7 +392,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
       process.stderr.write(`could not audit: ${result.error}\n`);
       process.exit(2);
     }
-    process.stdout.write(result.findings.length ? `${report(result.findings)}\n` : 'No leftovers next to the repository.\n');
+    const body = result.findings.length ? report(result.findings) : 'No leftovers next to the repository.';
+    process.stdout.write(`${body}${result.note ? `\n${result.note}` : ''}\n`);
     process.exit(result.findings.length ? 1 : 0);
   }
 }

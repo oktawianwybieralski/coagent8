@@ -11,8 +11,8 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { DEFAULT_ROOT, formatYamlScalar, parseFrontmatterLines } from './agent-rules.mjs';
+import { isMainModule } from './is-main.mjs';
 import { describeWrapperProblems, runWrapperCli } from './wrapper-cli.mjs';
 
 /** Source skills directory relative to the repository root. */
@@ -219,6 +219,6 @@ export function describeProblems(problems) {
   return describeWrapperProblems(problems, GENERATOR);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMainModule(import.meta.url)) {
   runWrapperCli(process.argv.slice(2), GENERATOR);
 }

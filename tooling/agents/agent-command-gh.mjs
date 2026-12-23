@@ -6,7 +6,7 @@
 // - flags `gh pr checkout` so the guard protects the main checkout's `develop` branch;
 // - allows `gh pr merge` (GitHub rulesets enforce CI).
 
-import { literal } from './agent-command-folders.mjs';
+import { isOwnPlace, literal } from './agent-command-folders.mjs';
 import { deny } from './agent-command-verdicts.mjs';
 import { REPOSITORY } from './repository-identity.mjs';
 
@@ -77,7 +77,7 @@ function workflowRunTarget(args) {
  */
 export function inspectGh(words, call, context) {
   const target = ghTarget(words, ghRepoOf(call, context));
-  if (target ? target !== REPOSITORY : !context.isOwn(context.cwd)) return undefined;
+  if (target ? target !== REPOSITORY : !isOwnPlace({ cwd: context.cwd, unknown: context.unknown }, context)) return undefined;
 
   const clean = [];
   for (let i = 0; i < words.length; i++) {

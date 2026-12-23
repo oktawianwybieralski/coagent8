@@ -105,10 +105,10 @@ export function audit({ mainRoot, worktrees, upstreamTrack, mergedHeads, sibling
         ? w.ignoredWork === null
           ? 'ask the owner: its ignored files could not be read'
           : `ask the owner: ${w.ignoredWork} ignored file(s) or folder(s) that are neither build output, .env nor task notes`
-        : !w.prunable && w.envFiles !== 0 && samePath(path.dirname(path.resolve(w.path))) !== samePath(folder)
+        : !w.prunable && w.envFiles !== 0
           ? w.envFiles === null
             ? 'ask the owner: its .env files could not be listed'
-            : `ask the owner: ${w.envFiles} .env file(s), not read, outside ../${WORKTREE_FOLDER}/ may hold the only copy of a value`
+            : `ask the owner: ${w.envFiles} .env file(s), not read, may hold the only copy of a value`
           : w.unpushed !== 0 && !merged(w)
             ? w.unpushed === null
               ? 'ask the owner: could not tell whether its commits are on GitHub'
@@ -123,7 +123,7 @@ export function audit({ mainRoot, worktrees, upstreamTrack, mergedHeads, sibling
     const reason =
       keep(w) ??
       (w.prunable && missing > 1 ? `ask the owner: git worktree prune would drop all ${missing} missing worktrees at once` : null);
-    const drop = w.prunable ? 'git worktree prune' : `git worktree remove --force ${quote(where)}`;
+    const drop = w.prunable ? 'git worktree prune' : `git worktree remove ${quote(where)}`;
     const remove =
       reason ??
       (merged(w)
@@ -190,10 +190,11 @@ export function fitHookText(body, tail = '') {
 
 /**
  * Formats Claude Code SessionStart JSON for an audit result, or empty string
- * when there are no findings. Errors print one short line so sessions still start.
+ * when there are no findings or notes. Errors print one short line so sessions
+ * still start.
  *
  * @param {'session-start'} hook
- * @param {{ findings: Array<{ path: string, problem: string, fix: string }> } | { error: string }} result
+ * @param {{ findings: Array<{ path: string, problem: string, fix: string }>, note?: string } | { error: string }} result
  * @returns {string}
  */
 export function hookOutput(hook, result) {
@@ -204,9 +205,11 @@ export function hookOutput(hook, result) {
   if ('error' in result) {
     text = `Worktree check skipped (${result.error}); run \`node tooling/agents/check-worktrees.mjs\` by hand.`;
   } else if (result.findings.length === 0) {
-    return '';
+    if (!result.note) return '';
+    text = result.note;
   } else {
-    text = fitHookText(`${result.findings.length} leftover(s) next to the repository:\n${report(result.findings)}`, `\n${ORDER}`);
+    const tail = `${result.note ? `\n${result.note}` : ''}\n${ORDER}`;
+    text = fitHookText(`${result.findings.length} leftover(s) next to the repository:\n${report(result.findings)}`, tail);
   }
   return JSON.stringify({
     hookSpecificOutput: {

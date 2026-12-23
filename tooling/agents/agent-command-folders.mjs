@@ -67,3 +67,6 @@ export function enter(place, word, line) {
     unknown: place.unknown && !paths.isAbsolute(folder),
   };
 }
+
+/** Whether `place` is a known directory belonging to this repository. */
+export const isOwnPlace = (place, context) => !place.unknown && context.isOwn(place.cwd);

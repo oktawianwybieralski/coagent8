@@ -12,6 +12,7 @@
     "tooling/agents/agent-command-verdicts.mjs",
     "tooling/agents/agent-command-words.mjs",
     "tooling/agents/agent-hook-input.mjs",
+    "tooling/agents/is-main.mjs",
     "tooling/agents/repository-identity.mjs"
   ]
 }

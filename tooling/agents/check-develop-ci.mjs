@@ -10,7 +10,7 @@
 //     prints Claude Code SessionStart JSON and exits 0
 
 import { execFileSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { isMainModule } from './is-main.mjs';
 import { REPOSITORY } from './repository-identity.mjs';
 
 const BRANCH = 'develop';
@@ -23,9 +23,8 @@ const RED_ORDER =
   'Its repair is the first task, and only the PR that repairs it may merge there. ' +
   'Read the failed jobs (`gh run view <id> --log-failed`), find the cause, fix it with a test and tell the owner.';
 
-function runGh(args, cwd = process.cwd(), timeout = GH_TIMEOUT_MS) {
+function runGh(args, timeout = GH_TIMEOUT_MS) {
   return execFileSync('gh', args, {
-    cwd,
     encoding: 'utf8',
     timeout,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -91,7 +90,7 @@ export function hookOutput(hook, result) {
 }
 
 /** Queries the newest push runs of `ci.yml` on `develop` through `gh`. */
-export function developRuns({ limit, commit, cwd, timeout }) {
+export function developRuns({ limit, timeout }) {
   return JSON.parse(
     runGh(
       [
@@ -105,13 +104,11 @@ export function developRuns({ limit, commit, cwd, timeout }) {
         WORKFLOW,
         '--event',
         'push',
-        ...(commit ? ['--commit', commit] : []),
         '--limit',
         String(limit),
         '--json',
         'status,conclusion,headSha,url',
       ],
-      cwd,
       timeout,
     ),
   );
@@ -119,7 +116,7 @@ export function developRuns({ limit, commit, cwd, timeout }) {
 
 function readDevelopState() {
   try {
-    const headSha = runGh(['api', `repos/${REPOSITORY}/commits/${BRANCH}`, '--jq', '.sha'], undefined, GH_TIMEOUT_MS).trim();
+    const headSha = runGh(['api', `repos/${REPOSITORY}/commits/${BRANCH}`, '--jq', '.sha'], GH_TIMEOUT_MS).trim();
     return decide(developRuns({ limit: 20, timeout: GH_TIMEOUT_MS }), headSha);
   } catch (error) {
     return {
@@ -129,7 +126,7 @@ function readDevelopState() {
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMainModule(import.meta.url)) {
   const hookIndex = process.argv.indexOf('--hook');
   const hook = hookIndex >= 0 ? process.argv[hookIndex + 1] : undefined;
   if (hook === 'session-start') {

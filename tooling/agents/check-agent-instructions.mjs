@@ -11,9 +11,9 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { DEFAULT_ROOT, listRuleFiles, readFrontmatter, registrationProblems } from './agent-rules.mjs';
 import { describeProblems, findProblems, listTargetFiles, TARGET_DIR } from './claude-rules.mjs';
+import { isMainModule } from './is-main.mjs';
 
 /** AGENTS.md must stay under this line count. */
 export const AGENTS_LINE_LIMIT = 200;
@@ -220,7 +220,7 @@ function parseArgs(argv) {
   throw new Error(`Unknown arguments: ${argv.join(' ')}`);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMainModule(import.meta.url)) {
   try {
     const { problems, report } = checkInstructions(parseArgs(process.argv.slice(2)));
     process.stdout.write(`${report.join('\n')}\n`);

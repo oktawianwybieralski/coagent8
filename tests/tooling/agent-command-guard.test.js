@@ -72,6 +72,7 @@ test('command guard refuses protected pushes, tag pushes, unsafe force pushes an
     'git push --force-with-lease origin feat/x',
     'git push --force-with-lease=feat/x origin feat/x',
     'git push --force-with-lease=feat/x: origin feat/x',
+    'git push --force-with-lease="$branch:" origin feat/x',
     'git push --force-with-lease=feat/x:origin/feat/x origin feat/x',
     // Creating v* tags (various option orders)
     'git tag v0.9.0',
@@ -119,6 +120,9 @@ test('command guard refuses protected pushes, tag pushes, unsafe force pushes an
     'git push origin develop:feat/y',
     'git push --force-with-lease=feat/x:abcdef1 --force-if-includes origin feat/x',
     'git push --force-with-lease=feat/x:abcdef1234567890abcdef1234567890abcdef12 origin feat/x',
+    'git push --force-with-lease="feat/x:$sha" --force-if-includes origin feat/x',
+    'git push --force-with-lease="$branch:$sha" --force-if-includes origin feat/x',
+    'git push --force-with-lease="feat/x:$(git rev-parse origin/feat/x)" --force-if-includes origin feat/x',
     'git push origin --delete feat/x',
     'git push --prune origin "refs/heads/feat/*:refs/heads/feat/*"',
     'git push --help',
@@ -140,6 +144,10 @@ test('command guard refuses protected pushes, tag pushes, unsafe force pushes an
   for (const cmd of allowed) {
     assert.equal(inspect(cmd).kind, 'allow', `expected allow: ${cmd}`);
   }
+  assert.equal(
+    inspect('git push --force-with-lease="feat/x:$sha" --force-if-includes origin feat/x', { shell: 'powershell' }).kind,
+    'allow',
+  );
   assert.equal(inspect('git switch -c feat/y && git push -u origin HEAD', { repo: makeRepo('develop') }).kind, 'allow');
 });
 
@@ -287,6 +295,25 @@ test('command guard leaves other repositories and unreadable commands alone', as
     assert.equal(inspectCommand(cmd, OUTSIDE, other, makeRepo()).kind, 'deny', cmd);
   }
 
+  // Unreadable folder (unknown place) allows commands unless they explicitly name coagent8.
+  for (const [afterUnknown, direct] of [
+    ['D=$(mktemp -d); git -C "$D" init; git -C "$D" tag v1.0.0', 'git tag v1.0.0'],
+    ['D=$(mktemp -d); git -C "$D" push origin develop', 'git push origin develop'],
+    ['D=$(mktemp -d); cd "$D" && npm publish', 'npm publish'],
+    ['D=$(mktemp -d); npm --prefix "$D" publish', 'npm publish'],
+    ['D=$(mktemp -d); cd "$D" && gh release create v1.0.0', 'gh release create v1.0.0'],
+    ['D=$(mktemp -d); git -C "$D" worktree add ../elsewhere', 'git worktree add ../elsewhere'],
+  ]) {
+    assert.equal(inspectCommand(afterUnknown, WORKTREE, () => true, makeRepo()).kind, 'allow', afterUnknown);
+    assert.equal(inspectCommand(direct, WORKTREE, () => true, makeRepo()).kind, 'deny', direct);
+  }
+  for (const cmd of [
+    `D=$(mktemp -d); git -C "$D" push https://github.com/${OWN}.git develop`,
+    `D=$(mktemp -d); cd "$D" && gh release create v1.0.0 -R ${OWN}`,
+  ]) {
+    assert.equal(inspectCommand(cmd, WORKTREE, () => true, makeRepo()).kind, 'deny', cmd);
+  }
+
   // Unreadable commands are allowed (guard stops mistakes, not a sandbox)
   for (const cmd of [
     'git push origin "unclosed',
@@ -302,8 +329,9 @@ test('command guard leaves other repositories and unreadable commands alone', as
   assert.equal(inspectCommand('Write-Output "$(git push origin develop)"', WORKTREE, () => true, makeRepo(), 'powershell').kind, 'deny');
 });
 
-test('command guard real Git reader and hook contracts (Claude, Codex, Antigravity)', async () => {
+test('command guard resolves named remotes, real Git reader, symlink entry and hook contracts', async () => {
   const { gitRepository, hookAnswer, inspectCommand, ownRepository } = await import('../../tooling/agents/agent-command-guard.mjs');
+  const { isMainModule } = await import('../../tooling/agents/is-main.mjs');
   const scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-guard-git-')));
   try {
     const main = path.join(scratch, 'coagent8');
@@ -323,21 +351,56 @@ test('command guard real Git reader and hook contracts (Claude, Codex, Antigravi
       'init',
     );
     git('remote', 'add', 'origin', `https://github.com/${OWN}.git`);
+    git('remote', 'add', 'fork', 'https://github.com/other/coagent8-fork.git');
 
     const other = path.join(scratch, 'other-repo');
+    const otherGit = (...args) => execFileSync('git', ['-C', other, ...args], { stdio: 'ignore', timeout: 10000, windowsHide: true });
     execFileSync('git', ['init', '-q', '-b', 'develop', other], { stdio: 'ignore', timeout: 10000, windowsHide: true });
-    execFileSync('git', ['-C', other, 'remote', 'add', 'origin', 'https://github.com/oktawianwybieralski/agent-standards.git'], {
-      stdio: 'ignore',
-      timeout: 10000,
-      windowsHide: true,
-    });
+    otherGit(
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.invalid',
+      '-c',
+      'commit.gpgsign=false',
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'init',
+    );
+    otherGit('remote', 'add', 'origin', 'https://github.com/other/coagent8-fork.git');
+    otherGit('remote', 'add', 'upstream', `https://github.com/${OWN}.git`);
 
     assert.equal(ownRepository(main), true);
     assert.equal(ownRepository(other), false);
     assert.deepEqual(gitRepository.pushBranches(main), ['develop']);
     assert.equal(gitRepository.isMainCheckout(main), true);
     assert.equal(inspectCommand('git push', main).kind, 'deny');
+    assert.equal(inspectCommand('git push fork develop', main).kind, 'allow');
+    assert.equal(inspectCommand('git push origin develop', other).kind, 'allow');
+    assert.equal(inspectCommand('git push upstream develop', other).kind, 'deny');
+    otherGit('config', 'branch.develop.pushRemote', 'upstream');
+    assert.equal(inspectCommand('git push', other).kind, 'deny');
+    git('config', 'branch.develop.pushRemote', 'fork');
+    assert.equal(inspectCommand('git push', main).kind, 'allow');
+    git('config', '--unset', 'branch.develop.pushRemote');
     assert.equal(inspectCommand('git switch -c feat/x', main).kind, 'deny');
+
+    // Entry-point check resolves junctions/symlinks so the guard still runs.
+    assert.equal(isMainModule(require('node:url').pathToFileURL(SCRIPT).href, ''), false);
+    assert.equal(isMainModule(require('node:url').pathToFileURL(SCRIPT).href, path.join(scratch, 'missing.mjs')), false);
+    const linkedAgents = path.join(scratch, 'linked-agents');
+    fs.symlinkSync(path.dirname(SCRIPT), linkedAgents, 'junction');
+    const viaJunction = spawnSync(process.execPath, [path.join(linkedAgents, 'agent-command-guard.mjs'), '--hook', 'pre-tool-use'], {
+      cwd: other,
+      input: JSON.stringify({ cwd: main, tool_name: 'Bash', tool_input: { command: 'npm publish' } }),
+      encoding: 'utf8',
+      timeout: 15000,
+      windowsHide: true,
+    });
+    assert.equal(viaJunction.status, 0, viaJunction.stderr);
+    assert.equal(JSON.parse(viaJunction.stdout).hookSpecificOutput.permissionDecision, 'deny');
 
     const wt = path.join(scratch, 'coagent8-worktrees', 'feat-y');
     git('worktree', 'add', '-q', '-b', 'feat/y', wt);

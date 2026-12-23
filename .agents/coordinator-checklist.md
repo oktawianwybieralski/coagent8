@@ -2,8 +2,8 @@
 
 The order of work for the agent that coordinates
 ([`project.md` "Agent roles"](project.md#agent-roles)). The rules decide, and
-win over this summary; a line names the rule or file with the details. A script
-in `tooling/agents/` checks what a line marked `[script]` asks.
+win over this summary; a line names the rule or file with the details. The
+command or script that a line names with `[script]` checks that part of it.
 
 ## Start
 
@@ -53,8 +53,9 @@ in `tooling/agents/` checks what a line marked `[script]` asks.
     the squash commit on `develop` until it is green (rule 16 "Red develop").
 12. Tick what the PR delivered on its issue; remove the worktree and its branch
     (`node tooling/agents/check-worktrees.mjs` `[script]`).
-13. Tags, releases, publication and repository settings stay with the owner
-    (`tooling/agents/agent-command-guard.mjs` `[script]`).
+13. Tags, releases and publication stay with the owner
+    (`tooling/agents/agent-command-guard.mjs` `[script]`), and so do the
+    repository settings.
 14. After a series of merges or at the end of the session: the note of the
     [session-retro](skills/session-retro/SKILL.md) skill. After five merged topic
     PRs: the code-quality audit (rule 13).

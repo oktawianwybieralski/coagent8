@@ -16,13 +16,23 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { assign, assignPowerShell, enter, folderText, homeVariables, literal, pathsOf, thisSystem } from './agent-command-folders.mjs';
+import {
+  assign,
+  assignPowerShell,
+  enter,
+  folderText,
+  homeVariables,
+  isOwnPlace,
+  literal,
+  pathsOf,
+  thisSystem,
+} from './agent-command-folders.mjs';
 import { ghRepoOf, inspectGh } from './agent-command-gh.mjs';
 import { inspectPush, inspectTag, noteSwitch } from './agent-command-push.mjs';
 import { deny } from './agent-command-verdicts.mjs';
 import { invocation, programName, readCommands, shellCommands } from './agent-command-words.mjs';
 import { HOOK_TOOLS, runHook } from './agent-hook-input.mjs';
+import { isMainModule } from './is-main.mjs';
 import { namesRepository, WORKTREE_FOLDER } from './repository-identity.mjs';
 
 export { HOOK_TOOLS };
@@ -99,6 +109,18 @@ export const gitRepository = {
   hasTag(dir, name) {
     return gitValue(dir, 'show-ref', '--verify', '--quiet', `refs/tags/${name}`) !== null;
   },
+  remoteUrl(dir, name) {
+    return gitValue(dir, 'remote', 'get-url', '--push', name);
+  },
+  pushRemote(dir) {
+    const branch = gitValue(dir, 'symbolic-ref', '--quiet', '--short', 'HEAD');
+    return (
+      (branch && gitValue(dir, 'config', `branch.${branch}.pushRemote`)) ||
+      gitValue(dir, 'config', 'remote.pushDefault') ||
+      (branch && gitValue(dir, 'config', `branch.${branch}.remote`)) ||
+      'origin'
+    );
+  },
 };
 
 /** Whether `target` sits directly inside `../coagent8-worktrees/` next to `main`. */
@@ -122,15 +144,12 @@ function inspectWorktreeAdd(args, place, context) {
     else if (args[i] === '--detach' || /^-[fq]*d[fq]*$/.test(args[i])) detach = true;
     else if (!args[i].startsWith('-')) positionals.push(args[i]);
   }
-  if (!context.isOwn(dir)) return undefined;
+  if (!isOwnPlace(place, context)) return undefined;
   const [typed, branch] = positionals;
   if (typed === undefined) return undefined;
   const folder = folderText(context, typed);
   const paths = pathsOf(context.system);
-  const outside =
-    !folder.includes('$') &&
-    !(place.unknown && !paths.isAbsolute(folder)) &&
-    !inWorktreeFolder(paths.resolve(dir, folder), context.repo.mainCheckout(dir), paths);
+  const outside = !folder.includes('$') && !inWorktreeFolder(paths.resolve(dir, folder), context.repo.mainCheckout(dir), paths);
   const noBranch = !branches.some(Boolean) && !branch?.includes('$') && !(branch && context.repo.hasBranch(dir, branch));
   if (detach || outside || noBranch) {
     return deny(
@@ -162,10 +181,10 @@ function readSwitch(command, args, place, context) {
 function inspectSwitch(left, place, context) {
   if (!left || left.branch === 'develop') return undefined;
   if (left.branch === null && !left.detach && !left.unread) return undefined;
-  if (!context.isOwn(place.cwd)) return undefined;
-  if (!place.unknown && !context.repo.isMainCheckout(place.cwd)) return undefined;
+  if (!isOwnPlace(place, context)) return undefined;
+  if (!context.repo.isMainCheckout(place.cwd)) return undefined;
   const rule = `Rule 14: the main checkout stays on develop; make changes in a worktree under ../${WORKTREE_FOLDER}/.`;
-  if (place.unknown || (left.unread && !left.detach)) {
+  if (left.unread && !left.detach) {
     context.warnings.push(`${rule} The guard cannot tell where this switch leads; check it.`);
     return undefined;
   }
@@ -214,7 +233,7 @@ function inspectNpm(words, context) {
       positionals.push(word.toLowerCase());
     }
   }
-  if (!context.isOwn(place.cwd)) return undefined;
+  if (!isOwnPlace(place, context)) return undefined;
 
   const [sub, action] = positionals;
   if (sub === 'publish') {
@@ -374,6 +393,6 @@ export function hookAnswer(args, raw, deps) {
   };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMainModule(import.meta.url)) {
   runHook(hookAnswer);
 }

@@ -4,10 +4,11 @@
 // - rule 12: no push of `v*` tags, `--tags`, `--mirror` or `--all`; no creating
 //   a `v*` tag with `git tag`.
 
+import { isOwnPlace } from './agent-command-folders.mjs';
 import { deny } from './agent-command-verdicts.mjs';
 import { namesRepository } from './repository-identity.mjs';
 
-const EXPLICIT_LEASE = /^--force-with-lease=[^:\s]+:[0-9a-f]{4,64}$/i;
+const HEX_SHA = /^[0-9a-f]{4,64}$/i;
 const RELEASE_LINE = /^\d+\.\d+\.x$/;
 
 function wildcardRegex(ref) {
@@ -75,10 +76,19 @@ function parsePushParts(args) {
   return { flags, remote, refspecs };
 }
 
-/** Whether a `git push` from `place` targets this repository. */
+/**
+ * Whether a `git push` from `place` targets this repository. Resolves a named
+ * remote (or the branch's configured push remote, defaulting to `origin`) via
+ * `context.repo.remoteUrl`, falling back to `isOwnPlace` if unreadable.
+ */
 export function pushesThisRepository(args, place, context) {
   const { remote } = parsePushParts(args);
-  return /[:/\\]/.test(remote ?? '') ? namesRepository(remote) : context.isOwn(place.cwd);
+  if (/[:/\\]/.test(remote ?? '')) return namesRepository(remote);
+  if (place.unknown) return false;
+  const remoteName = remote ?? context.repo.pushRemote?.(place.cwd) ?? 'origin';
+  const url = context.repo.remoteUrl?.(place.cwd, remoteName);
+  if (url) return namesRepository(url);
+  return isOwnPlace(place, context);
 }
 
 const CREATE = /^(?:-[fqmt]*[cCbB]|--(?:create|force-create|orphan)(?:=|$))(.*)$/;
@@ -107,13 +117,25 @@ function currentBranches(place, context) {
   return switched === null ? [] : [switched];
 }
 
+function isValidExplicitLease(flag) {
+  if (!flag.startsWith('--force-with-lease=')) return false;
+  const value = flag.slice('--force-with-lease='.length);
+  const colon = value.indexOf(':');
+  if (colon <= 0) return false;
+  const ref = value.slice(0, colon);
+  const expect = value.slice(colon + 1);
+  if (!expect) return false;
+  if (!ref.includes('$') && /\s/.test(ref)) return false;
+  return HEX_SHA.test(expect) || expect.includes('$');
+}
+
 function hasUnsafeForce(flags, refspecs) {
   if (refspecs.some(spec => spec.startsWith('+'))) return true;
   for (const flag of flags) {
     if (flag === '--force') return true;
     if (/^-[^-]*f/.test(flag)) return true;
     if (flag === '--force-with-lease') return true;
-    if (flag.startsWith('--force-with-lease=') && !EXPLICIT_LEASE.test(flag)) return true;
+    if (flag.startsWith('--force-with-lease=') && !isValidExplicitLease(flag)) return true;
   }
   return false;
 }
@@ -212,7 +234,7 @@ const TAG_VALUED = new Set([
  * while allowing listing, verifying and non-`v*` tags.
  */
 export function inspectTag(args, place, context) {
-  if (!context.isOwn(place.cwd)) return undefined;
+  if (!isOwnPlace(place, context)) return undefined;
   let positional;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];

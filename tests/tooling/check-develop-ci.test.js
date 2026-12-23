@@ -3,6 +3,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -56,30 +58,42 @@ test('check-develop-ci formats SessionStart JSON and rejects stop hook', async (
 });
 
 test('check-develop-ci CLI exits 0 with one short line on session-start without gh, 2 standalone, and rejects --hook stop', () => {
-  // Hermetic test runner PATH excludes `gh`, exercising the no-gh fallback directly.
-  const hook = spawnSync(process.execPath, [SCRIPT, '--hook', 'session-start'], {
-    encoding: 'utf8',
-    timeout: 15000,
-    windowsHide: true,
-  });
-  assert.equal(hook.status, 0, hook.stderr);
-  assert.equal(hook.stdout.trim().split(/\r?\n/).length, 1);
-  const parsed = JSON.parse(hook.stdout);
-  assert.equal(parsed.hookSpecificOutput.hookEventName, 'SessionStart');
-  assert.match(parsed.hookSpecificOutput.additionalContext, /Develop CI not checked/);
+  // Restrict PATH to an empty temporary folder so `gh` is unreachable on every OS.
+  const emptyBin = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-empty-path-'));
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== 'path'));
+    env.PATH = emptyBin;
+    if (process.platform === 'win32') env.Path = emptyBin;
 
-  const standalone = spawnSync(process.execPath, [SCRIPT], {
-    encoding: 'utf8',
-    timeout: 15000,
-    windowsHide: true,
-  });
-  assert.equal(standalone.status, 2);
+    const hook = spawnSync(process.execPath, [SCRIPT, '--hook', 'session-start'], {
+      env,
+      encoding: 'utf8',
+      timeout: 15000,
+      windowsHide: true,
+    });
+    assert.equal(hook.status, 0, hook.stderr);
+    assert.equal(hook.stdout.trim().split(/\r?\n/).length, 1);
+    const parsed = JSON.parse(hook.stdout);
+    assert.equal(parsed.hookSpecificOutput.hookEventName, 'SessionStart');
+    assert.match(parsed.hookSpecificOutput.additionalContext, /Develop CI not checked/);
 
-  const stop = spawnSync(process.execPath, [SCRIPT, '--hook', 'stop'], {
-    encoding: 'utf8',
-    timeout: 15000,
-    windowsHide: true,
-  });
-  assert.equal(stop.status, 2);
-  assert.match(stop.stderr, /unknown hook: stop/);
+    const standalone = spawnSync(process.execPath, [SCRIPT], {
+      env,
+      encoding: 'utf8',
+      timeout: 15000,
+      windowsHide: true,
+    });
+    assert.equal(standalone.status, 2);
+
+    const stop = spawnSync(process.execPath, [SCRIPT, '--hook', 'stop'], {
+      env,
+      encoding: 'utf8',
+      timeout: 15000,
+      windowsHide: true,
+    });
+    assert.equal(stop.status, 2);
+    assert.match(stop.stderr, /unknown hook: stop/);
+  } finally {
+    fs.rmSync(emptyBin, { recursive: true, force: true });
+  }
 });
