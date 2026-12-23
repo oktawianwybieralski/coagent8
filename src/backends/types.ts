@@ -130,7 +130,8 @@ export interface CliAdapter {
    * `'native'` (Claude Code `--append-system-prompt-file`) or `'prompt'` (default, Codex and
    * agy: prepended to the task text; `codex-cli 0.180.0-alpha.5` let `thread/start` developer
    * instructions outrank a later replacement, probe of 2026-12-23). Resumed threads get missing,
-   * changed or cleared instructions before the task text (`planProjectInstructions`).
+   * changed or cleared instructions before the task text (`planProjectInstructions`), and Claude
+   * Code gets the non-empty current ones through the file as well (#363).
    */
   projectInstructionsDelivery?: 'native' | 'prompt';
   /** Probes the environment to verify CLI presence, version, and auth status. */

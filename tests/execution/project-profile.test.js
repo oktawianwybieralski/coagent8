@@ -396,7 +396,7 @@ test('all three backends deliver new/changed instructions in prompt on resume, o
     );
     if (backend === 'claude') {
       assert.match(cap3.settingsFileContent, /echo v2/);
-      assert.equal(cap3.systemPromptFileContent, null);
+      assert.match(cap3.systemPromptFileContent, /UPDATED RULE V2/);
     }
     const hashV2 = getSession(t1.sessionHandle).projectInstructionsHash;
     assert.notEqual(hashV2, hashV1);
@@ -835,4 +835,37 @@ test('session send over MCP stdio keeps projectInstructionsHash when the session
     /\[PROJECT INSTRUCTIONS\] The earlier project instructions of this session no longer apply\.\n[\s\S]*fourth turn/,
   );
   assert.equal(getSession(fourth.next.sessionHandle).projectInstructionsHash, undefined);
+});
+
+test('a resumed Claude turn passes the instructions file again, and none once the project is removed (#363)', async () => {
+  const repoDir = path.join(tempDir, 'resume-file-repo');
+  initRepo(repoDir, {
+    'AGENTS.md': 'RESUMED RULE\n',
+    '.agents/coagent8.json': JSON.stringify({ schemaVersion: 1, instructions: ['AGENTS.md'] }),
+  });
+  writeConfig({ projects: [{ root: repoDir, ref: 'HEAD' }] });
+  const first = await executeTask('one', 'one', { backend: 'claude', model: 'claude-sonnet-4-6' }, repoDir);
+  readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+  const turn = async task => {
+    const result = await executeTask(task, task, { backend: 'claude', session_handle: first.sessionHandle }, repoDir);
+    assert.equal(result.isError, false);
+    const capture = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+    assert.ok(capture.argv.includes('--resume'));
+    return capture;
+  };
+
+  const resumed = await turn('two');
+  const file = resumed.argv[resumed.argv.indexOf('--append-system-prompt-file') + 1];
+  assert.ok(resumed.argv.includes('--append-system-prompt-file'), 'a compaction rebuilds the system prompt from this turn');
+  assert.ok(!resumed.argv.includes('--append-system-prompt'));
+  assert.ok(resumed.systemPromptFileContent.startsWith(`${CLAUDE_TURN_SYSTEM_PROMPT}\n\n`));
+  assert.match(resumed.systemPromptFileContent, /RESUMED RULE/);
+  assert.equal(fs.existsSync(file), false, 'the artifact is removed after the resumed turn');
+  assert.doesNotMatch(resumed.stdin, /PROJECT INSTRUCTIONS/);
+
+  writeConfig({});
+  const removed = await turn('three');
+  assert.ok(!removed.argv.includes('--append-system-prompt-file'));
+  assert.equal(removed.argv[removed.argv.indexOf('--append-system-prompt') + 1], CLAUDE_TURN_SYSTEM_PROMPT);
+  assert.match(removed.stdin, /no longer apply/);
 });
