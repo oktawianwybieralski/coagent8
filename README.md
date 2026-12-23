@@ -333,7 +333,7 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
 - Cancellation and deadlines interrupt Codex and Claude Code through their own
   protocol, then stop only the process CoAgent8 started (Windows: its handle;
   POSIX: its process group). Nothing is selected by process ID or name.
-- Output is bounded: 512 KiB per collected backend answer (16 MiB per event-stream line), 1 MiB per response.
+- Output is bounded: 512 KiB per collected backend answer (16 MiB per backend turn event-stream line by default, configurable from 1 to 511 MiB or turned off with `null` via `limits.maxEventLineMiB`; non-turn reads keep 512 KiB), 1 MiB per response.
 - `timeout_ms` (minimum 100 ms) covers Git, preparation, approval, the turn and
   teardown, with progress notifications. Synchronous calls (`consult`, `review`,
   and `delegate` with `mode: "sync"`) default to 15 minutes and are capped at
@@ -849,11 +849,12 @@ All keys of `~/.coagent8/config.json` (schema in `extensions/vscode/schemas/conf
 | `rootLimits.maxDepth` | integer `1..16` | `3` | Maximum parent-child chain depth in a root. |
 | `rootLimits.maxMinutes` | integer `1..1440` | `240` | Active running minutes while at least one task of the root runs; idle time does not count. |
 | `rootLimits.graceMinutes` | integer `0..240` | `60` | Extra minutes a continued session may run past `maxMinutes` to finish; `0` allows none. |
-| `limits` | object | defaults below | Turn timeout defaults and caps in milliseconds. |
+| `limits` | object | defaults below | Turn timeout defaults and caps in milliseconds, and the backend turn event-stream line limit. |
 | `limits.syncDefaultMs` | integer `100..3600000` | `900000` | Default `timeout_ms` for synchronous calls (15 minutes). |
 | `limits.syncMaxMs` | integer `100..3600000` | `1800000` | Maximum `timeout_ms` for synchronous calls (30 minutes, >= `syncDefaultMs`). |
 | `limits.asyncDefaultMs` | integer `100..86400000` | `3600000` | Default `timeout_ms` for asynchronous tasks (60 minutes). |
 | `limits.asyncMaxMs` | integer `100..86400000` | `14400000` | Maximum `timeout_ms` for asynchronous tasks (4 hours, >= `asyncDefaultMs`). |
+| `limits.maxEventLineMiB` | integer `1..511` \| `null` | `16` | Maximum UTF-8 size in MiB for a single line of a backend turn's event stream (`codex`, `claude`, `agy`); `null` turns the bound off (Node.js string length limits still apply). A line is held in the server's memory several times while it is read, so a limit of hundreds of MiB can exhaust it and end the whole server, not only the turn. Does not apply to non-turn reads (catalogs, `/usage`). |
 | `delegate` | object | unset | Settings for `delegate`. |
 | `delegate.resultSection` | boolean | `false` | Ask workers to end with a fixed `RESULT` section (`Changed`, `Check`, `Undone`), place it last before the footer and warn if missing or incomplete. |
 | `routing` | object | defaults below | Automatic backend selection settings. |
@@ -908,7 +909,8 @@ Complete example `config.json`:
     "syncDefaultMs": 900000,
     "syncMaxMs": 1800000,
     "asyncDefaultMs": 3600000,
-    "asyncMaxMs": 14400000
+    "asyncMaxMs": 14400000,
+    "maxEventLineMiB": 16
   },
   "delegate": {
     "resultSection": false

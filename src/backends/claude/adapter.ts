@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { MAX_EVENT_LINE_BYTES, runCommand, type StdinChannel, type StdinSession } from '../../execution/process.js';
+import { EVENT_LINE_LIMIT_HINT, MAX_EVENT_LINE_BYTES, runCommand, type StdinChannel, type StdinSession } from '../../execution/process.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 import { createClaudeStreamCollector } from './collector.js';
@@ -585,7 +585,8 @@ export async function executeClaude(prompt: string, options: ExecutionOptions = 
       abortSignal: options.abortSignal,
       timeoutMs: options.timeoutMs,
       maxBufferBytes: 512 * 1024,
-      maxLineBytes: MAX_EVENT_LINE_BYTES,
+      maxLineBytes: options.maxEventLineBytes !== undefined ? options.maxEventLineBytes : MAX_EVENT_LINE_BYTES,
+      lineLimitHint: EVENT_LINE_LIMIT_HINT,
       onStdoutLine,
     });
   } finally {

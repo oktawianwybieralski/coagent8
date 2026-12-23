@@ -393,6 +393,11 @@ function run() {
         event: 'step_update',
         step_update: { conversation_id: sid, step_index: 2, state: 'ACTIVE', step_type: 'agent_response', text_delta: recoveredText },
       });
+      const recoverRecordBytes = Number(process.env.coagent8_FIXTURE_RECOVER_RECORD_BYTES) || 0;
+      if (recoverRecordBytes > 0) {
+        send({ type: 'tool_use', tool_id: 'tool-recover-large-1', tool_name: 'read_file' });
+        send({ type: 'tool_result', tool_id: 'tool-recover-large-1', status: 'success', content: 'x'.repeat(recoverRecordBytes) });
+      }
       send({
         event: 'result',
         result: {
@@ -473,10 +478,6 @@ function run() {
     event: 'step_update',
     step_update: { ...(sid ? { conversation_id: sid } : {}), step_index: 1, state: 'DONE', step_type: 'tool', tool_name: 'read_file' },
   });
-  if (mode === 'large-tool-result') {
-    send({ type: 'tool_use', tool_id: 'tool-large-1', tool_name: 'read_file' });
-    send({ type: 'tool_result', tool_id: 'tool-large-1', status: 'success', content: 'x'.repeat(2 * 1024 * 1024) });
-  }
 
   send({
     event: 'step_update',
@@ -498,6 +499,12 @@ function run() {
       text_delta: 'Final **Markdown**\n```js\nconst value = 42;\n```',
     },
   });
+
+  if (mode === 'large-tool-result') {
+    const recordBytes = Number(process.env.coagent8_FIXTURE_RECORD_BYTES) || 2 * 1024 * 1024;
+    send({ type: 'tool_use', tool_id: 'tool-large-1', tool_name: 'read_file' });
+    send({ type: 'tool_result', tool_id: 'tool-large-1', status: 'success', content: 'x'.repeat(recordBytes) });
+  }
 
   if (mode === 'oversized-record') {
     send({ type: 'tool_use', tool_id: 'tool-oversized-1', tool_name: 'read_file' });

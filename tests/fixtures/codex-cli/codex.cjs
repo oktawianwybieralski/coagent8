@@ -253,6 +253,17 @@ function runTurn() {
   notify('thread/tokenUsage/updated', usage(add(before, first), first));
   notify('thread/tokenUsage/updated', usage(add(add(before, first), second), second));
   notify('thread/tokenUsage/updated', usage(add(add(before, first), second), second));
+  if (mode === 'large-tool-result') {
+    const recordBytes = Number(process.env.CODEX_FIXTURE_RECORD_BYTES) || 2 * 1024 * 1024;
+    item('item/completed', {
+      type: 'commandExecution',
+      id: 'read-large',
+      command: 'cat large.bin',
+      status: 'completed',
+      aggregatedOutput: 'x'.repeat(recordBytes),
+      exitCode: 0,
+    });
+  }
   if (mode === 'oversized-record') {
     item('item/completed', {
       type: 'commandExecution',

@@ -133,7 +133,7 @@ export interface TaskBudgetBound {
   readonly bound: TimeoutBound;
 }
 
-/** Configurable turn timeout limits in milliseconds (`#246`). */
+/** Configurable turn timeout and event-stream line limits (`#246`, `#341`). */
 export interface ExecutionLimits {
   /** Default total call budget for synchronous calls (`consult`, `review`, `delegate` with `mode: "sync"`). */
   syncDefaultMs: number;
@@ -143,6 +143,11 @@ export interface ExecutionLimits {
   asyncDefaultMs: number;
   /** Maximum accepted `timeout_ms` for asynchronous tasks. */
   asyncMaxMs: number;
+  /**
+   * Maximum UTF-8 size in MiB for a single line of a backend turn's event stream (`#341`).
+   * `null` turns the configured bound off (Node.js string length limits still apply).
+   */
+  maxEventLineMiB: number | null;
 }
 
 /** What the server observed of one check. */
@@ -356,21 +361,35 @@ export const DEFAULT_ASYNC_TIMEOUT_MS = 3_600_000;
  */
 export const MAX_ASYNC_TIMEOUT_MS = 14_400_000;
 
-/** Default turn timeout limits when the user's configuration sets none. */
+/**
+ * Default upper bound in MiB for a single line of a backend turn's event stream (`#331`, `#341`).
+ */
+export const DEFAULT_MAX_EVENT_LINE_MIB = 16;
+
+/**
+ * Maximum configurable value in MiB for `limits.maxEventLineMiB` (`#341`).
+ * 511 MiB of UTF-8 always fits one JavaScript string (`buffer.constants.MAX_STRING_LENGTH`
+ * is `2^29 - 24` characters on 64-bit Node 24 and later).
+ */
+export const MAX_EVENT_LINE_MIB = 511;
+
+/** Default turn timeout and event-stream line limits when the user's configuration sets none. */
 export const DEFAULT_EXECUTION_LIMITS: Readonly<ExecutionLimits> = Object.freeze({
   syncDefaultMs: DEFAULT_EXECUTION_TIMEOUT_MS,
   syncMaxMs: MAX_EXECUTION_TIMEOUT_MS,
   asyncDefaultMs: DEFAULT_ASYNC_TIMEOUT_MS,
   asyncMaxMs: MAX_ASYNC_TIMEOUT_MS,
+  maxEventLineMiB: DEFAULT_MAX_EVENT_LINE_MIB,
 });
 
-/** Minimum and maximum values accepted in `config.limits`. */
+/** Minimum and maximum values accepted in `config.limits` (`maxEventLineMiB` also accepts `null`). */
 export const EXECUTION_LIMIT_BOUNDS: Readonly<Record<keyof ExecutionLimits, { readonly min: number; readonly max: number }>> =
   Object.freeze({
     syncDefaultMs: Object.freeze({ min: MIN_EXECUTION_TIMEOUT_MS, max: 3_600_000 }),
     syncMaxMs: Object.freeze({ min: MIN_EXECUTION_TIMEOUT_MS, max: 3_600_000 }),
     asyncDefaultMs: Object.freeze({ min: MIN_EXECUTION_TIMEOUT_MS, max: 86_400_000 }),
     asyncMaxMs: Object.freeze({ min: MIN_EXECUTION_TIMEOUT_MS, max: 86_400_000 }),
+    maxEventLineMiB: Object.freeze({ min: 1, max: MAX_EVENT_LINE_MIB }),
   });
 
 /**

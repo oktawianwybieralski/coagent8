@@ -209,8 +209,9 @@ test('F08: protocol overflow stops execution; file and diagnostic budgets cannot
   assert.equal(defaultBound.error?.code, 'BUFFER_LIMIT');
   assert.match(defaultBound.error.message, /512 KiB/);
   assert.match(defaultBound.error.message, /\btype user\b/);
+  assert.ok(!defaultBound.error.message.includes('limits.maxEventLineMiB'), 'non-turn read must not show turn config hint');
 
-  const { MAX_EVENT_LINE_BYTES } = require('../../src/execution/process.ts');
+  const { EVENT_LINE_LIMIT_HINT, MAX_EVENT_LINE_BYTES } = require('../../src/execution/process.ts');
   const seen = [];
   const largeTurn = await runCommand(
     process.execPath,
@@ -230,6 +231,64 @@ test('F08: protocol overflow stops execution; file and diagnostic budgets cannot
   assert.ok(seen[0] > 10 * 1024 * 1024);
   assert.ok(largeTurn.isTruncated);
   assert.ok(Buffer.byteLength(largeTurn.stdout) <= 512 * 1024);
+
+  // #341: turn hint is appended when configured line limit overflows; null disables byte bound while enforcing string ceiling.
+  const hintedOverflow = await runCommand(
+    process.execPath,
+    ['-e', "process.stdout.write(JSON.stringify({type:'user',data:'x'.repeat(2*1024*1024)})+'\\n')"],
+    {
+      maxLineBytes: 1024 * 1024,
+      lineLimitHint: EVENT_LINE_LIMIT_HINT,
+      onStdoutLine() {},
+    },
+  );
+  assert.equal(hintedOverflow.error?.code, 'BUFFER_LIMIT');
+  assert.match(hintedOverflow.error.message, /1 MiB/);
+  assert.ok(hintedOverflow.error.message.endsWith(EVENT_LINE_LIMIT_HINT), hintedOverflow.error.message);
+
+  const unboundedSeen = [];
+  const unboundedTurn = await runCommand(
+    process.execPath,
+    [
+      '-e',
+      "const line = JSON.stringify({type:'user',data:'x'.repeat(17*1024*1024)})+'\\n'; for (let i=0;i<line.length;i+=65536) process.stdout.write(line.slice(i,i+65536));",
+    ],
+    {
+      maxLineBytes: null,
+      lineLimitHint: EVENT_LINE_LIMIT_HINT,
+      onStdoutLine(line) {
+        unboundedSeen.push(line.length);
+      },
+    },
+  );
+  assert.equal(unboundedTurn.status, 'completed', unboundedTurn.stderr);
+  assert.equal(unboundedSeen.length, 1);
+  assert.ok(unboundedSeen[0] > 17 * 1024 * 1024);
+
+  const partialBeforeCeiling = [];
+  const ceilingOverflow = await runCommand(
+    process.execPath,
+    [
+      '-e',
+      "process.stdout.write(JSON.stringify({type:'text',data:'partial'})+'\\n'); process.stdout.write(JSON.stringify({type:'user',data:'x'.repeat(2048)})+'\\n');",
+    ],
+    {
+      maxLineBytes: null,
+      maxLineStringLength: 1024,
+      lineLimitHint: EVENT_LINE_LIMIT_HINT,
+      onStdoutLine(line) {
+        partialBeforeCeiling.push(line);
+      },
+    },
+  );
+  assert.equal(ceilingOverflow.status, 'failed');
+  assert.equal(ceilingOverflow.error?.code, 'BUFFER_LIMIT');
+  assert.match(ceilingOverflow.error.message, /maximum string length \(1024 characters\)/);
+  assert.ok(!ceilingOverflow.error.message.includes('limits.maxEventLineMiB'));
+  assert.deepEqual(partialBeforeCeiling, [JSON.stringify({ type: 'text', data: 'partial' })]);
+
+  const badLineBudget = await runCommand(process.execPath, ['-e', 'process.exit(0)'], { maxLineBytes: 0, onStdoutLine() {} });
+  assert.equal(badLineBudget.error?.code, 'INPUT_LIMIT');
   const diag = await runCommand(process.execPath, ['-e', "process.stderr.write('😀'.repeat(500))"], { maxBufferBytes: 39 });
   assert.ok(Buffer.byteLength(diag.stderr) <= 39);
   assert.ok(!diag.stderr.includes('�'));

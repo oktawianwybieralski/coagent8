@@ -34,7 +34,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_ANSWER_LANGUAGE, loadConfigSnapshot } from '../config.js';
+import { DEFAULT_ANSWER_LANGUAGE, loadConfigSnapshot, resolveEventLineLimitBytes } from '../config.js';
 import {
   acquireAndResolveSession,
   releaseSessionTurn,
@@ -673,6 +673,7 @@ async function executeTaskInternal(
           model,
           reasoningEffort,
           ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+          maxEventLineBytes: resolveEventLineLimitBytes(configSnapshot.config),
           nativeSessionId: effectiveThreadId,
           threadId: effectiveThreadId,
           timeoutMs: remainingExecutionMs,

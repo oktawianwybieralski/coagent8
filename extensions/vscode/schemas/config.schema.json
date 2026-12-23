@@ -135,7 +135,7 @@
     "limits": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Turn timeout defaults and caps in milliseconds for synchronous and asynchronous calls.",
+      "description": "Turn timeout defaults and caps in milliseconds, and the backend turn event-stream line limit.",
       "properties": {
         "syncDefaultMs": {
           "type": "integer",
@@ -164,6 +164,13 @@
           "maximum": 86400000,
           "default": 14400000,
           "description": "Maximum timeout_ms accepted for asynchronous tasks (must be at least asyncDefaultMs)."
+        },
+        "maxEventLineMiB": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 511,
+          "default": 16,
+          "description": "Maximum UTF-8 size in MiB for a single line of a backend turn's event stream (codex, claude, agy). null turns this bound off (Node.js string length limits still apply). Does not apply to non-turn reads (catalogs, /usage)."
         }
       }
     },

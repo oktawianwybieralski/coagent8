@@ -1812,8 +1812,71 @@ test('#334: agy returns collector text and BUFFER_LIMIT naming the limit and rec
     assert.equal(result.error?.code, 'BUFFER_LIMIT');
     assert.match(result.error.message, /16 MiB/);
     assert.match(result.error.message, /\btool_result\b/);
+    assert.match(result.error.message, /limits\.maxEventLineMiB/);
     assert.ok(result.output.includes('const value = 42;'));
   } finally {
     delete process.env.coagent8_FIXTURE_MODE;
+  }
+});
+
+test('#341: agy honors maxEventLineBytes on primary and recovery turns (default, lower, higher, null)', async () => {
+  try {
+    // 2 MiB line fails at 1 MiB with partial text and setting hint.
+    process.env.coagent8_FIXTURE_MODE = 'large-tool-result';
+    delete process.env.coagent8_FIXTURE_RECORD_BYTES;
+    const lowerFail = await execute('Read 2 MiB', { model: MODEL, cwd: tempDir, maxEventLineBytes: 1024 * 1024 });
+    assert.equal(lowerFail.status, 'failed');
+    assert.equal(lowerFail.isError, true);
+    assert.equal(lowerFail.truncated, true);
+    assert.equal(lowerFail.error?.code, 'BUFFER_LIMIT');
+    assert.match(lowerFail.error.message, /1 MiB/);
+    assert.match(lowerFail.error.message, /limits\.maxEventLineMiB/);
+    assert.ok(lowerFail.output.includes('const value = 42;'));
+
+    // 17 MiB line fails at default (16 MiB), passes at higher limit (20 MiB) and null.
+    process.env.coagent8_FIXTURE_RECORD_BYTES = String(17 * 1024 * 1024);
+    const defaultFail = await execute('Read 17 MiB', { model: MODEL, cwd: tempDir });
+    assert.equal(defaultFail.error?.code, 'BUFFER_LIMIT');
+    assert.match(defaultFail.error.message, /16 MiB/);
+    assert.match(defaultFail.error.message, /limits\.maxEventLineMiB/);
+    assert.ok(defaultFail.output.includes('const value = 42;'));
+
+    const higherOk = await execute('Read 17 MiB at 20 MiB', { model: MODEL, cwd: tempDir, maxEventLineBytes: 20 * 1024 * 1024 });
+    assert.equal(higherOk.status, 'completed', higherOk.error?.message);
+    assert.ok(higherOk.output.includes('const value = 42;'));
+
+    const nullOk = await execute('Read 17 MiB with bound off', { model: MODEL, cwd: tempDir, maxEventLineBytes: null });
+    assert.equal(nullOk.status, 'completed', nullOk.error?.message);
+    assert.ok(nullOk.output.includes('const value = 42;'));
+
+    // Recovery turn after empty sandbox denial uses the same maxEventLineBytes bound.
+    process.env.coagent8_FIXTURE_MODE = 'sandbox-denied-recover';
+    delete process.env.coagent8_FIXTURE_RECORD_BYTES;
+    process.env.coagent8_FIXTURE_RECOVER_RECORD_BYTES = String(2 * 1024 * 1024);
+    const recoveryLowerFail = await execute('Recover with 2 MiB record', {
+      model: MODEL,
+      cwd: tempDir,
+      maxEventLineBytes: 1024 * 1024,
+    });
+    assert.equal(recoveryLowerFail.status, 'failed');
+    assert.equal(recoveryLowerFail.isError, true);
+    assert.equal(recoveryLowerFail.truncated, true);
+    assert.equal(recoveryLowerFail.error?.code, 'BUFFER_LIMIT');
+    assert.match(recoveryLowerFail.error.message, /1 MiB/);
+    assert.match(recoveryLowerFail.error.message, /limits\.maxEventLineMiB/);
+    assert.ok(recoveryLowerFail.output.includes('Recovered answer'));
+
+    process.env.coagent8_FIXTURE_RECOVER_RECORD_BYTES = String(17 * 1024 * 1024);
+    const recoveryNullOk = await execute('Recover with 17 MiB record', {
+      model: MODEL,
+      cwd: tempDir,
+      maxEventLineBytes: null,
+    });
+    assert.equal(recoveryNullOk.status, 'completed', recoveryNullOk.error?.message);
+    assert.ok(recoveryNullOk.output.includes('Recovered answer'));
+  } finally {
+    delete process.env.coagent8_FIXTURE_MODE;
+    delete process.env.coagent8_FIXTURE_RECORD_BYTES;
+    delete process.env.coagent8_FIXTURE_RECOVER_RECORD_BYTES;
   }
 });

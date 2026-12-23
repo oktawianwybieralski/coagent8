@@ -373,12 +373,13 @@ function answer() {
       );
     }
     if (scenario === 'large-tool-result' && event.type === 'result') {
+      const recordBytes = Number(env.CLAUDE_FIXTURE_RECORD_BYTES) || 2 * 1024 * 1024;
       out.push({
         type: 'user',
         session_id: sessionId,
         message: {
           role: 'user',
-          content: [{ type: 'tool_result', tool_use_id: 'toolu_large_1', content: 'x'.repeat(2 * 1024 * 1024) }],
+          content: [{ type: 'tool_result', tool_use_id: 'toolu_large_1', content: 'x'.repeat(recordBytes) }],
         },
       });
     }
@@ -446,6 +447,23 @@ function initialize(request) {
   }
   if (env.CLAUDE_FIXTURE_CATALOG === 'error') {
     send({ type: 'control_response', response: { subtype: 'error', request_id: request.request_id, error: 'initialize failed' } });
+    return;
+  }
+  if (env.CLAUDE_FIXTURE_CATALOG === 'oversized') {
+    send({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: request.request_id,
+        response: {
+          commands: [],
+          agents: [],
+          models: [{ value: 'claude-sonnet-4-6', resolvedModel: 'claude-sonnet-4-6', description: 'x'.repeat(600 * 1024) }],
+          account: {},
+          pid: process.pid,
+        },
+      },
+    });
     return;
   }
   const names = {

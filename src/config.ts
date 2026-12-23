@@ -78,7 +78,7 @@ export interface CoAgent8Config {
   allowedChecks?: string[];
   /** What the delegated tasks of one root may use together; a calling agent cannot raise it. */
   rootLimits?: Partial<RootLimits>;
-  /** Turn timeout defaults and caps in milliseconds for synchronous and asynchronous calls. */
+  /** Turn timeout defaults and caps in milliseconds, and the backend turn event-stream line limit. */
   limits?: Partial<ExecutionLimits>;
   /** Optional `delegate` behavior settings; `resultSection` is off unless set to `true` (#288). */
   delegate?: {
@@ -344,6 +344,14 @@ export function validateConfig(value: unknown): CoAgent8Config {
     const entries = Object.entries(limits);
     for (const [key, value] of entries) {
       const bounds = Object.hasOwn(EXECUTION_LIMIT_BOUNDS, key) ? EXECUTION_LIMIT_BOUNDS[key as keyof ExecutionLimits] : undefined;
+      if (key === 'maxEventLineMiB') {
+        if (value !== null && (!Number.isSafeInteger(value) || (value as number) < bounds!.min || (value as number) > bounds!.max)) {
+          throw new Error(
+            `Configuration Error: Invalid limits.maxEventLineMiB: expected a whole number from ${bounds!.min} to ${bounds!.max}, or null.`,
+          );
+        }
+        continue;
+      }
       if (bounds === undefined || !Number.isSafeInteger(value) || (value as number) < bounds.min || (value as number) > bounds.max) {
         throw new Error(
           `Configuration Error: Invalid limits.${key.slice(0, 40)}: expected a whole number${bounds ? ` from ${bounds.min} to ${bounds.max}` : ''}.`,
@@ -1238,11 +1246,21 @@ export async function setDefaultBackend(backend: unknown): Promise<CoAgent8Confi
 }
 
 /**
- * Returns the effective turn timeout limits, merging `config.limits` onto the built-in defaults.
+ * Returns the effective turn timeout and event-stream line limits, merging `config.limits` onto the built-in defaults.
  * @param config - Loaded configuration (defaults to {@link loadConfig}).
  */
 export function resolveExecutionLimits(config: Pick<CoAgent8Config, 'limits'> = loadConfig()): ExecutionLimits {
   return { ...DEFAULT_EXECUTION_LIMITS, ...config.limits };
+}
+
+/**
+ * Returns the effective event-stream line limit in UTF-8 bytes from `config.limits.maxEventLineMiB`,
+ * or `null` when the configured bound is turned off (`#341`).
+ * @param config - Loaded configuration (defaults to {@link loadConfig}).
+ */
+export function resolveEventLineLimitBytes(config: Pick<CoAgent8Config, 'limits'> = loadConfig()): number | null {
+  const { maxEventLineMiB } = resolveExecutionLimits(config);
+  return maxEventLineMiB === null ? null : maxEventLineMiB * 1024 * 1024;
 }
 
 /**

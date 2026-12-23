@@ -803,5 +803,72 @@ test('#331/#334: codex uses the shared 16 MiB line limit and returns collector o
   assert.equal(result.truncated, true);
   assert.equal(result.error?.code, 'BUFFER_LIMIT');
   assert.match(result.error.message, /16 MiB/);
+  assert.match(result.error.message, /limits\.maxEventLineMiB/);
   assert.ok(result.output.includes('const answer = 42;'));
+});
+
+test('#341: codex honors configured maxEventLineBytes (default, lower, higher, null) and controller snapshot wiring', async t => {
+  const { executeTask } = require('../../../src/execution/controller.ts');
+  const { saveConfig } = require('../../../src/config.ts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-codex-line-limit-'));
+  const prevDir = process.env.coagent8_DIR;
+  t.after(() => {
+    delete process.env.CODEX_FIXTURE_MODE;
+    delete process.env.CODEX_FIXTURE_RECORD_BYTES;
+    if (prevDir === undefined) delete process.env.coagent8_DIR;
+    else process.env.coagent8_DIR = prevDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // 2 MiB line passes at default (16 MiB) and fails at 1 MiB with partial text and setting hint.
+  process.env.CODEX_FIXTURE_MODE = 'large-tool-result';
+  delete process.env.CODEX_FIXTURE_RECORD_BYTES;
+  const defaultOk = await execute('Read 2 MiB', options);
+  assert.equal(defaultOk.status, 'completed', defaultOk.error?.message);
+  assert.equal(defaultOk.isError, false);
+  assert.ok(defaultOk.output.includes('const answer = 42;'));
+
+  const lowerFail = await execute('Read 2 MiB at 1 MiB limit', { ...options, maxEventLineBytes: 1024 * 1024 });
+  assert.equal(lowerFail.status, 'failed');
+  assert.equal(lowerFail.isError, true);
+  assert.equal(lowerFail.truncated, true);
+  assert.equal(lowerFail.error?.code, 'BUFFER_LIMIT');
+  assert.match(lowerFail.error.message, /1 MiB/);
+  assert.match(lowerFail.error.message, /limits\.maxEventLineMiB/);
+  assert.ok(lowerFail.output.includes('const answer = 42;'));
+
+  // 17 MiB line fails at default (16 MiB) and passes at higher limit (20 MiB) and null.
+  process.env.CODEX_FIXTURE_RECORD_BYTES = String(17 * 1024 * 1024);
+  const higherOk = await execute('Read 17 MiB at 20 MiB limit', { ...options, maxEventLineBytes: 20 * 1024 * 1024 });
+  assert.equal(higherOk.status, 'completed', higherOk.error?.message);
+  assert.equal(higherOk.isError, false);
+
+  const nullOk = await execute('Read 17 MiB with bound off', { ...options, maxEventLineBytes: null });
+  assert.equal(nullOk.status, 'completed', nullOk.error?.message);
+  assert.equal(nullOk.isError, false);
+
+  // Controller passes resolved limits.maxEventLineMiB from config.json snapshot into adapter execution.
+  process.env.coagent8_DIR = dir;
+  process.env.CODEX_FIXTURE_RECORD_BYTES = String(2 * 1024 * 1024);
+  await saveConfig({
+    defaultBackend: 'codex',
+    routing: { strategy: 'fixed', allowedBackends: ['codex'] },
+    limits: { maxEventLineMiB: 1 },
+  });
+  const ctrlLow = await executeTask('prompt', 'public', { backend: 'codex', model: options.model }, dir);
+  assert.equal(ctrlLow.isError, true);
+  assert.equal(ctrlLow.result.error?.code, 'BUFFER_LIMIT');
+  assert.match(ctrlLow.result.error.message, /1 MiB/);
+  assert.match(ctrlLow.result.error.message, /limits\.maxEventLineMiB/);
+  assert.ok(ctrlLow.result.output.includes('const answer = 42;'));
+
+  process.env.CODEX_FIXTURE_RECORD_BYTES = String(17 * 1024 * 1024);
+  await saveConfig({
+    defaultBackend: 'codex',
+    routing: { strategy: 'fixed', allowedBackends: ['codex'] },
+    limits: { maxEventLineMiB: null },
+  });
+  const ctrlOff = await executeTask('prompt', 'public', { backend: 'codex', model: options.model }, dir);
+  assert.equal(ctrlOff.isError, false, ctrlOff.result.error?.message);
+  assert.equal(ctrlOff.result.status, 'completed');
 });

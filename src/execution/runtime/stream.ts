@@ -4,10 +4,36 @@
  * @packageDocumentation
  */
 
+import { constants as bufferConstants } from 'node:buffer';
 import { StringDecoder } from 'node:string_decoder';
 import { BufferLimitError } from '../../contracts/error.js';
 
 export { BufferLimitError };
+
+/**
+ * Node.js maximum JavaScript string length (`buffer.constants.MAX_STRING_LENGTH`).
+ * Enforced even when a caller turns off the per-line UTF-8 byte bound so joining chunks
+ * never throws an uncaught `RangeError`.
+ */
+export const MAX_LINE_STRING_LENGTH = bufferConstants.MAX_STRING_LENGTH;
+
+/** Maximum bytes decoded in one `StringDecoder.write` call so oversized Buffers never exceed V8 string limits. */
+const MAX_DECODE_SLICE_BYTES = 4 * 1024 * 1024;
+
+/** Options for {@link createLineDecoder}. */
+export interface LineDecoderOptions {
+  /**
+   * Maximum JavaScript string length (UTF-16 code units) before joining chunks into one line.
+   * Defaults to {@link MAX_LINE_STRING_LENGTH}; injectable so tests can exercise the ceiling
+   * without allocating ~512 MiB.
+   */
+  maxStringLength?: number;
+  /**
+   * Optional remediation hint appended to `BufferLimitError` when a configured `maxBytes`
+   * bound is exceeded. Omitted for non-turn reads and for the Node.js string-length ceiling.
+   */
+  limitHint?: string;
+}
 
 /**
  * Truncates a UTF-8 string to a maximum byte length without splitting multi-byte characters.
@@ -39,17 +65,27 @@ function formatByteLimit(bytes: number): string {
 }
 
 /**
- * Decodes newline-delimited UTF-8 records with a strict per-line byte ceiling.
+ * Decodes newline-delimited UTF-8 records with a per-line byte ceiling (`null` turns the byte
+ * ceiling off while keeping Node.js's maximum string length guard).
  * Chunks are collected without quadratic concatenation or rescanning and released before each callback or overflow error.
  */
-export function createLineDecoder(onLine: (line: string) => void, maxBytes = 512 * 1024) {
+export function createLineDecoder(onLine: (line: string) => void, maxBytes: number | null = 512 * 1024, options: LineDecoderOptions = {}) {
+  const maxStringLength =
+    options.maxStringLength !== undefined ? Math.min(options.maxStringLength, MAX_LINE_STRING_LENGTH) : MAX_LINE_STRING_LENGTH;
+  const hintSuffix = options.limitHint ? ` ${options.limitHint}` : '';
   const decoder = new StringDecoder('utf8');
   const chunks: string[] = [];
   let pendingBytes = 0;
+  let pendingChars = 0;
 
   function reset() {
     chunks.length = 0;
     pendingBytes = 0;
+    pendingChars = 0;
+  }
+
+  function extractRecordType(piece: string): string | undefined {
+    return RECORD_TYPE_HEAD.exec(chunks.length > 0 ? chunks[0]! : piece)?.[1];
   }
 
   function takeLine(tail: string): string {
@@ -65,26 +101,40 @@ export function createLineDecoder(onLine: (line: string) => void, maxBytes = 512
     for (;;) {
       const end = text.indexOf('\n', start);
       const piece = end < 0 ? (start === 0 ? text : text.slice(start)) : text.slice(start, end);
-      const size = Buffer.byteLength(piece);
-      if (pendingBytes + size > maxBytes) {
-        const recordType = RECORD_TYPE_HEAD.exec(chunks.length > 0 ? chunks[0]! : piece)?.[1];
+      let size = 0;
+      if (maxBytes !== null) {
+        size = Buffer.byteLength(piece);
+        if (pendingBytes + size > maxBytes) {
+          const recordType = extractRecordType(piece);
+          reset();
+          const limit = formatByteLimit(maxBytes);
+          throw new BufferLimitError(
+            recordType
+              ? `CLI record (type ${recordType}) exceeds the ${limit} UTF-8 byte limit.${hintSuffix}`
+              : `CLI record exceeds the ${limit} UTF-8 byte limit.${hintSuffix}`,
+          );
+        }
+      }
+      if (pendingChars + piece.length > maxStringLength) {
+        const recordType = extractRecordType(piece);
         reset();
-        const limit = formatByteLimit(maxBytes);
         throw new BufferLimitError(
           recordType
-            ? `CLI record (type ${recordType}) exceeds the ${limit} UTF-8 byte limit.`
-            : `CLI record exceeds the ${limit} UTF-8 byte limit.`,
+            ? `CLI record (type ${recordType}) exceeds the Node.js maximum string length (${maxStringLength} characters).`
+            : `CLI record exceeds the Node.js maximum string length (${maxStringLength} characters).`,
         );
       }
       if (end < 0) {
         if (piece.length > 0) {
           chunks.push(piece);
           pendingBytes += size;
+          pendingChars += piece.length;
         }
         return;
       }
       const rawLine = takeLine(piece);
       pendingBytes = 0;
+      pendingChars = 0;
       const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
       if (line.trim()) onLine(line);
       start = end + 1;
@@ -92,7 +142,13 @@ export function createLineDecoder(onLine: (line: string) => void, maxBytes = 512
   }
   return {
     push(chunk: Buffer) {
-      consume(decoder.write(chunk));
+      if (chunk.byteLength <= MAX_DECODE_SLICE_BYTES) {
+        consume(decoder.write(chunk));
+        return;
+      }
+      for (let offset = 0; offset < chunk.byteLength; offset += MAX_DECODE_SLICE_BYTES) {
+        consume(decoder.write(chunk.subarray(offset, offset + MAX_DECODE_SLICE_BYTES)));
+      }
     },
     finish() {
       consume(decoder.end());
