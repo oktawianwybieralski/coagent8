@@ -664,8 +664,9 @@ The gate itself does not prove the model's PASS claim, comprehensive scope or
 release artifact hashes; only `checks` the server ran before the turn (REVIEW-003,
 above) are server-observed evidence. Independent evidence is still required.
 
-Git stdout: 4 MiB per command; composed snapshot: 3 MiB; each untracked file:
-256 KiB. Omissions/truncation block READY. Dist/maps/lockfiles are deliberately
+Git stdout: 4 MiB per command, except the index listings (entry modes, stages and flags),
+which are read line by line at any size (#345, #375); composed snapshot: 3 MiB; each untracked
+file: 256 KiB. Omissions/truncation block READY. Dist/maps/lockfiles are deliberately
 excluded and require separate release coverage. Gitlink contents, unmerged entries
 and submodule limitations prevent complete approval; hidden index flags refuse
 review. Binary files are named instead (owner decision 2026-10-20, `FEEDBACK-070d`):

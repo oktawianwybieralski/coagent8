@@ -43,6 +43,7 @@ import path from 'node:path';
 import {
   assertNotExpired,
   combineSignals,
+  hasIndexFlags,
   isolatedCopyGitEnv,
   reviewGitEnv,
   reviewGitTimeout,
@@ -224,17 +225,13 @@ export async function snapshotChanged(snapshot: ReviewSnapshot, context?: Backen
     }
   }
   const copyEnv = isolatedCopyGitEnv();
-  const git = (args: string[], onLine?: (line: string) => void) =>
-    runGit(args, snapshot.path, context, reviewGitTimeout(context), undefined, undefined, copyEnv, onLine);
+  const git = (args: string[]) => runGit(args, snapshot.path, context, reviewGitTimeout(context), undefined, undefined, copyEnv);
   const head = (await git(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
   if (head !== snapshot.commit) return 'The reviewer moved the snapshot off the reviewed commit';
   // Index flags would hide an edit from status: a snapshot is made without any, so one is a change.
-  // Stream line by line so a large index is not cut at the buffered output bound (#345).
-  let hasIndexFlags = false;
-  await git(['-c', 'core.quotePath=true', 'ls-files', '-v'], line => {
-    if (/^[a-zS] /.test(line)) hasIndexFlags = true;
-  });
-  if (hasIndexFlags) return 'The reviewer set index flags in the snapshot of the reviewed state';
+  if (await hasIndexFlags(snapshot.path, undefined, context, copyEnv)) {
+    return 'The reviewer set index flags in the snapshot of the reviewed state';
+  }
   const status = await git(['status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=none']);
   if (status.length > 0) return 'The reviewer changed files in the snapshot of the reviewed state';
   // A new `.gitattributes`, or a modified `info/attributes` or `core.attributesFile`, alters how Git
