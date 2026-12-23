@@ -18,7 +18,7 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-command-'));
 process.env.coagent8_DIR = path.join(tempDir, 'data');
 
 const { executeReview, reviewCommands } = require('../../src/mcp/tools/review.tool.ts');
-const { collectGitScope, countChangedLines, countStagedDrift } = require('../../src/workspace/git.ts');
+const { assertReviewWorkspace, collectGitScope, countChangedLines, countStagedDrift } = require('../../src/workspace/git.ts');
 const { adapterRegistry } = require('../../src/backends/registry.ts');
 const { saveConfig } = require('../../src/config.ts');
 
@@ -961,3 +961,134 @@ test('snapshotChanged allows new untracked files and blocks tracked changes or m
   git('commit', '-qam', 'moved');
   assert.match(await snapshotChanged(snapshot), /moved the snapshot/);
 });
+
+test('working-tree reviews handle an index listing past 4 MiB and detect flags, gitlinks and unmerged entries past the bound (#375)', async () => {
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  const { dir, git } = repo();
+  git('config', 'core.longpaths', 'true');
+  fs.writeFileSync(path.join(dir, 'zz.txt'), 'one\n');
+  git('add', 'zz.txt');
+  git('commit', '-qm', 'add zz');
+  const blob = git('hash-object', '-w', 'zz.txt');
+
+  // Nested 180-byte segments keep each component under NAME_MAX (255) and full paths under
+  // macOS PATH_MAX (1024) while pushing both ls-files -v and ls-files --stage past 4 MiB.
+  const seg = 'a'.repeat(180);
+  const prefix = `${seg}/${seg}/${seg}/`;
+  const lines = [];
+  for (let i = 0; i < 6200; i++) {
+    lines.push(`100644 ${blob}\t${prefix}f${String(i).padStart(5, '0')}${'x'.repeat(140)}`);
+  }
+  execFileSync('git', ['update-index', '--index-info'], {
+    cwd: dir,
+    input: `${lines.join('\n')}\n`,
+    windowsHide: true,
+  });
+  git('commit', '-qm', 'many');
+  git('checkout', '-f', 'HEAD');
+
+  const verboseListing = execFileSync('git', ['ls-files', '-v'], {
+    cwd: dir,
+    encoding: 'utf8',
+    windowsHide: true,
+    maxBuffer: 1 << 28,
+  });
+  const stageListing = execFileSync('git', ['ls-files', '--stage'], {
+    cwd: dir,
+    encoding: 'utf8',
+    windowsHide: true,
+    maxBuffer: 1 << 28,
+  });
+  const zzVerboseOffset = Buffer.byteLength(verboseListing.slice(0, verboseListing.lastIndexOf('zz.txt')));
+  const zzStageOffset = Buffer.byteLength(stageListing.slice(0, stageListing.lastIndexOf('zz.txt')));
+  assert.ok(zzVerboseOffset > 4 * 1024 * 1024, `expected zz.txt past 4 MiB in ls-files -v, got ${zzVerboseOffset}`);
+  assert.ok(zzStageOffset > 4 * 1024 * 1024, `expected zz.txt past 4 MiB in ls-files --stage, got ${zzStageOffset}`);
+
+  // 1. Uncommitted and staged input without flags is complete, and the uncommitted review ends READY.
+  fs.writeFileSync(path.join(dir, 'zz.txt'), 'two\n');
+  const uncommittedInfo = await collectGitScope('uncommitted', dir);
+  assert.equal(uncommittedInfo.inputComplete, true, JSON.stringify(uncommittedInfo.omissions));
+  assert.deepEqual(uncommittedInfo.omissions, []);
+  const uncommittedReview = await reviewOnce(dir, 'uncommitted');
+  assert.equal(uncommittedReview.outcome.review.verdict, 'READY', uncommittedReview.outcome.review.reason ?? '');
+
+  git('add', 'zz.txt');
+  const stagedInfo = await collectGitScope('staged', dir);
+  assert.equal(stagedInfo.inputComplete, true, JSON.stringify(stagedInfo.omissions));
+  assert.deepEqual(stagedInfo.omissions, []);
+
+  // 2. Index flags past the 4 MiB mark make working-tree input incomplete and assertReviewWorkspace refuses them.
+  git('reset', '-q', 'HEAD', '--', 'zz.txt');
+  fs.writeFileSync(path.join(dir, 'zz.txt'), 'two\n');
+  for (const flag of ['assume-unchanged', 'skip-worktree']) {
+    git('update-index', `--${flag}`, 'zz.txt');
+    const flaggedInfo = await collectGitScope('uncommitted', dir);
+    assert.equal(flaggedInfo.inputComplete, false, flag);
+    assert.ok(
+      flaggedInfo.omissions.includes('Index flags hide working-file changes (assume-unchanged or skip-worktree).'),
+      `${flag}: ${JSON.stringify(flaggedInfo.omissions)}`,
+    );
+    assert.ok(!flaggedInfo.omissions.includes('Git command output exceeded its byte budget.'), flag);
+    await assert.rejects(
+      assertReviewWorkspace(flaggedInfo, dir),
+      err => err.code === 'POLICY_DENIED' && /Index flags hide working-file changes/.test(err.message),
+      flag,
+    );
+    if (flag === 'assume-unchanged') {
+      const f = fixture();
+      try {
+        await assert.rejects(
+          executeReview({ backend: 'agy', scope: 'uncommitted' }, dir),
+          err => err.code === 'POLICY_DENIED' && /Index flags hide working-file changes/.test(err.message),
+        );
+        assert.equal(f.seen.length, 0, 'no model turn started when index flag is past 4 MiB');
+      } finally {
+        f.restore();
+      }
+    }
+    git('update-index', `--no-${flag}`, 'zz.txt');
+  }
+
+  // 3. A gitlink and an unmerged entry past the 4 MiB mark are both seen without a byte-budget omission.
+  const headCommit = git('rev-parse', 'HEAD');
+  git('update-index', '--add', '--cacheinfo', `160000,${headCommit},zz-sub`);
+  const submoduleInfo = await collectGitScope('staged', dir);
+  assert.equal(submoduleInfo.inputComplete, false);
+  assert.ok(
+    submoduleInfo.omissions.includes('Workspace contains submodules whose contents are not collected.'),
+    JSON.stringify(submoduleInfo.omissions),
+  );
+  assert.ok(!submoduleInfo.omissions.includes('Git command output exceeded its byte budget.'));
+  git('update-index', '--force-remove', 'zz-sub');
+
+  execFileSync('git', ['update-index', '--index-info'], {
+    cwd: dir,
+    input: `100644 ${blob} 1\tzz-conflict\n100644 ${blob} 2\tzz-conflict\n100644 ${blob} 3\tzz-conflict\n`,
+    windowsHide: true,
+  });
+  const unmergedInfo = await collectGitScope('uncommitted', dir);
+  assert.equal(unmergedInfo.inputComplete, false);
+  assert.ok(unmergedInfo.omissions.includes('Unmerged index entries prevent a complete snapshot.'), JSON.stringify(unmergedInfo.omissions));
+  assert.ok(!unmergedInfo.omissions.includes('Git command output exceeded its byte budget.'));
+  git('update-index', '--force-remove', 'zz-conflict');
+});
+
+test(
+  'quoted filenames with newlines do not falsely trigger index flags, submodules or unmerged entries (#375)',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const { dir, git } = repo();
+    const fakeStage = 'ok\n160000 0123456789abcdef0123456789abcdef01234567 2\tfake.txt';
+    const fakeFlag = 'ok\nh fake.txt';
+    fs.writeFileSync(path.join(dir, fakeStage), 'one\n');
+    fs.writeFileSync(path.join(dir, fakeFlag), 'one\n');
+    git('add', fakeStage, fakeFlag);
+    git('commit', '-qm', 'newline names');
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
+
+    const info = await collectGitScope('uncommitted', dir);
+    assert.equal(info.inputComplete, true, JSON.stringify(info.omissions));
+    assert.deepEqual(info.omissions, []);
+    await assertReviewWorkspace(info, dir);
+  },
+);

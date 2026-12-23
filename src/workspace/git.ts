@@ -428,6 +428,29 @@ export async function runGit(
 }
 
 /**
+ * Whether any tracked index entry under `cwd` has a flag that hides working-tree changes
+ * (`assume-unchanged` or `skip-worktree`). Streams `git -c core.quotePath=true ls-files -v`
+ * line by line so large indexes are not cut at the 4 MiB buffered output bound (#345, #375).
+ * @param cwd - Directory in the work tree; entries outside it are not read.
+ * @param abortSignal - Cancellation signal, combined with `context`.
+ * @param context - Read context with the call's cancellation and deadline.
+ * @param env - Environment of the Git command.
+ */
+export async function hasIndexFlags(
+  cwd: string,
+  abortSignal: AbortSignal | null | undefined,
+  context: BackendReadContext | undefined,
+  env: NodeJS.ProcessEnv | undefined = reviewGitEnv(),
+): Promise<boolean> {
+  let found = false;
+  const args = ['-c', 'core.quotePath=true', 'ls-files', '-v', '--', '.'];
+  await runGit(args, cwd, abortSignal, reviewGitTimeout(context), undefined, context, env, line => {
+    if (/^[a-zS] /.test(line)) found = true;
+  });
+  return found;
+}
+
+/**
  * Reads raw Git blob bytes for the given object IDs using a single bounded `git cat-file --batch`
  * invocation without UTF-8 decoding or smudge filters.
  * @param oids - Git blob object IDs to read.
@@ -572,12 +595,27 @@ export async function collectGitScope(
     // The work tree and its index matter only to working changes; a committed scope is its commits
     // (#281), and a snapshot of them refuses submodules itself.
     if (info.type === 'uncommitted' || info.type === 'staged') {
-      const index = await git(['ls-files', '--stage', '-z', '--', '.']);
-      if (/\b160000 [0-9a-f]+ [0-3]\t/.test(index)) omissions.push('Workspace contains submodules whose contents are not collected.');
-      if (/(?:^|\0)\d{6} [0-9a-f]+ [123]\t/.test(index)) omissions.push('Unmerged index entries prevent a complete snapshot.');
-      const flags = await git(['ls-files', '-v', '-z', '--', '.']);
-      if (flags.split('\0').some(entry => /^[a-zS] /.test(entry)))
+      // Stream line by line with quoted paths so large indexes are not cut at the 4 MiB buffer bound (#375).
+      let hasSubmodule = false;
+      let hasUnmerged = false;
+      await runGit(
+        ['-c', 'core.quotePath=true', 'ls-files', '--stage', '--', '.'],
+        workspaceCwd,
+        abortSignal,
+        reviewGitTimeout(context),
+        undefined,
+        context,
+        reviewGitEnv(),
+        line => {
+          if (!hasSubmodule && /^160000 [0-9a-f]+ [0-3]\t/.test(line)) hasSubmodule = true;
+          if (!hasUnmerged && /^\d{6} [0-9a-f]+ [123]\t/.test(line)) hasUnmerged = true;
+        },
+      );
+      if (hasSubmodule) omissions.push('Workspace contains submodules whose contents are not collected.');
+      if (hasUnmerged) omissions.push('Unmerged index entries prevent a complete snapshot.');
+      if (await hasIndexFlags(workspaceCwd, abortSignal, context)) {
         omissions.push('Index flags hide working-file changes (assume-unchanged or skip-worktree).');
+      }
     }
     const names = ['--name-only', '-z', '--no-renames', '--no-ext-diff', '--no-textconv'];
     let inventory: string;
@@ -1303,7 +1341,10 @@ export async function countStagedDrift(
   return total;
 }
 
-/** Refuses a revision review when direct file reads would see another tree. */
+/**
+ * Refuses a review when index flags hide working-file changes or, outside uncommitted scopes,
+ * when direct file reads would see another tree.
+ */
 export async function assertReviewWorkspace(
   scope: GitScopeInfo,
   cwd: string,
@@ -1311,16 +1352,7 @@ export async function assertReviewWorkspace(
   explicitContext?: BackendReadContext,
 ): Promise<void> {
   const { abortSignal, context } = normalizeSignalAndContext(signalOrContext, explicitContext);
-  const flags = await runGit(
-    ['ls-files', '-v', '-z', '--', '.'],
-    cwd,
-    abortSignal,
-    reviewGitTimeout(context),
-    undefined,
-    context,
-    reviewGitEnv(),
-  );
-  if (flags.split('\0').some(entry => /^[a-zS] /.test(entry)))
+  if (await hasIndexFlags(cwd, abortSignal, context))
     throw new ToolError(
       'POLICY_DENIED',
       'Index flags hide working-file changes (assume-unchanged or skip-worktree). Review cannot verify these files. No model turn started.',
