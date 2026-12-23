@@ -142,3 +142,17 @@ export function parseResumeAfter(error: { message?: string; resetsAt?: string } 
   }
   return undefined;
 }
+
+/**
+ * When a limit that just stopped a turn resets: the error's own time, else the one its session
+ * recorded earlier, if that is still ahead (#330).
+ * @param error - The rate-limit error of the turn.
+ * @param known - The session's recorded `resumeAfter`.
+ */
+export function resumeAfterLimit(
+  error: { message?: string; resetsAt?: string } | undefined,
+  known: string | undefined,
+): string | undefined {
+  const now = Date.now();
+  return parseResumeAfter(error, now) ?? (known && Date.parse(known) > now ? known : undefined);
+}

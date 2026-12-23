@@ -21,25 +21,37 @@ import { resolveWorkspacePath } from '../../workspace/workspace.js';
 import { ToolError } from '../../contracts/index.js';
 import { DEFAULT_ROOT_LIMITS } from '../../contracts/execution.js';
 import { redactDiagnostic } from '../../security/redaction.js';
-import { finishedTaskText, presentedTaskRequest, readTask, type DelegationTask } from '../../sessions/tasks.js';
+import {
+  activeContinuationOf,
+  finishedTaskText,
+  presentedTaskRequest,
+  readTask,
+  stripSessionTaskTexts,
+  type DelegationTask,
+} from '../../sessions/tasks.js';
 import { isRootTaskActive, readRoot, rootGraceMinutes, rootNow, rootRunningMs, runningTasks } from '../../sessions/roots.js';
 import type { SessionRecord } from '../../sessions/types.js';
+import { handleSendTaskMessage, type SendTaskMessageOptions } from './task-message.js';
+
+export type { SendTaskMessageOptions };
 
 export const sessionToolDefinition = {
   name: CANONICAL_TOOL_NAMES.SESSION,
-  description: 'List, page history, close sessions; read a task or root.',
+  description: 'List/history/close sessions; read task/root; send to ended task.',
   inputSchema: {
     type: 'object',
     properties: {
-      action: { type: 'string', enum: ['list', 'history', 'messages', 'close', 'task', 'root'] },
+      action: { type: 'string', enum: ['list', 'history', 'messages', 'close', 'task', 'root', 'send'] },
       task_handle: { type: 'string' },
       root_handle: { type: 'string' },
       mine: { type: 'boolean' },
-      session_handle: { type: 'string', description: 'history/close.' },
-      cursor: { type: 'string', description: 'history.' },
-      limit: { type: 'integer', minimum: 1, maximum: 100, description: 'history.' },
+      session_handle: { type: 'string' },
+      cursor: { type: 'string' },
+      limit: { type: 'integer', minimum: 1, maximum: 100 },
       from: { type: 'string', enum: ['start', 'end'], description: 'history: end=latest.' },
-      delete_history: { type: 'boolean', description: 'close: drop it.' },
+      delete_history: { type: 'boolean' },
+      message: { type: 'string', description: 'send.' },
+      request_id: { type: 'string' },
       ...WORKSPACE_PARAMETER,
     },
     required: ['action'],
@@ -69,14 +81,26 @@ export function publicSessionRecord(record: SessionRecord): SessionRecord {
 }
 
 /**
- * Lists, pages history or closes sessions owned by the resolved workspace.
+ * Lists, pages history, closes sessions, reads tasks/roots, or sends a follow-up message to an
+ * ended `delegate` task.
  * @param args - Validated session-tool arguments.
  * @param workspace - Workspace resolved by the server; direct callers default from the argument/cwd.
+ * @param sendOptions - Execution options (budget, consent prompts, client name) used by action `send`.
  */
-export async function handleSession(args: ToolArguments, workspace = resolveWorkspacePath(args?.workspace_path)) {
+export async function handleSession(
+  args: ToolArguments,
+  workspace = resolveWorkspacePath(args?.workspace_path),
+  sendOptions: SendTaskMessageOptions = {},
+) {
   const action = args?.action;
-  if (!action || !['list', 'history', 'messages', 'close', 'task', 'root'].includes(action)) {
-    throw new ToolError('INPUT_LIMIT', 'Validation Error: action must be one of "list", "history", "messages", "close", "task", "root".');
+  if (!action || !['list', 'history', 'messages', 'close', 'task', 'root', 'send'].includes(action)) {
+    throw new ToolError(
+      'INPUT_LIMIT',
+      'Validation Error: action must be one of "list", "history", "messages", "close", "task", "root", "send".',
+    );
+  }
+  if (action === 'send') {
+    return handleSendTaskMessage(args as { task_handle?: unknown; message?: unknown; request_id?: unknown }, workspace, sendOptions);
   }
   if (action === 'root') return rootReport((args as { root_handle?: unknown }).root_handle);
   if (action === 'task') {
@@ -85,8 +109,11 @@ export async function handleSession(args: ToolArguments, workspace = resolveWork
       throw new ToolError('INPUT_LIMIT', 'Validation Error: task_handle is required for action task.');
     const task = readTask(handle);
     if (!task) throw new ToolError('SESSION_INVALID', `No task ${handle.slice(0, 80)}.`);
+    const activeContinuedBy = activeContinuationOf(task);
     const header = [
       `task_handle: ${task.taskHandle}`,
+      ...(task.continues ? [`continues: ${task.continues}`] : []),
+      ...(activeContinuedBy ? [`continued_by: ${activeContinuedBy}`] : []),
       `session_handle: ${task.sessionHandle}`,
       `state: ${task.state}`,
       ...(task.state === 'rate_limited' ? [`resume_after: ${task.resumeAfter ?? 'unknown'}`] : []),
@@ -95,13 +122,23 @@ export async function handleSession(args: ToolArguments, workspace = resolveWork
     const running = task.state === 'running';
     const body = running ? 'The worker is still running.' : finishedTaskText(task);
     // The record keeps the checks as given; a check can carry a credential in a separate argument,
-    // so they are only counted here, and scope paths are redacted.
-    const { checks: _checks, ...shown } = task;
+    // so they are only counted here, and scope paths are redacted. Stored task text, follow-up
+    // messages and internal continuation claimer PIDs are omitted here (#330).
+    const {
+      checks: _checks,
+      originalTask: _originalTask,
+      messages: _messages,
+      continuedBy: _continuedBy,
+      continuedByPid: _continuedByPid,
+      continuedByIdentity: _continuedByIdentity,
+      ...shown
+    } = task;
     const progress = await taskProgress(task);
     return {
       content: [{ type: 'text' as const, text: `${header}\n\n${body}\n\n${formatTaskProgress(progress)}` }],
       structuredContent: {
         ...shown,
+        ...(activeContinuedBy ? { continuedBy: activeContinuedBy } : {}),
         ...(running ? { result: undefined } : {}),
         workspace: redactDiagnostic(task.workspace, 1024),
         ...presentedTaskRequest(task),
@@ -531,16 +568,19 @@ export async function handleCloseSession(args: ToolArguments, workspace = resolv
   if (typeof args.session_handle !== 'string' || !args.session_handle)
     throw new ToolError('INPUT_LIMIT', 'Validation Error: session_handle is required for action "close".');
   const closed = await closeSession(args.session_handle, workspace);
-  if (args.delete_history) await deleteHistory(args.session_handle, workspace);
+  let skippedRunning: string[] = [];
+  if (args.delete_history) {
+    await deleteHistory(args.session_handle, workspace);
+    ({ skippedRunning } = await stripSessionTaskTexts(args.session_handle, workspace));
+  }
+  let text = closed
+    ? `Session '${args.session_handle}' closed successfully.`
+    : `Session '${args.session_handle}' not found or already closed.`;
+  if (skippedRunning.length) {
+    text += ` Stored task text was not removed for still-running task(s): ${skippedRunning.join(', ')}. Once they finish, or after cancel, close with delete_history again to remove it.`;
+  }
   return {
-    content: [
-      {
-        type: 'text',
-        text: closed
-          ? `Session '${args.session_handle}' closed successfully.`
-          : `Session '${args.session_handle}' not found or already closed.`,
-      },
-    ],
+    content: [{ type: 'text', text }],
   };
 }
 

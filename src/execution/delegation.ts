@@ -29,9 +29,9 @@ import {
 } from '../contracts/execution.js';
 import { loadConfig, resolveExecutionLimits, resolveTurnTimeout } from '../config.js';
 import { redactDiagnostic } from '../security/index.js';
-import { parseResumeAfter } from '../backends/rate-limit.js';
+import { parseResumeAfter, resumeAfterLimit } from '../backends/rate-limit.js';
 import { beginServerActivity, isRecordedProcessAlive, ownProcessIdentity } from '../sessions/activity.js';
-import { cancelSession } from '../sessions/session.js';
+import { cancelSession, getSession } from '../sessions/session.js';
 import { acquireWriterLease } from '../sessions/writer.js';
 import { createExecutionBudget } from './runtime/budget.js';
 import { jobHelperPath } from './job-helper.js';
@@ -673,6 +673,8 @@ export interface BackgroundTaskStart {
   checks?: readonly string[];
   /** Request-specific payload (e.g. prompt) hashed with `request_id` to detect mismatched reuse. */
   fingerprintInput?: unknown;
+  /** Precomputed `request_id` fingerprint overriding the default request hash (used by `session` `send`, #330). */
+  customFingerprint?: string;
   /** The caller's id for this start; a repeat returns the existing task. */
   requestId?: string;
   /** Aborts the start until the turn runs; afterwards the request no longer owns the task. */
@@ -680,12 +682,18 @@ export interface BackgroundTaskStart {
   /** Caller's pre-launch budget from server setup, so elapsed setup time is deducted cleanly. */
   callerBudget?: ExecutionBudget;
   /** The root to join and the parent to name; without either a new root starts with `limits`. */
-  root?: { handle?: string; parentTask?: string; limits?: Partial<RootLimits> };
+  root?: { handle?: string; parentTask?: string; continuesTask?: string; limits?: Partial<RootLimits> };
   /** Configured turn timeout limits; defaults to `resolveExecutionLimits(loadConfig())`. */
   limits?: Partial<ExecutionLimits>;
+  /** Extra delegation continuation fields persisted on the task record (#330). */
+  taskMetadata?: Pick<DelegationTask, 'loop' | 'originalTask' | 'messages' | 'continues' | 'outputPriceBelow'>;
+  /** Runs before the task reserves a root or starts a turn; e.g. claims `continuedBy` under lock (#330). */
+  beforeLaunch?: (taskHandle: string) => Promise<void>;
+  /** Runs when the start fails before a turn begins, undoing `beforeLaunch` (#330). */
+  rollbackLaunch?: (taskHandle: string) => Promise<void>;
   /** Formats the outcome the way the tool returns it. */
   format: (outcome: TaskExecutionResult) => { text: string; isError: boolean };
-  options: Pick<TaskOptions, 'askConsent' | 'requireEnvelope' | 'warnings' | 'clock'>;
+  options: Pick<TaskOptions, 'askConsent' | 'requireEnvelope' | 'warnings' | 'clock' | 'recordedSelection'>;
   /** Executes the role's operation under the task's budget, signal, and hooks. */
   run: (env: BackgroundTaskRunEnv) => Promise<TaskExecutionResult>;
 }
@@ -699,6 +707,8 @@ export interface DelegationStart {
   scope: readonly string[];
   /** The caller's checks, kept in the record to be restated when the task has to be continued. */
   checks?: readonly string[];
+  /** Precomputed `request_id` fingerprint overriding the default request hash (#330). */
+  customFingerprint?: string;
   /** The caller's id for this start; a repeat returns the existing task. */
   requestId?: string;
   /** Aborts the start until the turn runs; afterwards the request no longer owns the worker. */
@@ -711,12 +721,18 @@ export interface DelegationStart {
   /** Holds the whole work tree whatever the scope. */
   exclusive?: boolean;
   /** The root to join and the parent to name; without either a new root starts with `limits`. */
-  root?: { handle?: string; parentTask?: string; limits?: Partial<RootLimits> };
+  root?: { handle?: string; parentTask?: string; continuesTask?: string; limits?: Partial<RootLimits> };
   /** Configured turn timeout limits; defaults to `resolveExecutionLimits(loadConfig())`. */
   limits?: Partial<ExecutionLimits>;
+  /** Extra delegation continuation fields persisted on the task record (#330). */
+  taskMetadata?: Pick<DelegationTask, 'loop' | 'originalTask' | 'messages' | 'continues' | 'outputPriceBelow'>;
+  /** Runs before the task reserves a root or starts a turn; e.g. claims `continuedBy` under lock (#330). */
+  beforeLaunch?: (taskHandle: string) => Promise<void>;
+  /** Runs when the start fails before a turn begins, undoing `beforeLaunch` (#330). */
+  rollbackLaunch?: (taskHandle: string) => Promise<void>;
   /** Formats the outcome the way the tool returns it. */
   format: (outcome: TaskExecutionResult) => { text: string; isError: boolean };
-  options: Pick<TaskOptions, 'askConsent' | 'requireEnvelope' | 'warnings' | 'clock'>;
+  options: Pick<TaskOptions, 'askConsent' | 'requireEnvelope' | 'warnings' | 'clock' | 'recordedSelection'>;
 }
 
 /** Identifies what a request id stands for, so a reused id cannot silently return another task. */
@@ -759,7 +775,7 @@ function thrownState(err: unknown, recordedAt: number): Pick<DelegationTask, 'st
 export async function startBackgroundTask(start: BackgroundTaskStart): Promise<TaskCompletion> {
   const key = start.requestId ? `${start.cwd}\n${start.requestId}` : undefined;
   const taskHandle = createTaskHandle(key);
-  const fingerprint = key ? requestFingerprint(start) : undefined;
+  const fingerprint = key ? (start.customFingerprint ?? requestFingerprint(start)) : undefined;
   const existingTask = () => {
     const existing = key ? readTask(taskHandle) : null;
     if (existing && existing.requestFingerprint !== fingerprint) {
@@ -795,11 +811,15 @@ export async function startDelegation(start: DelegationStart): Promise<TaskCompl
     scope: start.scope,
     ...(start.checks?.length ? { checks: start.checks } : {}),
     fingerprintInput: start.prompt,
+    ...(start.customFingerprint ? { customFingerprint: start.customFingerprint } : {}),
     requestId: start.requestId,
     requestSignal: start.requestSignal,
     callerBudget: start.callerBudget,
     root: start.root,
     limits: start.limits,
+    ...(start.taskMetadata ? { taskMetadata: start.taskMetadata } : {}),
+    ...(start.beforeLaunch ? { beforeLaunch: start.beforeLaunch } : {}),
+    ...(start.rollbackLaunch ? { rollbackLaunch: start.rollbackLaunch } : {}),
     format: start.format,
     options: start.options,
     run: env =>
@@ -840,311 +860,349 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     throw new ToolError('TIMEOUT', `Execution deadline exceeded (${requestedTimeoutMs} ms).`);
   }
 
-  const joined = requestedRoot(start);
-  try {
-    pruneTasks();
-    pruneRoots(undefined, joined ?? undefined);
-  } catch (err) {
-    // Old records are housekeeping; a new task does not depend on removing them.
-    process.stderr.write(`CoAgent8: old tasks were not removed: ${redactDiagnostic((err as Error).message, 512)}\n`);
-  }
-  const clock = start.options.clock ?? (() => performance.now());
-  const rootHandle = joined ?? (await createRoot(start.root?.limits)).rootHandle;
-  const giveUpNewRoot = async () => {
-    if (!joined) await removeUnusedRoot(rootHandle);
-  };
-  let reservation: Awaited<ReturnType<typeof reserveRootTask>>;
-  try {
-    reservation = await reserveRootTask(rootHandle, {
-      taskHandle,
-      ...(start.root?.parentTask ? { parentTask: start.root.parentTask } : {}),
-      ...(typeof start.args.session_handle === 'string' ? { continues: start.args.session_handle } : {}),
-      ...(start.options.clock ? { clock: start.options.clock } : {}),
-    });
-  } catch (err) {
-    await giveUpNewRoot();
-    throw err;
-  }
-  // Measured from the accounting point inside the locked reservation (excludes lock wait, includes persistence).
-  const reservedAt = reservation.accountedAtMs;
-  const elapsedMs = () => Math.max(0, clock() - reservedAt);
-  /** Returns the charge of a start that never reached a turn; a failure here must not hide its reason. */
-  const refund = async () => {
-    try {
-      await refundRootTask(rootHandle, taskHandle, elapsedMs());
-      await giveUpNewRoot();
-    } catch (err) {
-      process.stderr.write(`CoAgent8: root ${rootHandle} was not updated: ${redactDiagnostic((err as Error).message, 512)}\n`);
-    }
-  };
-
-  const controller = new AbortController();
-  const abortStart = () => controller.abort();
-  const onCallerBudgetAbort = () => {
-    if (callerBudget?.isCallerAborted()) controller.abort();
-  };
-  const detachCallerAbort = () => {
-    start.requestSignal?.removeEventListener('abort', abortStart);
-    callerBudget?.executionSignal.removeEventListener('abort', onCallerBudgetAbort);
-  };
-  start.requestSignal?.addEventListener('abort', abortStart, { once: true });
-  callerBudget?.executionSignal.addEventListener('abort', onCallerBudgetAbort, { once: true });
-  if (start.requestSignal?.aborted || callerBudget?.isCallerAborted()) controller.abort();
-
-  if (callerBudget?.isCallerAborted()) {
-    await refund();
-    detachCallerAbort();
-    const reason = callerBudget.abortReason();
-    throw reason instanceof Error ? reason : new ToolError('ABORTED', 'Request cancelled before the task started.');
-  }
-  const callerRemainingMs = callerBudget ? Math.min(requestedTimeoutMs, callerBudget.remainingTotalMs()) : requestedTimeoutMs;
-  if (
-    callerBudget &&
-    (callerBudget.isTimedOut() || callerBudget.isExecutionExpired() || callerBudget.remainingExecutionMs() <= 0 || callerRemainingMs <= 0)
-  ) {
-    await refund();
-    detachCallerAbort();
-    throw new ToolError('TIMEOUT', `Execution deadline exceeded (${requestedTimeoutMs} ms).`);
-  }
-
-  // The root's running time is shared: deduct time elapsed since reservation before creating the budget.
-  const sinceReservedMs = Math.floor(elapsedMs());
-  const rootRemainingMs = Math.floor(reservation.remainingMs) - sinceReservedMs;
-  const rootBaseRemainingMs = Math.floor(reservation.baseRemainingMs) - sinceReservedMs;
-  if (rootRemainingMs <= 0) {
-    const root = readRoot(rootHandle);
-    await refund();
-    detachCallerAbort();
-    throw root
-      ? rootTimeLimitError(
-          root,
-          root.limits.maxMinutes * 60_000 + (reservation.continuation ? rootGraceMinutes(root) * 60_000 : 0),
-          reservation.continuation,
-        )
-      : new ToolError('ROOT_LIMIT', `Root ${rootHandle} has no remaining running time.`);
-  }
-  const effectiveBudgetMs = Math.min(callerRemainingMs, rootRemainingMs);
-  let timeoutBound: TimeoutBound;
-  if (rootRemainingMs < callerRemainingMs) {
-    timeoutBound = reservation.continuation && rootBaseRemainingMs < callerRemainingMs ? 'root_grace' : 'root_remaining';
-  } else {
-    timeoutBound = hasExplicitTimeout ? 'timeout_ms' : 'async_default';
-  }
-  const budgetBound = { ms: effectiveBudgetMs, bound: timeoutBound } as const;
-
-  // Owned by the task from the first Git read on, so cancellation and timeout_ms bound all of it.
-  const budget = createExecutionBudget({
-    totalBudgetMs: effectiveBudgetMs,
-    parentSignal: controller.signal,
-    clock,
-  });
-  const context = { abortSignal: budget.executionSignal, budget, timeoutMs: budget.remainingExecutionMs() };
-
+  let launchClaimed = false;
   let task: DelegationTask | undefined;
-  let writer: { file: string; token: string } | undefined;
-  /** The worker's tree may still run: like the writer slot, its place in the root stays until this server ends. */
-  let workerMayRun = false;
-  let announce!: () => void;
-  const running = new Promise<void>(resolve => {
-    announce = resolve;
-  });
-  const logUnstored = () => process.stderr.write(`CoAgent8: task ${taskHandle} could not be recorded.\n`);
-  /** The result, kept for a crash before the release; a failure only delays it to the final record. */
-  const storeResult = async (result: DelegationTask['result']) => {
-    if (!task) return;
-    task = { ...task, result };
-    await writeTask(task).catch(logUnstored);
-  };
-  /** Never rejects: a waiter must learn the end, and nobody awaits this but the shutdown. */
-  /** Whether the final state was stored; a reader cannot learn the end when it was not. */
-  let finalStored = false;
-  const finish = async (update: Pick<DelegationTask, 'state' | 'result' | 'sessionHandle' | 'review' | 'resumeAfter'>) => {
-    if (!task) return;
-    task = { ...task, ...update, finishedAt: new Date().toISOString() };
-    finalStored = await writeFinalTask(task);
-    if (!finalStored) logUnstored();
-  };
-  /** Never rejects either: the root's books must not hide how the task ended. */
-  const closeInRoot = async () => {
-    if (!task) return refund();
-    if (workerMayRun) return;
-    // A lock held by another reservation can time out once; a root that stays unwritable refuses every reservation anyway.
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await endRootTask(rootHandle, taskHandle, elapsedMs());
-        return;
-      } catch (err) {
-        if (attempt >= ROOT_END_ATTEMPTS) {
-          process.stderr.write(`CoAgent8: root ${rootHandle} was not updated: ${redactDiagnostic((err as Error).message, 512)}\n`);
-          return;
-        }
-        await new Promise(resolve => setTimeout(resolve, ROOT_END_RETRY_MS));
-      }
-    }
-  };
-  let watchFailures = 0;
-  let watchTicks = 0;
-  let touching = false;
-  const watch = setInterval(() => {
-    // Notes the task as running once a minute, so a crash of this server stops its time near the crash.
-    if (++watchTicks % ROOT_SEEN_TICKS === 0 && !touching) {
-      touching = true;
-      touchRootTask(rootHandle, { taskHandle, elapsedMs: elapsedMs() })
-        .catch(err =>
-          process.stderr.write(`CoAgent8: root ${rootHandle} was not updated: ${redactDiagnostic((err as Error).message, 512)}\n`),
-        )
-        .finally(() => {
-          touching = false;
-        });
-    }
+  const rollback = async () => {
+    if (!launchClaimed || !start.rollbackLaunch) return;
+    launchClaimed = false;
     try {
-      const root = readRoot(rootHandle);
-      watchFailures = root ? 0 : watchFailures + 1;
-      if (root?.state === 'cancelled') controller.abort();
-    } catch {
-      // A rename by another process can fail one read on Windows; only repeated failures count.
-      watchFailures++;
+      await start.rollbackLaunch(taskHandle);
+    } catch (err) {
+      process.stderr.write(
+        `CoAgent8: continuation claim for ${taskHandle} was not removed: ${redactDiagnostic((err as Error).message, 512)}\n`,
+      );
     }
-    if (watchFailures >= ROOT_WATCH_FAILURES) controller.abort();
-  }, ROOT_WATCH_MS);
-  watch.unref();
+  };
+  if (start.beforeLaunch) {
+    await start.beforeLaunch(taskHandle);
+    launchClaimed = true;
+  }
 
-  const registeredSessions = new Set<string>();
-  let resolveOutcomeStored!: (stored: boolean) => void;
-  const outcomeStored = new Promise<boolean>(resolve => {
-    resolveOutcomeStored = resolve;
-  });
-  const taskEntry: ActiveDelegationEntry = { controller, settled: outcomeStored, workspace: start.cwd };
+  try {
+    const joined = requestedRoot(start);
+    try {
+      pruneTasks();
+      pruneRoots(undefined, joined ?? undefined);
+    } catch (err) {
+      // Old records are housekeeping; a new task does not depend on removing them.
+      process.stderr.write(`CoAgent8: old tasks were not removed: ${redactDiagnostic((err as Error).message, 512)}\n`);
+    }
+    const clock = start.options.clock ?? (() => performance.now());
+    const rootHandle = joined ?? (await createRoot(start.root?.limits)).rootHandle;
+    const giveUpNewRoot = async () => {
+      if (!joined) await removeUnusedRoot(rootHandle);
+    };
+    let reservation: Awaited<ReturnType<typeof reserveRootTask>>;
+    try {
+      reservation = await reserveRootTask(rootHandle, {
+        taskHandle,
+        ...(start.root?.parentTask ? { parentTask: start.root.parentTask } : {}),
+        ...(typeof start.args.session_handle === 'string' ? { continues: start.args.session_handle } : {}),
+        ...(start.root?.continuesTask ? { continuesTask: start.root.continuesTask } : {}),
+        ...(start.options.clock ? { clock: start.options.clock } : {}),
+      });
+    } catch (err) {
+      await giveUpNewRoot();
+      throw err;
+    }
+    // Measured from the accounting point inside the locked reservation (excludes lock wait, includes persistence).
+    const reservedAt = reservation.accountedAtMs;
+    const elapsedMs = () => Math.max(0, clock() - reservedAt);
+    /** Returns the charge of a start that never reached a turn; a failure here must not hide its reason. */
+    const refund = async () => {
+      try {
+        await refundRootTask(rootHandle, taskHandle, elapsedMs());
+        await giveUpNewRoot();
+      } catch (err) {
+        process.stderr.write(`CoAgent8: root ${rootHandle} was not updated: ${redactDiagnostic((err as Error).message, 512)}\n`);
+      }
+    };
 
-  const onTurnStart: NonNullable<TaskOptions['onTurnStart']> = async turn => {
-    if (task) {
-      // A later backend turn, such as a fix round or a loop review, charges its call in the root and tracks its session.
-      await reserveRootCall(rootHandle, taskHandle, turn.sessionHandle);
+    const controller = new AbortController();
+    const abortStart = () => controller.abort();
+    const onCallerBudgetAbort = () => {
+      if (callerBudget?.isCallerAborted()) controller.abort();
+    };
+    const detachCallerAbort = () => {
+      start.requestSignal?.removeEventListener('abort', abortStart);
+      callerBudget?.executionSignal.removeEventListener('abort', onCallerBudgetAbort);
+    };
+    start.requestSignal?.addEventListener('abort', abortStart, { once: true });
+    callerBudget?.executionSignal.addEventListener('abort', onCallerBudgetAbort, { once: true });
+    if (start.requestSignal?.aborted || callerBudget?.isCallerAborted()) controller.abort();
+
+    if (callerBudget?.isCallerAborted()) {
+      await refund();
+      detachCallerAbort();
+      const reason = callerBudget.abortReason();
+      throw reason instanceof Error ? reason : new ToolError('ABORTED', 'Request cancelled before the task started.');
+    }
+    const callerRemainingMs = callerBudget ? Math.min(requestedTimeoutMs, callerBudget.remainingTotalMs()) : requestedTimeoutMs;
+    if (
+      callerBudget &&
+      (callerBudget.isTimedOut() || callerBudget.isExecutionExpired() || callerBudget.remainingExecutionMs() <= 0 || callerRemainingMs <= 0)
+    ) {
+      await refund();
+      detachCallerAbort();
+      throw new ToolError('TIMEOUT', `Execution deadline exceeded (${requestedTimeoutMs} ms).`);
+    }
+
+    // The root's running time is shared: deduct time elapsed since reservation before creating the budget.
+    const sinceReservedMs = Math.floor(elapsedMs());
+    const rootRemainingMs = Math.floor(reservation.remainingMs) - sinceReservedMs;
+    const rootBaseRemainingMs = Math.floor(reservation.baseRemainingMs) - sinceReservedMs;
+    if (rootRemainingMs <= 0) {
+      const root = readRoot(rootHandle);
+      await refund();
+      detachCallerAbort();
+      throw root
+        ? rootTimeLimitError(
+            root,
+            root.limits.maxMinutes * 60_000 + (reservation.continuation ? rootGraceMinutes(root) * 60_000 : 0),
+            reservation.continuation,
+          )
+        : new ToolError('ROOT_LIMIT', `Root ${rootHandle} has no remaining running time.`);
+    }
+    const effectiveBudgetMs = Math.min(callerRemainingMs, rootRemainingMs);
+    let timeoutBound: TimeoutBound;
+    if (rootRemainingMs < callerRemainingMs) {
+      timeoutBound = reservation.continuation && rootBaseRemainingMs < callerRemainingMs ? 'root_grace' : 'root_remaining';
+    } else {
+      timeoutBound = hasExplicitTimeout ? 'timeout_ms' : 'async_default';
+    }
+    const budgetBound = { ms: effectiveBudgetMs, bound: timeoutBound } as const;
+
+    // Owned by the task from the first Git read on, so cancellation and timeout_ms bound all of it.
+    const budget = createExecutionBudget({
+      totalBudgetMs: effectiveBudgetMs,
+      parentSignal: controller.signal,
+      clock,
+    });
+    const context = { abortSignal: budget.executionSignal, budget, timeoutMs: budget.remainingExecutionMs() };
+
+    let writer: { file: string; token: string } | undefined;
+    /** The worker's tree may still run: like the writer slot, its place in the root stays until this server ends. */
+    let workerMayRun = false;
+    let announce!: () => void;
+    const running = new Promise<void>(resolve => {
+      announce = resolve;
+    });
+    const logUnstored = () => process.stderr.write(`CoAgent8: task ${taskHandle} could not be recorded.\n`);
+    /** The result, kept for a crash before the release; a failure only delays it to the final record. */
+    const storeResult = async (result: DelegationTask['result']) => {
+      if (!task) return;
+      task = { ...task, result };
+      await writeTask(task).catch(logUnstored);
+    };
+    /** Never rejects: a waiter must learn the end, and nobody awaits this but the shutdown. */
+    /** Whether the final state was stored; a reader cannot learn the end when it was not. */
+    let finalStored = false;
+    const finish = async (update: Pick<DelegationTask, 'state' | 'result' | 'sessionHandle' | 'review' | 'resumeAfter'>) => {
+      if (!task) return;
+      task = { ...task, ...update, finishedAt: new Date().toISOString() };
+      finalStored = await writeFinalTask(task);
+      if (!finalStored) logUnstored();
+    };
+    /** Never rejects either: the root's books must not hide how the task ended. */
+    const closeInRoot = async () => {
+      if (!task) return refund();
+      if (workerMayRun) return;
+      // A lock held by another reservation can time out once; a root that stays unwritable refuses every reservation anyway.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await endRootTask(rootHandle, taskHandle, elapsedMs());
+          return;
+        } catch (err) {
+          if (attempt >= ROOT_END_ATTEMPTS) {
+            process.stderr.write(`CoAgent8: root ${rootHandle} was not updated: ${redactDiagnostic((err as Error).message, 512)}\n`);
+            return;
+          }
+          await new Promise(resolve => setTimeout(resolve, ROOT_END_RETRY_MS));
+        }
+      }
+    };
+    let watchFailures = 0;
+    let watchTicks = 0;
+    let touching = false;
+    const watch = setInterval(() => {
+      // Notes the task as running once a minute, so a crash of this server stops its time near the crash.
+      if (++watchTicks % ROOT_SEEN_TICKS === 0 && !touching) {
+        touching = true;
+        touchRootTask(rootHandle, { taskHandle, elapsedMs: elapsedMs() })
+          .catch(err =>
+            process.stderr.write(`CoAgent8: root ${rootHandle} was not updated: ${redactDiagnostic((err as Error).message, 512)}\n`),
+          )
+          .finally(() => {
+            touching = false;
+          });
+      }
+      try {
+        const root = readRoot(rootHandle);
+        watchFailures = root ? 0 : watchFailures + 1;
+        if (root?.state === 'cancelled') controller.abort();
+      } catch {
+        // A rename by another process can fail one read on Windows; only repeated failures count.
+        watchFailures++;
+      }
+      if (watchFailures >= ROOT_WATCH_FAILURES) controller.abort();
+    }, ROOT_WATCH_MS);
+    watch.unref();
+
+    const registeredSessions = new Set<string>();
+    let resolveOutcomeStored!: (stored: boolean) => void;
+    const outcomeStored = new Promise<boolean>(resolve => {
+      resolveOutcomeStored = resolve;
+    });
+    const taskEntry: ActiveDelegationEntry = { controller, settled: outcomeStored, workspace: start.cwd };
+
+    const onTurnStart: NonNullable<TaskOptions['onTurnStart']> = async turn => {
+      if (task) {
+        // A later backend turn, such as a fix round or a loop review, charges its call in the root and tracks its session.
+        await reserveRootCall(rootHandle, taskHandle, turn.sessionHandle);
+        if (!registeredSessions.has(turn.sessionHandle)) {
+          registeredSessions.add(turn.sessionHandle);
+          delegationBySession.set(turn.sessionHandle, taskEntry);
+        }
+        return;
+      }
+      const callerSession = process.env.CLAUDE_CODE_SESSION_ID;
+      const metadata = start.taskMetadata;
+      const initial: DelegationTask = {
+        schemaVersion: 1,
+        taskHandle,
+        state: 'running',
+        role: start.role,
+        workspace: start.cwd,
+        sessionHandle: turn.sessionHandle,
+        backend: turn.backend,
+        model: turn.model,
+        serverPid: process.pid,
+        serverIdentity: ownProcessIdentity(),
+        startedAt: new Date().toISOString(),
+        ...(callerSession ? { callerSession } : {}),
+        ...(fingerprint ? { requestFingerprint: fingerprint } : {}),
+        rootHandle,
+        ...(reservation.parentTask ? { parentTask: reservation.parentTask } : {}),
+        depth: reservation.depth,
+        ...(start.scope.length ? { scope: start.scope } : {}),
+        ...(start.checks?.length ? { checks: [...start.checks] } : {}),
+        ...(metadata?.loop !== undefined ? { loop: metadata.loop } : {}),
+        ...(metadata?.originalTask !== undefined ? { originalTask: metadata.originalTask } : {}),
+        ...(metadata?.messages?.length ? { messages: [...metadata.messages] } : {}),
+        ...(metadata?.continues ? { continues: metadata.continues } : {}),
+        ...(turn.reasoningEffort ? { reasoningEffort: turn.reasoningEffort } : {}),
+        ...(metadata?.outputPriceBelow !== undefined ? { outputPriceBelow: metadata.outputPriceBelow } : {}),
+        timeoutMs: effectiveBudgetMs,
+        timeoutBound,
+      };
+      // The last check before the turn: a root cancelled until now prevents it.
+      await bindRootTask(rootHandle, taskHandle, turn.sessionHandle, writer);
+      // A record that cannot be written fails the turn before it starts: nothing could be waited for.
+      await writeTask(initial);
+      task = initial;
       if (!registeredSessions.has(turn.sessionHandle)) {
         registeredSessions.add(turn.sessionHandle);
         delegationBySession.set(turn.sessionHandle, taskEntry);
       }
-      return;
-    }
-    const callerSession = process.env.CLAUDE_CODE_SESSION_ID;
-    const initial: DelegationTask = {
-      schemaVersion: 1,
-      taskHandle,
-      state: 'running',
-      role: start.role,
-      workspace: start.cwd,
-      sessionHandle: turn.sessionHandle,
-      backend: turn.backend,
-      model: turn.model,
-      serverPid: process.pid,
-      serverIdentity: ownProcessIdentity(),
-      startedAt: new Date().toISOString(),
-      ...(callerSession ? { callerSession } : {}),
-      ...(fingerprint ? { requestFingerprint: fingerprint } : {}),
-      rootHandle,
-      ...(reservation.parentTask ? { parentTask: reservation.parentTask } : {}),
-      depth: reservation.depth,
-      ...(start.scope.length ? { scope: start.scope } : {}),
-      ...(start.checks?.length ? { checks: [...start.checks] } : {}),
-      timeoutMs: effectiveBudgetMs,
-      timeoutBound,
+      delegationByTask.set(taskHandle, taskEntry);
+      detachCallerAbort();
+      announce();
     };
-    // The last check before the turn: a root cancelled until now prevents it.
-    await bindRootTask(rootHandle, taskHandle, turn.sessionHandle, writer);
-    // A record that cannot be written fails the turn before it starts: nothing could be waited for.
-    await writeTask(initial);
-    task = initial;
-    if (!registeredSessions.has(turn.sessionHandle)) {
-      registeredSessions.add(turn.sessionHandle);
-      delegationBySession.set(turn.sessionHandle, taskEntry);
+    const beforeRound = () => reserveRootCall(rootHandle, taskHandle);
+    const endBackgroundActivity = beginServerActivity();
+    let operation: ReturnType<BackgroundTaskStart['run']>;
+    try {
+      operation = start.run({
+        signal: controller.signal,
+        budget,
+        context,
+        onTurnStart,
+        beforeRound,
+        onWriter: held => {
+          writer = held;
+        },
+        onTreeUnconfirmed: () => {
+          workerMayRun = true;
+        },
+        onBaseline: baseline => {
+          taskEntry.baseline = baseline;
+        },
+        // The evidence is stored while the writer is held; the state turns final after the release, so
+        // a woken caller can start the next delegation at once.
+        beforeRelease: outcome => storeResult(start.format({ ...outcome, budgetBound })),
+      });
+    } catch (err) {
+      endBackgroundActivity();
+      throw err;
     }
-    delegationByTask.set(taskHandle, taskEntry);
-    detachCallerAbort();
-    announce();
-  };
-  const beforeRound = () => reserveRootCall(rootHandle, taskHandle);
-  const endBackgroundActivity = beginServerActivity();
-  let operation: ReturnType<BackgroundTaskStart['run']>;
-  try {
-    operation = start.run({
-      signal: controller.signal,
-      budget,
-      context,
-      onTurnStart,
-      beforeRound,
-      onWriter: held => {
-        writer = held;
+    const settled: Promise<{ outcome: TaskExecutionResult } | { error: unknown }> = operation.then(
+      async outcome => {
+        const boundedOutcome: TaskExecutionResult = { ...outcome, budgetBound };
+        // Formatted again: a failed release adds its warning after the first copy was stored.
+        // Its place in the root goes first, like the writer: a woken caller can start the next task at once.
+        await closeInRoot();
+        const state = finalState(boundedOutcome);
+        // The session may know the reset time from an earlier limit when this error names none.
+        const resumeAfter =
+          state === 'rate_limited'
+            ? resumeAfterLimit(
+                boundedOutcome.result.error,
+                boundedOutcome.sessionHandle ? getSession(boundedOutcome.sessionHandle)?.resumeAfter : undefined,
+              )
+            : undefined;
+        await finish({
+          state,
+          ...(resumeAfter ? { resumeAfter } : {}),
+          result: start.format(boundedOutcome),
+          sessionHandle: boundedOutcome.sessionHandle ?? task?.sessionHandle ?? '',
+          ...(boundedOutcome.review ? { review: boundedOutcome.review } : {}),
+        });
+        return { outcome: boundedOutcome };
       },
-      onTreeUnconfirmed: () => {
-        workerMayRun = true;
+      async (err: unknown) => {
+        const message = redactDiagnostic((err as Error).message, 1024);
+        const roleLabel = start.role === 'review' ? 'review' : start.role === 'consult' ? 'consult' : 'delegation';
+        const ended = thrownState(err, Date.now());
+        await closeInRoot();
+        await finish({
+          ...ended,
+          result: { text: `The ${roleLabel} failed: ${message}`, isError: true },
+          sessionHandle: task?.sessionHandle ?? '',
+        });
+        return { error: err };
       },
-      onBaseline: baseline => {
-        taskEntry.baseline = baseline;
+    );
+    activeDelegations.set(settled, { controller, rootHandle });
+    void settled.then(
+      () => {
+        endBackgroundActivity();
+        resolveOutcomeStored(finalStored);
       },
-      // The evidence is stored while the writer is held; the state turns final after the release, so
-      // a woken caller can start the next delegation at once.
-      beforeRelease: outcome => storeResult(start.format({ ...outcome, budgetBound })),
+      () => {
+        endBackgroundActivity();
+        resolveOutcomeStored(finalStored);
+      },
+    );
+    void settled.then(() => {
+      activeDelegations.delete(settled);
+      if (delegationByTask.get(taskHandle) === taskEntry) delegationByTask.delete(taskHandle);
+      clearInterval(watch);
+      // Only its own entry: a newer task in the same session may have registered meanwhile.
+      for (const sessionHandle of registeredSessions) {
+        if (delegationBySession.get(sessionHandle) === taskEntry) delegationBySession.delete(sessionHandle);
+      }
+      budget.dispose();
     });
+
+    await Promise.race([running, settled]);
+    detachCallerAbort();
+    if (task) return { task };
+    const ended = await settled;
+    await rollback();
+    if ('error' in ended) throw ended.error;
+    return { outcome: ended.outcome };
   } catch (err) {
-    endBackgroundActivity();
+    if (!task) await rollback();
     throw err;
   }
-  const settled: Promise<{ outcome: TaskExecutionResult } | { error: unknown }> = operation.then(
-    async outcome => {
-      const boundedOutcome: TaskExecutionResult = { ...outcome, budgetBound };
-      // Formatted again: a failed release adds its warning after the first copy was stored.
-      // Its place in the root goes first, like the writer: a woken caller can start the next task at once.
-      await closeInRoot();
-      const state = finalState(boundedOutcome);
-      const resumeAfter = state === 'rate_limited' ? parseResumeAfter(boundedOutcome.result.error, Date.now()) : undefined;
-      await finish({
-        state,
-        ...(resumeAfter ? { resumeAfter } : {}),
-        result: start.format(boundedOutcome),
-        sessionHandle: boundedOutcome.sessionHandle ?? task?.sessionHandle ?? '',
-        ...(boundedOutcome.review ? { review: boundedOutcome.review } : {}),
-      });
-      return { outcome: boundedOutcome };
-    },
-    async (err: unknown) => {
-      const message = redactDiagnostic((err as Error).message, 1024);
-      const roleLabel = start.role === 'review' ? 'review' : start.role === 'consult' ? 'consult' : 'delegation';
-      const ended = thrownState(err, Date.now());
-      await closeInRoot();
-      await finish({
-        ...ended,
-        result: { text: `The ${roleLabel} failed: ${message}`, isError: true },
-        sessionHandle: task?.sessionHandle ?? '',
-      });
-      return { error: err };
-    },
-  );
-  activeDelegations.set(settled, { controller, rootHandle });
-  void settled.then(
-    () => {
-      endBackgroundActivity();
-      resolveOutcomeStored(finalStored);
-    },
-    () => {
-      endBackgroundActivity();
-      resolveOutcomeStored(finalStored);
-    },
-  );
-  void settled.then(() => {
-    activeDelegations.delete(settled);
-    if (delegationByTask.get(taskHandle) === taskEntry) delegationByTask.delete(taskHandle);
-    clearInterval(watch);
-    // Only its own entry: a newer task in the same session may have registered meanwhile.
-    for (const sessionHandle of registeredSessions) {
-      if (delegationBySession.get(sessionHandle) === taskEntry) delegationBySession.delete(sessionHandle);
-    }
-    budget.dispose();
-  });
-
-  await Promise.race([running, settled]);
-  detachCallerAbort();
-  if (task) return { task };
-  const ended = await settled;
-  if ('error' in ended) throw ended.error;
-  return { outcome: ended.outcome };
 }

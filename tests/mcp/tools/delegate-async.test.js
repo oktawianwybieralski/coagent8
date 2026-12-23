@@ -113,9 +113,9 @@ test('a turn stopped at the provider limit ends rate_limited with how to continu
   assert.match(text, /resume_after: unknown/);
   assert.match(text, /stopped at the provider's limit/);
   assert.match(text, /The limit resets at unknown\./);
-  assert.match(text, new RegExp(`call delegate again with session_handle=${sessionHandle} and a short task such as "continue`));
+  assert.match(text, new RegExp(`call session with action "send", task_handle=${taskHandle} and a short message such as "continue"`));
   assert.match(text, /Original scope: a\.ts\./);
-  assert.match(text, /Original checks: 1 \(repeat the checks you gave\)\./);
+  assert.match(text, /Original checks: 1 \(kept by session send\)\./);
   assert.doesNotMatch(text, /npm test/, 'a check command is never presented');
   assert.equal(read.structuredContent.checksCount, 1);
   assert.equal('checks' in read.structuredContent, false);
@@ -124,7 +124,7 @@ test('a turn stopped at the provider limit ends rate_limited with how to continu
   const out = stream();
   assert.equal(await runWaitCli([taskHandle], out, stream()), 1, 'a waiter treats rate_limited as final, not a success');
   assert.match(out.text(), /state: rate_limited\nresume_after: unknown/);
-  assert.match(out.text(), /call delegate again with session_handle=/);
+  assert.match(out.text(), new RegExp(`call session with action "send", task_handle=${taskHandle}`));
 
   process.env.CODEX_FIXTURE_MODE = 'auth';
   const other = await handleDelegate(REQUEST, fixtureRepo(), null, null, approve);

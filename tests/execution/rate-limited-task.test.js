@@ -16,6 +16,7 @@ const { startBackgroundTask, stopActiveDelegations } = require('../../src/execut
 const { readTask, finishedTaskText } = require('../../src/sessions/tasks.ts');
 const { ToolError } = require('../../src/contracts/index.ts');
 const { parseResumeAfter } = require('../../src/backends/rate-limit.ts');
+const { createSession, getSessionFilePath } = require('../../src/sessions/session.ts');
 const { handleSession } = require('../../src/mcp/tools/session.tool.ts');
 const { runWaitCli } = require('../../src/sessions/wait-cli.ts');
 
@@ -83,10 +84,10 @@ test('RATE_LIMITED with an ISO reset ends rate_limited and keeps the reset, scop
   assert.match(text, /stopped at the provider's limit/);
   assert.match(text, /kept in the workspace/);
   assert.match(text, /The limit resets at 2026-11-29T21:00:00\.000Z\./);
-  assert.match(text, new RegExp(`call delegate again with session_handle=${SESSION} and a short task such as "continue`));
+  assert.match(text, new RegExp(`call session with action "send", task_handle=${task.taskHandle} and a short message such as "continue"`));
   assert.match(text, /choose another backend/);
   assert.match(text, /Original scope: src\/a\.ts\./);
-  assert.match(text, /Original checks: 1 \(repeat the checks you gave\)\./);
+  assert.match(text, /Original checks: 1 \(kept by session send\)\./);
   assert.doesNotMatch(text, /npm test/, 'a check command is never presented');
   assert.match(text, /Error \[RATE_LIMITED\]/, 'the stored result follows the notice');
 });
@@ -120,6 +121,24 @@ test('without a reset time the task is rate_limited with no resumeAfter, and the
   assert.equal(task.state, 'rate_limited');
   assert.equal('resumeAfter' in task, false);
   assert.match(finishedTaskText(task), /The limit resets at unknown\./);
+});
+
+test('without a reset time the task takes the one its session recorded, only while it is still ahead', async () => {
+  // A turn in a fresh native session leaves the session's earlier value in place.
+  const session = createSession('claude', tempDir, '11111111-aaaa-bbbb-cccc-123456789012', 'read-only', 'review');
+  const file = getSessionFilePath(session.sessionHandle);
+  const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const outcome = {
+    ...outcomeWith({ code: 'RATE_LIMITED', retryable: true, message: 'Usage limit reached.' }),
+    sessionHandle: session.sessionHandle,
+  };
+  const ahead = new Date(Date.now() + 3600 * 1000).toISOString();
+  fs.writeFileSync(file, JSON.stringify({ ...record, resumeAfter: ahead }));
+  assert.equal((await runTask(outcome)).resumeAfter, ahead);
+  fs.writeFileSync(file, JSON.stringify({ ...record, resumeAfter: new Date(Date.now() - 60_000).toISOString() }));
+  const task = await runTask(outcome);
+  assert.equal(task.state, 'rate_limited');
+  assert.equal(task.resumeAfter, undefined);
 });
 
 test('a thrown RATE_LIMITED also ends rate_limited; other errors still end failed', async () => {
@@ -162,7 +181,7 @@ test('check commands are never presented and a credential in a scope path is red
   assert.deepEqual(task.scope, [scopePath]);
 
   const notice = finishedTaskText(task);
-  assert.match(notice, /Original checks: 2 \(repeat the checks you gave\)\./);
+  assert.match(notice, /Original checks: 2 \(kept by session send\)\./);
   assert.match(notice, /Original scope: src\/ghp_\*\*\*\[REDACTED\]\*\*\*/);
 
   const read = await handleSession({ action: 'task', task_handle: task.taskHandle }, tempDir);

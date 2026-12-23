@@ -30,7 +30,22 @@ import { getSessionsDir, isProcessAlive, isRecordedProcessAlive, ownProcessIdent
 
 export { getSessionsDir, isProcessAlive, isRecordedProcessAlive, getSessionFilePath };
 
-const DEFAULT_SESSION_TTL_MS = 2 * 3600 * 1000;
+export const DEFAULT_SESSION_TTL_MS = 2 * 3600 * 1000;
+/** Upper bound on how far past the anchor timestamp a rate-limit `resumeAfter` extends retention (#330). */
+export const MAX_RATE_LIMIT_RESUME_MS = 8 * 24 * 3600 * 1000;
+
+/**
+ * Expiration timestamp (epoch ms) for a rate-limited session or task record: bounded `resumeAfter`
+ * (at most {@link MAX_RATE_LIMIT_RESUME_MS} after `anchorMs`) plus {@link DEFAULT_SESSION_TTL_MS},
+ * or `null` when `resumeAfter` is absent or invalid (#330).
+ */
+export function rateLimitRetentionDeadlineMs(anchorMs: number, resumeAfter: string | undefined): number | null {
+  if (!resumeAfter || !Number.isFinite(anchorMs)) return null;
+  const resumeMs = Date.parse(resumeAfter);
+  if (!Number.isFinite(resumeMs)) return null;
+  const boundedResumeMs = Math.min(resumeMs, anchorMs + MAX_RATE_LIMIT_RESUME_MS);
+  return Math.max(anchorMs, boundedResumeMs) + DEFAULT_SESSION_TTL_MS;
+}
 /** Longest stored review reason; the reference to it stays bounded. */
 export const MAX_REVIEW_REASON_CHARS = 600;
 const boundedString = (value: unknown, max: number): value is string =>
@@ -137,8 +152,13 @@ function parseSession(raw: unknown, handle: string): SessionRecord | null {
   // A coordinator session (#164, removed in #212) stays readable as a read-only session without a role.
   if ((s.role as string | undefined) === 'coordinate' && s.profile == null) delete s.role;
   if (s.role != null && (!TASK_ROLES.includes(s.role) || (s.role === 'delegate') !== (s.profile === 'workspace-write'))) return null;
-  const { lastReview: rawReview, projectInstructionsHash: rawProjectInstructionsHash, ...rest } = s;
+  const { lastReview: rawReview, projectInstructionsHash: rawProjectInstructionsHash, resumeAfter: rawResumeAfter, ...rest } = s;
   const lastReview = parseCompletedReview(rawReview);
+  // A malformed resumeAfter is dropped rather than making the session unreadable (#330).
+  const resumeAfter =
+    typeof rawResumeAfter === 'string' && rawResumeAfter.length <= 64 && Number.isFinite(Date.parse(rawResumeAfter))
+      ? rawResumeAfter
+      : undefined;
   return {
     ...rest,
     schemaVersion: 2,
@@ -148,6 +168,7 @@ function parseSession(raw: unknown, handle: string): SessionRecord | null {
     threadId: s.threadId ?? null,
     turnToken: s.turnToken ?? null,
     turnCount: s.turnCount ?? 0,
+    ...(resumeAfter ? { resumeAfter } : {}),
     ...(rawProjectInstructionsHash ? { projectInstructionsHash: rawProjectInstructionsHash } : {}),
     ...(lastReview ? { lastReview } : {}),
   };
@@ -162,17 +183,22 @@ function readRecord(file: string, handle: string): SessionRecord | null {
 function active(s: SessionRecord): boolean {
   return isRecordedProcessAlive(s.activePid, s.activePidIdentity);
 }
+/**
+ * Whether an idle session has passed its retention lifetime. A rate-limited session stays alive
+ * until its `resumeAfter` (bounded to {@link MAX_RATE_LIMIT_RESUME_MS} after `lastUsedAt`) plus
+ * the normal idle lifetime (#330).
+ */
+function isSessionIdleExpired(s: SessionRecord, now = Date.now()): boolean {
+  if (active(s)) return false;
+  const lastUsedMs = Date.parse(s.lastUsedAt);
+  const expiresAt = rateLimitRetentionDeadlineMs(lastUsedMs, s.resumeAfter) ?? lastUsedMs + DEFAULT_SESSION_TTL_MS;
+  return now > expiresAt;
+}
 export function getSession(handle: string, options: GetSessionOptions = {}): SessionRecord | null {
   const file = getSessionFilePath(handle);
   if (!file) return null;
   const s = readRecord(file, handle);
-  if (
-    !s ||
-    s.state === 'closed' ||
-    s.state === 'invalidated' ||
-    (!active(s) && Date.now() - Date.parse(s.lastUsedAt) > DEFAULT_SESSION_TTL_MS)
-  )
-    return null;
+  if (!s || s.state === 'closed' || s.state === 'invalidated' || isSessionIdleExpired(s)) return null;
   if (
     (options.backend && s.backend !== options.backend) ||
     (options.workspace && canonicalPath(s.workspace) !== canonicalPath(options.workspace))
@@ -193,7 +219,7 @@ export function unavailableSessionState(handle: string, workspace: string): 'clo
   const s = readRecord(file, handle);
   if (!s || canonicalPath(s.workspace) !== canonicalPath(workspace)) return undefined;
   if (s.state === 'closed' || s.state === 'invalidated') return s.state;
-  return !active(s) && Date.now() - Date.parse(s.lastUsedAt) > DEFAULT_SESSION_TTL_MS ? 'expired' : undefined;
+  return isSessionIdleExpired(s) ? 'expired' : undefined;
 }
 function parseSessionOptions(options?: number | AbortSignal | FileLockOptions | BackendReadContext): {
   budget?: ExecutionBudget;
@@ -363,7 +389,8 @@ export async function acquireSessionTurn(
       s.turnCount = (s.turnCount || 0) + 1;
       s.lastUsedAt = new Date().toISOString();
 
-      // Persist turn record atomically.
+      // Persist turn record atomically. `resumeAfter` stays on the record until the backend turn
+      // actually runs and finishes, so any failure before launch preserves rate-limit retention (#330).
       // Note: atomicWrite and fs.rename are atomic OS operations that cannot be
       // interrupted mid-stream without risking corrupted temporary state on disk.
       await atomicWrite(file, JSON.stringify(s));
@@ -435,6 +462,7 @@ export async function updateSession(
       'lastReview',
       'snapshotName',
       'projectInstructionsHash',
+      'resumeAfter',
     ] as const;
     for (const key of Object.keys(updates))
       if (!allowed.includes(key as (typeof allowed)[number])) throw new Error(`Immutable session field: ${key}`);
@@ -744,7 +772,7 @@ async function sweepExpiredSessions(dir: string): Promise<void> {
       const handle = name.slice(0, -5);
       await withSessionLock(handle, async file => {
         const s = readRecord(file, handle);
-        if (s && !active(s) && Date.now() - Date.parse(s.lastUsedAt) > DEFAULT_SESSION_TTL_MS) {
+        if (s && isSessionIdleExpired(s)) {
           await fsp.rm(file, { force: true });
           invalidateHistoryCache(handle);
         }

@@ -1,0 +1,237 @@
+/**
+ * Continuing an ended `delegate` task with a follow-up message through `session` action `send` (#330).
+ *
+ * @remarks
+ * Keeps the original task's role, scope, checks, loop supervision, backend, model, explicit
+ * reasoning effort, price limit, workspace and root without restating the task. When the earlier
+ * CoAgent8 session cannot be continued (closed, expired, invalidated or missing a native thread),
+ * starts a fresh session on the same backend, model and effort, seeded with the original task,
+ * earlier messages, scope, checks and a notice to inspect the work tree first.
+ *
+ * @packageDocumentation
+ */
+import crypto from 'node:crypto';
+import { loadConfig } from '../../config.js';
+import { ToolError } from '../../contracts/index.js';
+import type { ExecutionRequest } from '../../execution/controller.js';
+import { isRecordedProcessAlive } from '../../sessions/activity.js';
+import { readRoot } from '../../sessions/roots.js';
+import { getSession } from '../../sessions/session.js';
+import {
+  activeContinuationOf,
+  claimTaskContinuation,
+  createTaskHandle,
+  readTask,
+  releaseTaskContinuation,
+  taskMessageRefusal,
+  taskStillRunning,
+} from '../../sessions/tasks.js';
+import { normalizeScopeEntry } from '../../workspace/changes.js';
+import { canonicalPath } from '../../workspace/identity.js';
+import { resolveWorkspacePath } from '../../workspace/workspace.js';
+import { formatTaskStarted } from './async-task.js';
+import { delegatePrompt, formatLoopReviewTask, startAsyncDelegate, type DelegateHandlerOptions } from './delegate.tool.js';
+
+/** Execution options passed from the MCP server (or direct caller) to `session` action `send`. */
+export interface SendTaskMessageOptions extends DelegateHandlerOptions {
+  abortSignal?: AbortSignal | null;
+}
+
+/**
+ * Stable fingerprint of a `session` action `send` request id: hashes only `task_handle` and
+ * `message` so a repeated `request_id` still returns the existing task even when the first call
+ * continued the native session and a later retry would seed (#330).
+ */
+export function sendRequestFingerprint(taskHandle: string, message: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify({ action: 'send', taskHandle, message }))
+    .digest('hex');
+}
+
+/**
+ * Builds the prompt for seeding a fresh session when an ended `delegate` task's earlier session
+ * cannot be continued (#330).
+ */
+export function seededDelegatePrompt(
+  originalTask: string,
+  earlierMessages: readonly string[],
+  newMessage: string,
+  scope: readonly string[],
+  checks: readonly string[],
+  loop = false,
+  resultSection = false,
+): string {
+  const body = [
+    'This is a fresh session continuing an earlier attempt whose native session is no longer available.',
+    'The work tree may already hold changes of the earlier attempt; inspect it with git status and git diff first before editing.',
+    '',
+    'ORIGINAL TASK:',
+    originalTask,
+    ...(earlierMessages.length ? ['', 'EARLIER MESSAGES:', ...earlierMessages.map((msg, i) => `${i + 1}. ${msg}`)] : []),
+    '',
+    'NEW MESSAGE:',
+    newMessage,
+  ].join('\n');
+  return delegatePrompt(body, scope, checks, loop, resultSection);
+}
+
+/**
+ * Sends a follow-up message to an ended `delegate` task, starting one linked continuation turn
+ * (either in its native session or in a freshly seeded session).
+ * @throws `INPUT_LIMIT` for missing/empty arguments, non-delegate tasks, oversized messages/chains
+ * or mismatched `request_id`; `SESSION_INVALID` for unknown tasks, workspace mismatches or seeds
+ * without stored task text; `SESSION_BUSY` for running tasks, already-continued tasks, busy
+ * sessions or overlapping writers; and all delegate consent/price/root refusals.
+ */
+export async function handleSendTaskMessage(
+  args: { task_handle?: unknown; message?: unknown; request_id?: unknown },
+  workspace: string,
+  options: SendTaskMessageOptions = {},
+) {
+  const taskHandle = typeof args.task_handle === 'string' ? args.task_handle.trim() : '';
+  if (!taskHandle) throw new ToolError('INPUT_LIMIT', 'Validation Error: task_handle is required for action "send".');
+  const message = typeof args.message === 'string' ? args.message.trim() : '';
+  if (!message) throw new ToolError('INPUT_LIMIT', 'Validation Error: message must be a non-empty string for action "send".');
+  const requestId = typeof args.request_id === 'string' && args.request_id.trim() ? args.request_id.trim() : undefined;
+
+  // Send starts a turn and needs an existing workspace directory.
+  const verifiedWorkspace = resolveWorkspacePath(workspace);
+
+  const prev = readTask(taskHandle);
+  if (!prev) throw new ToolError('SESSION_INVALID', `No task ${taskHandle.slice(0, 80)}.`);
+  if (canonicalPath(prev.workspace) !== canonicalPath(verifiedWorkspace)) {
+    throw new ToolError('SESSION_INVALID', `Task ${prev.taskHandle} belongs to another workspace.`);
+  }
+  const role = prev.role ?? 'delegate';
+  if (role !== 'delegate') {
+    const sessionHint = prev.sessionHandle ? `session_handle=${prev.sessionHandle}` : 'its session_handle';
+    throw new ToolError(
+      'INPUT_LIMIT',
+      `session action "send" only continues delegate tasks; this task is a ${role} task. Call ${role} with ${sessionHint} instead.`,
+    );
+  }
+  if (prev.state === 'running') throw taskStillRunning(prev.taskHandle);
+
+  const fingerprint = requestId ? sendRequestFingerprint(prev.taskHandle, message) : undefined;
+  const idempotentHandle = requestId ? createTaskHandle(`${verifiedWorkspace}\n${requestId}`) : undefined;
+  if (idempotentHandle) {
+    const existing = readTask(idempotentHandle);
+    if (existing) {
+      if (existing.requestFingerprint !== fingerprint) {
+        throw new ToolError('INPUT_LIMIT', `request_id '${requestId!.slice(0, 80)}' was already used for a different delegation.`);
+      }
+      return formatTaskStarted(existing, { role: 'delegate', clientName: options.clientName });
+    }
+  }
+
+  const earlierMessages = Array.isArray(prev.messages) ? prev.messages : [];
+  const refusal = taskMessageRefusal(prev.originalTask, earlierMessages, message);
+  if (refusal) throw new ToolError('INPUT_LIMIT', refusal);
+
+  const activeSuccessor = activeContinuationOf(prev);
+  if (activeSuccessor && activeSuccessor !== idempotentHandle) {
+    throw new ToolError(
+      'SESSION_BUSY',
+      `Task ${prev.taskHandle} was already continued by ${activeSuccessor}; send to ${activeSuccessor} instead.`,
+    );
+  }
+
+  const existingSession = prev.sessionHandle
+    ? getSession(prev.sessionHandle, { backend: prev.backend, workspace: verifiedWorkspace })
+    : null;
+  if (existingSession && isRecordedProcessAlive(existingSession.activePid, existingSession.activePidIdentity)) {
+    throw new ToolError('SESSION_BUSY', `Session '${existingSession.sessionHandle}' is currently busy executing another turn.`);
+  }
+  const shouldSeed = !existingSession || !existingSession.threadId;
+  if (shouldSeed && !prev.originalTask) {
+    throw new ToolError(
+      'SESSION_INVALID',
+      'This task record has no stored task text and its session cannot be continued; start a new delegate call with the full task instead.',
+    );
+  }
+
+  const scopeEntries = Array.isArray(prev.scope) ? prev.scope : [];
+  const normalizedScope = scopeEntries.map(entry => {
+    const normalized = normalizeScopeEntry(entry);
+    if (normalized === null) {
+      throw new ToolError('INPUT_LIMIT', `Scope entry '${entry.slice(0, 120)}' is absolute or leaves the workspace.`);
+    }
+    return normalized;
+  });
+  const effectiveScope = normalizedScope.includes('') ? [] : normalizedScope;
+  const checks = Array.isArray(prev.checks) ? [...prev.checks] : [];
+  const loop = prev.loop === true;
+
+  const startWarnings: string[] = [];
+  if (prev.loop === undefined) {
+    startWarnings.push('The earlier task record does not say whether loop was enabled; continuing without the server loop.');
+  }
+  let root: { handle?: string; continuesTask?: string } = {};
+  if (prev.rootHandle) {
+    const existingRoot = readRoot(prev.rootHandle);
+    if (existingRoot) {
+      root = { handle: prev.rootHandle, continuesTask: prev.taskHandle };
+    } else {
+      startWarnings.push(`Earlier root ${prev.rootHandle} was pruned; started a new root.`);
+    }
+  }
+
+  const config = loadConfig();
+  const resultSection = config.delegate?.resultSection === true;
+  const nextMessages = [...earlierMessages, message];
+  const prompt = shouldSeed
+    ? seededDelegatePrompt(prev.originalTask!, earlierMessages, message, effectiveScope, checks, loop, resultSection)
+    : delegatePrompt(message, effectiveScope, checks, loop, resultSection);
+  const reviewTask = formatLoopReviewTask(prev.originalTask, nextMessages);
+
+  const request: ExecutionRequest = shouldSeed
+    ? {
+        backend: prev.backend,
+        ...(prev.model ? { model: prev.model } : {}),
+        ...(prev.reasoningEffort ? { reasoning_effort: prev.reasoningEffort } : {}),
+        ...(prev.outputPriceBelow !== undefined ? { output_price_below: prev.outputPriceBelow } : {}),
+      }
+    : {
+        backend: prev.backend,
+        session_handle: prev.sessionHandle,
+        ...(prev.model && prev.model !== existingSession!.model ? { model: prev.model } : {}),
+        ...(prev.reasoningEffort ? { reasoning_effort: prev.reasoningEffort } : {}),
+        ...(prev.outputPriceBelow !== undefined ? { output_price_below: prev.outputPriceBelow } : {}),
+      };
+  // A record written before #330 does not say whether it had an explicit effort, so it gets the
+  // treatment of an ordinary request: the session's effort and the check against the CLI's list.
+  const recordedSelection = prev.loop !== undefined;
+
+  const { abortSignal, ...delegateOptions } = options;
+  return startAsyncDelegate({
+    prompt,
+    publicInput: message,
+    reviewTask,
+    scope: effectiveScope,
+    checks,
+    loop,
+    request,
+    workspaceCwd: verifiedWorkspace,
+    abortSignal: abortSignal ?? null,
+    requestId,
+    customFingerprint: fingerprint,
+    root,
+    taskMetadata: {
+      loop,
+      ...(prev.originalTask !== undefined ? { originalTask: prev.originalTask } : {}),
+      messages: nextMessages,
+      continues: prev.taskHandle,
+      ...(prev.outputPriceBelow !== undefined ? { outputPriceBelow: prev.outputPriceBelow } : {}),
+    },
+    beforeLaunch: async successorHandle => {
+      await claimTaskContinuation(prev.taskHandle, successorHandle);
+    },
+    rollbackLaunch: async successorHandle => {
+      await releaseTaskContinuation(prev.taskHandle, successorHandle);
+    },
+    recordedSelection,
+    startWarnings,
+    options: delegateOptions,
+  });
+}

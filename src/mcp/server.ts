@@ -449,6 +449,7 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
         throw new ToolError('INPUT_LIMIT', COORDINATE_REMOVED);
       }
       const args = validateToolArguments(request.params.arguments, definition.inputSchema as Schema) as ToolArguments;
+      const isSessionSend = name === CANONICAL_TOOL_NAMES.SESSION && args.action === 'send';
       endActivity = beginServerActivity();
 
       switch (name) {
@@ -462,15 +463,18 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
             args as { session_handle?: string; task_handle?: string; root_handle?: string; workspace_path?: string },
           );
         case CANONICAL_TOOL_NAMES.SESSION: {
-          // Sessions of a deleted directory can still be listed, read and closed.
-          const deleted = deletedSessionWorkspace(args.workspace_path);
-          if (deleted) return await handleSession(args, deleted);
+          // Sessions of a deleted directory can still be listed, read and closed; action send
+          // starts a turn and refuses a deleted workspace via resolveWorkspace below (#330).
+          if (!isSessionSend) {
+            const deleted = deletedSessionWorkspace(args.workspace_path);
+            if (deleted) return await handleSession(args, deleted);
+          }
           break;
         }
       }
-      if (executionNames.has(name) && !(name === CANONICAL_TOOL_NAMES.RUN && args.action === 'issue')) {
-        const mode = resolveExecutionMode(args.mode, name === CANONICAL_TOOL_NAMES.DELEGATE ? 'async' : 'sync');
-        const resolvedTimeoutMs = resolveTurnTimeout(mode, args.timeout_ms, resolveExecutionLimits());
+      if ((executionNames.has(name) && !(name === CANONICAL_TOOL_NAMES.RUN && args.action === 'issue')) || isSessionSend) {
+        const mode = isSessionSend ? 'async' : resolveExecutionMode(args.mode, name === CANONICAL_TOOL_NAMES.DELEGATE ? 'async' : 'sync');
+        const resolvedTimeoutMs = resolveTurnTimeout(mode, isSessionSend ? undefined : args.timeout_ms, resolveExecutionLimits());
         budget = createExecutionBudget({
           totalBudgetMs: resolvedTimeoutMs,
           parentSignal: extra.signal,
@@ -491,6 +495,7 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
       const execOptions = { ...consent, budget, context: readContext, ...(serverClock ? { clock: serverClock } : {}) };
       // Every call that can start a model turn needs the user's consent to run agents on the host (#211).
       const startsTurns =
+        isSessionSend ||
         (
           [
             CANONICAL_TOOL_NAMES.REVIEW,
@@ -505,7 +510,17 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
       if (startsTurns) await ensureHostConsent(hostConsentPrompt(budget), extra.signal);
       switch (name) {
         case CANONICAL_TOOL_NAMES.SESSION:
-          return await handleSession(args, cwd);
+          return isSessionSend
+            ? withWorkspace(
+                await handleSession(args, cwd, {
+                  abortSignal: extra.signal,
+                  ...execOptions,
+                  clientName: server.getClientVersion()?.name,
+                  askChecks: checkApprovalPrompt(budget),
+                }),
+                workspace,
+              )
+            : await handleSession(args, cwd);
         case CANONICAL_TOOL_NAMES.RUN:
           // The issue action returns a bug report, not an execution result.
           return args.action === 'issue'
@@ -547,8 +562,9 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
       }
     } catch (err) {
       const message = redactDiagnostic((err as Error).message);
-      if (executionNames.has(name)) {
-        const raw = request.params.arguments;
+      const raw = request.params.arguments;
+      const isSessionSendError = name === CANONICAL_TOOL_NAMES.SESSION && raw?.action === 'send';
+      if (executionNames.has(name) || isSessionSendError) {
         const provider = typeof raw?.backend === 'string' && ['codex', 'agy', 'claude'].includes(raw.backend) ? raw.backend : null;
         const code = errorCodeOf(err);
         // A call refused before launch names the model the caller asked for, not "provider default".

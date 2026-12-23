@@ -30,6 +30,7 @@ export interface ToolArguments extends ExecutionRequest {
   limit?: number;
   mode?: 'async' | 'sync';
   request_id?: string;
+  message?: string;
   checks?: string[];
   reviewer_checks?: 'none' | 'run';
 }

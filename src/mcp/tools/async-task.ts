@@ -51,13 +51,14 @@ const ROLE_LABELS: Readonly<Record<TaskRole, string>> = Object.freeze({
 /**
  * Formats the immediate handle response returned when an asynchronous tool call starts.
  * @param task - Recorded task handle and metadata.
- * @param options - Role label and connected client name for wake-up guidance.
+ * @param options - Role label, connected client name for wake-up guidance, and any start warnings.
  */
-export function formatTaskStarted(task: DelegationTask, options: { role: TaskRole; clientName?: string }) {
+export function formatTaskStarted(task: DelegationTask, options: { role: TaskRole; clientName?: string; warnings?: readonly string[] }) {
   const { argv, env } = waitCommand(task.taskHandle);
   const wakeup = BACKGROUND_WAKE_CLIENTS.test(options.clientName ?? '') ? 'background_wait' : 'none';
   const finished = isTaskFinished(task.state);
   const label = ROLE_LABELS[options.role];
+  const warnings = options.warnings?.filter(Boolean) ?? [];
   const editWarning =
     options.role === 'delegate'
       ? ' Do not edit this work tree while the worker runs.'
@@ -71,6 +72,7 @@ export function formatTaskStarted(task: DelegationTask, options: { role: TaskRol
   const lines = [
     `${label} ${finished ? 'already finished.' : 'started.'}`,
     `task_handle: ${task.taskHandle}`,
+    ...(task.continues ? [`continues: ${task.continues}`] : []),
     ...(task.rootHandle ? [`root_handle: ${task.rootHandle}`] : []),
     `session_handle: ${task.sessionHandle}`,
     `state: ${task.state}`,
@@ -78,6 +80,7 @@ export function formatTaskStarted(task: DelegationTask, options: { role: TaskRol
     `wakeup: ${wakeup}`,
     `wait_argv: ${JSON.stringify(argv)}`,
     ...(Object.keys(env).length ? [`wait_env: ${JSON.stringify(env)}`] : []),
+    ...(warnings.length ? ['', ...warnings.map(warning => `Warning: ${warning}`)] : []),
     '',
     finished
       ? 'Read the result with the session tool, action task.'
@@ -95,12 +98,14 @@ export function formatTaskStarted(task: DelegationTask, options: { role: TaskRol
     structuredContent: {
       schemaVersion: 1,
       taskHandle: task.taskHandle,
+      ...(task.continues ? { continues: task.continues } : {}),
       ...(task.rootHandle ? { rootHandle: task.rootHandle } : {}),
       ...(task.parentTask ? { parentTask: task.parentTask } : {}),
       sessionHandle: task.sessionHandle,
       state: task.state,
       ...(task.timeoutMs !== undefined ? { timeoutMs: task.timeoutMs } : {}),
       ...(task.timeoutBound ? { timeoutBound: task.timeoutBound } : {}),
+      ...(warnings.length ? { warnings } : {}),
       wakeup,
       waitArgv: argv,
       waitEnv: env,

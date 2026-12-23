@@ -288,7 +288,11 @@ function runTurn() {
     return;
   }
   if (mode === 'rate') {
-    completeTurn('failed', { message: 'HTTP 429 Too Many Requests', codexErrorInfo: 'usageLimitExceeded', additionalDetails: null });
+    completeTurn('failed', {
+      message: process.env.CODEX_FIXTURE_RATE_MESSAGE || 'HTTP 429 Too Many Requests',
+      codexErrorInfo: 'usageLimitExceeded',
+      additionalDetails: null,
+    });
     return;
   }
   if (mode === 'http-failure') {

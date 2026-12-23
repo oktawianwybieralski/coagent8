@@ -1667,17 +1667,55 @@ scope never hides a change, the whole-tree record stays where it was, and a requ
 claimed before anything else happens.
 
 **Task contract.** Start is `delegate`, inspect is `session` with `action: task` or `root`,
-continue is `delegate` with `session_handle`, and cancel is `cancel`. A task record carries its
-`taskHandle`, `rootHandle`, optional `parentTask`, `depth`, `scope`, `sessionHandle`, actual
-backend and model. States stay those of the task records as built: `running`, `completed`,
-`failed`, `cancelled`, `timed_out`, `interrupted`, and `rate_limited` (#262): a turn whose final
-error is `RATE_LIMITED` ends there, final like `failed`. Its record keeps `scope`, the
-`checks` of a `delegate` call and, when the provider's error gives the reset as a field, an
-absolute time or a relative "Resets in" form counted from the error, `resumeAfter`. The task
-text says when the limit resets and to continue with `session_handle` and a short task, or to
-choose another backend; nothing resumes it automatically. Roles and profiles per task belong to
-group 3 of the [0.8.0 plan](ROADMAP.md#080-plan). `mode: "sync"` has no task, so it refuses
-`root_handle`, `parent_task` and the continuation of a session in a root.
+continue is `session` with `action: send` (for an ended `delegate` task, #330) or `delegate`
+with `session_handle`, and cancel is `cancel`. Task records live in `<data>/delegations/` and
+carry `taskHandle`, `rootHandle`, optional `parentTask`, `depth`, `scope`, `sessionHandle`,
+actual backend and model, plus the continuation metadata added for `send` (`loop`, bounded
+`originalTask` up to 256 KiB for async `delegate` calls, follow-up `messages` up to 64 KiB
+each / 100 entries / 512 KiB combined with `originalTask`, `continues`, `continuedBy`,
+explicit `reasoningEffort`, and `outputPriceBelow`; `action: task` omits `originalTask`,
+`messages`, `checks`, and internal continuation claimer PID fields). Async task records keep
+`originalTask` and `messages` even when `coagent8_HISTORY=off`, so seeding and looped reviews
+work; finished records are pruned after 7 days, except `rate_limited` records with
+`resumeAfter`, which are kept until bounded `resumeAfter` (capped at 8 days) plus the 2-hour
+session idle lifetime. Calling `session` with `action: "close"` and `delete_history: true`
+strips `originalTask` and `messages` from finished task records of that session (also when
+`coagent8_HISTORY=off`), after which a later `send` cannot seed from them. States stay those
+of the task records as built: `running`, `completed`, `failed`, `cancelled`, `timed_out`,
+`interrupted`, and `rate_limited` (#262): a turn whose final error is `RATE_LIMITED` ends
+there, final like `failed`. Its record keeps `scope`, the `checks` of a `delegate` call and,
+when the provider's error gives the reset as a field, an absolute time or a relative "Resets
+in" form counted from the error, `resumeAfter`. A `rate_limited` task's session stays alive
+until `resumeAfter` (bounded to at most 8 days past `lastUsedAt`) plus the normal 2-hour idle
+lifetime, both on read and in the expiration sweep, and `resumeAfter` is preserved if a later
+start fails before the backend turn runs. The task text says when the limit resets
+and to continue a `delegate` task with `session` (`action: "send"` and `task_handle`), or to
+choose another backend; nothing resumes it automatically.
+
+`session` with `action: "send"` accepts only ended `delegate` tasks (running tasks are refused
+with advice to wait or `cancel`; `review` and `consult` tasks are refused naming their
+`session_handle`). It runs through the same server execution setup, consent, price limit,
+writer claim, nested-turn refusal, job helper requirement and shared async start (including
+`loop` supervision and check approval, briefing the loop reviewer with the original task and
+all follow-up messages) as `delegate`, and refuses a deleted workspace. Each ended task has at
+most one successor (`continuedBy`, claimed with the claiming server's PID and process identity
+under the task lock before the turn starts and rolled back if the start fails before a turn;
+a stale claim with no successor record whose claiming process died or released it in this
+process may be taken over, while live claims block concurrent successors); `request_id`
+fingerprints only `task_handle` and `message`, so a repeat returns the existing continuation
+even across a switch to seeding. Native-session continuations pass the task's recorded model
+and explicit effort whenever they differ from the session's (and avoid inheriting a later
+turn's session effort when the task had none). When the earlier CoAgent8 session cannot be
+continued (closed, expired, invalidated or without a native thread), `send` seeds a fresh
+session on the same backend, model, effort and price limit with the original task, earlier
+messages, scope, checks, the new message and a notice to inspect the work tree with `git
+status` and `git diff` first. Seeded continuations preserve the recorded root, depth, parent
+and continuation grace by matching `continuesTask` in the root reservation (starting a new
+root with a warning if the earlier root was pruned, and refusing a cancelled root). Pre-change
+task records without `loop` continue with a warning (and refuse seeding if they lack stored
+task text). Roles and profiles per task belong to group 3 of the
+[0.8.0 plan](ROADMAP.md#080-plan). `mode: "sync"` has no task, so it refuses `root_handle`,
+`parent_task` and the continuation of a session in a root.
 
 **Writer ownership.** A scope becomes a claim: repository-relative paths, following the
 symbolic links that exist at the start, refused when they leave the repository or enter

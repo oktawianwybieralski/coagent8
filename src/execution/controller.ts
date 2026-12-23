@@ -69,7 +69,7 @@ import { planProjectInstructions, sessionInstructionHashUpdate } from './project
 import { recordQuotaCooldown, resetQuotaCooldown } from '../backends/availability.js';
 import { recordTurnSuccess } from '../backends/probe-cache.js';
 import { createExecutionBudget } from './runtime/budget.js';
-import { parseResetTimestamp } from '../backends/rate-limit.js';
+import { parseResetTimestamp, resumeAfterLimit } from '../backends/rate-limit.js';
 import { stripAnsi } from './cli-output.js';
 import { evaluateStateEnvelopeGate, notRunReason, type ReviewGateContext, type StateEnvelopeEvaluation } from '../review/index.js';
 import type {
@@ -113,6 +113,8 @@ export interface TurnStart {
   sessionHandle: string;
   backend: string;
   model: string | null;
+  /** Explicit reasoning effort passed by the caller or kept by the session (#330). */
+  reasoningEffort?: string;
 }
 
 export interface TaskOptions {
@@ -143,6 +145,8 @@ export interface TaskOptions {
     projectProfileCommit?: string;
     projectProfileHash?: string;
   };
+  /** The model and effort are the ones a task ran with; see {@link PrepareTaskOptions.recordedSelection} (#330). */
+  recordedSelection?: boolean;
   /**
    * Pre-resolved project profile from the original workspace (`null` when already checked and
    * none matched), passed by callers such as `review` before creating a snapshot copy (#335).
@@ -388,6 +392,7 @@ async function executeTaskInternal(
       // A review prompt is self-contained: a failed review with no native thread is retried in its session.
       allowFreshNativeThread: Boolean(options.reviewIdentity),
       profile: roleProfile(options.role ?? 'consult'),
+      recordedSelection: options.recordedSelection,
       resolvedProjectProfile: options.resolvedProjectProfile,
     });
     prepHandle.end();
@@ -615,6 +620,7 @@ async function executeTaskInternal(
       };
 
       let result: TerminalExecutionResult;
+      let backendRan = false;
       const effectiveThreadId = options.freshNativeSession ? null : session.threadId;
       const isFreshNativeTurn = !effectiveThreadId;
       const instructionPlan = planProjectInstructions({
@@ -685,7 +691,13 @@ async function executeTaskInternal(
           ...(options.requireEnvelope ? { requireCompleteTurn: true } : {}),
           ...(prepared.projectProfile ? { projectProfile: prepared.projectProfile } : {}),
         };
-        await options.onTurnStart?.({ sessionHandle: session.sessionHandle, backend: backend.id, model: model ?? null });
+        await options.onTurnStart?.({
+          sessionHandle: session.sessionHandle,
+          backend: backend.id,
+          model: model ?? null,
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+        });
+        backendRan = true;
         const runAdapter = () =>
           backend.adapter.execute(withAnswerLanguage(effectivePrompt, configSnapshot.config.answerLanguage), executionOptions);
         const raw: ExecutionResult = options.isolateGitCopy
@@ -764,6 +776,10 @@ async function executeTaskInternal(
         const raw = result as ExecutionResult;
         const protocolTrusted = !result.error || result.error.code !== 'PROTOCOL_ERROR';
         const turnSucceeded = !result.isError && result.status === 'completed';
+        const rateLimitResumeAfter =
+          backendRan && protocolTrusted && result.error?.code === 'RATE_LIMITED'
+            ? resumeAfterLimit(result.error, session.resumeAfter)
+            : undefined;
         if (protocolTrusted && (raw.nativeSessionId || raw.threadId) && (!options.freshNativeSession || turnSucceeded)) {
           await doUpdateSession(
             handle,
@@ -771,6 +787,7 @@ async function executeTaskInternal(
               threadId: raw.nativeSessionId || raw.threadId || null,
               ...(turnSucceeded && (options.snapshotName || options.freshNativeSession) ? { snapshotName: options.snapshotName } : {}),
               ...sessionInstructionHashUpdate(instructionPlan, isFreshNativeTurn, turnSucceeded),
+              ...(backendRan ? { resumeAfter: rateLimitResumeAfter } : {}),
               model: raw.model || model,
               reasoningEffort,
               cliVersion: backend.probe.version,
@@ -778,6 +795,8 @@ async function executeTaskInternal(
             },
             token,
           );
+        } else if (backendRan && (rateLimitResumeAfter !== undefined || session.resumeAfter !== undefined) && !options.freshNativeSession) {
+          await doUpdateSession(handle, { resumeAfter: rateLimitResumeAfter }, token);
         }
         if (result.error?.code === 'SESSION_INVALID' && !options.freshNativeSession) {
           await doUpdateSession(handle, { state: 'invalidated', threadId: null, lastErrorCode: result.error.code }, token);
