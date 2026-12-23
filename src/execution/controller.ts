@@ -59,6 +59,7 @@ import type { ExecutionOptions, ExecutionResult, TerminalExecutionResult } from 
 import {
   ToolError,
   errorCodeOf,
+  terminalStatusOf,
   type AdapterEvent,
   type ProviderId,
   type ResolvedProjectProfile,
@@ -750,7 +751,7 @@ async function executeTaskInternal(
         const code = errorCodeOf(err);
         result = {
           isError: true,
-          status: 'failed',
+          status: terminalStatusOf(code),
           output: '',
           error: { code, message: redactDiagnostic((err as Error).message), retryable: false },
           truncated: code === 'BUFFER_LIMIT',

@@ -25,6 +25,8 @@ const { adapterRegistry } = require('../../src/backends/registry.ts');
 const { executeTask } = require('../../src/execution/controller.ts');
 const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
 const { saveConfig } = require('../../src/config.ts');
+const { createHistoryWriter } = require('../../src/sessions/history/index.ts');
+const { getSession } = require('../../src/sessions/session.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
 
 const originalRegistry = {
@@ -229,4 +231,57 @@ test('idle activity and streaming events cannot reset or extend the budget deadl
   } finally {
     budget.dispose();
   }
+});
+
+/** Runs a turn whose history writer is created by `stop`: after the session lock, before the CLI start. */
+async function stoppedBeforeCli(stop) {
+  let executeCalled = false;
+  adapterRegistry.codex = {
+    id: 'codex',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'gpt-5' } }),
+    execute: async () => {
+      executeCalled = true;
+      throw new Error('Must not execute');
+    },
+  };
+  await saveConfig({
+    defaultBackend: 'codex',
+    routing: { strategy: 'fixed', allowedBackends: ['codex'] },
+    governance: { models: { allow: ['gpt-5'] } },
+  });
+
+  let now = 1000;
+  const clock = () => now;
+  const caller = new AbortController();
+  const budget = createExecutionBudget({ totalBudgetMs: 60000, teardownAllowanceMs: 1000, parentSignal: caller.signal, clock });
+  try {
+    const outcome = await executeTask('prompt', 'public', { backend: 'codex' }, tempDir, caller.signal, null, {
+      budget,
+      clock,
+      createHistoryWriter: (...args) => {
+        stop({ endBudget: () => (now += 120000), cancel: () => caller.abort() });
+        return createHistoryWriter(...args);
+      },
+    });
+    assert.equal(executeCalled, false, 'the CLI must not start');
+    assert.equal(getSession(outcome.sessionHandle, { workspace: tempDir }).state, 'idle', 'the session is released');
+    return outcome;
+  } finally {
+    budget.dispose();
+  }
+}
+
+test('a time limit that ends between the session lock and the CLI start is timed_out', async () => {
+  const outcome = await stoppedBeforeCli(({ endBudget }) => endBudget());
+  assert.equal(outcome.isError, true);
+  assert.equal(outcome.result.error.code, 'TIMEOUT');
+  assert.equal(outcome.result.status, 'timed_out');
+});
+
+test('a cancellation between the session lock and the CLI start is cancelled', async () => {
+  const outcome = await stoppedBeforeCli(({ cancel }) => cancel());
+  assert.equal(outcome.isError, true);
+  assert.equal(outcome.result.error.code, 'ABORTED');
+  assert.equal(outcome.result.status, 'cancelled');
 });

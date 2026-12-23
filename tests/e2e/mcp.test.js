@@ -138,3 +138,28 @@ test('MCP active EOF cancels CLI and writes terminal history before exit', async
   const session = JSON.parse(fs.readFileSync(path.join(dir, 'sessions', histories[0]), 'utf8'));
   assert.equal(session.activePid, null);
 });
+
+test('MCP stdio: a time limit that ends between the session lock and the CLI start leaves a timed_out turn', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-mcp-limit-'));
+  const c = connectStdio(process.execPath, [path.join(__dirname, 'turn-stopped-server.cjs')], {
+    env: { ...process.env, coagent8_DIR: dir, GEMINI_CLI_HOME: path.join(dir, 'original-home') },
+  });
+  t.after(async () => {
+    await c.cleanup();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await c.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fixture-client', version: '1' } });
+  c.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+
+  const consulted = await c.request('tools/call', {
+    name: 'consult',
+    arguments: { proposal: 'a question', backend: 'agy', workspace_path: dir, timeout_ms: 600000 },
+  });
+  const result = readResult(consulted.result);
+  assert.equal(result.error.code, 'TIMEOUT', result.text);
+  const history = await c.request('tools/call', {
+    name: 'session',
+    arguments: { action: 'history', session_handle: result.sessionHandle, workspace_path: dir },
+  });
+  assert.match(history.result.content[0].text, /Turn status: `timed_out`/);
+});

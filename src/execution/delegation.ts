@@ -17,7 +17,14 @@
  * @packageDocumentation
  */
 import crypto from 'node:crypto';
-import { errorCodeOf, ToolError, type TaskExecutionResult, type WorkspaceChanges } from '../contracts/index.js';
+import {
+  errorCodeOf,
+  terminalStatusOf,
+  ToolError,
+  type ExecutionError,
+  type TaskExecutionResult,
+  type WorkspaceChanges,
+} from '../contracts/index.js';
 import {
   MAX_ASYNC_TIMEOUT_MS,
   type BackendReadContext,
@@ -249,7 +256,7 @@ export async function executeDelegation(
           const batch = messages.waiting();
           const texts = batch.map(message => message.text);
           let started = false;
-          let refused: { code?: string; message?: string } | undefined;
+          let refused: Pick<ExecutionError, 'code' | 'message'> | undefined;
           try {
             const next = await inBudget(Number.POSITIVE_INFINITY, round =>
               turn(
@@ -278,8 +285,8 @@ export async function executeDelegation(
           if (started) continue;
           // Refused before it started: the earlier result stands, and the messages are named as not delivered.
           messages.refusal = refused?.message ?? 'its turn could not start';
-          const status = refused?.code === 'ABORTED' ? 'cancelled' : refused?.code === 'TIMEOUT' ? 'timed_out' : undefined;
-          if (status) {
+          const status = refused ? terminalStatusOf(refused.code) : 'failed';
+          if (status !== 'failed') {
             last = {
               ...last,
               isError: true,
@@ -903,19 +910,15 @@ function finalState(outcome: TaskExecutionResult): DelegationTask['state'] {
   const status = outcome.result.status;
   if (status === 'completed' || status === 'cancelled' || status === 'timed_out') return status;
   const code = outcome.result.error?.code;
-  if (code === 'ABORTED') return 'cancelled';
-  if (code === 'TIMEOUT') return 'timed_out';
   // Stopped at the provider's limit: the caller continues the session after the reset (#262).
   if (code === 'RATE_LIMITED') return 'rate_limited';
-  return 'failed';
+  return code ? terminalStatusOf(code) : 'failed';
 }
 
 /** The terminal state of a task whose operation threw, and when a provider limit resets. */
 function thrownState(err: unknown, recordedAt: number): Pick<DelegationTask, 'state' | 'resumeAfter'> {
   const code = errorCodeOf(err);
-  if (code === 'ABORTED') return { state: 'cancelled' };
-  if (code === 'TIMEOUT') return { state: 'timed_out' };
-  if (code !== 'RATE_LIMITED') return { state: 'failed' };
+  if (code !== 'RATE_LIMITED') return { state: terminalStatusOf(code) };
   const resumeAfter = parseResumeAfter({ message: (err as Error).message }, recordedAt);
   return { state: 'rate_limited', ...(resumeAfter ? { resumeAfter } : {}) };
 }
