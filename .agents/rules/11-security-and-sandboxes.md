@@ -54,10 +54,11 @@ and workspace-write profiles of earlier versions (owner decision 2026-11-21).
   hooks and instructions stop mistakes and are no sandbox: every turn still runs
   on the host with the user's account rights (#211).
 * **agy** runs `--dangerously-skip-permissions`; it keeps its subagents, which no
-  limit of the server sees (#200). On Windows every agy turn, its resume and the
-  check before it run with CoAgent8's own agy profile, which must configure no MCP
-  server or plugin (#224, see the current enforcement limits); elsewhere it keeps
-  the user's.
+  limit of the server sees (#200). When its `init` record names a permission mode
+  other than `always-proceed`, the turn warns once that agy may refuse actions
+  (#327). On Windows every agy turn, its resume and the check before it run with
+  CoAgent8's own agy profile, which must configure no MCP server or plugin (#224,
+  see the current enforcement limits); elsewhere it keeps the user's.
 * **Roles that answer** (consult, review) are told to leave the workspace as they
   found it. A review is bound to its snapshot, which the server checks again after
   the turn; a change blocks READY.

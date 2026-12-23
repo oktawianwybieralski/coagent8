@@ -82,6 +82,6 @@ owning documentation when behavior or contracts change.
 
 ## Windows job helper
 
-On Windows, `delegate` and its tests need the job helper. Install Rust, then run
+On Windows, every role and the test runner need the job helper. Install Rust, then run
 `cargo build --release --examples --bins` in `native/coagent8-job`. A package built on your
 machine carries a helper only after `node tooling/scripts/build-job-helper.cjs`.
