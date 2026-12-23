@@ -241,7 +241,7 @@ test('stable launcher runs in-process, preserves immutable getRuntimePath() for 
 
     // Cleanup removes unused v0, NEVER deletes v1 (active lease) or v2 (active pointer)
     const duringRun = await cleanupUnreferencedRuntimes(root, home, childEnv, { keepStableNamespaces: true });
-    assert.equal(fs.existsSync(r0.runtimePath), false, 'unused v0 removed');
+    assert.equal(fs.existsSync(r0.runtimePath), false, `unused v0 removed: ${JSON.stringify(duringRun)}`);
     assert.equal(fs.existsSync(r1.runtimePath), true, 'running server v1 preserved by lease');
     assert.equal(fs.existsSync(r2.runtimePath), true, 'pointer target v2 preserved');
     assert.ok(duringRun.removed.includes(r0.digest));
@@ -1330,3 +1330,128 @@ test('reused runtime copy atomically rebuilds missing or stale skills without re
   const leftoverSiblings = fs.readdirSync(copyDir).filter(name => name.startsWith('skills.tmp.') || name.startsWith('skills.old.'));
   assert.deepEqual(leftoverSiblings, [], 'no temp/old skills sibling directories left behind');
 });
+
+function holdFileWithoutSharing(filePath) {
+  return new Promise((resolve, reject) => {
+    const script =
+      '$s = [System.IO.File]::Open($env:LOCK_FILE, "Open", "Read", "None"); ' +
+      'Write-Output "READY"; ' +
+      '[void][Console]::In.ReadLine(); ' +
+      '$s.Dispose()';
+    const powershell = path.join(
+      process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows',
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
+      'powershell.exe',
+    );
+    const child = cp.spawn(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+      windowsHide: true,
+      env: { ...process.env, LOCK_FILE: filePath },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let settled = false;
+    let stdout = '';
+    let stderr = '';
+    const exitPromise = new Promise(done => {
+      child.once('exit', done);
+      child.once('error', done);
+    });
+    const fail = message => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      reject(new Error(message));
+    };
+    const timer = setTimeout(() => fail(`PowerShell lock helper did not become ready: ${stderr}`), 10_000);
+    child.stdout.on('data', chunk => {
+      stdout += chunk.toString('utf8');
+      if (!settled && stdout.includes('READY')) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({
+          release: () => child.stdin.write('\n'),
+          stop: async () => {
+            if (child.exitCode === null && child.signalCode === null) child.kill();
+            await exitPromise;
+          },
+        });
+      }
+    });
+    child.stderr.on('data', chunk => (stderr += chunk.toString('utf8')));
+    child.once('error', err => fail(err.message));
+    child.once('exit', code => fail(`PowerShell lock helper exited early (${code}): ${stderr}`));
+  });
+}
+
+test(
+  'cleanupUnreferencedRuntimes retries briefly locked copies once after a lasting lock on Windows',
+  { skip: process.platform !== 'win32' ? 'Windows file locking only' : false },
+  async t => {
+    const home = makeHome(t);
+    const root = coagentRootForHome(home);
+    const bundleA = path.join(home, 'a.cjs');
+    const bundleB = path.join(home, 'b.cjs');
+    const bundleC = path.join(home, 'c.cjs');
+    fs.writeFileSync(bundleA, validMcpBundle('copy A'));
+    fs.writeFileSync(bundleB, validMcpBundle('copy B'));
+    fs.writeFileSync(bundleC, validMcpBundle('copy C'));
+
+    const rA = await installAndVerifyRuntimeCopy({ home, runtimeSource: bundleA, version: '0.7.0' });
+    const rB = await installAndVerifyRuntimeCopy({ home, runtimeSource: bundleB, version: '0.7.1' });
+    const rC = await installAndSelectVerifiedRuntime({ home, runtimeSource: bundleC, version: '0.8.0', nodePath: process.execPath });
+
+    // Hold the earlier directory entry with a lasting lock and release the later one when the first removal fails.
+    const [first, second] = [rA, rB].sort((a, b) => a.digest.localeCompare(b.digest));
+    const firstHolder = await holdFileWithoutSharing(first.runtimePath);
+    let secondHolder;
+    try {
+      secondHolder = await holdFileWithoutSharing(second.runtimePath);
+      assert.throws(
+        () => fs.rmSync(first.runtimePath, { force: true }),
+        err => err.code === 'EPERM' || err.code === 'EBUSY',
+        'first copy must be locked before cleanup',
+      );
+      assert.throws(
+        () => fs.rmSync(second.runtimePath, { force: true }),
+        err => err.code === 'EPERM' || err.code === 'EBUSY',
+        'second copy must be locked before cleanup',
+      );
+
+      const origRmSync = fs.rmSync;
+      let sawBriefFirstFailure = false;
+      fs.rmSync = (target, options) => {
+        try {
+          return origRmSync(target, options);
+        } catch (err) {
+          if (String(target) === second.runtimeDir && !sawBriefFirstFailure) {
+            sawBriefFirstFailure = true;
+            secondHolder.release();
+          }
+          throw err;
+        }
+      };
+      let res;
+      try {
+        res = await cleanupUnreferencedRuntimes(root, home, process.env, { keepStableNamespaces: true });
+      } finally {
+        fs.rmSync = origRmSync;
+      }
+
+      assert.equal(sawBriefFirstFailure, true, `brief copy must fail on the first cleanup attempt: ${JSON.stringify(res)}`);
+      assert.ok(res.removed.includes(second.digest), `briefly locked copy should be removed: ${JSON.stringify(res)}`);
+      assert.equal(fs.existsSync(second.runtimeDir), false, 'briefly locked directory should be gone');
+      assert.ok(res.kept.includes(first.digest), `lasting lock copy should be kept: ${JSON.stringify(res)}`);
+      assert.equal(fs.existsSync(first.runtimeDir), true, 'lasting lock directory should stay');
+      assert.ok(
+        res.warnings?.some(w => w.includes(first.digest.slice(0, 12))),
+        `lasting lock should emit warning: ${JSON.stringify(res)}`,
+      );
+      assert.ok(res.kept.includes(rC.digest), 'active pointer copy should stay');
+    } finally {
+      await secondHolder?.stop();
+      await firstHolder.stop();
+    }
+  },
+);
