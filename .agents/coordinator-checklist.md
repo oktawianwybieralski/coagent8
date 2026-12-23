@@ -22,7 +22,7 @@ command or script that a line names with `[script]` checks that part of it.
 
 4. A non-trivial change: a `consult` on its plan first. Then `delegate` with a
    filled template of [`task-specs/`](task-specs/), `workspace_path`, `scope` and
-   the backend that `project.md` names. Independent tasks run in parallel.
+   the backend and model that `project.md` names. Independent tasks run in parallel.
 5. The cause before the fix; two findings in one area mean a redesign (rule 13
    "Review and fix decisions").
 6. Read the whole diff and the list of changed and untracked files against the
