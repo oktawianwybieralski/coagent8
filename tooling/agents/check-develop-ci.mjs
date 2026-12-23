@@ -1,7 +1,8 @@
 // Reports whether CI on `develop` is green (rule 16 "Red develop", #368).
 //
-// The newest finished run of `ci.yml` on `develop` decides. Queued, in-progress
-// and cancelled runs do not decide.
+// It is red while a red run of `ci.yml` there has no later green run that started after
+// it ended, whether a push, the daily schedule or a person started them. A run that skipped the tests counts: it ends green only for content
+// that a green run tested (#392).
 //
 // Usage:
 //   `node tooling/agents/check-develop-ci.mjs`
@@ -9,39 +10,31 @@
 //   `node tooling/agents/check-develop-ci.mjs --hook session-start`
 //     prints Claude Code SessionStart JSON and exits 0
 
-import { execFileSync } from 'node:child_process';
+import { standingRed } from './ci-run-state.mjs';
 import { isMainModule } from './is-main.mjs';
 import { REPOSITORY } from './repository-identity.mjs';
+import { GH_TIMEOUT_MS, runGh } from './run-gh.mjs';
 
 const BRANCH = 'develop';
 const WORKFLOW = 'ci.yml';
-// Two `gh` calls of at most 12 s each fit inside the 40 s SessionStart hook timeout.
-const GH_TIMEOUT_MS = 12000;
 
 const RED_ORDER =
   'Rule 16 "Red develop" (P0): the CI of develop is not green. ' +
   'Its repair is the first task, and only the PR that repairs it may merge there. ' +
   'Read the failed jobs (`gh run view <id> --log-failed`), find the cause, fix it with a test and tell the owner.';
 
-function runGh(args, timeout = GH_TIMEOUT_MS) {
-  return execFileSync('gh', args, {
-    encoding: 'utf8',
-    timeout,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-  });
-}
-
 /**
- * Decides the CI state of `develop` from its newest-first push runs and current
- * branch head commit.
+ * Decides the CI state of `develop` from its newest-first runs and current branch
+ * head commit. Pull request runs are ignored: a fork's branch can be named `develop`.
  *
- * @param {Array<{ status: string, conclusion: string, headSha: string, url: string }>} runs
+ * @param {Array<import('./ci-run-state.mjs').CiRun & { event: string, headSha: string, url: string }>} branchRuns
  * @param {string} headSha
  * @returns {{ state: 'green' | 'red' | 'unknown', detail: string }}
  */
-export function decide(runs, headSha) {
-  const decided = runs.find(run => run.status === 'completed' && run.conclusion !== 'cancelled');
+export function decide(branchRuns, headSha) {
+  const runs = branchRuns.filter(run => run.event !== 'pull_request');
+  const red = standingRed(runs);
+  const decided = red ?? runs.find(run => run.conclusion === 'success');
   const latest = runs.find(run => run.headSha === headSha);
   const merge = `newest merge ${headSha.slice(0, 7)}`;
   const note =
@@ -57,9 +50,9 @@ export function decide(runs, headSha) {
     };
   }
   const which = `commit ${decided.headSha.slice(0, 7)}, ${decided.url}`;
-  return decided.conclusion === 'success'
-    ? { state: 'green', detail: `CI of ${BRANCH} is green: ${which}${note}` }
-    : { state: 'red', detail: `CI of ${BRANCH} is ${decided.conclusion}: ${which}${note}` };
+  return red
+    ? { state: 'red', detail: `CI of ${BRANCH} is red (${red.conclusion || red.status}): ${which}${note}` }
+    : { state: 'green', detail: `CI of ${BRANCH} is green: ${which}${note}` };
 }
 
 /**
@@ -89,7 +82,7 @@ export function hookOutput(hook, result) {
   });
 }
 
-/** Queries the newest push runs of `ci.yml` on `develop` through `gh`. */
+/** Queries the newest runs of `ci.yml` on `develop` through `gh`. */
 export function developRuns({ limit, timeout }) {
   return JSON.parse(
     runGh(
@@ -102,12 +95,10 @@ export function developRuns({ limit, timeout }) {
         BRANCH,
         '--workflow',
         WORKFLOW,
-        '--event',
-        'push',
         '--limit',
         String(limit),
         '--json',
-        'status,conclusion,headSha,url',
+        'number,attempt,event,status,conclusion,startedAt,updatedAt,headSha,url',
       ],
       timeout,
     ),
@@ -116,7 +107,8 @@ export function developRuns({ limit, timeout }) {
 
 function readDevelopState() {
   try {
-    const headSha = runGh(['api', `repos/${REPOSITORY}/commits/${BRANCH}`, '--jq', '.sha'], GH_TIMEOUT_MS).trim();
+    const headSha = runGh(['api', `repos/${REPOSITORY}/commits/${BRANCH}`, '--jq', '.sha']).trim();
+    // Two calls with this timeout fit inside the 40 s timeout of the SessionStart hook.
     return decide(developRuns({ limit: 20, timeout: GH_TIMEOUT_MS }), headSha);
   } catch (error) {
     return {
