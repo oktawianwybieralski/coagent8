@@ -146,7 +146,7 @@ CI jobs, exact artifact provenance, soak evidence (concurrency/cancel/EOF/crashe
 recovery/leases/histories/memory), and independent approval bound to Base SHA,
 Candidate SHA, Tree SHA and Artifact SHA-256. No unresolved P1/P2; content changes
 invalidate approval. Procedures belong to the [quality gate](../.agents/rules/14-quality-gate.md)
-and [Git workflow](../.agents/rules/12-release-workflow.md).
+and [release workflow](../.agents/rules/12-release-workflow.md).
 
 ### Native VS Code acceptance
 

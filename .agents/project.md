@@ -10,7 +10,8 @@ core rule; it never relaxes one (agent-standards README "Precedence").
 - Release lines and tags: one line `X.Y.x` per maintained version (`1.0.x` from
   the first release candidate); releases are annotated tags `vX.Y.Z` on
   `develop` (betas) or on their line; fixes land on `develop` first and are
-  backported by squash PRs ([rule 12](rules/12-release-workflow.md)).
+  backported by squash PRs ([rule 16](rules/16-repository-and-pull-requests.md#branches),
+  [rule 12](rules/12-release-workflow.md)).
 - Issue tracker: GitHub Issues of `oktawianwybieralski/coagent8`.
 
 ## Languages
@@ -53,14 +54,15 @@ judgement rather than typing code.
 - Reviewer: CoAgent8 `review` with backend `codex` (see "Reviewers"), and
   CoAgent8 `consult` with backend `codex` on the plan of a non-trivial issue.
 
-Owner decisions 2026-11-27 and 2026-11-28: `agy` implements every change,
-and `codex` reviews it; nothing is delegated to `claude`, whose usage is saved
+Owner decisions 2026-11-27 and 2026-11-28: `agy` implements the changes (dependency
+updates and a task it failed twice are the coordinator's, below), and `codex`
+reviews them; nothing is delegated to `claude`, whose usage is saved
 (owner, 2026-11-28). A change to a boundary where a mistake directly exposes
 the user (the consent to run on the host, model consent and cost governance
 ([rule 11](rules/11-security-and-sandboxes.md)), secret redaction, the
 isolation of turns from the user's own tools, files and MCP servers, and the
-publication tooling that holds registry credentials
-([rule 12](rules/12-release-workflow.md))) gets the same `agy` implementation
+publication workflows and tooling
+([rule 17](rules/17-repository-settings.md))) gets the same `agy` implementation
 and `codex` review, and the coordinator checks its diff with extra care for
 the area's invariants. Every change gets the `codex` review (or its dated
 exception in "Reviewers") and the coordinator's own check of the diff after it.
@@ -68,19 +70,23 @@ Native runs of the claude CLI, when evidence needs one, are done by the
 coordinator, since an agy turn sees CoAgent8's agy profile as `USERPROFILE` on
 Windows (#224).
 
-Parallel work (owner decision 2026-11-27): each task gets its own git worktree
-in `../coagent8-worktrees/<type>-<short-name>` from `origin/develop`, and its
-delegate runs there (`workspace_path`); the main checkout stays the owner's.
-The coordinator removes the worktree and its branch once the PR is merged and
-`develop` is green.
+Parallel work (owner decision 2026-11-27): each task gets its own Git worktree
+([rule 14](rules/14-quality-gate.md#worktrees-and-local-files)), and its delegate
+runs there (`workspace_path`). Independent tasks run at the same time; the
+coordinator does not wait idle for a delegate, a review or CI.
 
-The task spec is self-contained: the issue, its `Acceptance criteria` and dated
+The [coordinator checklist](coordinator-checklist.md) gives the order of work and
+the [pr-workflow](skills/pr-workflow/SKILL.md) skill its steps. The task spec
+starts from a template in [`task-specs/`](task-specs/) and is self-contained: the issue, its `Acceptance criteria` and dated
 decisions quoted; the branch and base commit; the allowed paths (`scope`) and
 what is out of scope, with "stop and report" when the task needs more; the
 pattern to follow and the rules that apply; the exact check commands
-(`checks`); and what to return: changed paths, assumptions, each check as PASS,
-FAIL or NOT_RUN with its reason, and a PR body draft. One delegate session per
-worktree at a time; the coordinator runs the long suites itself.
+(`checks`); and what to return: changed paths, assumptions, the search behind each
+new function, each check as PASS, FAIL or NOT_RUN with its reason, and a PR body
+draft. One delegate session per worktree at a time; the coordinator runs the long
+suites itself. Besides the task text, a turn gets the instructions that
+[`coagent8.json`](coagent8.json) names once the owner lists this repository under
+`projects` in `~/.coagent8/config.json` (#335).
 
 The coordinator reads the whole diff and the list of changed and untracked
 files against the scope; the implementer's summary is an index, not proof. A
@@ -98,13 +104,21 @@ criteria. A READY review alone never merges a change.
   (owner instructions 2026-11-26 and 2026-11-27), followed by the coordinator's
   own check of the change (Agent roles). The `agy` review is no longer
   required, since `agy` now implements the change.
-- Exception while the current `codex` usage limit is used up, until it resets
-  on 2026-12-28 (owner decision 2026-12-23: an independent claude instead of
-  the codex review, and optionally agy as well): the required review
-  runs with backend `claude`, in a separate session, on every reviewed head; a
-  second review with backend `agy` is optional and never replaces it. A later
-  exhausted limit needs a new decision of the owner.
-- P2 deferral: allowed with the owner's dated decision.
+- Fallback (core rule 03 "Separation"): CoAgent8 `review` with backend `claude`
+  stands in for `codex` while the current `codex` usage limit is used up, until
+  it resets on 2026-12-28 (owner decision 2026-12-23). It runs in a separate
+  session on every reviewed head and is recorded as `Independent review (claude
+  in place of codex): ...; reason: <why>`. A second review with backend `agy` is
+  optional and never replaces it. A later exhausted limit needs a new decision
+  of the owner.
+- Comments after review (core rule 03 "Evidence in the PR"): not allowed; no
+  script of this project proves that only comments changed, so a new head is
+  reviewed again.
+- P2 deferral: allowed with the owner's dated decision and an issue.
+- P3 findings (core rule 03 "Severity"): listed once on an open issue of their
+  area that the PR does not close; the coordinator opens one when there is none.
+  An imprecise comment is corrected all the same
+  ([rule 13](rules/13-review.md#review-and-fix-decisions)).
 
 Owner decision 2026-11-21 (#208, #211): reviewers run on the host without a
 read-only sandbox, like every other role; this replaces the read-only mode of core
@@ -130,25 +144,34 @@ tool's configuration, for CoAgent8 `~/.coagent8/config.json`.
   as they come. Tags, releases, publication, force pushes and repository
   settings stay with the owner.
 
-## Findings labels
+## Issue types and labels
 
-- Kind: `bug`, `enhancement`, `documentation`, `question`, `tech-debt`,
-  `needs-triage`
-- Priority: `priority: high`, `priority: medium`, `priority: low`
-- Provenance: `found-in:vX.Y.Z` (the version where it was observed)
+- Types (core rule 02 "Backlog"): GitHub's issue types `Feature` (planned work),
+  `Bug` (a defect) and `Task` (maintenance, tech debt, chores). Every issue has
+  one; labels do not repeat it. `question` marks a question of a user.
+- Findings: `tech-debt` (a `Task` about dead code or cleanup),
+  `needs-triage` (a concern not yet proven), `cannot-reproduce` (closed as not
+  planned after a reproduction did not show the defect).
+- Priority: `priority: high`, `priority: medium`, `priority: low`.
+- Provenance: `found-in:vX.Y.Z` (the version where it was observed).
+- Grouping: one or more `area:` labels (the part of the product or repository
+  whose code changes) and `platform:` when only one system is concerned.
+- `epic` marks an issue with sub-issues and no other; `concept` an idea the
+  owner keeps, not planned work; `owner-decision` one that waits for the owner.
 
 ## Backlog
 
 GitHub Issues hold the whole backlog (owner requests 2026-11-02 and 2026-11-05): defects, findings
 and every planned result, each small enough to close. A planned result (a card) is an issue with its
 context, dated owner decisions, `Acceptance criteria` and its open steps as a task list; a step that gets its
-own PR becomes a sub-issue. Milestones: `0.8.0` (the release candidate) and `1.0.0`; an
+own PR becomes a sub-issue. A milestone names the release a planned result belongs to; an
 issue without a milestone is not scheduled. `docs/ROADMAP.md` is the direction document: the
 direction, the order of the milestones with links to their issues, and a table of the former card
 identifiers. A finding issue has a title that states the problem, then what is wrong or missing,
 `Evidence:` saying how it was verified and what was not, `Expected:` when it is not obvious, and
-`Acceptance criteria` with a condition that can be checked. It carries one kind label and,
-except for questions, one priority label. Whatever a change finds and does not fix becomes an
+`Acceptance criteria` with a condition that can be checked. It has one issue type and,
+except for questions, one priority label. A change to the `Acceptance criteria` of a planned
+issue needs the owner's dated decision, recorded in the issue. Whatever a change finds and does not fix becomes an
 issue, not a note in a PR. Issues, PRs and comments for people outside the project cite issue
 numbers, not internal identifiers.
 

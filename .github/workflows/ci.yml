@@ -1,6 +1,6 @@
 name: CI
 
-# Protected branches: develop and the release lines X.Y.x (release workflow rule 12).
+# Protected branches: develop and the release lines X.Y.x (rules 16 and 17).
 # The six job names below are the ruleset's required checks; renaming one blocks merges
 # until the ruleset is updated.
 on:

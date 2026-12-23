@@ -4,7 +4,7 @@ name: npm publish
 # GitHub Release is the owner's approval to publish its exact npm tarball to `latest`
 # through trusted publishing (OIDC) with provenance and move `next` to it, without
 # a GitHub environment (owner decision 2026-12-04).
-# Requires NPM_TRUSTED_PUBLISHING=true and a valid publisher (rule 12, section 8).
+# Requires NPM_TRUSTED_PUBLISHING=true and a valid publisher (rule 17, "Repository settings").
 on:
   release:
     types: [published]

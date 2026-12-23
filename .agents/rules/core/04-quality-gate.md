@@ -1,3 +1,8 @@
+---
+trigger: always_on
+description: Local checks each kind of change needs and how results are reported
+---
+
 # P1: Quality gate
 
 CI enforces the project's required checks on every PR. Locally, choose checks

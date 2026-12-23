@@ -1,3 +1,9 @@
+---
+trigger: glob
+globs: "src/**, extensions/**, native/**, tooling/**, tests/**, package.json, plugin.json, server.json"
+description: Runtime reliability, schema validation, synchronized metadata, dependency and responsibility boundaries, for code, tooling and package metadata
+---
+
 # P0: Architecture boundaries and runtime reliability
 
 CoAgent8 project rule. It adds requirements to the core rules in

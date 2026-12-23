@@ -1,3 +1,8 @@
+---
+trigger: model_decision
+description: Read before choosing or running checks, builds or tests, changing CI, creating, using or removing a worktree, editing files in the main checkout, starting or stopping processes, writing or deleting local files, or delegating a task
+---
+
 # P1: CoAgent8 quality gate
 
 CoAgent8 project rule. It adds scopes and checks to
@@ -26,6 +31,57 @@ before opening a PR or changing its title
 ([rule 12](12-release-workflow.md#6-changelog)). Both only read the Git history,
 so they apply to prose-only changes too.
 
+## CI
+
+CI (`.github/workflows/ci.yml`) runs on GitHub-hosted runners (owner decision
+2026-12-23: this stays). Its six jobs run on every PR and on every push to
+`develop` or a release line, whatever paths changed. CI is never the first run of a
+new or changed test: it passes locally first, on the platform at hand. A change
+of the workflow, the formatter, TypeScript or the test harness is checked in a
+clean checkout (a new worktree, `npm ci`, the steps in the order of `ci.yml`)
+before the push, since a pass on an existing build is not evidence for it.
+
+## Worktrees and local files
+
+- The main checkout belongs to the owner: it stays on `develop`, and an agent
+  never switches its branch or leaves changes in it. After a merge an agent may
+  update it with `git pull --ff-only` when its tree is clean.
+- A change is made in a worktree in `../coagent8-worktrees/`, in a folder named
+  after its branch with `/` turned into `-`, made from the main checkout:
+
+  ```bash
+  git fetch origin
+  git worktree add --no-track -b <type>/<short-name> ../coagent8-worktrees/<type>-<short-name> origin/develop
+  ```
+
+  A backport starts from its line instead. A worktree for a check alone gets a
+  `test/<what>` branch, never a detached HEAD. One branch has one worktree; a
+  task that continues on the branch reuses it.
+- The worktree and its local branch are removed in the session that ends their
+  use: after the squash merge and its green run on `develop`, or when the work is
+  dropped. First stop the processes started there, then
+  `git worktree remove <path>` and `git branch -D <branch>`. When Windows leaves
+  the folder behind, the same session deletes the rest of that folder, which it
+  has just checked, and runs `git worktree prune`.
+- An agent deletes nothing that may hold work: a worktree with uncommitted
+  changes, with ignored files other than `node_modules/`, build output,
+  `.artifacts/` and `.task/`, or whose HEAD is neither on a branch of `origin` nor the head
+  of a merged PR; a worktree another session uses; and a folder Git does not
+  know that the agent did not just remove itself. These go to the owner with
+  what they hold.
+- The coordinator's working notes (task specs, check reports, review texts, a
+  handoff for a restart) live in the worktree's `.task/` folder, which
+  `.gitignore` lists. No personal data, secrets or transcripts. The folder goes
+  with its worktree. A reviewer works on a snapshot without ignored files, so
+  instructions are passed inline in the `review` call, never as a path.
+- Other logs, drafts and scripts go to the session scratch directory (core rule
+  04), never next to the repository or into its tracked tree.
+- An agent stops only processes it started. It never touches the owner's running
+  MCP servers, `~/.coagent8/` or client registrations; a check that needs them
+  uses an isolated profile.
+- Suites that start processes run alone: no second full suite and no CoAgent8
+  review beside them ("Test runner" below).
+
 ## Test runner
 
 `node tests/run.cjs <file>...` runs only the listed test files; with no file
@@ -53,7 +109,7 @@ Restart MCP clients that keep an old bundle before live integration acceptance.
 
 `.artifacts/` holds only what project scripts write there: build and packaging
 output, coverage, API documentation and acceptance evidence. Agents keep their
-scripts, logs, PR body drafts and notes in their session scratch directory, so
+scripts, logs and drafts out of it ("Worktrees and local files"), so
 that removing `.artifacts/` before a clean rebuild loses nothing and packaging
 never picks up agent files (owner decision 2026-10-13, `PROPOSALS-001g`).
 Evidence worth keeping goes into the PR or the issue.

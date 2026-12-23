@@ -2400,7 +2400,7 @@ Exported contract types must appear in the reference; do not suppress warnings.
 npm run lint:docs validates source comments; npm run docs generates
 .artifacts/api-docs using the isolated tooling/documentation dependencies.
 The site's home page is README.md; docs/ARCHITECTURE.md, docs/ROADMAP.md,
-CHANGELOG.md and the Git workflow rule are project documents
+CHANGELOG.md and the release workflow rule are project documents
 named by their front matter title, and tooling/documentation/mermaid.js renders
 their mermaid blocks (mermaid 11.4.1 from jsDelivr; the source stays readable
 without it). Heading anchors must agree between GitHub and TypeDoc: headings use

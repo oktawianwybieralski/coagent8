@@ -11,3 +11,11 @@ yarn-error.log*
 dist/
 native/*/target/
 /docs/.local/
+
+# Local data of the owner and personal editor and agent settings
+/.local/
+/.vscode/
+.claude/settings.local.json
+
+# The coordinator's working notes in a worktree (rule 14)
+/.task/

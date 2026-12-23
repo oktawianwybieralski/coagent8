@@ -1,3 +1,8 @@
+---
+trigger: always_on
+description: Branches, commits, PRs, who may push or merge, update check, issues
+---
+
 # P0: Git workflow
 
 ## Branches
@@ -66,7 +71,8 @@ A go-ahead given in the session covers the agreed operation (for example "push
 and open the PR") and does not carry over to the next task. A standing
 go-ahead is valid only when `.agents/project.md` records it with its date and
 scope; a standing go-ahead to merge names the conditions every PR must meet
-(for example every required review READY on the final head and CI green).
+(for example every required review READY for the final head (rule 03) and CI
+green).
 A project may tighten this table; it never loosens it.
 
 ## Update check before work
@@ -81,10 +87,12 @@ owner:
 - new upstream commits of starters or templates the project tracks,
 - a new release of these standards (README "Updating").
 
-An update that is due goes first, in its own update PR. A fix always waits for
-it (rule 00, fix procedure, step 1); other work starts before it only on the
-owner's decision. Major versions outside the current range are proposed to the
-owner as their own issue. A security fix is applied as soon as it is published.
+An update that is due goes in its own update PR. A fix waits for it only as
+rule 00, "Fix procedure", step 1 says: when a newer release of the affected
+dependency fixes or changes the defect. Other due updates do not block a fix.
+Work other than a fix starts before a due update only on the owner's decision.
+Major versions outside the current range are proposed to the owner as their
+own issue. A security fix is applied as soon as it is published.
 No bot or workflow opens dependency PRs automatically unless
 `.agents/project.md` says so.
 
@@ -93,22 +101,28 @@ No bot or workflow opens dependency PRs automatically unless
 The project's tracker (`.agents/project.md`) holds all planned work. The
 repository does not keep a second copy of it.
 
-- A card is an issue: one result that someone can accept. Its title states the
-  result in words a reader outside the project understands. Its body gives the
-  context, the owner's decisions with their dates, its `Acceptance criteria`
-  and the open steps as a task list. A step that gets its own PR becomes a
-  sub-issue of the card.
-- Labels give the kind and the priority (`.agents/project.md`). A milestone
-  names the release the card is planned for; a card without a milestone is not
-  scheduled.
+- Every issue has a type that gives its kind, the convention of GitHub's
+  issue types: `Feature` for planned work, one result that someone can
+  accept; `Bug` for a defect; `Task` for maintenance, tech debt and chores.
+  A tracker without issue types uses the labels `type: feature`,
+  `type: bug` and `type: task` instead (`.agents/project.md`).
+- A `Feature` issue's title states the result in words a reader outside the
+  project understands. Its body gives the context, the owner's decisions with
+  their dates, its `Acceptance criteria` and the open steps as a task list. A
+  step that gets its own PR becomes its sub-issue.
+- The priority is either the tracker's priority field or a label, and labels
+  add the project's grouping, both as `.agents/project.md` names them; labels
+  do not repeat the type. A milestone names the release a `Feature` is
+  planned for; a `Feature` without a milestone is not scheduled.
 - A PR names the issues it closes (`Fixes #N`) or advances (`Refs #N`). An
-  issue is closed by the PR that meets its `Acceptance criteria`, or by the
-  owner with a reason.
+  issue is closed by the PR that meets its `Acceptance criteria`, by the
+  owner with a reason, or by an agent in a case that a dated owner decision in
+  the project rules names (for example a defect that no longer reproduces).
 - The repository keeps what changes with the code or has to outlive the
   tracker: architecture contracts, a short direction document that links the
-  milestones and the order of their cards, the owner's dated decisions, and
+  milestones and the order of their issues, the owner's dated decisions, and
   the records of what each release delivered where the project keeps them.
-  Card text, acceptance criteria and open steps are not copied there.
+  Issue text, acceptance criteria and open steps are not copied there.
 - Issues, PRs, comments and messages to people outside the project cite issue
   numbers, not internal identifiers.
 
@@ -117,12 +131,15 @@ repository does not keep a second copy of it.
 A defect, dead code or inconsistency found in existing code outside the
 current task is recorded as an issue in the project's tracker
 (`.agents/project.md`), not fixed inside an unrelated change and not kept only
-in a local note.
+in a local note. The exception is a false comment in a file the change touches
+(rule 05, "Comments").
 
 - The issue states the observed behavior, the evidence (file and line, a
   reproduction or a source) and what is not yet verified.
-- Labels give its kind, its priority and where it was found, from the scheme in
-  `.agents/project.md`. Priority labels of issues are separate from the rule
+- Its type gives its kind (`Bug` for a defect, `Task` for dead code or
+  cleanup); its priority ("Backlog") and labels for whether it is still
+  unproven and where it was found come from the scheme in
+  `.agents/project.md`. Issue priorities are separate from the rule
   priorities (P0 to P2) and from review severities (rule 03).
 - A comment next to the affected code may point to the issue in one sentence
   with its number, for example `(#31)`.

@@ -25,6 +25,12 @@ the stack, with the pinned versions (rule 00). -->
 
 - Required: CoAgent8 `review` with backend `codex` and with backend `agy`, in
   parallel, on every reviewed head.
+- Fallback (optional, rule 03 "Separation"): <!-- for example: CoAgent8
+  `review` with backend `claude` stands in for `codex` while codex reports a
+  usage limit (owner, <date>). Delete the line when there is none. -->
+- Comments after review (optional, rule 03 "Evidence in the PR"): <!-- for
+  example: allowed, proven by `<script>` (owner, <date>). Delete the line when
+  not allowed. -->
 - P2 deferral: allowed with the owner's dated decision. <!-- Or: forbidden. -->
 
 Models and efforts are not named here (rule 03); they come from the review
@@ -42,10 +48,16 @@ tool's configuration, for CoAgent8 `~/.coagent8/config.json`.
   milestones in order, linking their issues (rule 02, "Backlog") -->
 - Milestones: <!-- one per planned release, for example `1.0.0` -->
 
-## Findings labels
+## Issue types and labels
 
-- Kind: `bug`, `tech-debt`, `needs-triage`
-- Priority: `priority: high`, `priority: medium`, `priority: low`
+- Types: `Feature`, `Bug`, `Task` (rule 02, "Backlog"); <!-- or, in a
+  tracker without issue types, the labels `type: feature`, `type: bug`,
+  `type: task` -->
+- Findings: `tech-debt` (a `Task` about dead code or cleanup),
+  `needs-triage` (a concern not yet proven)
+- Priority: <!-- either the tracker's priority field and its values (in GitHub
+  the issue field `Priority`), or the labels `priority: high`,
+  `priority: medium`, `priority: low` -->
 - Provenance: <!-- for example `found-in-docs` -->
 
 ## Commands

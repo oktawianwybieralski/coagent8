@@ -1,3 +1,8 @@
+---
+trigger: always_on
+description: English, formatting, linting, file responsibility, names, comments
+---
+
 # P2: Language and style
 
 ## Language
@@ -44,11 +49,20 @@
 
 ## Comments
 
-- Comment why, not what. Exports carry documentation comments (TSDoc or the
-  language's equivalent) that state the contract and the reason; a reason for
-  a whole file is its leading comment; a reason for one line stays next to it.
-- A comment names the source of its reason: an owner decision with its date,
-  documentation or an upstream issue, a review finding, a measured cause.
+- Comment why, not what, in few words: the reason, its source (an owner
+  decision with its date, documentation or an upstream issue, a review finding,
+  a measured cause) and the contract of the declaration it stands on. Exports
+  carry it as a documentation comment (TSDoc or the language's equivalent)
+  where the project's documentation scope asks for one; a reason for a whole
+  file is its leading comment; a reason for one line stays next to it.
+- A comment does not describe other files, name callers or list cases: whoever
+  changes that code does not see the comment. "Every", "only", "always" and
+  "never" stand only where the declaration itself proves them (owner,
+  2026-12-22, after an audit confirmed 814 false comments in one project, 87%
+  of them with evidence in another file).
+- A false comment in a file the change touches is corrected in that change,
+  whoever wrote it, and so is a comment elsewhere that the change makes false
+  (owner, 2026-12-23). Comments that are only long are left as they are.
 - A behavior found while documenting is stated as it is, not changed in the
   same change; a defect goes to an issue (rule 02, "Findings").
 - No commented-out code, no TODO without an issue.

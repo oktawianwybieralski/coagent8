@@ -1,3 +1,8 @@
+---
+trigger: always_on
+description: Business data, migrations, integrations, secrets and personal data
+---
+
 # P0: Data and secrets
 
 ## Business data

@@ -56,19 +56,20 @@ Use isolated test profiles and preserve existing client registrations and data.
    submission. Documentation-only titles are omitted from the generated entries.
 7. Open a PR targeting `develop`, as a draft if work or verification is incomplete.
    Describe the problem, change, related issues, verification and risks using the
-   [required PR sections](../.agents/rules/12-release-workflow.md#3-pull-requests).
+   [required PR sections](../.agents/rules/16-repository-and-pull-requests.md#pull-requests).
 
 Required CI checks and independent review must pass before merge. The author
 cannot provide their own independent approval. The maintainer integrates changes
 through squash merges; release tagging and publication are owner actions.
-See the [Git workflow](../.agents/rules/12-release-workflow.md) for release lines,
-backports and the full process.
+See the [Git workflow](../.agents/rules/16-repository-and-pull-requests.md) for release
+lines and backports, and the [release process](../.agents/rules/12-release-workflow.md).
 
 ## Verification by scope
 
 The [quality gate](../.agents/rules/14-quality-gate.md) defines required checks.
 Markdown prose needs content and link review plus `git diff --check`, without
-runtime tests, builds or backend model calls solely for documentation edits.
+runtime tests or builds solely for documentation edits. Independent review applies
+to prose too.
 
 Runtime changes need type checking and focused behavioral tests. For example,
 `npm run typecheck` checks types and `node tests/run.cjs <file>...` runs the listed
