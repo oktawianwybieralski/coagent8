@@ -35,7 +35,7 @@ export interface LoopSteps {
 
 /**
  * Runs a review on a backend that did not write the change, moving on from one that is out of
- * quota or whose sandbox refused to read it.
+ * quota or refuses to start (`RATE_LIMITED`, `POLICY_DENIED`, `SANDBOX_UNAVAILABLE`).
  * @param pick - The next backend outside `excluded`; throws when none remains.
  * @param run - One review on that backend.
  * @returns The first result that is no rate limit, or the last rate limit when no backend remains.
@@ -44,7 +44,7 @@ export async function reviewOnAnotherBackend(
   writer: string | null,
   pick: (excluded: ReadonlySet<string>) => Promise<string>,
   run: (backend: string) => Promise<TaskExecutionResult>,
-  /** Also avoided, unless no other backend remains: the client's own CLI, whose sandbox may conflict (#142). */
+  /** Also avoided, unless no other backend remains: the client's own CLI (#142). */
   caller: string | null = null,
 ): Promise<TaskExecutionResult> {
   const excluded = new Set(writer ? [writer] : []);

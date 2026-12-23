@@ -431,7 +431,7 @@ Claude uses native login status. Unknown readiness is not proof that a turn will
 does not prove universal profile isolation. `src/diagnostics/readiness.ts` decides one state per
 backend from these facts (`AX-005`): not installed, not responding (the CLI exists but its
 `--version` probe timed out or failed within the caller's deadline, one longer retry included;
-never cached, routing reports a retryable `TIMEOUT`, #254), not allowed, read-only profile not verified,
+never cached, routing reports a retryable `TIMEOUT`, #254), not allowed, turn tools not verified,
 signed out, rate limited, quota exhausted, ready, or sign-in unverified (nothing contradicts
 readiness, nothing proves sign-in). A turn completed within a day on the same CLI installation
 is sign-in evidence for the model it ran; doctor reports it as the last turn.
@@ -1614,7 +1614,7 @@ the work tree's Git directory (`coagent8-writer.json` and `coagent8-writers/`, `
 every client's server process sees them whatever its data directory; each linked
 worktree has its own, which permits parallel writers in separate worktrees.
 `consult` and `review` are not blocked. The nested-turn refusal stays: a worker
-cannot call CoAgent8.
+cannot start another model turn in CoAgent8.
 
 **Execution (#211).** A delegate turn runs like every other turn: on the host, without a sandbox
 or path limit, with the tools of the [turn execution table](#processes-and-backend-profiles).

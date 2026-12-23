@@ -45,7 +45,11 @@ export function getCanonicalReviewToolDefinition() {
         target: { type: 'string' },
         instructions: { type: 'string', description: 'Extra focus.' },
         checks: { type: 'array', items: { type: 'string' }, description: 'Server runs first.' },
-        reviewer_checks: { type: 'string', enum: ['none', 'run'], description: 'none (default): read only; run: may run checks.' },
+        reviewer_checks: {
+          type: 'string',
+          enum: ['none', 'run'],
+          description: 'none (default): no project checks; run: may run checks.',
+        },
         ...EXECUTION_PARAMETERS,
         // Said in full on consult; the budget of the tool definitions counts every copy.
         backend: { ...EXECUTION_PARAMETERS.backend, description: 'As in consult.' },

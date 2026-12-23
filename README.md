@@ -30,8 +30,9 @@ other models) behind the same seven tools: your agent requests a second opinion 
 an independent review of your Git changes, or delegates a code change, and gets
 the other agent's answer back in the chat. From 0.8.0 every agent runs on your
 computer with your account's rights, without a sandbox, once you agree; a
-consultation or review leaves the workspace as it found it, and a delegated change
-edits it. Every agent runs on your own installed and signed-in CLI.
+consultation or review is instructed to leave the workspace as it found it
+(nothing enforces that), and a delegated change edits it. Every agent runs on
+your own installed and signed-in CLI.
 
 **Contents:**
 [Status](#status) |
@@ -61,9 +62,11 @@ delegated workers can run at once under one root budget in disjoint scopes of a
 work tree or in separate Git worktrees, with an optional server-owned loop that
 runs your checks and an independent review and returns failures to the worker,
 alongside the `coagent8-coordinate` skill. Every role runs on your computer
-through one runner after a one-time consent (no per-backend sandbox profiles),
-and turns receive disposable CoAgent8 paths so nothing in a turn writes your
-configuration. Reviews run your checks before the turn, and from 0.8.2 the
+through one runner after a one-time consent (no per-backend sandbox profiles).
+Turns receive disposable `coagent8_*` path variables for CoAgent8 runtime
+config, sessions and caches, though setup, skills and runtime commands still
+use `~/.coagent8`, and a turn runs with your account's rights and can still
+change `~/.coagent8` or other files directly. Reviews run your checks before the turn, and from 0.8.2 the
 reviewer reads the whole change with its own tools in one turn, as you would ask
 it in a chat; a stable runtime launcher means
 future updates need one restart and no CLI chat configuration update (installing
@@ -220,8 +223,8 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
 | Backend | Execution |
 | --- | --- |
 | **Codex** | `app-server` with `sandbox_mode="danger-full-access"` and `approval_policy="never"`; the thread's access is verified, every inherited MCP server is disabled and verified per thread, server approval requests are rejected, interrupt via `turn/interrupt` |
-| **Claude Code** (2.1.289+) | `-p --restricted --tools Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch --permission-mode dontAsk`, hooks disabled, strict empty MCP configuration; startup tools, MCP and permission mode verified before any content; native session resume and control interrupt. Background tasks are disabled for turns (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, with `BASH_DEFAULT_TIMEOUT_MS=600000` and `BASH_MAX_TIMEOUT_MS` bounded by the remaining turn time, at least 10 minutes), and any wait after the answer is bounded by the turn deadline before stopping the owned process tree. |
-| **Antigravity** (`agy`) | Headless `--dangerously-skip-permissions --output-format stream-json`, prompt on stdin, explicit model, native `--conversation` resume; on Windows runs with CoAgent8's own agy profile and starts only when it has no MCP servers or plugins, elsewhere inherits yours (see [known limitations](#known-limitations)); recursion into CoAgent8 refused |
+| **Claude Code** (2.1.289+) | `-p --restricted --tools Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch --permission-mode dontAsk`, hooks disabled unless opted in per project under `projects` in `config.json` (which loads validated `command` hooks from the configured `ref` commit while personal hooks stay off), strict empty MCP configuration; startup tools, MCP and permission mode verified before any content; native session resume and control interrupt. Every turn still runs on the host with your account's rights. Background tasks are disabled for turns (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, with `BASH_DEFAULT_TIMEOUT_MS=600000` and `BASH_MAX_TIMEOUT_MS` bounded by the remaining turn time, at least 10 minutes), and any wait after the answer is bounded by the turn deadline before stopping the owned process tree. |
+| **Antigravity** (`agy`) | Headless `--dangerously-skip-permissions --output-format stream-json`, prompt on stdin, explicit model, native `--conversation` resume; on Windows runs with CoAgent8's own agy profile and starts only when it has no MCP servers or plugins, elsewhere inherits yours (see [known limitations](#known-limitations)); nested model turns into CoAgent8 refused |
 
 ### Routing
 
@@ -991,8 +994,11 @@ Complete example `config.json`:
   an agy turn see that folder as their user profile (git and bash keep `HOME`).
   An agy session from before this change cannot be continued; start a new one.
   On macOS and Linux agy still gives the other agent your agy MCP servers and
-  plugins, which CoAgent8 cannot turn off; `doctor` lists them. Calls back into
-  CoAgent8 are refused.
+  plugins, which CoAgent8 cannot turn off; `doctor` lists them. Nested model
+  turns back into CoAgent8 (`consult`, `review`, `delegate`) are refused
+  (`COAGENT8_NESTED_TURN`), while non-turn tools such as `doctor`, `session`,
+  `cancel` and `issue` remain callable, and a turn still runs with your
+  account's rights and can change files or run commands.
 - **Antigravity readiness.** `agy` may report not ready in a cached check and
   still run a turn; `doctor` with `scope: "health"` rechecks readiness.
 - **Leftover agy processes on Windows.** Cancelling or timing out an agy turn

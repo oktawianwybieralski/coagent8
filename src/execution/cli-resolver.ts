@@ -161,7 +161,7 @@ export function resolveBundledCodex(home = os.homedir(), env = process.env): Cli
  * @returns A shell-free command, or null when no managed executable is usable.
  * @remarks The extension replaces this binary when it starts its own backend, so the
  * path is read on each fallback. Only the executable is reused: every turn still runs
- * as a separate `--sandbox` process, never through the extension's running backend.
+ * as a separate CLI process, never through the extension's running backend.
  */
 export function resolveManagedAgy(home = os.homedir(), env = process.env): CliCommand | null {
   const file = path.join(home, '.gemini', 'bin', process.platform === 'win32' ? 'agy.exe' : 'agy');

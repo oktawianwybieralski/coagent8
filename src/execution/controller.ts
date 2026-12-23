@@ -222,7 +222,7 @@ export function setTaskCanceller(canceller: ((handle: string) => Promise<CancelO
 /** What a result says when the job helper did not confirm that the turn's process tree ended (#211). */
 export const UNCONFIRMED_TREE_WARNING =
   'The Windows job helper did not confirm that every process of this turn ended; one may still be running and change the workspace.';
-/** Distinct adapter warnings carried into one result, such as sandbox denials. */
+/** Distinct adapter warnings carried into one result, such as headless denials or output limits. */
 const MAX_ADAPTER_WARNINGS = 5;
 
 /**
@@ -601,10 +601,10 @@ async function executeTaskInternal(
         if (event.type === 'assistant_delta' || event.type === 'assistant_message') sawPublicMessage = true;
         if (event.type === 'tool_finished') {
           toolCount++;
-          const name = event.name === 'command_execution' ? 'sandbox command' : event.name;
+          const name = event.name === 'command_execution' ? 'shell command' : event.name;
           report(`Completed: ${name} (${event.success ? 'success' : 'error'})`);
         } else if (event.type === 'tool_started') {
-          const name = event.name === 'command_execution' ? 'sandbox command' : event.name;
+          const name = event.name === 'command_execution' ? 'shell command' : event.name;
           lastPhase = `Tool (${name})`;
           report(`Running: ${name}...`);
         } else if (event.type === 'status') {

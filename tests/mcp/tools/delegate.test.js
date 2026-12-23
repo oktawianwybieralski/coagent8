@@ -200,7 +200,7 @@ test('a read-only session cannot run a write turn and a delegate session cannot 
   const readOnlyHandle = /session_handle=(\S+)/.exec(text(consult))[1];
   await assert.rejects(
     handleDelegate({ task: 'Change it', session_handle: readOnlyHandle, model: MODEL }, repo, null, null, approve),
-    /This session is read-only/,
+    /This session belongs to consult or review/,
   );
   const delegated = await handleDelegate({ task: 'Change it', backend: 'codex', model: MODEL }, repo, null, null, approve);
   const writeHandle = /session_handle=(\S+)/.exec(text(delegated))[1];

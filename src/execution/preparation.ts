@@ -243,8 +243,8 @@ export function validateTaskContext(
     throw new ToolError(
       'POLICY_DENIED',
       profile === 'workspace-write'
-        ? 'This session is read-only; omit session_handle to start a delegate session.'
-        : 'This session belongs to delegate and can change files; continue it with delegate, or omit session_handle.',
+        ? 'This session belongs to consult or review; omit session_handle to start a delegate session.'
+        : 'This session belongs to delegate; continue it with delegate, or omit session_handle.',
     );
   }
   if (previous && !previous.threadId && !options.allowFreshNativeThread) {

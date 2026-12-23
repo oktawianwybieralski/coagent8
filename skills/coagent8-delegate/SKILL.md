@@ -1,6 +1,6 @@
 ---
 name: coagent8-delegate
-description: Hand a well-defined code change to another local coding agent (Codex, Claude Code or Antigravity) through the CoAgent8 delegate tool, then check what it changed. Use when the user asks to delegate, hand off or parallelize coding work, or names CoAgent8 delegate. Not for questions or reviews, which consult and review answer without changing files.
+description: Hand a well-defined code change to another local coding agent (Codex, Claude Code or Antigravity) through the CoAgent8 delegate tool, then check what it changed. Use when the user asks to delegate, hand off or parallelize coding work, or names CoAgent8 delegate. Not for questions or reviews, where consult and review are instructed to leave the workspace unchanged.
 ---
 
 # CoAgent8 delegate
@@ -46,9 +46,8 @@ the user's authority; the delegated agent never does.
    changes outside the scope, files that had uncommitted changes before, and a
    moved HEAD (a commit or branch switch the agent was told not to make).
 8. **Verify.** Read the diff. Without `loop`, run the checks yourself and record
-   their exit codes. The agent's PASS is its claim, not evidence, and NOT_RUN is common:
-   Antigravity runs no commands, and Codex on Windows cannot run test runners
-   that start processes from Node.
+   their exit codes. The agent's PASS is its claim, not evidence, and NOT_RUN still
+   needs your own verification.
 9. **Fix rounds, follow-ups and resuming.** For corrections, follow-up
    instructions while the task runs, or to resume an ended task (including
    `rate_limited`), call `session` with `action: "send"`, the `task_handle` and

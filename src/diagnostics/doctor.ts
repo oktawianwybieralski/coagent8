@@ -452,7 +452,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         if (probe.authStatus === 'unauthenticated') {
           return [`${id}: unauthenticated; run '${probe.loginHint || id}' to sign in.`];
         }
-        return [`${id}: installation detected; authentication/execution/read-only readiness has not been fully verified.`];
+        return [`${id}: installation detected; authentication, execution or turn-tool readiness has not been fully verified.`];
       }
       return [];
     });

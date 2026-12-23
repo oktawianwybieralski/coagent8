@@ -464,8 +464,7 @@ export async function probe(context?: BackendReadContext): Promise<AdapterProbeR
  * @param probe - An installed probe result; nothing is read without one.
  * @param context - Optional cancellation and deadline context (`EXEC-001-T08e`).
  * @returns The measured quota, or undefined when agy does not report one.
- * @remarks Runs only from quota inspection (doctor), never on the request path, and with
- * the same `--sandbox` as every other agy launch.
+ * @remarks Runs outside the turn request path and passes `--sandbox` for the `/usage` probe.
  */
 export async function inspectQuota(probe?: AdapterProbeResult, context?: BackendReadContext): Promise<AdapterProbeResult['quota']> {
   checkPreflight(context, 'Gemini quota read');
@@ -499,14 +498,14 @@ function failed(error: ExecutionError): TerminalExecutionResult {
 }
 
 /**
- * Runs one agy turn: read-only in its sandbox, or for `workspace-write` without it.
+ * Runs one agy turn on the host with `--dangerously-skip-permissions` (#211, owner decision 2026-11-21).
  * @remarks Every turn passes `--model`: agy keeps the model last selected in its interface
  * in internal state, so its own choice is unknown before the turn and could be top-tier
  * (AUD-P1-7). The deadline and cancellation are `runCommand`'s: it validates `timeoutMs`,
  * stops the process and reports `timed_out` or `cancelled`, which this result keeps.
- * When a headless sandbox denial ends the turn with an empty answer, `execute` resumes the
+ * When a headless auto-denial ends the turn with an empty answer, `execute` resumes the
  * same native conversation at most once within the remaining `timeoutMs` and `abortSignal`
- * to ask for an answer without shell commands (#20).
+ * with a recovery prompt (#20).
  */
 export async function execute(
   prompt: string,
@@ -654,7 +653,7 @@ export async function execute(
   // The profile check before the recovery used up the turn's time: no recovery, the turn timed out.
   let timedOutBeforeRecovery = false;
 
-  // A writer runs no command either, so it gets its own recovery prompt that keeps it in the workspace.
+  // A turn that ended empty after a headless auto-denial can retry once with a recovery prompt.
   const canRetryEmptyDenial =
     processResult.status === 'completed' &&
     !processResult.error &&
@@ -745,7 +744,7 @@ export async function execute(
     }
   }
 
-  // A denied action shows that the sandbox works; the answer stays, as with Claude permission denials.
+  // A headless auto-denial keeps the answer and warns about the denied actions.
   // The names reach the session history through this warning (#92).
   if (s.sandboxDenied)
     options.onEvent?.({

@@ -69,7 +69,7 @@ export async function listCodexModels(
     pages = 0;
   let channel: StdinChannel | undefined;
   const request = (cursor: string | null) => channel?.send({ id: 2 + pages, method: 'model/list', params: cursor ? { cursor } : {} });
-  // No thread is started; the overrides keep the server's defaults as read-only as a turn's.
+  // No thread is started; reuses codexAppServerArgs() for the same non-interactive server overrides as a turn.
   try {
     const result = await runCommand(command, codexAppServerArgs(), {
       timeoutMs:

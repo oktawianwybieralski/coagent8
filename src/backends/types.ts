@@ -74,7 +74,7 @@ export interface AdapterProbeResult {
    * Adapter-specific configuration metadata; `defaultModel` only when the CLI's own
    * configuration names one (Codex `config.toml`).
    */
-  config?: { defaultModel?: string; defaultReasoningEffort?: string; sandboxMode?: string };
+  config?: { defaultModel?: string; defaultReasoningEffort?: string };
   /** Path to local CLI configuration directory or file. */
   configPath?: string;
   /** Probe-known identifiers or aliases; not necessarily a complete native catalog. */
@@ -143,8 +143,8 @@ export interface CliAdapter {
    */
   observeModel?(requested?: string, probe?: AdapterProbeResult, context?: BackendReadContext): Promise<string | undefined>;
   /**
-   * Executes a prompt in a read-only sandboxed CLI process. `options.model` is the model the
-   * controller selected; an adapter refuses a turn without one rather than let the CLI choose.
+   * Executes a prompt in a CLI process on the host without a sandbox (#211). `options.model` is
+   * the model the controller selected; an adapter refuses a turn without one rather than let the CLI choose.
    */
   execute(prompt: string, options?: ExecutionOptions): Promise<TerminalExecutionResult>;
   /**

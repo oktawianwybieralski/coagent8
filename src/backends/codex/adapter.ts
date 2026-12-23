@@ -46,7 +46,6 @@ export interface CodexConfig {
   /** Top-level `model` of `config.toml`; absent when the file names none. */
   defaultModel?: string;
   defaultReasoningEffort: string;
-  sandboxMode: string;
   /** Why the configuration file could not be used; the defaults apply. */
   configError?: string;
 }
@@ -60,7 +59,6 @@ export interface CodexConfig {
 export function readCodexConfig(customPath?: string): CodexConfig {
   const result: CodexConfig = {
     defaultReasoningEffort: 'low',
-    sandboxMode: 'read-only',
   };
 
   const targetPath = customPath || process.env.CODEX_CONFIG_PATH || CODEX_CONFIG_PATH;

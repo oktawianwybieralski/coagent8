@@ -6,8 +6,9 @@ description: Carry out a non-trivial change in a loop led by you, with CoAgent8 
 # CoAgent8 loop
 
 You lead the loop and own every change: you make it yourself or delegate it.
-CoAgent8 consult and review agents leave the workspace as they found it; a delegate agent edits the
-workspace for you, and you check what it changed. This skill grants no
+CoAgent8 consult and review agents are instructed to leave the workspace as they
+found it (nothing enforces that; every turn runs on the host without a sandbox);
+a delegate agent edits the workspace for you, and you check what it changed. This skill grants no
 permission. Commit, push, merge, deploy and publish only with the user's
 authority.
 

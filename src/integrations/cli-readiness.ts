@@ -8,7 +8,7 @@ import type { SetupClient } from './setup-clients.js';
 import { object, withStdioRpc } from './rpc.js';
 import { MIN_CLAUDE_VERSION, supportsClaudeVersion } from '../backends/claude/version.js';
 
-/** CLI evidence is distinct from runtime/host calls and per-turn sandbox verification. */
+/** CLI evidence is distinct from runtime/host calls and per-turn execution checks. */
 export interface CliReadiness {
   version: string | null;
   compatibility: 'supported' | 'unsupported' | 'unknown';
@@ -116,7 +116,7 @@ export async function inspectCli(client: SetupClient, cli: CliCommand, env: Node
   }
   result.ready = result.compatibility === 'supported' && result.authentication === 'authenticated';
   result.diagnostic = result.ready
-    ? 'CLI controls and local sign-in verified; per-turn sandbox and token validity remain execution checks.'
+    ? 'CLI controls and local sign-in verified; per-turn tool checks and token validity remain execution checks.'
     : `Sign-in ${result.authentication}; use ${client === 'codex' ? 'codex login' : client === 'claude' ? 'claude auth login' : 'agy'} explicitly, then refresh.`;
   return result;
 }
