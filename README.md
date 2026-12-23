@@ -321,12 +321,25 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   lost events, and `activePid` identifies the CoAgent8 server process owning the
   active turn. MCP resources `coagent8://sessions` and
   `coagent8://sessions/{id}/history` show the connection's workspace only.
-- A session handle expires after two hours without use; a closed session reports
-  that it is closed on a follow-up or `cancel`, while its history stays readable
-  until deleted. The history archive is best effort: up to 10 MiB per session
-  and 100 MiB in total, old archives removed after seven days.
-  `coagent8_HISTORY=off` turns archive files off. Private reasoning and raw tool
-  output are never archived or returned.
+- A session handle expires after two hours without use (or, for a `rate_limited`
+  task with a reset time, after `resumeAfter` capped at eight days plus two
+  hours); a closed session reports that it is closed on a follow-up or `cancel`,
+  while its history stays readable until deleted. The history archive is best
+  effort: up to 10 MiB per session and 100 MiB in total, old archives removed
+  after seven days. `coagent8_HISTORY=off` turns archive files off. Private
+  reasoning and raw tool output are never archived or returned.
+- Asynchronous `delegate` task records live in `<data>/delegations/` and store
+  the original task text (up to 256 KiB), delivered and queued follow-up `send`
+  messages (up to 64 KiB each, 100 messages and 512 KiB combined with the task
+  text), `scope`, `checks`, the CLI's own session id and task metadata even when
+  `coagent8_HISTORY=off`. A later `send` uses that id to continue the CLI's
+  session after the session handle expired; closing the session removes it.
+  Finished records are pruned after seven days (or, for `rate_limited` tasks
+  with `resumeAfter`, after `resumeAfter` capped at eight days plus two hours).
+  Calling `session` with `action: "close"` and `delete_history: true` removes
+  the stored task text and delivered or queued follow-up messages from that
+  session's finished task records (also when `coagent8_HISTORY=off`); a later
+  `send` can then no longer seed a fresh session from those records.
 
 ### Safety and bounds
 
@@ -355,7 +368,7 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
 | `review` | An independent review of Git changes with a verdict CoAgent8 derives; the reviewer reads the whole change itself in one turn (0.8.2), and `checks` CoAgent8 runs first (0.8.0); synchronous by default, or `mode: "async"` for a task handle whose result includes the verdict |
 | `delegate` (0.8.0) | Another agent makes a code change in the workspace, asked to keep to the `scope` paths (changes outside them are reported, not prevented) and to run `checks`; with `loop: true` CoAgent8 runs the checks and an independent review and returns failures to the agent. The call returns once the agent runs, with a task handle and a `wait` command; `mode: "sync"` waits instead; the result adds the files CoAgent8 saw change in Git, with warnings for changes outside the scope, to files that already had uncommitted changes, and commits. Agents in a work tree must have disjoint `scope`s: an overlapping start is refused, and no `scope` or `loop: true` takes the whole work tree. `root_handle` puts agents under one budget; it never commits |
 | `doctor` | Models, efforts, output prices, defaults and approval per backend; `scope: "health"` checks installation, versions, sign-in and quota; `detail: "full"` returns data |
-| `session` | List the workspace's sessions (`mine: true` for your own), page a session's history (`cursor` and `limit`, from the start or with `from: "end"` from the latest events) or its messages only, read a task with its progress (latest events, the tool running now, files changed so far; `rate_limited` with the reset time), or close a session |
+| `session` | List the workspace's sessions (`mine: true` for your own), page a session's history (`cursor` and `limit`, from the start or with `from: "end"` from the latest events) or its messages only, read a task with its progress (latest events, the tool running now, files changed so far; `rate_limited` with the reset time), send a follow-up message to a running or ended `delegate` task without restating it, or close a session |
 | `cancel` | Stop the running turn of a session: interrupt where the CLI supports it, then end the CLI process. From 0.8.0, `root_handle` stops every delegated agent of a root instead |
 | `issue` | Fill in the GitHub bug report form link with a sanitized report (detected CLI versions when `include_doctor` is `true`, the default) and return the report for review; it opens the browser only with `open_browser: true`, and the user submits it |
 
@@ -722,7 +735,7 @@ Example:
 
 Another agent edits files in the workspace without committing.
 
-- `task` (string, required, non-empty): Self-contained task description and acceptance criteria; name files and symbols instead of pasting contents.
+- `task` (string, required, non-empty): Self-contained task description and acceptance criteria; name files and symbols instead of pasting contents. In `mode: "async"` (the default), stored in the task record and limited to 256 KiB (refused instead of truncated).
 - `scope` (string[], optional, max 50 entries): Workspace-relative paths the worker may edit (whole path segments; empty means whole workspace). Overlapping active scopes in the same work tree fail with `SESSION_BUSY`.
 - `checks` (string[], optional, max 50 entries): Commands for the worker to run, and for the server to run when `loop: true`.
 - `loop` (boolean, default `false`): When `true`, after the worker finishes, the server runs `checks` (requiring form approval or `allowedChecks`); checks must pass before the independent `review` runs on another backend, and either a failing check or a `BLOCKED` review with findings goes back to the worker for up to two fix rounds. Takes an exclusive lock on the work tree.
@@ -762,18 +775,20 @@ Example:
 
 ### session
 
-List sessions, page session history, close sessions, or inspect an async task or root.
+List sessions, page session history, close sessions, inspect an async task or root, or send a follow-up message to a running or ended `delegate` task.
 
-- `action` (`"list" | "history" | "messages" | "close" | "task" | "root"`, required): `"list"` lists the workspace's sessions; `"history"` pages a session's events and `"messages"` only its messages, without tool events; `"close"` closes a session; `"task"` shows an async task's state and progress; `"root"` shows a delegation root's limits, usage and tasks.
-- `task_handle` (string, optional): Required for `action: "task"`.
+- `action` (`"list" | "history" | "messages" | "close" | "task" | "root" | "send"`, required): `"list"` lists the workspace's sessions; `"history"` pages a session's events and `"messages"` only its messages, without tool events; `"close"` closes a session; `"task"` shows an async task's state and progress; `"root"` shows a delegation root's limits, usage and tasks; `"send"` queues a follow-up message on a running `delegate` task owned by this server (`delivery: "queued"`, running all waiting messages together as the next turn in the same session while the same wait continues; refuses tasks running in another live server process) or continues an ended `delegate` task (`delivery: "continued"`, for `rate_limited`, `completed`, `failed`, `cancelled`, `timed_out`, `interrupted`) in a linked turn with its original scope, checks, loop supervision, backend, model, effort, price limit, workspace and root (seeding a fresh session when the earlier session cannot be continued; refuses non-delegate tasks).
+- `task_handle` (string, optional): Required for `action: "task"` and `action: "send"`.
 - `root_handle` (string, optional): Required for `action: "root"`.
 - `mine` (boolean, default `false`): Used with `action: "list"`; filters to sessions started by the current caller session (`CLAUDE_CODE_SESSION_ID`; fails with `INPUT_LIMIT` if unavailable).
 - `session_handle` (string, optional): Required for `action: "history"`, `"messages"` and `"close"`.
 - `cursor` (string, optional): Opaque pagination cursor (`nextCursor`) for `"history"` or `"messages"`.
 - `limit` (integer `1..100`, default `50`): Page size for `"history"` or `"messages"`.
 - `from` (`"start" | "end"`, default `"start"`): Paging direction for `"history"` or `"messages"`; `"end"` starts at the latest page and moves to older pages, while events within each page stay ordered oldest to newest.
-- `delete_history` (boolean, default `false`): Used with `action: "close"`; when `true`, permanently deletes the session's history files.
-- `workspace_path` (string, optional): Repository path for `"list"`, `"history"`, `"messages"` and `"close"`.
+- `delete_history` (boolean, default `false`): Used with `action: "close"`; when `true`, permanently deletes the session's history files and strips stored task text and delivered or queued follow-up messages from that session's finished task records (also when `coagent8_HISTORY=off`, so later `send` calls cannot seed from them).
+- `message` (string, optional): Required non-empty follow-up message for `action: "send"` (bounded in size across delivered and queued messages; refused instead of truncated when the message or task chain exceeds the limit).
+- `request_id` (string, optional): Caller-supplied idempotency key for `action: "send"` per workspace; repeating the same `request_id`, `task_handle` and `message` returns the existing queued or continued task without queueing twice or starting a second continuation, even after the task ends or across a switch to seeding.
+- `workspace_path` (string, optional): Repository path for `"list"`, `"history"`, `"messages"`, `"close"` and `"send"` (`"send"` refuses a deleted workspace).
 
 Example:
 

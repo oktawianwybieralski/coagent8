@@ -383,7 +383,7 @@ function taskHasSession(task: RootTask, sessionHandle: string): boolean {
  */
 export function reserveRootTask(
   handle: string,
-  request: { taskHandle: string; parentTask?: string; continues?: string; clock?: () => number },
+  request: { taskHandle: string; parentTask?: string; continues?: string; continuesTask?: string; clock?: () => number },
 ): Promise<{
   depth: number;
   parentTask?: string;
@@ -395,7 +395,10 @@ export function reserveRootTask(
 }> {
   return updateRoot(handle, (record, now) => {
     // A continuation is classified once, here, and its entry keeps the class for its later rounds.
-    const earlier = request.continues ? record.tasks.findLast(task => taskHasSession(task, request.continues!)) : undefined;
+    // A seeded continuation has a fresh session, so it matches its predecessor by task handle (#330).
+    const earlier =
+      (request.continuesTask ? record.tasks.findLast(task => task.taskHandle === request.continuesTask) : undefined) ??
+      (request.continues ? record.tasks.findLast(task => taskHasSession(task, request.continues!)) : undefined);
     const continuation = Boolean(earlier);
     const { remainingMs, baseRemainingMs } = assertUsable(record, now, continuation);
     // Capture monotonic time at the accounting point inside the lock so lock wait is excluded and persistence is included.

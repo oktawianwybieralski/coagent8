@@ -49,8 +49,15 @@ the user's authority; the delegated agent never does.
    their exit codes. The agent's PASS is its claim, not evidence, and NOT_RUN is common:
    Antigravity runs no commands, and Codex on Windows cannot run test runners
    that start processes from Node.
-9. **Fix rounds.** For corrections pass the result's `session_handle` with a
-   `task` naming what to fix. A delegate session continues only with delegate.
+9. **Fix rounds, follow-ups and resuming.** For corrections, follow-up
+   instructions while the task runs, or to resume an ended task (including
+   `rate_limited`), call `session` with `action: "send"`, the `task_handle` and
+   a short `message`: on a running task in this server it queues the message for
+   the next turn in the same session while the same wait continues; on an ended
+   task it keeps the original scope, checks, loop, model, effort and root
+   without restating the task, and seeds a fresh session if the earlier one
+   cannot be continued. (You can also pass `session_handle` to `delegate` directly; a
+   delegate session continues only with delegate.)
 10. **Review.** Use `coagent8-review` in a separate session, ideally another
    backend, with the acceptance criteria and your check results in
    `instructions`. The author of a change never approves it.

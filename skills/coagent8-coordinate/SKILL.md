@@ -54,13 +54,16 @@ the user's authority.
    full review instructions text inline in `instructions`, not a path to a
    working note or file outside the workspace: the reviewer runs in a snapshot
    where ignored or uncommitted files may be missing. Send confirmed findings
-   back to the implementer's `session_handle`, quoting severity and location,
-   then review again with the review's `session_handle`. After two failed
-   attempts on the same task, narrow the task or do it yourself.
+   back to the implementer's `task_handle` with `session` (`action: "send"`,
+   keeping its scope, checks and model; queues for the next turn if still
+   running in this server, or continues if ended), quoting severity and
+   location, then review again with the review's `session_handle`. After two
+   failed attempts on the same task, narrow the task or do it yourself.
 6. **Judge READY yourself.** A `Verdict: READY` review never merges or accepts a
    change alone. Before accepting, verify yourself that it solves the task,
    follows the pattern, is not overbuilt, and its tests prove the acceptance
    criteria.
 
 When a backend hits a quota or rate limit, tell the user immediately instead of
-silently switching roles or backends. See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#reference) for the full tool and configuration reference.
+silently switching roles or backends; once the limit resets, resume the ended
+`delegate` task with `session` (`action: "send"` and its `task_handle`). See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#reference) for the full tool and configuration reference.

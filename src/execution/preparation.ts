@@ -106,6 +106,13 @@ export interface PrepareTaskOptions {
   /** Execution profile of the call; a session started with the other profile is refused. */
   profile?: ExecutionProfile;
   /**
+   * The request names the model and explicit effort that an earlier task ran with (#330). They ran
+   * once, so a model the CLI does not list (a configured default) is not refused for that; a missing
+   * effort means that the task had none, whatever a later turn of its session chose. Model rules,
+   * price limit and consent apply as always.
+   */
+  recordedSelection?: boolean;
+  /**
    * Pre-resolved project profile from the original workspace (`null` when already checked and
    * none matched), preventing re-resolution against a review snapshot copy (#335).
    */
@@ -380,9 +387,10 @@ export async function prepareTask(args: ExecutionRequest, cwd: string, options: 
   assertNotCancelledOrExpired('model selection');
 
   // A continuation keeps its session's selection: the effort follows the model it was chosen for,
-  // also when the call names that model by another spelling or alias (compared once resolved).
+  // also when the call names that model by another spelling or alias (compared once resolved),
+  // unless the request repeats a recorded task's own selection (#330).
   const sameModel = args.model === undefined || args.model === previousSession?.model || selection.model === previousSession?.model;
-  const reasoningEffort = args.reasoning_effort ?? (sameModel ? previousSession?.reasoningEffort : undefined);
+  const reasoningEffort = args.reasoning_effort ?? (!options.recordedSelection && sameModel ? previousSession?.reasoningEffort : undefined);
   // Without an explicit effort, the backend's configured default (#294) applies when the catalog
   // lists the model with it. It is resolved here, so the rules and consent below govern the effort
   // the turn runs, as for an explicit one; the session keeps only an explicit effort. Without
@@ -433,7 +441,7 @@ export async function prepareTask(args: ExecutionRequest, cwd: string, options: 
 
   // An explicit model or effort is checked against the CLI's own catalog before the user is
   // asked for consent and before a model call.
-  if (args.model !== undefined || args.reasoning_effort !== undefined) {
+  if (!options.recordedSelection && (args.model !== undefined || args.reasoning_effort !== undefined)) {
     const catalog = await withTimeoutClassification(
       readModelCatalog(backend.id, { probe: backend.probe, catalog: backend.catalog, context: readContext }),
       'reading model catalog',

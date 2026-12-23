@@ -44,6 +44,12 @@ export interface SessionRecord {
   createdAt: string;
   /** ISO timestamp when the session was last accessed or updated. */
   lastUsedAt: string;
+  /**
+   * For a session whose last turn stopped at a provider rate limit: when the limit resets
+   * (ISO 8601). Keeps the session alive until `resumeAfter` (bounded to 8 days) plus the normal
+   * idle lifetime (#330).
+   */
+  resumeAfter?: string;
   /** Identity and server verdict of this session's last completed review turn (`AX-007c`). */
   lastReview?: CompletedReview;
   /** Snapshot allocation directory name (`<key>-<id>`) of the last snapshot review turn; snapshot directories are never reused, so a differing or workspace directory forces a fresh native session (#290). */
