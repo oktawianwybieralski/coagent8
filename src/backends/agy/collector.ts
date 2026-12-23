@@ -12,6 +12,8 @@ const MAX_REPORTED_UNKNOWN_TYPES = 5;
 export const MAX_DENIED_ACTIONS = 5;
 /** A denied action name as agy reports it (`read_file`, `command`); anything else is not kept. */
 const DENIED_ACTION_NAME = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
+/** Effective permission mode identifier from agy's `init` event (`always-proceed`); anything else counts as not reported (#327). */
+const PERMISSION_MODE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 /**
  * The permission named by a headless denial on stderr: agy 1.4.12 (2026-10-31) writes
  * `jetski: ... a tool required the "read_file" permission ... auto-denied`.
@@ -31,6 +33,7 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
   let nativeSessionId: string | null = null;
   let model: string | undefined;
+  let permissionMode: string | undefined;
   let terminal = false;
   let terminalError: ExecutionError | undefined;
   let sandboxDenied = false;
@@ -131,6 +134,9 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
       if (sid && nativeSessionId && nativeSessionId !== sid) throw new Error('Gemini changed session within a turn.');
       if (sid) nativeSessionId = sid;
       if (isValidModelIdentifier(e.model)) model = e.model;
+      const initObj = e.init && typeof e.init === 'object' && !Array.isArray(e.init) ? (e.init as Record<string, unknown>) : undefined;
+      const rawPermissionMode = initObj && Object.hasOwn(initObj, 'permission_mode') ? initObj.permission_mode : e.permission_mode;
+      if (typeof rawPermissionMode === 'string' && PERMISSION_MODE.test(rawPermissionMode)) permissionMode = rawPermissionMode;
       return;
     }
 
@@ -295,6 +301,7 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
       output: reducer.getFormattedOutput(),
       nativeSessionId,
       model,
+      permissionMode,
       terminal,
       terminalError,
       sandboxDenied,

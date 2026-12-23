@@ -32,6 +32,8 @@ export const name = 'Google Gemini (Antigravity agy)';
 /** POSIX time agy gets between `SIGTERM` and `SIGKILL` to shut down its session and commands. */
 const AGY_SIGNAL_GRACE_MS = 2000;
 export const VALID_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+/** Effective permission mode agy 1.6.3 reports under `--dangerously-skip-permissions` (measured 2026-12-23, #327). */
+const EXPECTED_PERMISSION_MODE = 'always-proceed';
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 /**
  * Sent once on `--conversation <id>` when a turn ends without an answer because headless
@@ -647,6 +649,7 @@ export async function execute(
   const first = await runTurn(turnPrompt, native, effectiveTimeoutMs, initialOnEvent);
   let processResult = first.processResult;
   let s = first.snapshot;
+  let unexpectedPermissionMode = s.permissionMode && s.permissionMode !== EXPECTED_PERMISSION_MODE ? s.permissionMode : undefined;
   let retriedAfterDenial = false;
   // The profile check before the recovery used up the turn's time: no recovery, the turn timed out.
   let timedOutBeforeRecovery = false;
@@ -727,6 +730,9 @@ export async function execute(
         const second = await runTurn(recoveryPrompt, retrySessionId, recoveryTimeoutMs, retryOnEvent);
         processResult = second.processResult;
         const s2 = second.snapshot;
+        if (!unexpectedPermissionMode && s2.permissionMode && s2.permissionMode !== EXPECTED_PERMISSION_MODE) {
+          unexpectedPermissionMode = s2.permissionMode;
+        }
         s = {
           ...s2,
           model: s2.model ?? s.model,
@@ -801,6 +807,14 @@ export async function execute(
     });
     error = undefined;
   }
+  // agy 1.6.3 changelog: fixed a startup race where `--dangerously-skip-permissions` could
+  // override already-loaded admin controls or a later admin policy refresh could clear
+  // `--sandbox` (#327). Last of the turn's warnings, so the warning cap drops it before a more specific one.
+  if (unexpectedPermissionMode)
+    options.onEvent?.({
+      type: 'warning',
+      message: `agy reported permission mode '${unexpectedPermissionMode}' instead of '${EXPECTED_PERMISSION_MODE}'; agy may refuse actions, so the answer may be incomplete.`,
+    });
   if (!error && (!s.terminal || (!s.nativeSessionId && !expectedSessionId))) {
     error = { code: 'PROTOCOL_ERROR', message: 'Gemini omitted its terminal result or init metadata.', retryable: false };
   }

@@ -257,10 +257,32 @@ function run() {
       : omitConversationId
         ? undefined
         : native;
-  if (omitConversationId) {
-    send({ event: 'init', model });
+  const rawPermissionMode =
+    isRecoveryTurn && process.env.coagent8_FIXTURE_RETRY_PERMISSION_MODE !== undefined
+      ? process.env.coagent8_FIXTURE_RETRY_PERMISSION_MODE
+      : process.env.coagent8_FIXTURE_PERMISSION_MODE !== undefined
+        ? process.env.coagent8_FIXTURE_PERMISSION_MODE
+        : 'always-proceed';
+  const permissionModeField = process.env.coagent8_FIXTURE_OMIT_PERMISSION_MODE === '1' ? {} : { permission_mode: rawPermissionMode };
+  if (process.env.coagent8_FIXTURE_INIT_NESTED === '1') {
+    // Real agy 1.6.3 shape (2026-12-23): conversation_id at top level, model and permission_mode nested under init.
+    send({
+      event: 'init',
+      ...(sid ? { conversation_id: sid } : {}),
+      init: {
+        ...(mode === 'init-without-model' ? {} : { model }),
+        cwd: process.cwd(),
+        tools: [],
+        ...permissionModeField,
+      },
+    });
   } else {
-    send(mode === 'init-without-model' ? { event: 'init', conversation_id: sid } : { event: 'init', conversation_id: sid, model });
+    send({
+      event: 'init',
+      ...(sid ? { conversation_id: sid } : {}),
+      ...(mode === 'init-without-model' ? {} : { model }),
+      ...permissionModeField,
+    });
   }
 
   if (mode === 'secret-hang') {
