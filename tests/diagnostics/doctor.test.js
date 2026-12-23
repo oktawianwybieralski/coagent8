@@ -1224,3 +1224,55 @@ test('#295: doctor reports running runtime build (version and 8-char bundle dige
   assert.equal(reportReplacedBeforeDoctor.runtime_build, expectedReplacedBuild);
   assert.ok(formatDoctorSummary(reportReplacedBeforeDoctor).includes(`v${expectedReplacedBuild}`));
 });
+
+test('#341: doctor and model reports show effective limits.maxEventLineMiB (default, custom, and off)', async t => {
+  const { formatDoctorSummary, formatModelSummary, runModelReport } = require('../../src/diagnostics/doctor.ts');
+  const original = { ...adapterRegistry };
+  t.after(async () => {
+    Object.assign(adapterRegistry, original);
+    await saveConfig({
+      defaultBackend: null,
+      limits: undefined,
+      routing: { strategy: 'fixed', allowedBackends: ['codex', 'claude', 'agy'] },
+    });
+  });
+
+  for (const id of ['codex', 'claude', 'agy']) {
+    adapterRegistry[id] = {
+      ...original[id],
+      inspectQuota: async () => undefined,
+      probe: async () => ({
+        id,
+        installed: false,
+        executionSupported: false,
+        authStatus: 'unauthenticated',
+        capabilities: { readOnlyVerified: true, resume: false, streaming: false, reasoningEffort: false },
+      }),
+    };
+  }
+
+  // Default: 16 MiB in structured limits.
+  await saveConfig({ limits: undefined });
+  const defaultHealth = await runDoctor({ quota: false });
+  assert.equal(defaultHealth.limits.maxEventLineMiB, 16);
+  const defaultModels = await runModelReport();
+  assert.equal(defaultModels.limits.maxEventLineMiB, 16);
+
+  // Custom MiB value appears in structured limits and summary notes.
+  await saveConfig({ limits: { maxEventLineMiB: 32 } });
+  const customHealth = await runDoctor({ quota: false });
+  assert.equal(customHealth.limits.maxEventLineMiB, 32);
+  assert.match(formatDoctorSummary(customHealth), /event line 32 MiB/);
+  const customModels = await runModelReport();
+  assert.equal(customModels.limits.maxEventLineMiB, 32);
+  assert.match(formatModelSummary(customModels), /event line 32 MiB/);
+
+  // null (off) appears as null in structured limits and "event line off" in summaries.
+  await saveConfig({ limits: { maxEventLineMiB: null } });
+  const offHealth = await runDoctor({ quota: false });
+  assert.equal(offHealth.limits.maxEventLineMiB, null);
+  assert.match(formatDoctorSummary(offHealth), /event line off/);
+  const offModels = await runModelReport();
+  assert.equal(offModels.limits.maxEventLineMiB, null);
+  assert.match(formatModelSummary(offModels), /event line off/);
+});

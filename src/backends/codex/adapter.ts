@@ -1,7 +1,7 @@
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
-import { MAX_EVENT_LINE_BYTES, runCommand } from '../../execution/process.js';
+import { EVENT_LINE_LIMIT_HINT, MAX_EVENT_LINE_BYTES, runCommand } from '../../execution/process.js';
 import {
   type AdapterProbeResult,
   type ExecutionOptions,
@@ -207,7 +207,8 @@ export async function execute(prompt: string, options: ExecutionOptions = {}): P
     abortSignal: options.abortSignal,
     timeoutMs: options.timeoutMs,
     maxBufferBytes: 512 * 1024,
-    maxLineBytes: MAX_EVENT_LINE_BYTES,
+    maxLineBytes: options.maxEventLineBytes !== undefined ? options.maxEventLineBytes : MAX_EVENT_LINE_BYTES,
+    lineLimitHint: EVENT_LINE_LIMIT_HINT,
     maxInputBytes: CODEX_MAX_PROMPT_BYTES,
     onStdoutLine: app.line,
   });

@@ -23,8 +23,9 @@
  * ## Bounds
  * UTF-8 decoding is split-safe (`StringDecoder`), stdout/stderr are capped
  * (`maxBufferBytes`, 512 KiB), single event-stream lines are capped (`maxLineBytes`,
- * 512 KiB default or {@link MAX_EVENT_LINE_BYTES} 16 MiB for backend turns), and the
- * prompt is capped (`maxInputBytes`, 4 MiB).
+ * 512 KiB default, {@link MAX_EVENT_LINE_BYTES} 16 MiB default for backend turns, or `null`
+ * to disable the configured byte bound while keeping Node.js's maximum string length guard),
+ * and the prompt is capped (`maxInputBytes`, 4 MiB).
  * After the root exits, a descendant that still holds stdout/stderr cannot delay the
  * result beyond {@link PIPE_DRAIN_MS}.
  *
@@ -38,18 +39,30 @@ import { StringDecoder } from 'node:string_decoder';
 import { resolveCliCommand } from './cli-resolver.js';
 import { jobHelperPath, jobTreeEnded, parseJobStatus } from './job-helper.js';
 import { createLineDecoder, truncateToByteLength } from './runtime/stream.js';
-import { DEFAULT_EXECUTION_TIMEOUT_MS, DEFAULT_TEARDOWN_GRACE_MS, type ExecutionError, type TerminalStatus } from '../contracts/index.js';
+import {
+  DEFAULT_EXECUTION_TIMEOUT_MS,
+  DEFAULT_MAX_EVENT_LINE_MIB,
+  DEFAULT_TEARDOWN_GRACE_MS,
+  type ExecutionError,
+  type TerminalStatus,
+} from '../contracts/index.js';
 import { errorCodeOf } from '../contracts/index.js';
 import { redactDiagnostic } from '../security/redaction.js';
 
 /** Default buffer ceiling per output channel (stdout/stderr) in bytes (512 KiB). */
 const MAX_BUFFER_BYTES = 512 * 1024;
 /**
- * Upper bound for a single line of a backend turn's event stream (16 MiB).
+ * Default upper bound for a single line of a backend turn's event stream (16 MiB).
  * Accommodates large tool-result records (#331) and the longest accepted character prompt
  * (1,048,576 characters) when JSON-escaped (#57), while capping one record's memory.
+ * Configurable via `limits.maxEventLineMiB` (#341).
  */
-export const MAX_EVENT_LINE_BYTES = 16 * 1024 * 1024;
+export const MAX_EVENT_LINE_BYTES = DEFAULT_MAX_EVENT_LINE_MIB * 1024 * 1024;
+/**
+ * Remediation hint appended to `BUFFER_LIMIT` errors when a backend turn's event-stream
+ * line exceeds the configured `limits.maxEventLineMiB` bound (`#341`).
+ */
+export const EVENT_LINE_LIMIT_HINT = 'Raise or turn off limits.maxEventLineMiB in the CoAgent8 configuration.';
 /** Default execution deadline in milliseconds (15 minutes / 900,000 ms). */
 export const DEFAULT_TIMEOUT_MS = DEFAULT_EXECUTION_TIMEOUT_MS;
 /** Maximum allowable standard input payload size in bytes (4 MiB). */
@@ -284,7 +297,12 @@ export interface RunCommandOptions {
   abortSignal?: AbortSignal | null;
   timeoutMs?: number | null;
   maxBufferBytes?: number;
-  maxLineBytes?: number;
+  /** Maximum UTF-8 bytes per line for `onStdoutLine`/`onStderrLine`; `null` disables the configured byte bound (Node.js string ceiling still applies). */
+  maxLineBytes?: number | null;
+  /** Optional remediation hint appended when a line exceeds a configured `maxLineBytes` bound. */
+  lineLimitHint?: string;
+  /** Injectable maximum JavaScript string length for line decoding; defaults to `buffer.constants.MAX_STRING_LENGTH`. */
+  maxLineStringLength?: number;
   maxInputBytes?: number;
   onStdoutLine?: ((line: string) => void) | null;
   /** Optional raw binary chunk callback for stdout; skips UTF-8 accumulation while enforcing `maxBufferBytes`. */
@@ -359,6 +377,14 @@ export function runCommand(command: string, args: string[], options: RunCommandO
     return Promise.resolve(failure('INPUT_LIMIT', 'Invalid deadline or buffer budget.'));
   if (!Number.isSafeInteger(grace) || grace < 0 || !Number.isSafeInteger(signalGrace) || signalGrace < 0)
     return Promise.resolve(failure('INPUT_LIMIT', 'Invalid grace period.'));
+  if (
+    options.maxLineBytes !== undefined &&
+    options.maxLineBytes !== null &&
+    (!Number.isSafeInteger(options.maxLineBytes) || options.maxLineBytes < 1)
+  )
+    return Promise.resolve(failure('INPUT_LIMIT', 'Invalid line buffer budget.'));
+  if (options.maxLineStringLength !== undefined && (!Number.isSafeInteger(options.maxLineStringLength) || options.maxLineStringLength < 1))
+    return Promise.resolve(failure('INPUT_LIMIT', 'Invalid line string length budget.'));
   if (Buffer.byteLength(options.stdinInput || '') > (options.maxInputBytes ?? MAX_PROMPT_BYTES))
     return Promise.resolve(failure('INPUT_LIMIT', 'Prompt exceeds the UTF-8 byte limit.'));
   const requiredHelper = requiredJobHelper.getStore();
@@ -405,8 +431,15 @@ export function runCommand(command: string, args: string[], options: RunCommandO
       errTruncated = false;
     const outDecoder = new StringDecoder('utf8'),
       errDecoder = new StringDecoder('utf8');
-    let outLines = options.onStdoutLine ? createLineDecoder(options.onStdoutLine, options.maxLineBytes) : null;
-    let errLines = options.onStderrLine ? createLineDecoder(options.onStderrLine, options.maxLineBytes) : null;
+    const lineDecoderOptions =
+      options.lineLimitHint !== undefined || options.maxLineStringLength !== undefined
+        ? {
+            ...(options.lineLimitHint !== undefined ? { limitHint: options.lineLimitHint } : {}),
+            ...(options.maxLineStringLength !== undefined ? { maxStringLength: options.maxLineStringLength } : {}),
+          }
+        : undefined;
+    let outLines = options.onStdoutLine ? createLineDecoder(options.onStdoutLine, options.maxLineBytes, lineDecoderOptions) : null;
+    let errLines = options.onStderrLine ? createLineDecoder(options.onStderrLine, options.maxLineBytes, lineDecoderOptions) : null;
     let timer: NodeJS.Timeout;
     let graceTimer: NodeJS.Timeout | undefined, drainTimer: NodeJS.Timeout | undefined;
     const channel: StdinChannel = {

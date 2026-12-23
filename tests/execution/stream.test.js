@@ -109,3 +109,64 @@ test('#334: createLineDecoder BUFFER_LIMIT names the size limit and first-key ty
       !err.message.includes('sk-secret'),
   );
 });
+
+test('#341: createLineDecoder supports null byte bound, injectable string ceiling, and optional limitHint', () => {
+  const { EVENT_LINE_LIMIT_HINT } = require('../../src/execution/process.ts');
+
+  // With limitHint set on a finite byte bound, the hint is appended; without it, no hint appears.
+  assert.throws(
+    () =>
+      createLineDecoder(() => {}, 1024 * 1024, { limitHint: EVENT_LINE_LIMIT_HINT }).push(
+        Buffer.from('{"type":"user","x":"' + 'a'.repeat(1024 * 1024) + '"}'),
+      ),
+    err =>
+      err.code === 'BUFFER_LIMIT' && err.message === `CLI record (type user) exceeds the 1 MiB UTF-8 byte limit. ${EVENT_LINE_LIMIT_HINT}`,
+  );
+
+  // With maxBytes null, a 20 MiB line (>16 MiB default) decodes linearly in 64 KiB chunks.
+  const largeLines = [];
+  const unbounded = createLineDecoder(line => largeLines.push(line), null);
+  const payload = 'b'.repeat(20 * 1024 * 1024);
+  const record = Buffer.from(`${JSON.stringify({ type: 'tool_result', content: payload })}\n`, 'utf8');
+  const chunkSize = 64 * 1024;
+  const started = performance.now();
+  for (let offset = 0; offset < record.length; offset += chunkSize) {
+    unbounded.push(record.subarray(offset, offset + chunkSize));
+  }
+  unbounded.finish();
+  const elapsedMs = performance.now() - started;
+  assert.equal(largeLines.length, 1);
+  assert.equal(largeLines[0].length, record.length - 1);
+  assert.ok(elapsedMs < 3000, `Expected linear-time decoding well under 3s, took ${elapsedMs.toFixed(1)}ms`);
+
+  // With maxBytes null and an injectable string-length ceiling, lines up to the ceiling pass
+  // and a line exceeding it throws BufferLimitError before joining, without limitHint, and resets state.
+  const seen = [];
+  const capped = createLineDecoder(line => seen.push(line), null, {
+    maxStringLength: 100,
+    limitHint: EVENT_LINE_LIMIT_HINT,
+  });
+  const exact = 'a'.repeat(100);
+  capped.push(Buffer.from(exact.slice(0, 40)));
+  capped.push(Buffer.from(exact.slice(40) + '\n'));
+  assert.deepEqual(seen, [exact]);
+
+  const over = '{"type":"tool_result","x":"' + 'z'.repeat(80) + '"}\n';
+  assert.ok(over.length - 1 > 100);
+  assert.throws(
+    () => {
+      capped.push(Buffer.from(over.slice(0, 50)));
+      capped.push(Buffer.from(over.slice(50)));
+    },
+    err =>
+      err.code === 'BUFFER_LIMIT' &&
+      err.message === 'CLI record (type tool_result) exceeds the Node.js maximum string length (100 characters).' &&
+      !err.message.includes('limits.maxEventLineMiB') &&
+      !err.message.includes('zzz'),
+  );
+
+  // Subsequent small lines still decode after reset.
+  capped.push(Buffer.from('{"ok":true}\n'));
+  capped.finish();
+  assert.deepEqual(seen, [exact, '{"ok":true}']);
+});

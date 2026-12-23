@@ -903,6 +903,7 @@ test('#334: Claude returns partial progress and BUFFER_LIMIT naming the limit an
       assert.equal(result.error?.code, 'BUFFER_LIMIT');
       assert.match(result.error.message, /16 MiB/);
       assert.match(result.error.message, /\buser\b/);
+      assert.match(result.error.message, /limits\.maxEventLineMiB/);
       assert.match(result.output, /^\[Partial progress: .*\]\n\nOK$/);
 
       const outcome = await executeTask('review prompt', 'public', { backend: 'claude', model: MODEL }, dir, null, null, {
@@ -919,5 +920,76 @@ test('#334: Claude returns partial progress and BUFFER_LIMIT naming the limit an
       assert.match(parsed.answer, /^\[Partial progress: .*\]\n\nOK$/);
     } finally {
       process.env.coagent8_DIR = prevDir;
+    }
+  }));
+
+test('#341: Claude honors maxEventLineBytes (default, lower, higher, null), controller wiring, and keeps non-turn reads at 512 KiB', () =>
+  withFixture(async ({ dir }) => {
+    const { listModels } = require('../../../src/backends/claude/adapter.ts');
+    const { executeTask } = require('../../../src/execution/controller.ts');
+    const { saveConfig } = require('../../../src/config.ts');
+    const prevDir = process.env.coagent8_DIR;
+    process.env.coagent8_DIR = dir;
+    try {
+      // 2 MiB line fails at 1 MiB with partial progress and setting hint, and passes at default (16 MiB).
+      process.env.CLAUDE_FIXTURE_SCENARIO = 'large-tool-result';
+      delete process.env.CLAUDE_FIXTURE_RECORD_BYTES;
+      const lowerFail = await executeClaude('Read 2 MiB', { cwd: dir, model: MODEL, maxEventLineBytes: 1024 * 1024 });
+      assert.equal(lowerFail.status, 'failed');
+      assert.equal(lowerFail.isError, true);
+      assert.equal(lowerFail.truncated, true);
+      assert.equal(lowerFail.error?.code, 'BUFFER_LIMIT');
+      assert.match(lowerFail.error.message, /1 MiB/);
+      assert.match(lowerFail.error.message, /limits\.maxEventLineMiB/);
+      assert.match(lowerFail.output, /^\[Partial progress: .*\]\n\nOK$/);
+
+      // 17 MiB line fails at default (16 MiB), passes at higher limit (20 MiB) and null.
+      process.env.CLAUDE_FIXTURE_RECORD_BYTES = String(17 * 1024 * 1024);
+      const defaultFail = await executeClaude('Read 17 MiB', { cwd: dir, model: MODEL });
+      assert.equal(defaultFail.error?.code, 'BUFFER_LIMIT');
+      assert.match(defaultFail.error.message, /16 MiB/);
+      assert.match(defaultFail.error.message, /limits\.maxEventLineMiB/);
+
+      const higherOk = await executeClaude('Read 17 MiB at 20 MiB', { cwd: dir, model: MODEL, maxEventLineBytes: 20 * 1024 * 1024 });
+      assert.equal(higherOk.status, 'completed', higherOk.error?.message);
+      assert.equal(higherOk.output, 'OK');
+
+      const nullOk = await executeClaude('Read 17 MiB with bound off', { cwd: dir, model: MODEL, maxEventLineBytes: null });
+      assert.equal(nullOk.status, 'completed', nullOk.error?.message);
+      assert.equal(nullOk.output, 'OK');
+
+      // Controller passes resolved limits.maxEventLineMiB from config.json snapshot.
+      process.env.CLAUDE_FIXTURE_RECORD_BYTES = String(2 * 1024 * 1024);
+      await saveConfig({
+        defaultBackend: 'claude',
+        routing: { strategy: 'fixed', allowedBackends: ['claude'] },
+        limits: { maxEventLineMiB: 1 },
+      });
+      const ctrlLow = await executeTask('prompt', 'public', { backend: 'claude', model: MODEL }, dir);
+      assert.equal(ctrlLow.isError, true);
+      assert.equal(ctrlLow.result.error?.code, 'BUFFER_LIMIT');
+      assert.match(ctrlLow.result.error.message, /1 MiB/);
+      assert.match(ctrlLow.result.error.message, /limits\.maxEventLineMiB/);
+      assert.match(ctrlLow.result.output, /^\[Partial progress: .*\]\n\nOK$/);
+
+      process.env.CLAUDE_FIXTURE_RECORD_BYTES = String(17 * 1024 * 1024);
+      await saveConfig({
+        defaultBackend: 'claude',
+        routing: { strategy: 'fixed', allowedBackends: ['claude'] },
+        limits: { maxEventLineMiB: null },
+      });
+      const ctrlOff = await executeTask('prompt', 'public', { backend: 'claude', model: MODEL }, dir);
+      assert.equal(ctrlOff.isError, false, ctrlOff.result.error?.message);
+      assert.equal(ctrlOff.result.output, 'OK');
+
+      // Non-turn reads (model catalog) ignore limits.maxEventLineMiB: null and stay bounded at 512 KiB.
+      process.env.CLAUDE_FIXTURE_CATALOG = 'oversized';
+      const catalog = await listModels();
+      assert.equal(catalog, undefined, 'oversized 600 KiB catalog line stays refused at 512 KiB even when maxEventLineMiB is null');
+    } finally {
+      delete process.env.CLAUDE_FIXTURE_RECORD_BYTES;
+      delete process.env.CLAUDE_FIXTURE_CATALOG;
+      if (prevDir === undefined) delete process.env.coagent8_DIR;
+      else process.env.coagent8_DIR = prevDir;
     }
   }));

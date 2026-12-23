@@ -31,7 +31,7 @@ export type {
 
 export type ReadContext = BackendReadContext;
 
-/** Options of one adapter turn: the shared execution options plus the configured default effort. */
+/** Options of one adapter turn: the shared execution options plus controller-resolved defaults. */
 export interface ExecutionOptions extends SharedExecutionOptions {
   /**
    * `backends.<id>.defaultEffort` of the CoAgent8 configuration (#294), passed only when the
@@ -39,6 +39,13 @@ export interface ExecutionOptions extends SharedExecutionOptions {
    * ahead of the CLI's own default; an explicit `reasoningEffort` wins.
    */
   defaultReasoningEffort?: string;
+  /**
+   * Resolved byte limit for a single line of the backend turn's event stream, from
+   * `limits.maxEventLineMiB` of the controller's configuration snapshot (#341). `null` turns
+   * the configured bound off (Node.js string length limits still apply); `undefined` falls
+   * back to `MAX_EVENT_LINE_BYTES`.
+   */
+  maxEventLineBytes?: number | null;
 }
 
 export { DEFAULT_PROBE_TIMEOUT_MS, DEFAULT_PROBE_RETRY_TIMEOUT_MS, DEFAULT_MODEL_LIST_TIMEOUT_MS } from '../contracts/index.js';

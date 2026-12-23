@@ -483,18 +483,22 @@ test('limits configuration validates bounds, sync/async ordering, VS Code schema
   for (const [key, bounds] of Object.entries(EXECUTION_LIMIT_BOUNDS)) {
     const prop = schemaLimits.properties[key];
     assert.ok(prop, `schema has limits.${key}`);
-    assert.equal(prop.type, 'integer');
+    assert.deepEqual(prop.type, key === 'maxEventLineMiB' ? ['integer', 'null'] : 'integer');
     assert.equal(prop.minimum, bounds.min);
     assert.equal(prop.maximum, bounds.max);
     assert.equal(prop.default, DEFAULT_EXECUTION_LIMITS[key]);
   }
 
-  // Rejects invalid shapes, unknown keys, non-integers, out-of-bounds, and default > max.
+  // Rejects invalid shapes, unknown keys, non-integers, null timeouts, out-of-bounds, and default > max.
   for (const limits of [
     null,
     [],
     'fast',
     { unknownKey: 1000 },
+    { syncDefaultMs: null },
+    { syncMaxMs: null },
+    { asyncDefaultMs: null },
+    { asyncMaxMs: null },
     { syncDefaultMs: 99 },
     { syncDefaultMs: 3_600_001 },
     { syncMaxMs: 3_600_001 },
@@ -514,9 +518,10 @@ test('limits configuration validates bounds, sync/async ordering, VS Code schema
 
   // Accepts valid custom limits and persists them across saveConfig/loadConfig.
   const custom = { syncDefaultMs: 60_000, syncMaxMs: 120_000, asyncDefaultMs: 1_800_000, asyncMaxMs: 28_800_000 };
+  const expectedEffective = { ...custom, maxEventLineMiB: 16 };
   const saved = await saveConfig({ ...loadConfig(), limits: custom });
   assert.deepEqual(saved.limits, custom);
-  assert.deepEqual(resolveExecutionLimits(), custom);
+  assert.deepEqual(resolveExecutionLimits(), expectedEffective);
   assert.equal(resolveTurnTimeout('sync', undefined, custom), 60_000);
   assert.equal(resolveTurnTimeout('async', undefined, custom), 1_800_000);
   assert.throws(() => resolveTurnTimeout('sync', 120_001, custom), /120000 ms/);
@@ -529,16 +534,66 @@ test('limits configuration validates bounds, sync/async ordering, VS Code schema
   }
   try {
     const modelReport = await runModelReport();
-    assert.deepEqual(modelReport.limits, custom);
+    assert.deepEqual(modelReport.limits, expectedEffective);
     assert.ok(
-      modelReport.recommendations.some(r => r.includes('limits: sync 60000 ms (max 120000 ms), async 1800000 ms (max 28800000 ms)')),
+      modelReport.recommendations.some(r =>
+        r.includes('limits: sync 60000 ms (max 120000 ms), async 1800000 ms (max 28800000 ms), event line 16 MiB'),
+      ),
     );
     const healthReport = await runDoctor({ quota: false });
-    assert.deepEqual(healthReport.limits, custom);
-    assert.match(formatDoctorSummary(healthReport), /limits: sync 60000 ms \(max 120000 ms\), async 1800000 ms \(max 28800000 ms\)/);
+    assert.deepEqual(healthReport.limits, expectedEffective);
+    assert.match(
+      formatDoctorSummary(healthReport),
+      /limits: sync 60000 ms \(max 120000 ms\), async 1800000 ms \(max 28800000 ms\), event line 16 MiB/,
+    );
   } finally {
     Object.assign(adapterRegistry, orig);
-    await saveConfig({ defaultBackend: null, routing: { strategy: 'fixed', allowedBackends: ['codex', 'claude', 'agy'] } });
+    await saveConfig({
+      defaultBackend: null,
+      limits: undefined,
+      routing: { strategy: 'fixed', allowedBackends: ['codex', 'claude', 'agy'] },
+    });
+  }
+});
+
+test('limits.maxEventLineMiB defaults to 16, accepts 1..511 or null, rejects invalid values with guidance, and updates changeIdentity (#341)', async () => {
+  const { loadConfigSnapshot, resolveEventLineLimitBytes, resolveExecutionLimits } = require('../src/config.ts');
+
+  assert.equal(resolveExecutionLimits(validateConfig({})).maxEventLineMiB, 16);
+  assert.equal(resolveEventLineLimitBytes(validateConfig({})), 16 * 1024 * 1024);
+
+  for (const maxEventLineMiB of [1, 16, 64, 511, null]) {
+    const validated = validateConfig({ limits: { maxEventLineMiB } });
+    assert.deepEqual(validated.limits, { maxEventLineMiB });
+    assert.equal(resolveExecutionLimits(validated).maxEventLineMiB, maxEventLineMiB);
+    assert.equal(resolveEventLineLimitBytes(validated), maxEventLineMiB === null ? null : maxEventLineMiB * 1024 * 1024);
+  }
+
+  for (const bad of [0, -1, 512, 1.5, '16', true, false, NaN, Infinity, {}, []]) {
+    assert.throws(
+      () => validateConfig({ limits: { maxEventLineMiB: bad } }),
+      /Configuration Error: Invalid limits\.maxEventLineMiB: expected a whole number from 1 to 511, or null\./,
+      JSON.stringify(bad),
+    );
+  }
+
+  try {
+    await saveConfig({ limits: { maxEventLineMiB: 1 } });
+    const lowId = loadConfigSnapshot().changeIdentity;
+    assert.equal(resolveEventLineLimitBytes(), 1024 * 1024);
+
+    await saveConfig({ limits: { maxEventLineMiB: 64 } });
+    const highId = loadConfigSnapshot().changeIdentity;
+    assert.notEqual(highId, lowId);
+    assert.equal(resolveEventLineLimitBytes(), 64 * 1024 * 1024);
+
+    await saveConfig({ limits: { maxEventLineMiB: null } });
+    const offId = loadConfigSnapshot().changeIdentity;
+    assert.notEqual(offId, highId);
+    assert.equal(loadConfig().limits.maxEventLineMiB, null);
+    assert.equal(resolveEventLineLimitBytes(), null);
+  } finally {
+    await saveConfig({ limits: undefined });
   }
 });
 

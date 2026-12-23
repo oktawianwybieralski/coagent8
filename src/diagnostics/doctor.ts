@@ -152,6 +152,12 @@ async function readDoctorProjects(
   return { projects, errors };
 }
 
+/** Formats configured turn timeout and event-stream line limits for doctor recommendations (`#246`, `#341`). */
+function formatLimitsNote(limits: ExecutionLimits): string {
+  const eventLine = limits.maxEventLineMiB === null ? 'off' : `${limits.maxEventLineMiB} MiB`;
+  return `limits: sync ${limits.syncDefaultMs} ms (max ${limits.syncMaxMs} ms), async ${limits.asyncDefaultMs} ms (max ${limits.asyncMaxMs} ms), event line ${eventLine}`;
+}
+
 /** Formats configured project profile summary lines for doctor summaries (#335). */
 function formatDoctorProjects(projects: readonly DoctorProjectStatus[] | undefined): string[] {
   if (!projects?.length) return [];
@@ -213,7 +219,7 @@ export interface DoctorReport {
   configError?: string;
   /** Provenance and change identity of the configuration snapshot used for diagnostics. */
   configProvenance?: DoctorConfigProvenance;
-  /** Effective turn timeout limits in milliseconds. */
+  /** Effective turn timeout and event-stream line limits. */
   limits: ExecutionLimits;
   /** Configured default efforts (#294), from the same configuration snapshot as the models. */
   configuredEfforts?: ConfiguredEfforts;
@@ -326,9 +332,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       );
     }
     if (config.limits) {
-      configNotes.push(
-        `limits: sync ${limits.syncDefaultMs} ms (max ${limits.syncMaxMs} ms), async ${limits.asyncDefaultMs} ms (max ${limits.asyncMaxMs} ms)`,
-      );
+      configNotes.push(formatLimitsNote(limits));
     }
     const selected: readonly ProviderId[] = options.backend ? [options.backend] : PROVIDERS;
     const probePromises = selected.map(async id => {
@@ -907,7 +911,7 @@ export interface ModelReport {
   recommendations: string[];
   /** Provenance and change identity of the configuration snapshot used for diagnostics. */
   configProvenance?: DoctorConfigProvenance;
-  /** Effective turn timeout limits in milliseconds. */
+  /** Effective turn timeout and event-stream line limits. */
   limits: ExecutionLimits;
   /** Configured default efforts (#294), from the same configuration snapshot as the models. */
   configuredEfforts?: ConfiguredEfforts;
@@ -992,9 +996,7 @@ export async function runModelReport(options: DoctorOptions = {}): Promise<Model
       );
     }
     if (config.limits) {
-      configNotes.push(
-        `limits: sync ${limits.syncDefaultMs} ms (max ${limits.syncMaxMs} ms), async ${limits.asyncDefaultMs} ms (max ${limits.asyncMaxMs} ms)`,
-      );
+      configNotes.push(formatLimitsNote(limits));
     }
     const selected: readonly ProviderId[] = options.backend ? [options.backend] : PROVIDERS;
     const probes = await Promise.all(
