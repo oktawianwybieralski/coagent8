@@ -100,7 +100,7 @@ function afterFurtherTurn(earlier: TaskExecutionResult, next: TaskExecutionResul
 
 /** One warning per accepted message the worker never got. */
 function undeliveredWarnings(messages: TaskMessages | undefined, state: DelegationTask['state']): string[] {
-  const reason = messages?.refusal ?? `the turn before it ended ${state}`;
+  const reason = messages?.refusal ?? (state === 'completed' ? 'the task ended first' : `the turn before it ended ${state}`);
   return (messages?.waiting() ?? []).map(message => undeliveredNotice(message.text, reason));
 }
 

@@ -1677,7 +1677,7 @@ not-yet-delivered `queuedMessages` up to 64 KiB each / 100 entries / 512 KiB com
 `continuedBy`, explicit `reasoningEffort`, `requestedTimeoutMs`, `outputPriceBelow`, and the CLI's own
 `nativeSessionId` when the task ended); `action: task` omits
 `originalTask`, `messages`, `queuedMessages`, `messageRequests`, `checks`, `nativeSessionId`, and internal
-continuation claimer PID fields). Async task records keep `originalTask`, `messages` and
+continuation claimer PID fields. Async task records keep `originalTask`, `messages` and
 `queuedMessages` even when `coagent8_HISTORY=off`, so seeding and looped reviews work; finished
 records are pruned after 7 days, except `rate_limited` records with `resumeAfter`, which are
 kept until bounded `resumeAfter` (capped at 8 days) plus the 2-hour session idle lifetime.
