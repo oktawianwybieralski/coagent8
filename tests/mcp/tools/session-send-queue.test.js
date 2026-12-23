@@ -651,7 +651,7 @@ test('a message accepted during a review that then fails still gets its turn and
 });
 
 test('any refusal before the turn starts keeps the finished answer, and a run that throws still names the message', async () => {
-  // The session is closed between the turns.
+  // The model is no longer allowed when its turn would start.
   const repo = fixtureRepo();
   const hold = createHold();
   setupTurnScript([{ reply: 'KEPT_ANSWER', holdFile: hold.holdFile, startedFile: hold.startedFile }]);

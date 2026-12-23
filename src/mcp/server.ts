@@ -41,6 +41,7 @@ import { sanitizeHandle } from '../sessions/identity.js';
 import { beginServerActivity } from '../sessions/activity.js';
 import { getHistory } from '../sessions/history/index.js';
 import { readTask } from '../sessions/tasks.js';
+import { continuedTimeoutMs } from './tools/task-message.js';
 import { composeExecutionCancellation, type ConsentPrompt } from '../execution/controller.js';
 import type { CheckApprovalPrompt } from '../execution/checks.js';
 import { providerForClient, setCallerProvider } from '../execution/routing.js';
@@ -179,9 +180,10 @@ const ROOTS_TIMEOUT_MS = 5000;
 /** Time the user has to answer a top-tier model approval request. */
 const CONSENT_TIMEOUT_MS = 5 * 60 * 1000;
 
-/** The explicit timeout the task of a `send` call was started with. */
-function recordedTimeoutMs(taskHandle: string | undefined): number | undefined {
-  return taskHandle ? readTask(taskHandle)?.requestedTimeoutMs : undefined;
+/** The explicit timeout the task of a `send` call was started with, within today's limit. */
+function recordedTimeoutMs(args: { task_handle?: string }): number | undefined {
+  const handle = args.task_handle?.trim();
+  return handle ? continuedTimeoutMs(readTask(handle)) : undefined;
 }
 
 export function createServer(options?: { clock?: MonotonicClock }): Server {
@@ -481,7 +483,7 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
       if ((executionNames.has(name) && !(name === CANONICAL_TOOL_NAMES.RUN && args.action === 'issue')) || isSessionSend) {
         const mode = isSessionSend ? 'async' : resolveExecutionMode(args.mode, name === CANONICAL_TOOL_NAMES.DELEGATE ? 'async' : 'sync');
         // A continued task keeps the timeout it was started with, so this call's budget must not cut it (#330).
-        const requestedMs = isSessionSend ? recordedTimeoutMs((args as { task_handle?: string }).task_handle) : args.timeout_ms;
+        const requestedMs = isSessionSend ? recordedTimeoutMs(args as { task_handle?: string }) : args.timeout_ms;
         const resolvedTimeoutMs = resolveTurnTimeout(mode, requestedMs, resolveExecutionLimits());
         budget = createExecutionBudget({
           totalBudgetMs: resolvedTimeoutMs,

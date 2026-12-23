@@ -14,7 +14,7 @@
  * @packageDocumentation
  */
 import crypto from 'node:crypto';
-import { loadConfig } from '../../config.js';
+import { loadConfig, resolveExecutionLimits } from '../../config.js';
 import { ToolError } from '../../contracts/index.js';
 import type { ExecutionRequest } from '../../execution/controller.js';
 import { sendToRunningTask } from '../../execution/delegation.js';
@@ -80,6 +80,13 @@ export function seededDelegatePrompt(
     newMessage,
   ].join('\n');
   return delegatePrompt(body, scope, checks, loop, resultSection);
+}
+
+/** The explicit timeout a task was started with, cut to a limit lowered since: the caller cannot change it. */
+export function continuedTimeoutMs(task: DelegationTask | null): number | undefined {
+  return task?.requestedTimeoutMs === undefined
+    ? undefined
+    : Math.min(task.requestedTimeoutMs, resolveExecutionLimits(loadConfig()).asyncMaxMs);
 }
 
 /**
@@ -231,7 +238,7 @@ export async function handleSendTaskMessage(
     ...(prev.model && (shouldSeed || prev.model !== existingSession!.model) ? { model: prev.model } : {}),
     ...(prev.reasoningEffort ? { reasoning_effort: prev.reasoningEffort } : {}),
     ...(prev.outputPriceBelow !== undefined ? { output_price_below: prev.outputPriceBelow } : {}),
-    ...(prev.requestedTimeoutMs !== undefined ? { timeout_ms: prev.requestedTimeoutMs } : {}),
+    ...(prev.requestedTimeoutMs !== undefined ? { timeout_ms: continuedTimeoutMs(prev) } : {}),
   };
   // A record written before #330 does not say whether it had an explicit effort, so it gets the
   // treatment of an ordinary request: the session's effort and the check against the CLI's list.

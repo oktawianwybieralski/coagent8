@@ -1704,8 +1704,8 @@ the message on its in-memory list (`src/execution/message-queue.ts`), and the ca
 running task with `delivery: "queued"` once the record was written with it; a failed write only
 delays the text to the next write, as with the result. Waiting messages run together as the next
 turn of the worker's session, after a turn that completed: charged to the root like a fix round,
-within the rest of the task's budget, without a consent form. The task's result then shows the
-answers of all turns in order, fix rounds included; its `RESULT` section is the last turn's. In a
+within the rest of the task's budget, without a consent form. From then on the task's result
+keeps the answers of all turns in order, fix rounds included; its `RESULT` section is the last turn's. In a
 loop, messages run before the checks of a round; one that arrives later, up to the end of the loop,
 gets its turn afterwards whatever the checks and the review said, unless the worker itself failed.
 That changes the reviewed work, so the loop starts again with fresh checks and review (`fixRounds`

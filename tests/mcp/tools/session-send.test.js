@@ -20,7 +20,7 @@ process.env.CODEX_CONFIG_PATH = path.join(tempDir, 'config.toml');
 const { handleDelegate } = require('../../../src/mcp/tools/delegate.tool.ts');
 const { handleSession, handleCancelSession } = require('../../../src/mcp/tools/session.tool.ts');
 const { createServer } = require('../../../src/mcp/server.ts');
-const { saveConfig } = require('../../../src/config.ts');
+const { loadConfig, saveConfig } = require('../../../src/config.ts');
 const { adapterRegistry } = require('../../../src/backends/registry.ts');
 const { stopActiveDelegations } = require('../../../src/execution/delegation.ts');
 require('../../../src/execution/controller.ts').composeExecutionCancellation();
@@ -958,6 +958,20 @@ test('MCP server gives session action send execution setup and refuses a deleted
   assert.ok(long.structuredContent.timeoutMs > 7_000_000, String(long.structuredContent.timeoutMs));
   assert.equal(long.structuredContent.timeoutBound, 'timeout_ms');
   await finished(long.structuredContent.taskHandle);
+  // A limit lowered since cuts it: the caller of `send` has no other way to change it.
+  await saveConfig({ ...loadConfig(), limits: { asyncDefaultMs: 600_000, asyncMaxMs: 1_200_000 } });
+  const cut = await call(
+    {
+      method: 'tools/call',
+      params: {
+        name: 'session',
+        arguments: { action: 'send', task_handle: ` ${long.structuredContent.taskHandle} `, message: 'Shorter', workspace_path: repo },
+      },
+    },
+    { signal: new AbortController().signal },
+  );
+  assert.ok(cut.structuredContent?.timeoutMs <= 1_200_000 && cut.structuredContent.timeoutMs > 1_100_000, cut.content[0].text);
+  await finished(cut.structuredContent.taskHandle);
 
   // 2. Deleted workspace is refused for action "send", while action "list" still works.
   const deletedDir = path.join(tempDir, 'deleted-workspace');
