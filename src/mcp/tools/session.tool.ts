@@ -129,6 +129,7 @@ export async function handleSession(
       checks: _checks,
       originalTask: _originalTask,
       nativeSessionId: _nativeSessionId,
+      projectInstructionsHash: _projectInstructionsHash,
       messages: _messages,
       queuedMessages: _queuedMessages,
       messageRequests: _messageRequests,

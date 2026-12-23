@@ -79,6 +79,8 @@ export interface DelegationTask {
   reasoningEffort?: string;
   /** The CLI's own session id when a `delegate` task ended, so it can continue after the session record expired (#330). */
   nativeSessionId?: string;
+  /** The session record's `projectInstructionsHash` when a `delegate` task ended, carried to a record that replaces it (#363). */
+  projectInstructionsHash?: string;
   /** Explicit `timeout_ms` passed to the task, kept for continuations (#330). */
   requestedTimeoutMs?: number;
   /** Explicit `output_price_below` passed to the task, kept for continuations and seeds (#330). */

@@ -911,3 +911,57 @@ test('review.reviewerChecks defaults to none, accepts none or run, rejects inval
   assert.deepEqual(loadConfig().review, { reviewerChecks: 'run' });
   await saveConfig({ review: undefined });
 });
+
+test('config.schema.json and isValidProjectRef accept the same projects[].ref values (#363)', () => {
+  const { AjvJsonSchemaValidator } = require('@modelcontextprotocol/sdk/validation/ajv');
+  const { isValidProjectRef, PROJECT_REF_PATTERN } = require('../src/contracts/project-profile.ts');
+  const schema = require('../extensions/vscode/schemas/config.schema.json').properties.projects.items.properties.ref;
+  const validate = new AjvJsonSchemaValidator().getValidator(schema);
+  const accepted = [
+    'HEAD',
+    'origin/develop',
+    'refs/heads/x',
+    '0123456789abcdef0123456789abcdef01234567',
+    'main@{1}',
+    '@{u}',
+    'a/',
+    'a.lock',
+    'a\u0001',
+    ' main ',
+    'main\n',
+    'x'.repeat(256),
+    ` ${'x'.repeat(256)} `,
+  ];
+  const refused = [
+    '',
+    '   ',
+    '..',
+    'a..b',
+    ' a..b ',
+    '-x',
+    ' -x',
+    'a b',
+    'a\nb',
+    'a\u0000',
+    'a;b',
+    'a`b',
+    'a$b',
+    'a|b',
+    'a<b',
+    'a>b',
+    'a&b',
+    'a"b',
+    "a'b",
+    'x'.repeat(257),
+  ];
+  for (const [refs, expected] of [
+    [accepted, true],
+    [refused, false],
+  ]) {
+    for (const ref of refs) {
+      assert.equal(validate(ref).valid, expected, `schema: ${JSON.stringify(ref)}`);
+      assert.equal(isValidProjectRef(ref), expected, `server: ${JSON.stringify(ref)}`);
+    }
+  }
+  assert.equal(schema.pattern, PROJECT_REF_PATTERN);
+});

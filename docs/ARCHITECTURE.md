@@ -1683,9 +1683,9 @@ actual backend and model, plus the continuation metadata added for `send` (`loop
 not-yet-delivered `queuedMessages` up to 64 KiB each / 100 entries / 512 KiB combined with
 `originalTask`, opaque `messageRequests` keys per accepted `request_id`, `continues`,
 `continuedBy`, explicit `reasoningEffort`, `requestedTimeoutMs`, `outputPriceBelow`, and the CLI's own
-`nativeSessionId` when the task ended); `action: task` omits
-`originalTask`, `messages`, `queuedMessages`, `messageRequests`, `checks`, `nativeSessionId`, and internal
-continuation claimer PID fields. Async task records keep `originalTask`, `messages` and
+`nativeSessionId` when the task ended, with the session record's `projectInstructionsHash`); `action: task` omits
+`originalTask`, `messages`, `queuedMessages`, `messageRequests`, `checks`, `nativeSessionId`,
+`projectInstructionsHash`, and internal continuation claimer PID fields. Async task records keep `originalTask`, `messages` and
 `queuedMessages` even when `coagent8_HISTORY=off`, so seeding and looped reviews work; finished
 records are pruned after 7 days, except `rate_limited` records with `resumeAfter`, which are
 kept until bounded `resumeAfter` (capped at 8 days) plus the 2-hour session idle lifetime.
@@ -1756,7 +1756,11 @@ ends or across a switch to seeding). Native-session continuations pass the task'
 and explicit effort whenever they differ from the session's (and avoid inheriting a later
 turn's session effort when the task had none). When the session record has expired or is gone,
 another record continues the CLI's session through the task's `nativeSessionId`: the live one that
-already holds that id (`SESSION_BUSY` while its turn runs), otherwise a new one. Closing a session
+already holds that id (`SESSION_BUSY` while its turn runs), otherwise a new one. A new record takes
+`projectInstructionsHash` from the most recently finished `delegate` task record of the earlier session
+handle, so unchanged project instructions are not sent again and a removed project is reported once
+(#363; a record without the field gets the instructions again; a synchronous turn leaves no task
+record). Closing a session
 removes that id from every task record of the workspace. When the earlier session cannot be continued
 (closed, invalidated or without a native session id), `send` seeds a fresh session on the
 same backend, model, effort and price limit with the original task, earlier messages, scope,

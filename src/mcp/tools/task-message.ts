@@ -25,6 +25,7 @@ import {
   activeContinuationOf,
   claimTaskContinuation,
   createTaskHandle,
+  findLatestFinishedDelegateTask,
   isRepeatedMessage,
   messageRequestKey,
   readTask,
@@ -232,7 +233,12 @@ export async function handleSendTaskMessage(
 
   if (resumesNative) {
     existingSession = createSession(prev.backend, verifiedWorkspace, nativeSessionId, 'workspace-write', 'delegate');
-    if (prev.model) existingSession = (await updateSession(existingSession.sessionHandle, { model: prev.model })) ?? existingSession;
+    // A later task of the same session may have changed what the CLI's session holds (#363).
+    const { projectInstructionsHash } = findLatestFinishedDelegateTask(prev.sessionHandle, verifiedWorkspace) ?? prev;
+    const carried = { ...(prev.model ? { model: prev.model } : {}), ...(projectInstructionsHash ? { projectInstructionsHash } : {}) };
+    if (Object.keys(carried).length) {
+      existingSession = (await updateSession(existingSession.sessionHandle, carried)) ?? existingSession;
+    }
   }
   const request: ExecutionRequest = {
     backend: prev.backend,

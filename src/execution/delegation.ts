@@ -1184,8 +1184,12 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     let finalStored = false;
     const finish = async (update: Pick<DelegationTask, 'state' | 'result' | 'sessionHandle' | 'review' | 'resumeAfter'>) => {
       if (!task) return;
-      const nativeSessionId = start.role === 'delegate' ? getSession(update.sessionHandle)?.threadId : undefined;
-      await store({ ...update, ...(nativeSessionId ? { nativeSessionId } : {}), finishedAt: new Date().toISOString() }, async record => {
+      const session = start.role === 'delegate' ? getSession(update.sessionHandle) : null;
+      const native = {
+        ...(session?.threadId ? { nativeSessionId: session.threadId } : {}),
+        ...(session?.projectInstructionsHash ? { projectInstructionsHash: session.projectInstructionsHash } : {}),
+      };
+      await store({ ...update, ...native, finishedAt: new Date().toISOString() }, async record => {
         finalStored = await writeFinalTask(record);
       });
       if (!finalStored) logUnstored();

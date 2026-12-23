@@ -60,10 +60,16 @@ export interface DoctorProjectStatus {
   readonly error?: string;
 }
 
+/**
+ * What a `projects[].ref` may look like: no whitespace inside, no leading dash, no range (`..`) and
+ * no shell characters. `config.schema.json` repeats this string, which a test compares (#363).
+ */
+export const PROJECT_REF_PATTERN = '^\\s*(?!-)(?!.*\\.\\.)[^\\s;`$|<>&"\'\\u0000]{1,256}\\s*$';
+
+const PROJECT_REF = new RegExp(PROJECT_REF_PATTERN, 'u');
+
 /** Returns whether `value` is a safe Git ref string without range syntax or shell characters. */
 export function isValidProjectRef(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
-  const clean = value.trim();
-  if (!clean || clean.length > MAX_PROJECT_REF_LENGTH || clean.startsWith('-') || clean.includes('..')) return false;
-  return !/[\s;`$|<>&"'\0]/.test(clean);
+  // The pattern counts code points; the length limit here counts UTF-16 units.
+  return typeof value === 'string' && PROJECT_REF.test(value) && value.trim().length <= MAX_PROJECT_REF_LENGTH;
 }

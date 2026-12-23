@@ -76,8 +76,7 @@
           "ref": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256,
-            "pattern": "^[^-\\s;`$|<>&\"'\\u0000][^\\s;`$|<>&\"'\\u0000]*$",
+            "pattern": "^\\s*(?!-)(?!.*\\.\\.)[^\\s;`$|<>&\"'\\u0000]{1,256}\\s*$",
             "description": "Git ref (for example origin/develop) whose commit supplies .agents/coagent8.json, instructions, hooks and files."
           }
         }
