@@ -373,6 +373,8 @@ export async function runGit(
   explicitContext?: BackendReadContext,
   /** Variables added to the environment, such as a temporary index (`undefined` removes a variable). */
   env?: NodeJS.ProcessEnv,
+  /** Receives every output line, however long the output is; the returned text stays bounded. */
+  onLine?: (line: string) => void,
 ): Promise<string> {
   const { abortSignal, context } = normalizeSignalAndContext(abortSignalOrContext, explicitContext);
   const budgetSignal = context?.phase === 'teardown' ? context.budget?.teardownSignal : context?.budget?.executionSignal;
@@ -392,6 +394,7 @@ export async function runGit(
     abortSignal: effectiveSignal,
     timeoutMs: effectiveTimeout,
     maxBufferBytes: 4 * 1024 * 1024,
+    ...(onLine ? { onStdoutLine: onLine } : {}),
   });
 
   if (result.status !== 'completed') {

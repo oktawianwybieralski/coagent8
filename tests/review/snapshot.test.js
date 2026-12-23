@@ -1481,6 +1481,243 @@ test('snapshotChanged blocks on case-variant .GITATTRIBUTES on case-insensitive 
   });
 });
 
+test('snapshotChanged blocks on ignored .gitattributes affecting tracked files, while allowing ignored directories without tracked files (#306)', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.gitattributes\nnode_modules/\n');
+  fs.mkdirSync(path.join(dir, 'sub', 'nested'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'sub', 'nested', 'b.txt'), 'nested\n');
+  fs.mkdirSync(path.join(dir, 'pkg[1]', 'deep'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'pkg[1]', 'deep', 'c.txt'), 'glob-dir\n');
+  git('add', '.');
+  git('commit', '-qm', 'ignore gitattributes and add nested tracked files');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'changed\n');
+
+  await inSnapshot(dir, 'uncommitted', async snapshot => {
+    assert.ok(snapshot);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    // An ignored `.gitattributes` in the repository root (next to tracked files) is reported.
+    const rootAttr = path.join(snapshot.path, '.gitattributes');
+    fs.writeFileSync(rootAttr, '* -diff\n');
+    assert.match(await snapshotChanged(snapshot), /changed attributes/);
+    fs.rmSync(rootAttr);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    // An ignored `.gitattributes` directly next to a tracked file in a subdirectory is reported.
+    const nestedAttr = path.join(snapshot.path, 'sub', 'nested', '.gitattributes');
+    fs.writeFileSync(nestedAttr, '* -diff\n');
+    assert.match(await snapshotChanged(snapshot), /changed attributes/);
+    fs.rmSync(nestedAttr);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    // An ignored `.gitattributes` in a subdirectory whose nested directory holds tracked files is reported.
+    const subAttr = path.join(snapshot.path, 'sub', '.gitattributes');
+    fs.writeFileSync(subAttr, '* -diff\n');
+    assert.match(await snapshotChanged(snapshot), /changed attributes/);
+    fs.rmSync(subAttr);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    // Directory names containing glob characters are matched literally.
+    const globDirAttr = path.join(snapshot.path, 'pkg[1]', '.gitattributes');
+    fs.writeFileSync(globDirAttr, '* -diff\n');
+    assert.match(await snapshotChanged(snapshot), /changed attributes/);
+    fs.rmSync(globDirAttr);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    // An ignored `.gitattributes` inside an ignored directory without tracked files is not reported.
+    const depAttr = path.join(snapshot.path, 'node_modules', 'dep', '.gitattributes');
+    fs.mkdirSync(path.dirname(depAttr), { recursive: true });
+    fs.writeFileSync(depAttr, '* -diff\n');
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    // An ignored `.gitattributes` in a directory without tracked files is not reported, while an affecting one alongside it still is.
+    const emptySubAttr = path.join(snapshot.path, 'empty-sub', '.gitattributes');
+    fs.mkdirSync(path.dirname(emptySubAttr), { recursive: true });
+    fs.writeFileSync(emptySubAttr, '* -diff\n');
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    fs.writeFileSync(subAttr, '* -diff\n');
+    assert.match(await snapshotChanged(snapshot), /changed attributes/);
+    fs.rmSync(subAttr);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    if (isCaseInsensitiveFs(snapshot.path)) {
+      const upperSubAttr = path.join(snapshot.path, 'sub', '.GITATTRIBUTES');
+      fs.writeFileSync(upperSubAttr, '* -diff\n');
+      assert.match(await snapshotChanged(snapshot), /changed attributes/);
+      fs.rmSync(upperSubAttr);
+      assert.equal(await snapshotChanged(snapshot), undefined);
+    }
+  });
+});
+
+test('snapshotChanged blocks on ignored .gitattributes in a deleted directory, including when hidden by a nested git init (#306)', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.gitattributes\n');
+  fs.mkdirSync(path.join(dir, 'gone'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'gone', 'x.txt'), 'deleted-later\n');
+  git('add', '.');
+  git('commit', '-qm', 'add gone/x.txt');
+  const base = git('rev-parse', 'HEAD');
+  git('rm', '-qr', 'gone');
+  git('commit', '-qm', 'delete gone/x.txt');
+
+  await inSnapshot(dir, 'HEAD', async snapshot => {
+    assert.ok(snapshot);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    // Ignored `.gitattributes` placed in the deleted directory alters `git diff <base> HEAD -- gone`.
+    const goneDir = path.join(snapshot.path, 'gone');
+    fs.mkdirSync(goneDir, { recursive: true });
+    fs.writeFileSync(path.join(goneDir, '.gitattributes'), '* -diff\n');
+    const diff = execFileSync('git', ['diff', '--no-ext-diff', '--no-textconv', base, 'HEAD', '--', 'gone'], {
+      cwd: snapshot.path,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.match(diff, /Binary files .* differ/);
+    assert.match(await snapshotChanged(snapshot), /changed attributes/);
+
+    // Making the deleted directory a nested repository hides it from `git ls-files --others`, but lstat still catches it.
+    execFileSync('git', ['init', '-q'], { cwd: goneDir, windowsHide: true });
+    assert.match(await snapshotChanged(snapshot), /changed attributes/);
+
+    fs.rmSync(goneDir, { recursive: true, force: true });
+    assert.equal(await snapshotChanged(snapshot), undefined);
+  });
+});
+
+test('snapshotChanged blocks on ignored .gitattributes in a renamed-away directory (#306)', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.gitattributes\n');
+  fs.mkdirSync(path.join(dir, 'old-dir', 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'old-dir', 'sub', 'x.txt'), 'moved-file\n');
+  git('add', '.');
+  git('commit', '-qm', 'add old-dir/sub/x.txt');
+  fs.mkdirSync(path.join(dir, 'new-dir', 'sub'), { recursive: true });
+  git('mv', 'old-dir/sub/x.txt', 'new-dir/sub/x.txt');
+  git('commit', '-qm', 'rename old-dir to new-dir');
+
+  await inSnapshot(dir, 'HEAD', async snapshot => {
+    assert.ok(snapshot);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    // Ancestor of the renamed-away directory.
+    const oldRoot = path.join(snapshot.path, 'old-dir');
+    fs.mkdirSync(oldRoot, { recursive: true });
+    fs.writeFileSync(path.join(oldRoot, '.gitattributes'), '* -diff\n');
+    assert.match(await snapshotChanged(snapshot), /changed attributes/);
+    fs.rmSync(oldRoot, { recursive: true, force: true });
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    // Direct parent of the renamed-away file.
+    const oldSub = path.join(snapshot.path, 'old-dir', 'sub');
+    fs.mkdirSync(oldSub, { recursive: true });
+    fs.writeFileSync(path.join(oldSub, '.gitattributes'), '* -diff\n');
+    assert.match(await snapshotChanged(snapshot), /changed attributes/);
+    fs.rmSync(oldRoot, { recursive: true, force: true });
+    assert.equal(await snapshotChanged(snapshot), undefined);
+  });
+});
+
+test('a budget that ends while the directories are read is a timeout, not a cancellation (#306)', async () => {
+  const { dir, git } = repo();
+  const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
+  // More directories than one batch of the scan, so that the deadline is looked at again.
+  for (let i = 0; i < 70; i++) {
+    fs.mkdirSync(path.join(dir, `d${i}`));
+    fs.writeFileSync(path.join(dir, `d${i}`, 'f.txt'), `${i}\n`);
+  }
+  git('add', '.');
+  git('commit', '-qm', 'directories');
+  const scope = await collectGitScope('uncommitted', dir);
+  let jump = 0;
+  const budget = createExecutionBudget({ totalBudgetMs: 600_000, clock: () => performance.now() + jump });
+  const lstat = fs.promises.lstat;
+  fs.promises.lstat = async (file, ...rest) => {
+    if (String(file).endsWith('.gitattributes')) jump = 1_000_000;
+    return lstat.call(fs.promises, file, ...rest);
+  };
+  try {
+    await assert.rejects(
+      withReviewSnapshot(scope, dir, { budget, abortSignal: budget.executionSignal }, async () => assert.fail('no turn starts')),
+      { code: 'TIMEOUT' },
+    );
+    assert.ok(jump, 'the scan ran');
+  } finally {
+    fs.promises.lstat = lstat;
+    budget.dispose();
+  }
+});
+
+test('snapshotChanged finds an ignored .gitattributes in a directory whose name is no valid UTF-8 (#306)', async t => {
+  if (process.platform !== 'linux') return t.skip('only Linux file systems keep such a name');
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.gitattributes\n');
+  const name = Buffer.concat([Buffer.from('caf'), Buffer.from([0xe9])]);
+  const inside = (root, file) => Buffer.concat([Buffer.from(`${root}/`), name, Buffer.from(file)]);
+  fs.mkdirSync(inside(dir, ''));
+  fs.writeFileSync(inside(dir, '/x.txt'), 'x\n');
+  git('add', '.');
+  git('commit', '-qm', 'add a Latin-1 directory');
+
+  await inSnapshot(dir, 'HEAD', async snapshot => {
+    assert.ok(snapshot);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+    fs.writeFileSync(inside(snapshot.path, '/.gitattributes'), '* -diff\n');
+    assert.match(await snapshotChanged(snapshot), /changed attributes/);
+  });
+});
+
+test('snapshotChanged accepts a directory replaced by a symlink to one with tracked .gitattributes (#306)', async t => {
+  if (process.platform === 'win32') return t.skip('creating a symlink needs a privilege on Windows');
+  const { dir, git } = repo();
+  fs.mkdirSync(path.join(dir, 'gone'));
+  fs.writeFileSync(path.join(dir, 'gone', 'x.txt'), 'x\n');
+  fs.mkdirSync(path.join(dir, 'real'));
+  fs.writeFileSync(path.join(dir, 'real', '.gitattributes'), '*.txt text\n');
+  git('add', '.');
+  git('commit', '-qm', 'add gone and real');
+  fs.rmSync(path.join(dir, 'gone'), { recursive: true });
+  fs.symlinkSync('real', path.join(dir, 'gone'));
+  git('add', '.');
+  git('commit', '-qm', 'replace gone by a symlink');
+
+  await inSnapshot(dir, 'HEAD', async snapshot => {
+    assert.ok(snapshot);
+    assert.ok(fs.lstatSync(path.join(snapshot.path, 'gone')).isSymbolicLink());
+    assert.equal(await snapshotChanged(snapshot), undefined);
+  });
+});
+
+test('snapshotChanged blocks on ignored .gitattributes after case-only rename of a non-ASCII directory on win32/darwin (#306)', async t => {
+  if ((process.platform !== 'win32' && process.platform !== 'darwin') || !isCaseInsensitiveFs(tempDir)) {
+    t.skip('only applies on case-insensitive win32/darwin filesystems');
+    return;
+  }
+  const upperDir = '\u00c9';
+  const lowerDir = '\u00e9';
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.gitattributes\n');
+  fs.mkdirSync(path.join(dir, upperDir), { recursive: true });
+  fs.writeFileSync(path.join(dir, upperDir, 'a.txt'), 'one\n');
+  git('add', '.');
+  git('commit', '-qm', 'add non-ASCII directory');
+  fs.writeFileSync(path.join(dir, upperDir, 'a.txt'), 'two\n');
+
+  await inSnapshot(dir, 'uncommitted', async snapshot => {
+    assert.ok(snapshot);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+
+    fs.renameSync(path.join(snapshot.path, upperDir), path.join(snapshot.path, lowerDir));
+    const attrFile = path.join(snapshot.path, lowerDir, '.gitattributes');
+    fs.writeFileSync(attrFile, '* -diff\n');
+    assert.match(await snapshotChanged(snapshot), /changed attributes/);
+    fs.rmSync(attrFile);
+    assert.equal(await snapshotChanged(snapshot), undefined);
+  });
+});
+
 test('[P2] shallow source repository works for uncommitted and commit scopes', async () => {
   const { pathToFileURL } = require('node:url');
   const { dir: originDir, git: originGit } = repo();
