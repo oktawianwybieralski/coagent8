@@ -190,7 +190,7 @@ test('EXEC-001-T03: execution preparation loads configuration snapshot once and 
       installed: true,
       executionSupported: true,
       authStatus: 'authenticated',
-      capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+      capabilities: { resume: true, streaming: true, reasoningEffort: true },
     }),
     listModels: async () => ({
       source: 'codex models',
@@ -264,7 +264,7 @@ test('AX-004b: health reads every backend afresh each time; the models view reus
             executionSupported: true,
             version: 'ax-004b',
             authStatus: 'authenticated',
-            capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+            capabilities: { resume: true, streaming: true, reasoningEffort: true },
           };
         },
         listModels: async () => {
@@ -315,7 +315,7 @@ test('AX-004b: a catalog the CLI did not answer is not read a second time for th
         executionSupported: true,
         version: 'ax-004b-unanswered',
         authStatus: 'authenticated',
-        capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+        capabilities: { resume: true, streaming: true, reasoningEffort: true },
       }),
       listModels: async () => {
         catalogReads++;

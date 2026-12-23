@@ -42,7 +42,7 @@ function stub(id, fields = {}) {
   return {
     id,
     name: 'fixture',
-    probe: async () => ({ installed: true, version: 'fixture', executionSupported: true, capabilities: { readOnlyVerified: true } }),
+    probe: async () => ({ installed: true, version: 'fixture', executionSupported: true }),
     execute: async () => {
       throw new Error('not executed');
     },

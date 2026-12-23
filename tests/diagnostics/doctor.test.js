@@ -61,7 +61,7 @@ test('doctor does not classify installation and unverified authentication eviden
           executionSupported: true,
           authStatus: 'unknown',
           authEvidence: ['Synthetic auth file present (not verified)'],
-          capabilities: { readOnlyVerified: true, resume: false, streaming: false, reasoningEffort: false },
+          capabilities: { resume: false, streaming: false, reasoningEffort: false },
         }),
       };
     }
@@ -94,7 +94,7 @@ test('doctor: runDoctor excludes exhausted/rate-limited providers from ready_bac
           installed: true,
           executionSupported: true,
           authStatus: 'authenticated',
-          capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+          capabilities: { resume: true, streaming: true, reasoningEffort: true },
         }),
       };
     }
@@ -143,7 +143,7 @@ test('doctor summary is a few lines, backend filter keeps other cached quotas, f
           authStatus: 'authenticated',
           config: { defaultModel: `${id}-model` },
           availableModels: Array.from({ length: 14 }, (_, i) => `${id}-model-${i}`),
-          capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+          capabilities: { resume: true, streaming: true, reasoningEffort: true },
           ...(id === 'agy'
             ? {
                 quota: {
@@ -294,7 +294,7 @@ async function doctorWithAgyTools(platform, agyTools) {
           executionSupported: true,
           authStatus: 'authenticated',
           config: { defaultModel: `${id}-model` },
-          capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+          capabilities: { resume: true, streaming: true, reasoningEffort: true },
         }),
       };
     }
@@ -531,7 +531,6 @@ test('doctor defaults to the model view: cached catalogs, defaults and prices, n
           version: `${id} 2.0.0`,
           executionSupported: true,
           authStatus: 'authenticated',
-          capabilities: { readOnlyVerified: true },
         }),
       };
     }
@@ -621,7 +620,6 @@ test('EXEC-001-T11b: pre-aborted signal rejects with code === ABORTED and starts
             version: '1.0.0',
             executionSupported: true,
             authStatus: 'authenticated',
-            capabilities: { readOnlyVerified: true },
           };
         },
       };
@@ -676,7 +674,6 @@ test('EXEC-001-T11b: abort while read is pending rejects with ABORTED for probe 
           version: '1.0.0',
           executionSupported: true,
           authStatus: 'authenticated',
-          capabilities: { readOnlyVerified: true },
         }),
         listModels: async () => ({ source: 'fixture', models: [] }),
         observeModel: async (_m, _p, context) => {
@@ -720,7 +717,6 @@ test('EXEC-001-T11b: expired budget rejects with TIMEOUT and does not become a r
           version: '1.0.0',
           executionSupported: true,
           authStatus: 'authenticated',
-          capabilities: { readOnlyVerified: true },
         }),
         listModels: async () => ({ source: 'fixture', models: [{ id: 'model-a', efforts: [] }] }),
       };
@@ -768,7 +764,6 @@ test('EXEC-001-T11b: every read receives the context: probe, catalog, quota, inh
             version: '1.0.0',
             executionSupported: true,
             authStatus: 'authenticated',
-            capabilities: { readOnlyVerified: true },
             config: { defaultModel: 'unpriced-test-model' },
           };
         },
@@ -864,7 +859,6 @@ test('EXEC-001-T11b: model view stays cheap: cached probes, catalogs, and prices
             version: '1.0.0',
             executionSupported: true,
             authStatus: 'authenticated',
-            capabilities: { readOnlyVerified: true },
           };
         },
         listModels: async () => {
@@ -930,7 +924,7 @@ test('AX-005b: a completed agy turn turns an unverified sign-in into ready, with
         executionSupported: true,
         version: 'agy-ready-fixture',
         authStatus: 'unknown',
-        capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+        capabilities: { resume: true, streaming: true, reasoningEffort: true },
       }),
     };
     await saveConfig({ routing: { allowedBackends: ['codex', 'claude', 'agy'] } });
@@ -986,7 +980,7 @@ test('AX-005a: a measured zero quota is reported as exhausted, not as a rate lim
         executionSupported: true,
         version: 'agy-zero-quota-fixture',
         authStatus: 'authenticated',
-        capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+        capabilities: { resume: true, streaming: true, reasoningEffort: true },
       }),
     };
     await saveConfig({ routing: { allowedBackends: ['codex', 'claude', 'agy'] } });
@@ -1015,7 +1009,7 @@ test('doctor and model report show VS Code setting as the default model source w
         executionSupported: true,
         version: 'agy-editor-fixture',
         authStatus: 'authenticated',
-        capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+        capabilities: { resume: true, streaming: true, reasoningEffort: true },
       }),
       listModels: async () => ({
         source: 'agy fixture',
@@ -1097,7 +1091,7 @@ test('#254/#263: doctor and model report show "not responding" and retry guidanc
           executionSupported: true,
           authStatus: 'authenticated',
           config: { defaultModel: `${id}-model` },
-          capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+          capabilities: { resume: true, streaming: true, reasoningEffort: true },
         };
       },
     };
@@ -1192,7 +1186,7 @@ test('#295: doctor reports running runtime build (version and 8-char bundle dige
         installed: false,
         executionSupported: false,
         authStatus: 'unauthenticated',
-        capabilities: { readOnlyVerified: true, resume: false, streaming: false, reasoningEffort: false },
+        capabilities: { resume: false, streaming: false, reasoningEffort: false },
       }),
     };
   }
@@ -1246,7 +1240,7 @@ test('#341: doctor and model reports show effective limits.maxEventLineMiB (defa
         installed: false,
         executionSupported: false,
         authStatus: 'unauthenticated',
-        capabilities: { readOnlyVerified: true, resume: false, streaming: false, reasoningEffort: false },
+        capabilities: { resume: false, streaming: false, reasoningEffort: false },
       }),
     };
   }

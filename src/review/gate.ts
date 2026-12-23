@@ -25,9 +25,10 @@
  * CoAgent8 evaluates the review verdict programmatically: any P1/P2 blocker, PARTIAL coverage,
  * truncation, changed snapshot or workspace, or an incomplete envelope makes the server verdict
  * `BLOCKED`. Errors, refusals before the turn, timeouts, cancellations and rate limits where no
- * turn was judged report `NOT_RUN` (`#284`). A reviewer with `reviewer_checks: "none"` does
- * not run project checks, so a required check reported `NOT_RUN` does not block: READY then
- * says which checks did not run, and the author and CI run them (rule 13).
+ * turn was judged report `NOT_RUN` (`#284`). A required check reported `NOT_RUN` does not block
+ * in either `reviewer_checks` mode: READY then says which checks did not run, and the author and
+ * CI run them (rule 13). A reviewer with `reviewer_checks: "none"` is only told not to run
+ * project checks.
  *
  * @packageDocumentation
  */

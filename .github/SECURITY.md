@@ -73,8 +73,9 @@ without the user's MCP servers. The user's hooks are always off in Codex and
 Claude Code turns. In Claude Code, the only hooks that run are those of a
 project the user listed under `projects` in `config.json`, taken from the
 configured `ref` commit. Antigravity (`agy`) keeps its subagents; on Windows it
-runs with CoAgent8's own agy profile, while on macOS and Linux it also inherits
-the user's agy MCP servers and plugins.
+runs with CoAgent8's own agy profile, and a turn is refused when that profile has
+an MCP server or plugin, while on macOS and Linux it also inherits the user's agy
+MCP servers and plugins.
 
 Relevant reports cover a safeguard above failing without tampering, for example
 a turn or server check running without the required consent or approval, a

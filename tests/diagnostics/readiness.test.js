@@ -8,7 +8,6 @@ const base = {
   installed: true,
   allowed: true,
   executionSupported: true,
-  readOnlyVerified: true,
   authStatus: 'unknown',
   quotaMeasuredNow: false,
 };
@@ -24,7 +23,7 @@ test('AX-005a: the decision table distinguishes every failure from an unproven s
   assert.match(failed.evidence, /CLI exists but its version probe failed/);
   assert.equal(READINESS_LABEL.not_responding, 'not responding');
   assert.equal(state({ allowed: false, authStatus: 'authenticated' }), 'not_allowed');
-  assert.equal(state({ readOnlyVerified: false, authStatus: 'authenticated' }), 'profile_unverified', 'sandbox rejection');
+  assert.equal(state({ executionSupported: false, authStatus: 'authenticated' }), 'profile_unverified', 'unsupported CLI version');
   assert.equal(state({ executionSupported: false }), 'profile_unverified');
   assert.equal(state({ authStatus: 'unauthenticated' }), 'signed_out', 'expired login');
   assert.equal(

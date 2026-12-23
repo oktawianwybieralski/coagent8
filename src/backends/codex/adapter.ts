@@ -143,7 +143,7 @@ export async function probe(context?: BackendReadContext): Promise<AdapterProbeR
     // Models and their efforts come from the CLI itself (`listModels`), read on demand.
     supportedReasoningEfforts: VALID_REASONING_EFFORTS,
     executionSupported: installed,
-    capabilities: { resume: true, streaming: true, readOnlyVerified: true, reasoningEffort: true },
+    capabilities: { resume: true, streaming: true, reasoningEffort: true },
     loginHint: 'codex',
     modelSource: 'config.toml default; models from codex app-server model/list',
     authStatus,

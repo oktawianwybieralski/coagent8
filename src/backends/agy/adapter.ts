@@ -447,7 +447,6 @@ export async function probe(context?: BackendReadContext): Promise<AdapterProbeR
     capabilities: {
       resume: true,
       streaming: true,
-      readOnlyVerified: true,
       reasoningEffort: true,
     },
     authStatus,

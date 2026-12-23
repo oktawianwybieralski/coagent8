@@ -92,8 +92,8 @@ export interface AdapterProbeResult {
   /** Guidance command for signing in if unauthenticated. */
   loginHint?: string;
   executionSupported?: boolean;
-  /** Profile capability evidence from the probe, distinct from each run's startup verification. */
-  capabilities?: { resume: boolean; streaming: boolean; readOnlyVerified: boolean; reasoningEffort: boolean };
+  /** What the adapter's integration with the CLI supports; fixed by the adapter, not measured by the probe. */
+  capabilities?: { resume: boolean; streaming: boolean; reasoningEffort: boolean };
   modelSource?: string;
   authEvidence?: string[];
   quota?: {

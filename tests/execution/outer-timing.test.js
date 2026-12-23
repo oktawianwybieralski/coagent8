@@ -187,7 +187,6 @@ test('handleReview instruments git_collection alongside execution controller pha
       installed: true,
       executionSupported: true,
       config: { defaultModel: 'gpt-6.1-sol' },
-      capabilities: { readOnlyVerified: true },
     }),
     execute: async prompt => {
       const snapshotMatch = prompt.match(/^SNAPSHOT:\s+(.+)$/m);

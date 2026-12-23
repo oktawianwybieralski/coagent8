@@ -240,14 +240,14 @@ test('Claude probe reads version and login state without a model call', () =>
     assert.equal(ready.executionSupported, true);
     assert.equal(ready.authStatus, 'authenticated');
     assert.equal(ready.authMethod, 'claude.ai');
-    assert.deepEqual(ready.capabilities, { resume: true, streaming: true, readOnlyVerified: true, reasoningEffort: true });
+    assert.deepEqual(ready.capabilities, { resume: true, streaming: true, reasoningEffort: true });
     assert.equal(captured(), null);
     process.env.CLAUDE_FIXTURE_LOGGED_IN = '0';
     assert.equal((await probe()).authStatus, 'unauthenticated');
     process.env.CLAUDE_FIXTURE_VERSION = '2.1.200 (Claude Code)';
     const old = await probe();
     assert.equal(old.executionSupported, false);
-    assert.equal(old.capabilities.readOnlyVerified, false);
+    assert.deepEqual(old.capabilities, ready.capabilities);
   }));
 
 test('Claude reads subscription quota from /usage without a model turn and feeds quota-aware routing', () =>

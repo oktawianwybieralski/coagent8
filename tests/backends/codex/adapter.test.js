@@ -559,7 +559,6 @@ test('probe returns standardized AdapterProbeResult with executionSupported, cap
     assert.deepEqual(result.capabilities, {
       resume: true,
       streaming: true,
-      readOnlyVerified: true,
       reasoningEffort: true,
     });
     assert.equal(result.loginHint, 'codex');

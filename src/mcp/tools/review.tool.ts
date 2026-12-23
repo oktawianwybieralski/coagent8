@@ -48,7 +48,7 @@ export function getCanonicalReviewToolDefinition() {
         reviewer_checks: {
           type: 'string',
           enum: ['none', 'run'],
-          description: 'none (default): no project checks; run: may run checks.',
+          description: 'none (default): told not to run checks; run: may run.',
         },
         ...EXECUTION_PARAMETERS,
         // Said in full on consult; the budget of the tool definitions counts every copy.

@@ -38,7 +38,8 @@ export interface LoopSteps {
  * quota or ended without a review for a reason of its own (`RATE_LIMITED`, `POLICY_DENIED`, `SANDBOX_UNAVAILABLE`).
  * @param pick - The next backend outside `excluded`; throws when none remains.
  * @param run - One review on that backend.
- * @returns The first result that is no rate limit, or the last rate limit when no backend remains.
+ * @returns The first result without a `RATE_LIMITED`, `POLICY_DENIED` or `SANDBOX_UNAVAILABLE` error,
+ * or the last result with one when no backend remains.
  */
 export async function reviewOnAnotherBackend(
   writer: string | null,
