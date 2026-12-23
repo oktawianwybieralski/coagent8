@@ -2226,24 +2226,32 @@ short-path mismatches on Windows:
 Real backend CLIs (Codex, Claude Code, Antigravity) keep access and refresh tokens under the
 user's home or in an operating system credential store. The scenarios N2-N4 need them:
 
-1. **Explicit opt-in**: sign-in reaches the scenario servers only with `--with-backend-auth`.
-   Without it a native run records the scenarios `NOT_RUN` and ends `INCOMPLETE`. A dry run
-   never starts a backend.
-2. **In place, never copied**: with the flag, each scenario server gets `CODEX_HOME`,
+1. **Explicit opt-in**: scenarios run only when the operator passes both
+   `--with-backend-auth` (real backend sign-in) and `--accept-host-execution`
+   (accepting that agents run on this computer with the operator's rights, without a
+   sandbox). Without either flag a native run records the scenarios `NOT_RUN` (naming the
+   missing flag), starts no backend and ends `INCOMPLETE`. A dry run never starts a backend
+   and writes no consent. With both flags, after installation and the runtime probe, the
+   runner creates `<tempRoot>/home/.coagent8/config.json` once (`wx`, mode `0600` in a
+   `0700` directory) with `"hostExecution": "accepted"` and records the flag as the source
+   in the evidence. Consent is never read from the operator's `~/.coagent8/config.json` or
+   from `COAGENT8_HOST_EXECUTION` (dropped by the `coagent8_` prefix filter).
+2. **In place, never copied**: with `--with-backend-auth`, each scenario server gets `CODEX_HOME`,
    `CLAUDE_CONFIG_DIR` and `GEMINI_CLI_HOME` pointing at the user's real roots, a root the
    user configured through those variables first. Refresh tokens rotate: a refresh in a
    copy would revoke the token the user's own clients hold, so nothing is copied, and
    nothing is restored after the run, which could undo a refresh.
 3. **Shared writable backend state**: in-place use is what the user's own CoAgent8 does
    daily. The CLIs may refresh credentials and write settings, histories and caches in
-   those roots, and they can race a desktop client's refresh; the flag accepts that.
+   those roots, and they can race a desktop client's refresh; `--with-backend-auth` accepts that.
    `HOME`, `USERPROFILE`, `~/.coagent8` and every client registration stay isolated, and
    installation and the runtime probe never receive the backend roots. A native CLI may
    still find the real profile through the operating system: on 2026-10-18 Claude Code
    2.1.301 refreshed `cachedGrowthBookFeaturesAt` in the real `~/.claude.json` during its
-   first scenario turn. With the flag, the home preservation step accepts a change limited
-   to such an observed backend cache key, names it in `details`, and fails on any other
-   change of a watched file (registrations included); without the flag nothing may change.
+   first scenario turn. When scenarios run (both opt-in flags above), the home preservation
+   step accepts a change limited to such an observed backend cache key, names it in
+   `details`, and fails on any other change of a watched file (registrations included);
+   otherwise nothing may change.
 4. **Operating system credential stores** (Windows Credential Manager, macOS Keychain) are
    scoped to the logon session and are not isolated by any variable.
 5. **CLI resolution in the parent context**: the runner resolves each CLI as the user's
@@ -2259,8 +2267,9 @@ user's home or in an operating system credential store. The scenarios N2-N4 need
 The scenarios (`tooling/acceptance/scenarios.cjs`) run the installed npm package as
 `node <prefix>/node_modules/coagent8/dist/index.cjs mcp` through `runCommand` with a stdin
 protocol session (`tooling/acceptance/mcp-client.cjs`), so the supervisor's bounds,
-deadline and owned teardown apply. The client declares no elicitation capability: a model
-that needs approval is refused, never approved by the runner. Two throwaway Git
+deadline and owned teardown apply. Host execution consent comes only from the isolated
+`config.json` created under the opt-in above; the client declares no elicitation
+capability, so a model that needs approval is refused, never approved by the runner. Two throwaway Git
 repositories under the isolated root serve as workspaces; the first has an uncommitted
 prose change with a seeded contradiction. Each backend uses its default model, as a user
 gets with `auto` (the calls omit `model`, so the server resolves it), unless the operator
@@ -2311,6 +2320,14 @@ The runner records execution evidence in JSON format at `.artifacts/acceptance/e
     "durationMs": { "type": "number" },
     "status": { "type": "string", "enum": ["PASS", "FAIL", "INCOMPLETE"] },
     "mode": { "type": "string", "enum": ["dry-run", "native"] },
+    "hostExecution": {
+      "type": "object",
+      "properties": {
+        "accepted": { "type": "boolean" },
+        "source": { "type": ["string", "null"], "enum": ["--accept-host-execution", null] }
+      },
+      "required": ["accepted", "source"]
+    },
     "artifacts": {
       "type": "object",
       "properties": {
@@ -2377,7 +2394,7 @@ The runner records execution evidence in JSON format at `.artifacts/acceptance/e
   },
   "required": [
     "schemaVersion", "version", "startedAt", "completedAt",
-    "durationMs", "status", "mode", "artifacts", "host", "runtime", "steps"
+    "durationMs", "status", "mode", "hostExecution", "artifacts", "host", "runtime", "steps"
   ]
 }
 ```
@@ -2391,7 +2408,9 @@ its observation fails: a VS Code version probe that does not exit 0 with a versi
 the host step. A dry run installs synthetic candidates, does not probe or install VS Code
 (the host and VSIX steps say so in `details`), records the scenarios `NOT_RUN` and ends
 `INCOMPLETE`, never `PASS`. Schema version `1.1.0` adds the scenario steps' `backend` and
-`package`; a native run with scenarios adds `step_backend_cli`.
+`package`; a native run with scenarios adds `step_backend_cli`. Schema version `1.2.0`
+adds `hostExecution` (`accepted` and `source`) and `step_host_consent` before
+`step_backend_cli` when scenarios run.
 
 ## Code documentation and package evidence
 

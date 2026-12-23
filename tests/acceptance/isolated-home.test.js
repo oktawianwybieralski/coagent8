@@ -271,3 +271,25 @@ test('isolated child environment drops preload, coverage, credential and shadowi
   assert.equal(env.TEMP, isolated.tmp);
   assert.equal(env.USERPROFILE, isolated.home);
 });
+
+test('isolated child environment strips COAGENT8_HOST_EXECUTION regardless of casing', () => {
+  const { buildIsolatedChildEnv } = require('../../tooling/acceptance/environment.cjs');
+  const isolated = {
+    root: path.join(os.tmpdir(), 'iso'),
+    home: path.join(os.tmpdir(), 'iso', 'home'),
+    appdata: 'a',
+    localappdata: 'l',
+    config: 'c',
+    npmPrefix: 'p',
+    npmCache: 'n',
+    tmp: path.join(os.tmpdir(), 'iso', 'tmp'),
+  };
+  const env = buildIsolatedChildEnv(isolated, {
+    COAGENT8_HOST_EXECUTION: 'accepted',
+    CoAgent8_Host_Execution: 'accepted',
+    coagent8_host_execution: 'accepted',
+  });
+  for (const key of Object.keys(env)) {
+    assert.notEqual(key.toLowerCase(), 'coagent8_host_execution', `${key} must not reach the isolated environment`);
+  }
+});
