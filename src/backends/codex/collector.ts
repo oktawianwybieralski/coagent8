@@ -207,7 +207,8 @@ export function createCodexStreamCollector(options: CodexStreamCollectorOptions 
       return;
     }
     // Codex also records a message that arrives while the turn ends, without asking the model again.
-    if (started) for (const clientId of recordedMessages.splice(0)) options.onUserMessage?.(clientId);
+    // A compaction is an item of the server, not of the model.
+    if (started && item.type !== 'contextCompaction') for (const clientId of recordedMessages.splice(0)) options.onUserMessage?.(clientId);
     if (item.type === 'agentMessage') {
       if (started) emit({ type: 'status', message: 'Formulating findings...' });
       else acceptMessage(item);
