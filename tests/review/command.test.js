@@ -854,9 +854,9 @@ test('index flags set in the snapshot count as a change, and an ignored recreate
   const { dir, git } = repo();
   const commit = git('rev-parse', 'HEAD');
   git('update-index', '--assume-unchanged', 'a.txt');
-  assert.match(await snapshotChanged({ path: dir, cwd: dir, commit }), /index flags/);
+  assert.match(await snapshotChanged({ path: dir, cwd: dir, commit, attributeFreeDirs: [''] }), /index flags/);
   git('update-index', '--no-assume-unchanged', 'a.txt');
-  assert.equal(await snapshotChanged({ path: dir, cwd: dir, commit }), undefined);
+  assert.equal(await snapshotChanged({ path: dir, cwd: dir, commit, attributeFreeDirs: [''] }), undefined);
 
   fs.writeFileSync(path.join(dir, '.gitignore'), 'b.txt\n');
   git('add', '.gitignore');
@@ -933,7 +933,7 @@ test('snapshotChanged allows new untracked files and blocks tracked changes or m
   const { snapshotChanged } = require('../../src/review/snapshot.ts');
   const { dir, git } = repo();
   const commit = git('rev-parse', 'HEAD');
-  const snapshot = { path: dir, cwd: dir, commit };
+  const snapshot = { path: dir, cwd: dir, commit, attributeFreeDirs: [''] };
 
   // Untracked output left by a test or build command does not block.
   fs.writeFileSync(path.join(dir, 'test-output.log'), 'passed\n');

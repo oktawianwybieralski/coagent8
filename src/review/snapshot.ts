@@ -57,6 +57,7 @@ const SNAPSHOT_REF_PREFIX = 'refs/coagent8/review/';
 const CHECKOUT_CONFIG_PATTERN = '^core\\.(autocrlf|eol|symlinks|ignorecase)$';
 const DIFF_BINARY_CONFIG_PATTERN = '^diff\\..*\\.binary$';
 const MAX_ATTRIBUTE_FILE_BYTES = 1024 * 1024;
+const LSTAT_CONCURRENCY = 64;
 const STALE_UNOWNED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** Unique identity of this server process instance, recorded in each owner record. */
@@ -88,6 +89,11 @@ export interface ReviewSnapshot {
   cwd: string;
   /** The commit it shows. */
   commit: string;
+  /**
+   * Directories of the reviewed patch, relative to {@link path} and as Git prints them, that held no `.gitattributes` when
+   * the snapshot was made; one that appears there later changes how Git shows the patch (#306).
+   */
+  attributeFreeDirs: readonly string[];
   /** SHA-256 of `<copy>/.git/info/attributes` at materialization, or `null` when absent. */
   infoAttributesDigest?: string | null;
   /** Snapshot-owned `core.attributesFile` inside the allocation directory. */
@@ -122,10 +128,78 @@ function readAttributeDigest(file: string): AttributeDigestResult {
 }
 
 /**
+ * Splits `dirs` by whether they hold a `.gitattributes`, asking the file system itself: ignore
+ * rules, letter case, Unicode forms and nested repositories cannot hide one. Any error other than
+ * a missing file counts as holding one.
+ */
+async function partitionAttributeDirs(
+  repoPath: string,
+  dirs: readonly string[],
+  context: BackendReadContext | undefined,
+): Promise<{ free: string[]; holding: string[] }> {
+  const free: string[] = [];
+  const holding: string[] = [];
+  for (let i = 0; i < dirs.length; i += LSTAT_CONCURRENCY) {
+    if (context?.abortSignal?.aborted) throw new ToolError('ABORTED', 'Snapshot check cancelled.');
+    if (reviewGitTimeout(context) <= 0) throw new ToolError('TIMEOUT', 'Snapshot check deadline expired.');
+    await Promise.all(
+      dirs.slice(i, i + LSTAT_CONCURRENCY).map(async dir => {
+        const bytes = gitPathBytes(dir);
+        // Node lengthens long Windows paths only when they are strings; a name there is always Unicode.
+        const file =
+          process.platform === 'win32'
+            ? path.join(repoPath, bytes.toString(), '.gitattributes')
+            : Buffer.concat([Buffer.from(`${repoPath}/`), bytes, Buffer.from('/.gitattributes')]);
+        const missing = await fs.promises.lstat(file).then(
+          () => false,
+          (err: NodeJS.ErrnoException) => err.code === 'ENOENT' || err.code === 'ENOTDIR',
+        );
+        (missing ? free : holding).push(dir);
+      }),
+    );
+  }
+  return { free, holding };
+}
+
+/** The bytes of a path Git printed without `-z`: quoted with C escapes when it is not plain ASCII. */
+function gitPathBytes(printed: string): Buffer {
+  if (!printed.startsWith('"')) return Buffer.from(printed);
+  const escapes: Record<string, string> = { a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r' };
+  const raw = printed
+    .slice(1, -1)
+    .replace(/\\([0-7]{3}|.)/g, (_, code: string) =>
+      code.length === 3 ? String.fromCharCode(parseInt(code, 8)) : (escapes[code] ?? code),
+    );
+  return Buffer.from(raw, 'latin1');
+}
+
+/**
+ * The directories whose `.gitattributes` Git applies to the reviewed patch: the root and every
+ * directory of the reviewed commit and of its base, which holds the deleted and renamed-away ones.
+ * @returns Paths as Git prints them with `core.quotePath`, so a name that is no valid UTF-8 keeps its bytes.
+ */
+async function patchDirectories(
+  eachLine: (args: string[], onLine: (line: string) => void) => Promise<unknown>,
+  commits: readonly string[],
+): Promise<string[]> {
+  const dirs = new Set<string>(['']);
+  for (const commit of commits) {
+    await eachLine(['-c', 'core.quotePath=true', 'ls-tree', '-r', '-d', '--full-tree', commit], line => {
+      // `<mode> <type> <object>\t<path>`; a submodule (type `commit`) has attributes of its own.
+      if (line.startsWith('040000 ')) dirs.add(line.slice(line.indexOf('\t') + 1));
+    });
+  }
+  return [...dirs];
+}
+
+/**
  * Why a snapshot no longer shows the reviewed state after a turn, if it does not: its HEAD moved
  * off the reviewed commit, index flags were set, a tracked file changed, or `.gitattributes` /
- * `info/attributes` was added or modified. Ordinary new untracked files (such as test or build
- * outputs) and ignored files do not count.
+ * `info/attributes` / the snapshot's `core.attributesFile` was added or modified. An ignored
+ * `.gitattributes` counts when it appears in a directory of the reviewed patch
+ * ({@link ReviewSnapshot.attributeFreeDirs}, #306); elsewhere (such as installed packages in
+ * `node_modules`) it cannot affect the patch and does not count, like ordinary new untracked files
+ * (such as test or build outputs).
  * @param snapshot - The snapshot the reviewer ran in.
  * @param context - The call's read context.
  * @returns The reason, or undefined when the snapshot is as it was made.
@@ -140,11 +214,14 @@ export async function snapshotChanged(snapshot: ReviewSnapshot, context?: Backen
   if (flags.split('\0').some(entry => /^[a-zS] /.test(entry))) return 'The reviewer set index flags in the snapshot of the reviewed state';
   const status = await git(['status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=none']);
   if (status.length > 0) return 'The reviewer changed files in the snapshot of the reviewed state';
-  // A non-ignored untracked `.gitattributes`, or a modified `info/attributes`, alters how Git reads the patch.
+  // A new `.gitattributes`, or a modified `info/attributes` or `core.attributesFile`, alters how Git
+  // reads the patch: any one that Git does not ignore, and an ignored one that applies to the patch.
   const attrPathspec =
     process.platform === 'win32' || process.platform === 'darwin' ? ':(top,glob,icase)**/.gitattributes' : ':(top,glob)**/.gitattributes';
   const untrackedAttrs = await git(['ls-files', '--others', '--exclude-standard', '-z', '--', attrPathspec]);
-  if (untrackedAttrs.length > 0) return 'The reviewer changed attributes in the snapshot of the reviewed state';
+  if (untrackedAttrs.length > 0 || (await partitionAttributeDirs(snapshot.path, snapshot.attributeFreeDirs, context)).holding.length > 0) {
+    return 'The reviewer changed attributes in the snapshot of the reviewed state';
+  }
   const gitDir = (await git(['rev-parse', '--git-dir'])).trim();
   const currentInfo = readAttributeDigest(path.resolve(snapshot.path, gitDir, 'info', 'attributes'));
   const expectedInfoDigest = snapshot.infoAttributesDigest === undefined ? null : snapshot.infoAttributesDigest;
@@ -402,6 +479,8 @@ async function runInSnapshot<T>(
         reviewGitEnv(),
       ).then(out => (cut ? reject(new Error('a Git listing exceeded its output bound')) : resolve(out)), reject);
     });
+  const eachLine = (args: string[], onLine: (line: string) => void) =>
+    runGit(args, workspace, context, reviewGitTimeout(context), undefined, undefined, reviewGitEnv(), onLine);
   const key = workspaceKey(workspace);
   const state: SnapshotState = {
     name: '',
@@ -412,7 +491,7 @@ async function runInSnapshot<T>(
   let snapshot: ReviewSnapshot | undefined;
   let skipped: string | undefined;
   try {
-    const made = await materialize(info, workspace, git, copyGit, list, key, context, state);
+    const made = await materialize(info, workspace, git, copyGit, list, eachLine, key, context, state);
     if (typeof made === 'string') {
       skipped = made;
       if (state.allocated) await releaseAllocated(workspace, state, context);
@@ -459,6 +538,7 @@ async function materialize(
   git: (args: string[], env?: NodeJS.ProcessEnv, cwd?: string) => Promise<string>,
   copyGit: (args: string[], cwd: string) => Promise<string>,
   list: (args: string[]) => Promise<string>,
+  eachLine: (args: string[], onLine: (line: string) => void) => Promise<unknown>,
   key: string,
   context: BackendReadContext | undefined,
   state: SnapshotState,
@@ -673,6 +753,9 @@ async function materialize(
     path: repoDir,
     cwd: prefix ? path.join(repoDir, prefix) : repoDir,
     commit,
+    attributeFreeDirs: (
+      await partitionAttributeDirs(repoDir, await patchDirectories(eachLine, [commit, ...(info.base ? [info.base] : [])]), context)
+    ).free,
     infoAttributesDigest: infoDigestResult.digest,
     attributesFilePath: attrsFile,
     attributesFileDigest: attrsDigestResult.digest,

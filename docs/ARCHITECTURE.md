@@ -515,11 +515,18 @@ budget or teardown budget during teardown (`reviewGitTimeout`), keeping 15 s onl
 exists (#286). The snapshot is a working directory, not a boundary: the reviewer is told to leave
 the workspace alone, and nothing stops a change until #215, but after every turn the server checks
 (`snapshotChanged`) that the snapshot still shows the reviewed commit with no index flags, no
-tracked file changed, and no new or modified `.gitattributes` (matched case-insensitively on
-`win32` and `darwin`) or `info/attributes` (read with a 1 MiB cap, failing closed on any error
-other than `ENOENT`); ordinary new untracked files (such as test or build outputs) and ignored
-non-attribute files do not count (#292), and a turn that changed tracked state, attributes, set
-index flags or moved HEAD cannot end READY.
+tracked file changed, and no new or modified `.gitattributes`, `info/attributes`, or snapshot-owned
+`core.attributesFile` (attribute files read with a 1 MiB cap, failing closed on any error other
+than `ENOENT`). Any non-ignored untracked `.gitattributes` (matched case-insensitively on `win32`
+and `darwin`) blocks. An ignored one blocks when it appears in a directory of the reviewed patch
+that held none when the snapshot was made: the root and every directory of the reviewed commit and
+of its base, which holds the deleted and renamed-away ones.
+The file system is asked directly (`lstat`; an error other than a missing file blocks), so ignore
+rules, letter case, Unicode forms and nested repositories cannot hide one (#306). In any other
+directory it cannot affect the reviewed patch, so ordinary new untracked files (such as test or
+build outputs), ignored non-attribute files and an ignored `.gitattributes` in, for example, an
+installed package in `node_modules` do not count (#292, #306); a turn that changed tracked state,
+attributes, set index flags or moved HEAD cannot end READY.
 
 **The change as in a chat (`REVIEW-002`, owner decision 2026-12-01, #282).** The reviewer is asked
 for the change the way a person would ask an agent in a chat. The prompt holds no diff text and
