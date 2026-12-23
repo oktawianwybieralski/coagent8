@@ -233,7 +233,7 @@ test('idle activity and streaming events cannot reset or extend the budget deadl
   }
 });
 
-/** Runs a turn whose history writer is created by `stop`: after the session lock, before the CLI start. */
+/** Runs a turn that calls `stop` as its history writer is created: after the session lock, before the CLI start. */
 async function stoppedBeforeCli(stop) {
   let executeCalled = false;
   adapterRegistry.codex = {

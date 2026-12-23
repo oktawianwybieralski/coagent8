@@ -141,7 +141,7 @@ test('MCP active EOF cancels CLI and writes terminal history before exit', async
 
 test('MCP stdio: a time limit that ends between the session lock and the CLI start leaves a timed_out turn', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-mcp-limit-'));
-  const c = connectStdio(process.execPath, [path.join(__dirname, 'turn-stopped-server.cjs')], {
+  const c = connectStdio(process.execPath, [path.join(__dirname, '../fixtures/turn-stopped-server.cjs')], {
     env: { ...process.env, coagent8_DIR: dir, GEMINI_CLI_HOME: path.join(dir, 'original-home') },
   });
   t.after(async () => {

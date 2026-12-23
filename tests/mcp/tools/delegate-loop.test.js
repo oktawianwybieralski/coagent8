@@ -16,6 +16,8 @@ const { parseCheckCommand, approveChecks, runCheck } = require('../../../src/exe
 const { superviseChange, reviewOnAnotherBackend, LOOP_FIX_ROUNDS } = require('../../../src/execution/loop.ts');
 const { handleDelegate, getCanonicalDelegateToolDefinition } = require('../../../src/mcp/tools/delegate.tool.ts');
 const { executeDelegation } = require('../../../src/execution/delegation.ts');
+const { executeTask } = require('../../../src/execution/controller.ts');
+const { createHistoryWriter } = require('../../../src/sessions/history/index.ts');
 const { createExecutionBudget } = require('../../../src/execution/runtime/budget.ts');
 const { ToolError } = require('../../../src/contracts/error.ts');
 
@@ -524,6 +526,36 @@ test('a task budget spent before a fix turn ends the task as timed out', async (
     budget.dispose();
   }
   assert.equal(fs.existsSync(path.join(repo, '.git', 'coagent8-writer.json')), false);
+});
+
+test('a fix turn whose time limit ends before its CLI starts ends the loop as timed out', async () => {
+  const repo = fixtureRepo();
+  let now = 1000;
+  const clock = () => now;
+  const budget = createExecutionBudget({ totalBudgetMs: 120000, clock });
+  const { steps: s } = steps({
+    checks: [FAIL],
+    cwd: repo,
+    fix: prompt =>
+      executeTask(prompt, prompt, { backend: 'codex', model: MODEL }, repo, null, null, {
+        ...approve,
+        budget,
+        clock,
+        // Called after the session lock and before the CLI start.
+        createHistoryWriter: (...args) => {
+          now += 240000;
+          return createHistoryWriter(...args);
+        },
+      }),
+  });
+  try {
+    const result = await superviseChange(workerResult(), s);
+    assert.equal(result.result.error.code, 'TIMEOUT');
+    assert.equal(result.loop.outcome, 'timed_out');
+    assert.equal(result.result.status, 'timed_out');
+  } finally {
+    budget.dispose();
+  }
 });
 
 test('the tool definition offers the loop', () => {
