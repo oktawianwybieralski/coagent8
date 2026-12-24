@@ -607,7 +607,7 @@ async function materialize(
   const sourceRoot = topLevelLine ? path.resolve(workspace, topLevelLine) : undefined;
   const sourceObjectsDir = path.resolve(workspace, objectsDirLine.trim());
   const sourceShallowFile = shallowFileLine.trim() ? path.resolve(workspace, shallowFileLine.trim()) : '';
-  // Best-effort stale cleanup in the background so materialization starts at once; never fails the review.
+  // Not awaited, so materialization does not wait for the removals; never fails the review.
   startBackgroundStaleCleanup(git, key, context, processes);
   // Exactly as Git prints it, without its trailing slash: a directory name may start with a space.
   const prefix = prefixLine.replace(/\/+$/, '');
@@ -930,8 +930,9 @@ function startBackgroundRemoval(allocDir: string, name: string): void {
 }
 
 /**
- * Starts best-effort stale cleanup in the background without awaiting it, so snapshot
- * materialization begins at once. Tracked in {@link activeStaleCleanups}; failures are logged.
+ * Starts best-effort stale cleanup without awaiting it. Reading the identity of another owner's
+ * process may block for seconds first (#417). Tracked in {@link activeStaleCleanups}; failures are
+ * logged.
  */
 function startBackgroundStaleCleanup(
   git: (args: string[]) => Promise<string>,
