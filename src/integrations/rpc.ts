@@ -2,9 +2,9 @@
  * Bounded stdio probes for installation; owns and awaits the complete process tree.
  * @packageDocumentation
  */
-import { spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { resolveCliCommand } from '../execution/cli-resolver.js';
-import { terminateProcessTree } from '../execution/process.js';
+import { launch, terminateProcessTree } from '../execution/process.js';
 import { createLineDecoder } from '../execution/runtime/stream.js';
 
 /** How long a stopped probe's exit is waited for before its end counts as unconfirmed. */
@@ -36,13 +36,12 @@ export async function withStdioRpc<T>(
   options: { env?: NodeJS.ProcessEnv; cwd?: string; timeoutMs?: number; onEnded?: (pid: number) => void } = {},
 ): Promise<T> {
   const resolved = resolveCliCommand(command, options);
-  const proc = spawn(resolved.command, [...resolved.argsPrefix, ...args], {
-    cwd: options.cwd,
-    env: options.env,
-    stdio: 'pipe',
-    windowsHide: true,
-    detached: process.platform !== 'win32',
-  });
+  const proc = launch(
+    resolved.command,
+    [...resolved.argsPrefix, ...args],
+    options.cwd ?? process.cwd(),
+    options.env ?? process.env,
+  ) as ChildProcessWithoutNullStreams;
   const exited = new Promise<boolean>(resolve => proc.once('exit', () => resolve(true)));
   const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
   let next = 1;
