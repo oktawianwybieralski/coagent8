@@ -60,10 +60,11 @@ and workspace-write profiles of earlier versions (owner decision 2026-11-21).
   hooks and instructions stop mistakes and are no sandbox: every turn still runs
   on the host with the user's account rights (#211).
 * **agy** runs `--dangerously-skip-permissions`; it keeps its subagents and
-  schedules. They can write in the workspace whatever the role, stand outside
-  `maxCalls`, reach no event of CoAgent8 except a failed start, and are missing
-  from the reported usage (agy 1.6.3 on Windows, #200). So an agy turn is neither
-  read-only nor bound by the root's call limit. When its `init` record names a permission mode
+  schedules, and no setting that turns them off is known. A subagent can write in
+  the workspace whatever the role, is not counted in `maxCalls`, reaches the user
+  only as a warning when it fails to start, and is missing from the reported usage
+  (agy 1.6.3 on Windows, #200). So an agy turn can write in every role and do more
+  work than the root's call limit counts. When its `init` record names a permission mode
   other than `always-proceed`, the turn warns once that agy may refuse actions
   (#327). On Windows every agy turn, its resume and the check before it run with
   CoAgent8's own agy profile, which must configure no MCP server or plugin (#224,

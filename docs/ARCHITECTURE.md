@@ -395,7 +395,8 @@ last counted `result` are added: `message_start`, completed by `message_delta`; 
 without the latter counts no output. Subagent calls are left out, as they are from a
 result's `usage`, and `modelUsage` is not used (a running total of the session).
 agy: the `usage` of the `result` replaces the sum of the steps, which is incomplete on
-its own (agy 1.6.4, 2026-12-24). A recovery turn after an empty denial adds its usage to the first
+its own (agy 1.6.4, 2026-12-24). A `result` leaves out the tokens of agy's subagents, and
+nothing marks that (agy 1.6.3, #200). A recovery turn after an empty denial adds its usage to the first
 turn's; when it ends without a successful `result` and reported none, the first turn's
 counts stay, marked incomplete. A successful `result` without `usage` leaves the steps'
 incomplete sum. agy's input and total leave out `cache_read_tokens`, so both get them
