@@ -64,7 +64,7 @@ function steps(overrides = {}) {
   };
 }
 
-test('a check is a command with arguments, without a shell', () => {
+test('a check is a command with arguments that no shell parses', () => {
   assert.deepEqual(parseCheckCommand('npm test'), ['npm', 'test']);
   assert.deepEqual(parseCheckCommand(`node -e "a b" 'c d' e""`), ['node', '-e', 'a b', 'c d', 'e']);
   assert.deepEqual(parseCheckCommand('a "|" b'), ['a', '|', 'b'], 'a quoted operator is an argument');
