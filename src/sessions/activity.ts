@@ -103,6 +103,8 @@ let ownIdentity: string | null | undefined;
  * This process's identity, stored beside its PID.
  * @returns The identity, or undefined when the system does not say: the record then holds the PID
  * alone. Read once per server.
+ * @remarks The first read can block for seconds (PowerShell on Windows), so call this before taking a
+ * storage lock whose critical section may need it (#417).
  */
 export function ownProcessIdentity(): string | undefined {
   if (ownIdentity === undefined) ownIdentity = readIdentity(process.pid);

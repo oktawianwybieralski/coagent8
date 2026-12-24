@@ -15,7 +15,7 @@ import { withFileLock, atomicWrite, LockTimeoutError, type FileLockOptions } fro
 import { readBoundedFile } from '../../storage/read.js';
 import { sanitizeHandle } from '../identity.js';
 import { TOTAL_LIMIT, getHistoryDir, statIfExists, sizeIfExists } from './types.js';
-import { isSessionActive } from '../activity.js';
+import { isSessionActive, ownProcessIdentity } from '../activity.js';
 import type { SessionActivityChecker } from '../activity.js';
 import type { BackendReadContext } from '../../contracts/index.js';
 
@@ -253,6 +253,8 @@ export async function pruneHistoryDirectory(
   if (process.env.coagent8_HISTORY === 'off') return 0;
   const dir = getHistoryDir();
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  // The sweep asks which sessions are active while it holds the lock (#417).
+  ownProcessIdentity();
   return withFileLock(path.join(dir, '.capacity.lock'), () => pruneHistoryDirectoryInternal(dir, extraBytes), options);
 }
 
@@ -268,6 +270,8 @@ export async function reserveCapacity(
   keepHandle: string,
   options?: number | AbortSignal | FileLockOptions | BackendReadContext,
 ): Promise<void> {
+  // An eviction asks which sessions are active while it holds the lock (#417).
+  ownProcessIdentity();
   await withFileLock(
     path.join(dir, '.capacity.lock'),
     async () => {

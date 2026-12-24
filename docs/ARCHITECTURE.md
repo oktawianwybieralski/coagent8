@@ -1953,7 +1953,8 @@ starts only after that mark is stored, and a crash or a failed later write leave
 takeover until the user deletes the record (#108). A final state the data directory refuses is left as a short note in a directory of the user's under the
 temporary directory, which readers check, so a waiter learns the end (#121). Records store the process's identity beside the PID (boot id and start ticks on Linux, the system's start
 time elsewhere), so a reused PID does not look like the server; when the system does not tell it, the
-PID alone decides, which can only make a record look busy (#122). Codex itself adds a trust entry for the directory to the user's
+PID alone decides, which can only make a record look busy (#122). A server reads its own identity before it
+takes a storage lock whose holder may need it, since the first read can start a process (#417). Codex itself adds a trust entry for the directory to the user's
 `~/.codex/config.toml` on every `workspace-write` thread, also an ephemeral one; no thread
 parameter prevents it (#124). Accepted by owner decision 2026-11-02:
 CoAgent8 leaves the entry, because removing it would edit another tool's configuration while it may
