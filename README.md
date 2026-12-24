@@ -360,9 +360,9 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
 
 ### Safety and bounds
 
-- No command text is parsed by a shell. On Linux and macOS a fixed launch script
-  gets the program and its arguments as separate parameters and replaces itself
-  with the program. Prompts go through stdin, at most 4 MiB.
+- No shell parses the command of a backend CLI or a check. On Linux and macOS a fixed
+  launch script gets the program and its arguments as separate parameters and replaces
+  itself with the program. Prompts go through stdin, at most 4 MiB.
 - Cancellation and deadlines interrupt Codex and Claude Code through their own
   protocol, then stop only the process CoAgent8 started (Windows: its handle;
   POSIX: its process group). Nothing is selected by process ID or name.
