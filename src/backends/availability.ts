@@ -5,6 +5,7 @@ import { probeBackend } from './probe-cache.js';
 import { loadConfig } from '../config.js';
 import { BackendQuota, QuotaReport, QuotaCacheRecord } from './types.js';
 import { getDataDir } from '../paths.js';
+import { abortOutcome } from '../execution/process.js';
 import { atomicWrite, withFileLock } from '../storage/lock.js';
 import { PROVIDERS, ToolError, type ProviderId, type BackendReadContext } from '../contracts/index.js';
 import { redactDiagnostic } from '../security/redaction.js';
@@ -164,7 +165,7 @@ async function inspectQuotasWithProbes(
   options: InspectQuotasOptions = {},
 ): Promise<{ quotas: QuotaReport; probes?: ProbeMap }> {
   if (options.context?.abortSignal?.aborted) {
-    throw new ToolError('ABORTED', 'Quota inspection aborted by caller.');
+    throw new ToolError(...abortOutcome(options.context.abortSignal, 'Quota inspection aborted by caller.'));
   }
   if (options.context?.budget && (options.context.budget.isExecutionExpired() || options.context.budget.isTimedOut())) {
     throw new ToolError('TIMEOUT', 'Execution budget expired before quota inspection.');
@@ -196,7 +197,7 @@ async function inspectQuotasWithProbes(
   ) as Partial<Record<ProviderId, AdapterProbeResult['quota']>>;
   for (const id of PROVIDERS) if (native[id]?.measured) options.measuredNow?.add(id);
   if (options.context?.abortSignal?.aborted) {
-    throw new ToolError('ABORTED', 'Quota inspection aborted.');
+    throw new ToolError(...abortOutcome(options.context.abortSignal, 'Quota inspection aborted.'));
   }
   if (options.context?.budget && (options.context.budget.isExecutionExpired() || options.context.budget.isTimedOut())) {
     throw new ToolError('TIMEOUT', 'Execution budget expired during quota inspection.');

@@ -6,7 +6,7 @@
  * @packageDocumentation
  */
 import { BRAND } from '../../brand.js';
-import { runCommand, type StdinChannel } from '../../execution/process.js';
+import { abortOutcome, runCommand, type StdinChannel } from '../../execution/process.js';
 import { ToolError } from '../../contracts/index.js';
 import { DEFAULT_MODEL_LIST_TIMEOUT_MS, type CatalogModel, type ModelCatalog, type BackendReadContext } from '../types.js';
 import { summarizeQuotaWindows, type NativeQuota, type QuotaWindow } from '../quota.js';
@@ -59,7 +59,7 @@ export async function listCodexModels(
 ): Promise<ModelCatalog | undefined> {
   const abortSignal = context?.abortSignal ?? context?.budget?.executionSignal;
   if (abortSignal?.aborted) {
-    throw new ToolError('ABORTED', 'Codex model list cancelled before launch.');
+    throw new ToolError(...abortOutcome(abortSignal, 'Codex model list cancelled before launch.'));
   }
   if (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut()) {
     throw new ToolError('TIMEOUT', 'Execution budget expired before reading Codex models.');
@@ -119,7 +119,7 @@ export async function listCodexModels(
       },
     });
     if (abortSignal?.aborted || result.error?.code === 'ABORTED' || result.status === 'cancelled') {
-      throw new ToolError('ABORTED', 'Codex model list cancelled.');
+      throw new ToolError(...abortOutcome(abortSignal, 'Codex model list cancelled.'));
     }
     if (failed || result.status !== 'completed' || !models.length) return undefined;
     return { models, source: 'codex app-server model/list' };
@@ -178,7 +178,7 @@ export function parseCodexRateLimits(result: unknown): NativeQuota | undefined {
 export async function readCodexRateLimits(command: string, context?: BackendReadContext): Promise<NativeQuota | undefined> {
   const abortSignal = context?.abortSignal ?? context?.budget?.executionSignal;
   if (abortSignal?.aborted) {
-    throw new ToolError('ABORTED', 'Codex rate limits read cancelled before launch.');
+    throw new ToolError(...abortOutcome(abortSignal, 'Codex rate limits read cancelled before launch.'));
   }
   if (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut()) {
     throw new ToolError('TIMEOUT', 'Execution budget expired before reading Codex rate limits.');
@@ -224,7 +224,7 @@ export async function readCodexRateLimits(command: string, context?: BackendRead
       },
     });
     if (abortSignal?.aborted || result.error?.code === 'ABORTED' || result.status === 'cancelled') {
-      throw new ToolError('ABORTED', 'Codex rate limits read cancelled.');
+      throw new ToolError(...abortOutcome(abortSignal, 'Codex rate limits read cancelled.'));
     }
     return result.status === 'completed' ? quota : undefined;
   } finally {

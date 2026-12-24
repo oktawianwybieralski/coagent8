@@ -4,7 +4,7 @@
  * @packageDocumentation
  */
 import { performance } from 'node:perf_hooks';
-import { runCommand } from '../execution/process.js';
+import { abortOutcome, runCommand } from '../execution/process.js';
 import { ToolError, type ProviderId } from '../contracts/index.js';
 import { probeCommand } from './executable.js';
 import {
@@ -68,10 +68,7 @@ function checkProbePreflight(context: BackendReadContext | undefined, operation:
   }
   const signal = effectiveAbortSignal(context);
   if (signal?.aborted) {
-    if (signal.reason instanceof ToolError && signal.reason.code === 'TIMEOUT') {
-      throw signal.reason;
-    }
-    throw new ToolError('ABORTED', `${operation} cancelled before launch.`);
+    throw new ToolError(...abortOutcome(signal, `${operation} cancelled before launch.`));
   }
 }
 
@@ -88,10 +85,7 @@ function checkProbePostRun(
     if (isBudgetExpired(context)) {
       throw new ToolError('TIMEOUT', `Execution budget expired during ${operation.toLowerCase()}.`);
     }
-    if (signal?.aborted && signal.reason instanceof ToolError && signal.reason.code === 'TIMEOUT') {
-      throw signal.reason;
-    }
-    throw new ToolError('ABORTED', `${operation} cancelled.`);
+    throw new ToolError(...abortOutcome(signal, `${operation} cancelled.`));
   }
   if (res.status !== 'completed' && isBudgetExpired(context)) {
     throw new ToolError('TIMEOUT', `Execution budget expired during ${operation.toLowerCase()}.`);

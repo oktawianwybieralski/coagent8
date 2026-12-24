@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { DEFAULT_TIMEOUT_MS, EVENT_LINE_LIMIT_HINT, MAX_EVENT_LINE_BYTES, runCommand } from '../../execution/process.js';
+import { abortOutcome, DEFAULT_TIMEOUT_MS, EVENT_LINE_LIMIT_HINT, MAX_EVENT_LINE_BYTES, runCommand } from '../../execution/process.js';
 import { summarizeQuotaWindows } from '../quota.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
@@ -25,7 +25,14 @@ import {
   type TerminalExecutionResult,
   type CliAdapter,
 } from '../types.js';
-import { errorCodeOf, ToolError, type AdapterEvent, type ExecutionError, type MonotonicClock } from '../../contracts/index.js';
+import {
+  errorCodeOf,
+  terminalStatusOf,
+  ToolError,
+  type AdapterEvent,
+  type ExecutionError,
+  type MonotonicClock,
+} from '../../contracts/index.js';
 
 export const id = 'agy';
 export const name = 'Google Gemini (Antigravity agy)';
@@ -124,7 +131,7 @@ function effectiveAbortSignal(context?: BackendReadContext): AbortSignal | undef
 function checkPreflight(context: BackendReadContext | undefined, operation: string): void {
   const signal = effectiveAbortSignal(context);
   if (signal?.aborted) {
-    throw new ToolError('ABORTED', `${operation} cancelled before launch.`);
+    throw new ToolError(...abortOutcome(signal, `${operation} cancelled before launch.`));
   }
   if (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut()) {
     throw new ToolError('TIMEOUT', `Execution budget expired before ${operation.toLowerCase()}.`);
@@ -141,7 +148,7 @@ function checkPostRun(
     if (context?.budget?.isTimedOut() || context?.budget?.isExecutionExpired()) {
       throw new ToolError('TIMEOUT', `Execution budget expired during ${operation.toLowerCase()}.`);
     }
-    throw new ToolError('ABORTED', `${operation} cancelled.`);
+    throw new ToolError(...abortOutcome(signal, `${operation} cancelled.`));
   }
   if (res.status !== 'completed' && (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut())) {
     throw new ToolError('TIMEOUT', `Execution budget expired during ${operation.toLowerCase()}.`);
@@ -343,7 +350,7 @@ async function verifyAgyProfile(
 ): Promise<TerminalExecutionResult | undefined> {
   const read = await readAgyProfileContents(resolved, Math.min(timeoutMs, DEFAULT_MODEL_LIST_TIMEOUT_MS), abortSignal, cwd);
   if ('failure' in read) {
-    if (read.aborted) return { ...failed({ code: 'ABORTED', message: 'Cancelled before launch.', retryable: false }), status: 'cancelled' };
+    if (read.aborted) return stoppedBeforeLaunch(abortSignal);
     // The turn's own deadline ran out during the check: the turn timed out, it did not start.
     if (read.timedOut && timeoutMs <= DEFAULT_MODEL_LIST_TIMEOUT_MS) {
       return {
@@ -496,6 +503,12 @@ function failed(error: ExecutionError): TerminalExecutionResult {
   return { status: 'failed', isError: true, output: '', error, errorDetail: error.message, truncated: false, continuationAvailable: false };
 }
 
+/** The result of a turn whose abort signal stopped it before agy was launched for it. */
+function stoppedBeforeLaunch(signal: AbortSignal | undefined): TerminalExecutionResult {
+  const [code, message] = abortOutcome(signal, 'Cancelled before launch.');
+  return { ...failed({ code, message, retryable: code === 'TIMEOUT' }), status: terminalStatusOf(code) };
+}
+
 /**
  * Runs one agy turn on the host with `--dangerously-skip-permissions` (#211, owner decision 2026-11-21).
  * @remarks Every turn passes `--model`: agy keeps the model last selected in its interface
@@ -521,9 +534,7 @@ export async function execute(
   if (!isValidModelIdentifier(model)) {
     return failed({ code: 'INPUT_LIMIT', message: 'Invalid Gemini model identifier.', retryable: false });
   }
-  if (options.abortSignal?.aborted) {
-    return { ...failed({ code: 'ABORTED', message: 'Cancelled before launch.', retryable: false }), status: 'cancelled' };
-  }
+  if (options.abortSignal?.aborted) return stoppedBeforeLaunch(options.abortSignal);
   const native = options.nativeSessionId || options.threadId;
   if (native && !UUID.test(native)) {
     return failed({ code: 'SESSION_INVALID', message: 'Gemini resume requires an exact full UUID.', retryable: false });

@@ -2,7 +2,14 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { EVENT_LINE_LIMIT_HINT, MAX_EVENT_LINE_BYTES, runCommand, type StdinChannel, type StdinSession } from '../../execution/process.js';
+import {
+  abortOutcome,
+  EVENT_LINE_LIMIT_HINT,
+  MAX_EVENT_LINE_BYTES,
+  runCommand,
+  type StdinChannel,
+  type StdinSession,
+} from '../../execution/process.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 import { createClaudeStreamCollector } from './collector.js';
@@ -127,7 +134,7 @@ export async function probe(context?: BackendReadContext): Promise<AdapterProbeR
   const authEvidence: string[] = [];
   if (installed) {
     if (abortSignal?.aborted) {
-      throw new ToolError('ABORTED', 'Claude probe cancelled before reading auth status.');
+      throw new ToolError(...abortOutcome(abortSignal, 'Claude probe cancelled before reading auth status.'));
     }
     if (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut()) {
       throw new ToolError('TIMEOUT', 'Execution budget expired before reading Claude auth status.');
@@ -140,7 +147,7 @@ export async function probe(context?: BackendReadContext): Promise<AdapterProbeR
       if (context?.budget?.isTimedOut() || context?.budget?.isExecutionExpired()) {
         throw new ToolError('TIMEOUT', 'Execution budget expired during Claude probe.');
       }
-      throw new ToolError('ABORTED', 'Claude probe cancelled.');
+      throw new ToolError(...abortOutcome(abortSignal, 'Claude probe cancelled.'));
     }
     if (auth.status !== 'completed' && (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut())) {
       throw new ToolError('TIMEOUT', 'Execution budget expired during Claude probe.');
@@ -207,7 +214,7 @@ async function runLocalUsage(
 ): Promise<{ model?: string; usage: string } | undefined> {
   const abortSignal = context?.abortSignal ?? context?.budget?.executionSignal;
   if (abortSignal?.aborted) {
-    throw new ToolError('ABORTED', 'Claude usage read cancelled before launch.');
+    throw new ToolError(...abortOutcome(abortSignal, 'Claude usage read cancelled before launch.'));
   }
   if (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut()) {
     throw new ToolError('TIMEOUT', 'Execution budget expired before reading Claude usage.');
@@ -222,7 +229,7 @@ async function runLocalUsage(
       if (context?.budget?.isTimedOut() || context?.budget?.isExecutionExpired()) {
         throw new ToolError('TIMEOUT', 'Execution budget expired reading Claude version.');
       }
-      throw new ToolError('ABORTED', 'Claude usage read cancelled.');
+      throw new ToolError(...abortOutcome(abortSignal, 'Claude usage read cancelled.'));
     }
     if (verRes.status !== 'completed') {
       if (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut()) {
@@ -235,7 +242,7 @@ async function runLocalUsage(
   if (!supportsClaudeVersion(version)) return undefined;
 
   if (abortSignal?.aborted) {
-    throw new ToolError('ABORTED', 'Claude usage read cancelled before running usage command.');
+    throw new ToolError(...abortOutcome(abortSignal, 'Claude usage read cancelled before running usage command.'));
   }
   if (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut()) {
     throw new ToolError('TIMEOUT', 'Execution budget expired before running Claude usage command.');
@@ -273,7 +280,7 @@ async function runLocalUsage(
     if (context?.budget?.isTimedOut() || context?.budget?.isExecutionExpired()) {
       throw new ToolError('TIMEOUT', 'Execution budget expired during Claude usage read.');
     }
-    throw new ToolError('ABORTED', 'Claude usage read cancelled.');
+    throw new ToolError(...abortOutcome(abortSignal, 'Claude usage read cancelled.'));
   }
   if (res.status !== 'completed' && (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut())) {
     throw new ToolError('TIMEOUT', 'Execution budget expired during Claude usage read.');
@@ -311,7 +318,7 @@ async function runLocalUsage(
 export async function inspectQuota(probe?: AdapterProbeResult, context?: BackendReadContext): Promise<AdapterProbeResult['quota']> {
   const abortSignal = context?.abortSignal ?? context?.budget?.executionSignal;
   if (abortSignal?.aborted) {
-    throw new ToolError('ABORTED', 'Claude quota read cancelled before launch.');
+    throw new ToolError(...abortOutcome(abortSignal, 'Claude quota read cancelled before launch.'));
   }
   if (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut()) {
     throw new ToolError('TIMEOUT', 'Execution budget expired before reading Claude quota.');
@@ -335,7 +342,7 @@ export async function observeModel(
 ): Promise<string | undefined> {
   const abortSignal = context?.abortSignal ?? context?.budget?.executionSignal;
   if (abortSignal?.aborted) {
-    throw new ToolError('ABORTED', 'Claude model observation cancelled before launch.');
+    throw new ToolError(...abortOutcome(abortSignal, 'Claude model observation cancelled before launch.'));
   }
   if (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut()) {
     throw new ToolError('TIMEOUT', 'Execution budget expired before observing Claude model.');
@@ -392,7 +399,7 @@ export function parseClaudeModels(response: unknown): ModelCatalog | undefined {
 export async function listModels(probe?: AdapterProbeResult, context?: BackendReadContext): Promise<ModelCatalog | undefined> {
   const abortSignal = context?.abortSignal ?? context?.budget?.executionSignal;
   if (abortSignal?.aborted) {
-    throw new ToolError('ABORTED', 'Claude model list cancelled before launch.');
+    throw new ToolError(...abortOutcome(abortSignal, 'Claude model list cancelled before launch.'));
   }
   if (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut()) {
     throw new ToolError('TIMEOUT', 'Execution budget expired before reading Claude models.');
@@ -463,7 +470,7 @@ export async function listModels(probe?: AdapterProbeResult, context?: BackendRe
       if (context?.budget?.isTimedOut() || context?.budget?.isExecutionExpired()) {
         throw new ToolError('TIMEOUT', 'Execution budget expired reading Claude models.');
       }
-      throw new ToolError('ABORTED', 'Claude model list cancelled.');
+      throw new ToolError(...abortOutcome(abortSignal, 'Claude model list cancelled.'));
     }
     if (result.status !== 'completed' && (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut())) {
       throw new ToolError('TIMEOUT', 'Execution budget expired reading Claude models.');

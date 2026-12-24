@@ -346,7 +346,7 @@ function failure(code: ExecutionError['code'], message: string): RunCommandResul
  * with its `TIMEOUT` error as the reason, which stays a timeout; any other reason is a
  * cancellation.
  */
-function abortOutcome(signal: AbortSignal | null | undefined, cancelled: string): [ExecutionError['code'], string] {
+export function abortOutcome(signal: AbortSignal | null | undefined, cancelled: string): [ExecutionError['code'], string] {
   const reason: unknown = signal?.aborted ? signal.reason : undefined;
   return errorCodeOf(reason, 'ABORTED') === 'TIMEOUT' ? ['TIMEOUT', (reason as Error).message] : ['ABORTED', cancelled];
 }
