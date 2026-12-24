@@ -871,3 +871,13 @@ test('#341: codex honors configured maxEventLineBytes (default, lower, higher, n
   assert.equal(ctrlOff.isError, false, ctrlOff.result.error?.message);
   assert.equal(ctrlOff.result.status, 'completed');
 });
+
+test('a Codex turn is marked notLaunched only when its CLI never started (#409)', async () => {
+  assert.equal((await execute('x', { cwd: directory })).notLaunched, true);
+  const stopped = new AbortController();
+  stopped.abort();
+  const aborted = await execute('x', { ...options, abortSignal: stopped.signal });
+  assert.equal(aborted.status, 'cancelled');
+  assert.equal(aborted.notLaunched, true);
+  assert.equal((await execute('x', options)).notLaunched, undefined);
+});

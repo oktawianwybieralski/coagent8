@@ -575,7 +575,8 @@ test('a fix turn whose time limit ends before its CLI starts ends the loop as ti
     assert.equal(turns, 2, 'the fix turn reached its history writer');
     assert.equal(result.loop.outcome, 'timed_out');
     assert.equal(result.result.status, 'timed_out');
-    assert.equal(result.result.error.code, 'TIMEOUT');
+    assert.match(result.loop.detail, /Execution deadline exceeded/);
+    assert.equal(result.result.error, undefined, "the answer is the worker's, not a partial one");
     assert.equal(result.isError, true);
     assert.equal(result.loop.fixRounds, 0);
     assert.deepEqual(
@@ -585,6 +586,72 @@ test('a fix turn whose time limit ends before its CLI starts ends the loop as ti
     assert.match(result.result.output, /Final \*\*Markdown\*\*/, "the worker's answer stays");
   } finally {
     budget.dispose();
+  }
+});
+
+test('an agy fix turn stopped before agy launches leaves the round, the evidence and the answer (#409)', async t => {
+  const cases = [
+    {
+      name: 'cancelled',
+      outcome: 'cancelled',
+      reason: /Cancelled before launch/,
+      stop: controller => controller.abort(),
+    },
+    {
+      // The profile check of agy turns runs on Windows only (#224).
+      name: 'profile with an MCP server',
+      skip: process.platform !== 'win32',
+      outcome: 'worker_failed',
+      reason: /so the turn did not start/,
+      stop: () => {
+        process.env.coagent8_FIXTURE_AGY_MCP = JSON.stringify([['added', 'enabled']]);
+      },
+    },
+  ];
+  const saved = process.env.AGY_PATH;
+  process.env.AGY_PATH = path.resolve(__dirname, '../../fixtures/agy-cli/agy.cjs');
+  try {
+    for (const { name, skip, outcome, reason, stop } of cases) {
+      await t.test(name, { skip }, async () => {
+        const controller = new AbortController();
+        const repo = fixtureRepo();
+        const result = await executeDelegation(
+          'Change it',
+          'Change it',
+          { backend: 'agy', model: AGY_MODEL },
+          repo,
+          [],
+          controller.signal,
+          null,
+          {
+            ...approve,
+            requireEnvelope: false,
+            // Runs after the fix turn is reported as started and before its adapter.
+            beforeRound: async () => stop(controller),
+            supervise: (first, turn) =>
+              superviseChange(first, {
+                checks: [PASS],
+                cwd: repo,
+                signal: null,
+                remainingMs: () => 60000,
+                fix: turn.fix,
+                review: async () => reviewResult('BLOCKED', FINDING),
+              }),
+          },
+        );
+        assert.equal(result.loop.fixRounds, 0);
+        assert.equal(result.loop.checks.length, 1);
+        assert.equal(result.loop.review.verdict, 'BLOCKED');
+        assert.match(result.result.output, /Final \*\*Markdown\*\*/);
+        assert.equal(result.loop.outcome, outcome);
+        assert.match(result.loop.detail, reason);
+        assert.equal(result.result.error, undefined);
+      });
+    }
+  } finally {
+    delete process.env.coagent8_FIXTURE_AGY_MCP;
+    if (saved === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = saved;
   }
 });
 
@@ -640,8 +707,13 @@ test('only a fix turn that started counts and drops the earlier evidence, howeve
       error: { code, message: `${code} here`, retryable: false },
     },
   });
-  const thrown = code => () => {
-    throw new ToolError(code, `${code} here`);
+  const throwing = new Set();
+  const thrown = code => {
+    const end = () => {
+      throw new ToolError(code, `${code} here`);
+    };
+    throwing.add(end);
+    return end;
   };
   const cases = [
     [() => failed('ABORTED'), 'cancelled', 'cancelled'],
@@ -654,23 +726,32 @@ test('only a fix turn that started counts and drops the earlier evidence, howeve
     [thrown('POLICY_DENIED'), 'needs_input', 'completed'],
     [thrown('SESSION_BUSY'), 'worker_failed', 'completed'],
   ];
-  for (const started of [false, true]) {
+  for (const [started, notLaunched] of [
+    [false, false],
+    [true, true],
+    [true, false],
+  ]) {
     for (const [end, outcome, status] of cases) {
+      // A thrown error carries no mark.
+      if (notLaunched && throwing.has(end)) continue;
+      const ran = started && !notLaunched;
       const { steps: s } = steps({
         checks: [PASS],
         review: async () => reviewResult('BLOCKED', FINDING),
         fix: async (_prompt, _last, onStart) => {
           if (started) onStart();
-          return end();
+          const result = end();
+          if (notLaunched) result.result.notLaunched = true;
+          return result;
         },
       });
       const result = await superviseChange(workerResult(), s);
-      const label = `${started ? 'started' : 'not started'}, ${outcome}`;
+      const label = `started ${started}, notLaunched ${notLaunched}, ${outcome}`;
       assert.equal(result.loop.outcome, outcome, label);
       assert.equal(result.result.status, status, label);
-      assert.equal(result.loop.fixRounds, started ? 1 : 0, label);
-      assert.equal(result.loop.checks.length, started ? 0 : 1, label);
-      assert.equal(result.loop.review?.verdict, started ? undefined : 'BLOCKED', label);
+      assert.equal(result.loop.fixRounds, ran ? 1 : 0, label);
+      assert.equal(result.loop.checks.length, ran ? 0 : 1, label);
+      assert.equal(result.loop.review?.verdict, ran ? undefined : 'BLOCKED', label);
     }
   }
 });

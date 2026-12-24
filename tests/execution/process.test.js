@@ -614,3 +614,15 @@ test('terminateProcessTree terminates running process cleanly without leaving or
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   }
 });
+
+test('only a run that certainly started nothing is marked notLaunched (#409)', async () => {
+  const stopped = new AbortController();
+  stopped.abort();
+  const aborted = await runCommand(process.execPath, ['-e', ''], { abortSignal: stopped.signal });
+  assert.equal(aborted.notLaunched, true);
+  const missing = await runCommand('coagent8-no-such-command-x', []);
+  assert.equal(missing.status, 'failed');
+  assert.equal(missing.notLaunched, true);
+  const ran = await runCommand(process.execPath, ['-e', 'process.exitCode = 1']);
+  assert.equal(ran.notLaunched, undefined);
+});

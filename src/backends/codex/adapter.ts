@@ -2,6 +2,7 @@ import path from 'path';
 import os from 'os';
 import fs from 'fs';
 import { EVENT_LINE_LIMIT_HINT, MAX_EVENT_LINE_BYTES, runCommand } from '../../execution/process.js';
+import { trackLaunch, type Launch } from '../launch.js';
 import {
   type AdapterProbeResult,
   type ExecutionOptions,
@@ -152,6 +153,10 @@ export async function probe(context?: BackendReadContext): Promise<AdapterProbeR
 }
 
 export async function execute(prompt: string, options: ExecutionOptions = {}): Promise<TerminalExecutionResult> {
+  return trackLaunch(launch => runCodexTurn(prompt, options, launch));
+}
+
+async function runCodexTurn(prompt: string, options: ExecutionOptions, launch: Launch): Promise<TerminalExecutionResult> {
   const config = readCodexConfig();
   const model = options.model;
   // Explicit effort, then the CoAgent8 configured default (#294); without either exactly as before:
@@ -202,7 +207,7 @@ export async function execute(prompt: string, options: ExecutionOptions = {}): P
     onEvent: options.onEvent,
     onSteerable: options.onSteerable,
   });
-  const result = await runCommand(configuredBackendCommand('codex'), args, {
+  const running = runCommand(configuredBackendCommand('codex'), args, {
     cwd: options.cwd,
     env: codexLaunchEnvironment(turnEnvironment()),
     stdinInput: turnPrompt,
@@ -214,7 +219,8 @@ export async function execute(prompt: string, options: ExecutionOptions = {}): P
     lineLimitHint: EVENT_LINE_LIMIT_HINT,
     maxInputBytes: CODEX_MAX_PROMPT_BYTES,
     onStdoutLine: app.line,
-  }).finally(app.end);
+  });
+  const result = await launch(running).finally(app.end);
   const snapshot = collector.snapshot();
   const { initialized, terminal, threadId, usage } = snapshot;
   let error = result.error || snapshot.error;

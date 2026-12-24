@@ -1131,3 +1131,14 @@ test('#397: a failed Claude result with zeroed usage and no calls states no usag
     assert.equal(notified.usage.inputTokens, 6590);
     assert.equal(notified.usage.outputTokens, 48);
   }));
+
+test('a Claude turn is marked notLaunched only when its CLI never started (#409)', () =>
+  withFixture(async ({ dir }) => {
+    assert.equal((await executeClaude('x', { cwd: dir })).notLaunched, true);
+    const stopped = new AbortController();
+    stopped.abort();
+    const aborted = await executeClaude('x', { cwd: dir, model: MODEL, abortSignal: stopped.signal });
+    assert.equal(aborted.status, 'cancelled');
+    assert.equal(aborted.notLaunched, true);
+    assert.equal((await executeClaude('x', { cwd: dir, model: MODEL })).notLaunched, undefined);
+  }));

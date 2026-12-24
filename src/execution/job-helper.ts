@@ -95,11 +95,13 @@ export function jobTreeEnded(text: string): boolean {
  * @returns The failure when the helper reports a failed start; otherwise `undefined`,
  * also while the line is incomplete.
  */
-export function parseJobStatus(text: string): { code: ExecutionError['code']; message: string } | undefined {
+export function parseJobStatus(text: string): { code: ExecutionError['code']; message: string; notLaunched: boolean } | undefined {
   const match = /^error ([a-z-]+) (\d+)\n/.exec(text);
   if (!match) return undefined;
   const [, stage, win32Code] = match;
+  // The helper's `process-wait` and `process-exit-code` stages follow the start of the CLI.
+  const notLaunched = stage !== 'process-wait' && stage !== 'process-exit-code';
   return stage === 'process-create' && NOT_FOUND_ERRORS.has(win32Code)
-    ? { code: 'CLI_NOT_FOUND', message: `The CLI program was not found (Windows error ${win32Code}).` }
-    : { code: 'PROCESS_ERROR', message: `The job helper could not start the CLI at ${stage} (Windows error ${win32Code}).` };
+    ? { code: 'CLI_NOT_FOUND', message: `The CLI program was not found (Windows error ${win32Code}).`, notLaunched }
+    : { code: 'PROCESS_ERROR', message: `The job helper could not start the CLI at ${stage} (Windows error ${win32Code}).`, notLaunched };
 }

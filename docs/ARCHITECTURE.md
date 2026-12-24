@@ -2212,10 +2212,11 @@ Code 2.1.317 in VS Code declines and Codex 0.164.0-alpha.11.1 cancels without sh
 review on another backend in one review session, moving on from a backend out of quota. Failures and P1 or P2 findings return to the worker's
 session for at most `LOOP_FIX_ROUNDS` turns, and each round repeats the checks and the review. Later
 turns get no form, since the call that could ask has ended: a model that needs approval ends the loop
-with `needs_input`. A fix turn counts as a round, and drops the checks and review before it, once
-its backend is started, however it then ends (#409). One that ends before that, for whatever
-reason, leaves the count and that evidence, and the result keeps the worker's earlier answer and
-warnings. `Loop by CoAgent8` in the result reports `passed`, `checks_failed`,
+with `needs_input`. A fix turn whose CLI may have run counts as a round and drops the checks and
+review before it, however it then ends (#409). One that ends without that, before its adapter or
+with a terminal result marked `notLaunched`, leaves the count and that evidence; the result keeps
+the worker's earlier answer and warnings and takes the turn's status, with its reason in the loop
+report. An adapter marks a result only when its CLI certainly never started. `Loop by CoAgent8` in the result reports `passed`, `checks_failed`,
 `review_blocked`, `review_failed`, `worker_failed`, `needs_input`, `cancelled` or `timed_out`, with
 the checks of the last round. The task state stays that of the worker's turn, unless the loop was
 cancelled or timed out. Each later turn has its own limit of 30 minutes within what is left of the task's

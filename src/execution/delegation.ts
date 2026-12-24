@@ -813,7 +813,7 @@ export interface Supervision {
   runMessages: (last: TaskExecutionResult) => Promise<TaskExecutionResult>;
   /** Every message accepted so far, for the reviewer. */
   messages: () => readonly string[];
-  /** One more turn of the worker's session after `last`; calls `onStart` just before its backend runs. */
+  /** One more turn of the worker's session after `last`; calls `onStart` just before its adapter runs. */
   fix: (prompt: string, last: TaskExecutionResult, onStart: () => void) => Promise<TaskExecutionResult>;
 }
 

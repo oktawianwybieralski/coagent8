@@ -28,8 +28,9 @@ export interface LoopSteps {
   /** Runs the messages sent to the worker meanwhile, so the checks and the review see their work (#330). */
   runMessages?: (last: TaskExecutionResult) => Promise<TaskExecutionResult>;
   /**
-   * One more turn in the worker's session after `last`. It calls `onStart` just before its backend
-   * runs: from then on the change may differ from what was checked and reviewed.
+   * One more turn in the worker's session after `last`. It calls `onStart` just before its adapter
+   * runs: from then on the change may differ from what was checked and reviewed, unless the result
+   * says `notLaunched`.
    */
   fix: (prompt: string, last: TaskExecutionResult, onStart: () => void) => Promise<TaskExecutionResult>;
   /** One review of the current change in a session of its own. */
@@ -100,21 +101,15 @@ function ended(last: TaskExecutionResult, report: LoopReport, outcome: LoopRepor
   return { ...last, loop: { ...report, outcome, ...(detail ? { detail: redactDiagnostic(detail, 1024) } : {}) } };
 }
 
-/** A check or review stopped by cancellation or the deadline ends the task the same way. */
-function interrupted(last: TaskExecutionResult, report: LoopReport, status: 'cancelled' | 'timed_out'): TaskExecutionResult {
-  const stopped = ended(last, report, status);
+/** A step that ended the task, such as by cancellation or the deadline, gives the last result its status. */
+function interrupted(
+  last: TaskExecutionResult,
+  report: LoopReport,
+  status: 'cancelled' | 'timed_out' | 'failed',
+  detail?: string,
+): TaskExecutionResult {
+  const stopped = ended(last, report, status === 'failed' ? 'worker_failed' : status, detail);
   return { ...stopped, isError: true, result: { ...stopped.result, status, isError: true } as TaskExecutionResult['result'] };
-}
-
-/**
- * A turn that failed before its backend ran has no answer: the earlier result stays, and takes how
- * that turn ended and why.
- */
-function notStarted(last: TaskExecutionResult, report: LoopReport, turn: TaskExecutionResult): TaskExecutionResult {
-  const { error } = turn.result;
-  const status = error ? terminalStatusOf(error.code) : 'failed';
-  const stopped = ended(last, report, status === 'failed' ? 'worker_failed' : status);
-  return { ...stopped, isError: true, result: { ...stopped.result, status, isError: true, error } as TaskExecutionResult['result'] };
 }
 
 /**
@@ -178,19 +173,26 @@ export async function superviseChange(first: TaskExecutionResult, steps: LoopSte
     if (round >= LOOP_FIX_ROUNDS) return ended(last, report, failed.length ? 'checks_failed' : 'review_blocked');
     const prompt = fixPrompt(round + 1, failed, findings);
     let started = false;
+    // A later change invalidates earlier evidence, also when the turn making it fails.
+    const countRound = () => {
+      report.fixRounds = round + 1;
+      report.checks = [];
+      delete report.review;
+    };
     try {
       const fixed = await steps.fix(prompt, last, () => {
         started = true;
-        report.fixRounds = round + 1;
-        // A later change invalidates earlier evidence, also when the turn making it fails.
-        report.checks = [];
-        delete report.review;
       });
-      // A limit refuses a turn, the first or a recovery one of its adapter: the caller decides.
-      if (fixed.result.error?.code === 'ROOT_LIMIT') return ended(last, report, 'needs_input', fixed.result.error.message);
-      if (!started) return notStarted(last, report, fixed);
+      const ran = started && !fixed.result.notLaunched;
+      if (ran) countRound();
+      const { error } = fixed.result;
+      // The root refused the turn a call: the caller decides.
+      if (error?.code === 'ROOT_LIMIT') return ended(last, report, 'needs_input', error.message);
+      // A turn that never ran has no answer: the earlier result stays.
+      if (!ran) return interrupted(last, report, error ? terminalStatusOf(error.code) : 'failed', error?.message);
       last = fixed;
     } catch (err) {
+      if (started) countRound();
       const code = errorCodeOf(err);
       const status = terminalStatusOf(code);
       if (status !== 'failed') return interrupted(last, report, status);
