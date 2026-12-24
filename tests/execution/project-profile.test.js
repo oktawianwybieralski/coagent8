@@ -686,9 +686,10 @@ test('controller invariant: failed resume retry, emptied/removed profile notice 
   try {
     const failedResume = await executeTask('t2 fail', 't2 fail', { backend: 'codex', session_handle: codexTurn1.sessionHandle }, repoDir);
     assert.equal(failedResume.isError, true);
-    readAndRemove(process.env.CODEX_FIXTURE_CAPTURE);
-    // Stored hash must stay at v1 because the resumed turn failed before executing.
-    assert.equal(getSession(codexTurn1.sessionHandle).projectInstructionsHash, hashV1);
+    const failedCap = readAndRemove(process.env.CODEX_FIXTURE_CAPTURE);
+    assert.equal(failedCap.prompt, null);
+    // The adapter refused before `turn/start`, which the controller cannot tell from a sent prompt.
+    assert.equal(getSession(codexTurn1.sessionHandle).projectInstructionsHash, UNKNOWN_INSTRUCTIONS_HASH);
   } finally {
     delete process.env.CODEX_FIXTURE_MODE;
   }
@@ -756,6 +757,132 @@ test('controller invariant: failed resume retry, emptied/removed profile notice 
   const backToV1Cap = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
   assert.match(backToV1Cap.stdin, /\[PROJECT INSTRUCTIONS\][\s\S]*INVARIANT RULE V1[\s\S]*\[END PROJECT INSTRUCTIONS\]\nf3 back to v1$/);
   assert.equal(getSession(freshTest.sessionHandle).projectInstructionsHash, hashV1);
+});
+
+/** A repository whose configured `ref` a test moves between instructions V1, V2 and none. */
+function initVersionedRepo(name) {
+  const repoDir = path.join(tempDir, name);
+  initRepo(repoDir, {
+    'AGENTS.md': 'FAILED RULE V1\n',
+    '.agents/coagent8.json': JSON.stringify({ schemaVersion: 1, instructions: ['AGENTS.md'] }),
+  });
+  git(repoDir, 'branch', 'v1');
+  git(repoDir, 'branch', 'used');
+  git(repoDir, 'branch', 'v2', commitFiles(repoDir, { 'AGENTS.md': 'FAILED RULE V2\n' }, 'v2'));
+  const empty = JSON.stringify({ schemaVersion: 1, instructions: [] });
+  git(repoDir, 'branch', 'none', commitFiles(repoDir, { '.agents/coagent8.json': empty }, 'none'));
+  writeConfig({ projects: [{ root: repoDir, ref: 'used' }] });
+  return { repoDir, use: version => git(repoDir, 'branch', '-f', 'used', version) };
+}
+
+const BLOCK_V1 = /\[PROJECT INSTRUCTIONS\][\s\S]*FAILED RULE V1[\s\S]*\[END PROJECT INSTRUCTIONS\]\n/;
+const CLEARED = /\[PROJECT INSTRUCTIONS\] The earlier project instructions of this session no longer apply\.\n/;
+
+for (const { backend, model, capture, field, env, mode } of [
+  {
+    backend: 'codex',
+    model: 'gpt-6.1-sol',
+    capture: 'CODEX_FIXTURE_CAPTURE',
+    field: 'prompt',
+    env: 'CODEX_FIXTURE_MODE',
+    mode: 'http-failure',
+  },
+  {
+    backend: 'claude',
+    model: 'claude-sonnet-4-6',
+    capture: 'CLAUDE_FIXTURE_CAPTURE',
+    field: 'stdin',
+    env: 'CLAUDE_FIXTURE_SCENARIO',
+    mode: 'no-result',
+  },
+  {
+    backend: 'agy',
+    model: 'gemini-3.8-flash-high',
+    capture: 'coagent8_FIXTURE_CAPTURE',
+    field: 'prompt',
+    env: 'AGY_FIXTURE_MODE',
+    mode: 'error-exit-zero',
+  },
+]) {
+  test(`a resumed ${backend} turn that fails after its prompt leaves the held instructions unknown (#396)`, async () => {
+    const { repoDir, use } = initVersionedRepo(`failed-${backend}-repo`);
+    const run = async (task, args, options) => {
+      const result = await executeTask(task, task, { backend, ...args }, repoDir, null, null, options);
+      return { result, prompt: readAndRemove(process.env[capture])?.[field] };
+    };
+    const start = async (version = 'v1') => {
+      use(version);
+      const { result } = await run('start', { model });
+      assert.equal(result.isError, false);
+      const handle = result.sessionHandle;
+      return { handle, hashV1: getSession(handle).projectInstructionsHash };
+    };
+    const fail = async (handle, task) => {
+      process.env[env] = mode;
+      try {
+        const { result, prompt } = await run(task, { session_handle: handle });
+        assert.equal(result.isError, true);
+        assert.ok(prompt.endsWith(task), 'the CLI read the prompt');
+        return prompt;
+      } finally {
+        delete process.env[env];
+      }
+    };
+    const next = async handle => {
+      const { result, prompt } = await run('next', { session_handle: handle });
+      assert.equal(result.isError, false);
+      return prompt;
+    };
+
+    // Back to V1 after V2 was sent.
+    let { handle, hashV1 } = await start();
+    use('v2');
+    assert.match(await fail(handle, 'fail v2'), /FAILED RULE V2/);
+    assert.equal(getSession(handle).projectInstructionsHash, UNKNOWN_INSTRUCTIONS_HASH);
+    use('v1');
+    assert.match(await next(handle), BLOCK_V1);
+    assert.equal(getSession(handle).projectInstructionsHash, hashV1);
+
+    // Emptied after V2 was sent, to a thread that held V1 and to one that held none.
+    for (const held of ['v1', 'none']) {
+      ({ handle } = await start(held));
+      use('v2');
+      await fail(handle, 'fail v2');
+      assert.equal(getSession(handle).projectInstructionsHash, UNKNOWN_INSTRUCTIONS_HASH);
+      use('none');
+      assert.match(await next(handle), CLEARED);
+      assert.equal(getSession(handle).projectInstructionsHash, undefined);
+    }
+
+    // Back to V1 after the line was sent.
+    ({ handle } = await start());
+    use('none');
+    assert.match(await fail(handle, 'fail none'), CLEARED);
+    use('v1');
+    assert.match(await next(handle), BLOCK_V1);
+
+    // A failed turn with nothing before the task keeps the hash.
+    ({ handle, hashV1 } = await start());
+    assert.doesNotMatch(await fail(handle, 'fail v1'), /PROJECT INSTRUCTIONS/);
+    assert.equal(getSession(handle).projectInstructionsHash, hashV1);
+    assert.doesNotMatch(await next(handle), /PROJECT INSTRUCTIONS/);
+  });
+}
+
+test('a resumed turn stopped before its CLI starts keeps projectInstructionsHash (#396)', async () => {
+  const { repoDir, use } = initVersionedRepo('not-started-repo');
+  const first = await executeTask('one', 'one', { backend: 'codex', model: 'gpt-6.1-sol' }, repoDir);
+  readAndRemove(process.env.CODEX_FIXTURE_CAPTURE);
+  const hashV1 = getSession(first.sessionHandle).projectInstructionsHash;
+  use('v2');
+  const stopped = await executeTask('two', 'two', { backend: 'codex', session_handle: first.sessionHandle }, repoDir, null, null, {
+    onTurnStart: () => {
+      throw new Error('stopped before the CLI');
+    },
+  });
+  assert.equal(stopped.result.isError, true);
+  assert.equal(readAndRemove(process.env.CODEX_FIXTURE_CAPTURE), null);
+  assert.equal(getSession(first.sessionHandle).projectInstructionsHash, hashV1);
 });
 
 /** A CoAgent8 MCP server over stdio for `repoDir`, with what a test does through it. */
@@ -845,6 +972,33 @@ test('session send over MCP stdio keeps projectInstructionsHash when the session
     /\[PROJECT INSTRUCTIONS\] The earlier project instructions of this session no longer apply\.\n[\s\S]*fourth turn/,
   );
   assert.equal(getSession(fourth.next.sessionHandle).projectInstructionsHash, undefined);
+});
+
+test('session send over MCP stdio sends the instructions again after a failed turn (#396)', async t => {
+  const { repoDir, use } = initVersionedRepo('failed-send-repo');
+  use('v1');
+  const { call, finished, send, removeRecord } = await startServer(t, repoDir);
+  const first = await finished(await call('delegate', { task: 'first turn', backend: 'claude', model: 'claude-sonnet-4-6' }));
+  readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+
+  use('v2');
+  const failing = await startServer(t, repoDir, { CLAUDE_FIXTURE_SCENARIO: 'no-result' });
+  const started = await failing.call('delegate', { task: 'doomed turn', backend: 'claude', session_handle: first.sessionHandle });
+  const deadline = Date.now() + 60_000;
+  let failed = readTask(started.structuredContent.taskHandle);
+  while (failed.state === 'running') {
+    assert.ok(Date.now() < deadline, 'the failing turn ends in time');
+    await delay(25);
+    failed = readTask(failed.taskHandle);
+  }
+  assert.equal(failed.state, 'failed');
+  assert.match(readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE).stdin, /FAILED RULE V2/);
+  assert.equal(failed.projectInstructionsHash, UNKNOWN_INSTRUCTIONS_HASH);
+
+  use('v1');
+  removeRecord(failed);
+  const back = await send(failed, 'back turn');
+  assert.match(back.prompt, BLOCK_V1);
 });
 
 test('a resumed Claude turn passes the instructions file again, and none once the project is removed (#363)', async () => {

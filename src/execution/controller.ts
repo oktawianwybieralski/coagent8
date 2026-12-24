@@ -801,13 +801,15 @@ async function executeTaskInternal(
           backendRan && protocolTrusted && result.error?.code === 'RATE_LIMITED'
             ? resumeAfterLimit(result.error, session.resumeAfter)
             : undefined;
+        // Without the CLI's start nothing was sent, so what the session holds is unchanged.
+        const instructionUpdate = backendRan ? sessionInstructionHashUpdate(instructionPlan, isFreshNativeTurn, turnSucceeded) : {};
         if (protocolTrusted && (raw.nativeSessionId || raw.threadId) && (!options.freshNativeSession || turnSucceeded)) {
           await doUpdateSession(
             handle,
             {
               threadId: raw.nativeSessionId || raw.threadId || null,
               ...(turnSucceeded && (options.snapshotName || options.freshNativeSession) ? { snapshotName: options.snapshotName } : {}),
-              ...sessionInstructionHashUpdate(instructionPlan, isFreshNativeTurn, turnSucceeded),
+              ...instructionUpdate,
               ...(backendRan ? { resumeAfter: rateLimitResumeAfter } : {}),
               model: raw.model || model,
               reasoningEffort,
@@ -816,8 +818,13 @@ async function executeTaskInternal(
             },
             token,
           );
-        } else if (backendRan && (rateLimitResumeAfter !== undefined || session.resumeAfter !== undefined) && !options.freshNativeSession) {
-          await doUpdateSession(handle, { resumeAfter: rateLimitResumeAfter }, token);
+        } else if (backendRan && !options.freshNativeSession) {
+          // A result with no trusted thread id can still follow a sent prompt (#396).
+          const patch = {
+            ...(rateLimitResumeAfter !== undefined || session.resumeAfter !== undefined ? { resumeAfter: rateLimitResumeAfter } : {}),
+            ...(!turnSucceeded && !isFreshNativeTurn ? instructionUpdate : {}),
+          };
+          if (Object.keys(patch).length) await doUpdateSession(handle, patch, token);
         }
         if (result.error?.code === 'SESSION_INVALID' && !options.freshNativeSession) {
           await doUpdateSession(handle, { state: 'invalidated', threadId: null, lastErrorCode: result.error.code }, token);
