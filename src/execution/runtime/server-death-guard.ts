@@ -21,16 +21,23 @@ export const PROGRAM_STDERR_DESCRIPTOR = 4;
 /** Name of the shell in its own messages, which tells a failed start from output of the program. */
 const LAUNCH_NAME = 'coagent8-launch';
 
+/**
+ * Seconds between the guard's SIGTERM and its SIGKILL to a program that does not end.
+ * @remarks
+ * Codex exits by itself at most 45 s after its input closed; killed earlier, it would leave commands
+ * it started in their own sessions, so the wait is longer than that.
+ */
+const KILL_AFTER_SECONDS = 50;
+
 // The pipe is the signal because the system closes it however the server ends; a line on it is a
 // normal end. The second fork leaves the program no child it did not start. The guard gives up the
 // program's streams and directory, or their users would wait for it. It ignores the SIGTERM it sends
 // to its own group, and SIGKILL then ends it with what is left. bash ends a `read` after an inherited
 // TMOUT, which would pass for a closed pipe. The user's PATH may lack `sleep` or name a replacement
 // that does not wait, so the system's directories come first.
-// Codex exits by itself at most 45 s after its input closed; killed earlier, it would leave commands
-// it started in their own sessions, so the wait is longer than that. bash warns on descriptor 2 while
-// it starts, for example about a locale that is not installed, and that is not the program's output.
-const GUARD_SCRIPT = `( (
+// bash warns on descriptor 2 while it starts, for example about a locale that is not installed, and
+// that is not the program's output.
+const guardScript = (killAfterSeconds: number) => `( (
 trap '' TERM HUP INT
 cd /
 exec 0<&3 3<&- 4>&- >/dev/null 2>&1
@@ -39,7 +46,7 @@ read -r line && exit 0
 PATH="/usr/bin:/bin:$PATH"
 kill -s TERM 0
 i=0
-while [ $i -lt 50 ] && sleep 1 && kill -s 0 $$; do i=$((i+1)); done
+while [ $i -lt ${killAfterSeconds} ] && sleep 1 && kill -s 0 $$; do i=$((i+1)); done
 kill -s KILL 0
 ) & )
 exec 3<&- 2>&4 4>&-
@@ -50,6 +57,7 @@ exec "$@"`;
  * @param command - Absolute path of the program.
  * @param args - Its arguments.
  * @param env - Its environment.
+ * @param killAfterSeconds - Whole seconds the program has after the guard's SIGTERM.
  * @returns The shell and its arguments, or undefined when the program must start without a guard.
  * @remarks
  * dash and busybox drop variables whose names are not identifiers (`a-b`, `BASH_FUNC_x%%`). bash keeps
@@ -57,9 +65,14 @@ exec "$@"`;
  * environment starts unguarded, since a program that misses variables fails for no visible reason.
  * As process 1 this server would inherit the ended guards and never reap them.
  */
-export function guardedCommand(command: string, args: string[], env: NodeJS.ProcessEnv): { command: string; args: string[] } | undefined {
+export function guardedCommand(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  killAfterSeconds = KILL_AFTER_SECONDS,
+): { command: string; args: string[] } | undefined {
   if (process.pid === 1) return undefined;
-  const program = ['-c', GUARD_SCRIPT, LAUNCH_NAME, command, ...args];
+  const program = ['-c', guardScript(killAfterSeconds), LAUNCH_NAME, command, ...args];
   if (fs.existsSync('/bin/bash')) return { command: '/bin/bash', args: ['-p', ...program] };
   const keepsEnvironment = Object.keys(env).every(name => env[name] === undefined || /^[A-Za-z_][A-Za-z0-9_]*$/.test(name));
   return keepsEnvironment && fs.existsSync('/bin/sh') ? { command: '/bin/sh', args: program } : undefined;
