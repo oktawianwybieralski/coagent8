@@ -163,7 +163,7 @@ function refuseBusy(record: WriterRecord, file: string, groupAlive: (groupId: nu
   if (living.length) {
     throw new ToolError(
       'SESSION_BUSY',
-      `A worker of an ended CoAgent8 server may still be changing files in this work tree (process group ${living.join(', ')}). Wait for it to finish, or stop it with: kill -- -${living[0]}`,
+      `A worker of an ended CoAgent8 server may still be changing files in this work tree (process group ${living.join(', ')}). Wait for it to finish, normally within a minute. If it stays, stop it with: kill -KILL -- -${living[0]}`,
     );
   }
   if (record.starting) {
