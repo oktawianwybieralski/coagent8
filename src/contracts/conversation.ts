@@ -48,7 +48,8 @@ export type ConversationPayload =
   | { type: 'tool_started'; toolId: string; name: string }
   | { type: 'tool_finished'; toolId: string; name: string; success: boolean }
   | { type: 'status'; message: string }
-  | { type: 'warning'; message: string }
+  /** A `priority` warning keeps its place when a result's warnings are capped; history does not store the flag. */
+  | { type: 'warning'; message: string; priority?: true }
   | { type: 'error'; error: ExecutionError }
   /** `usage` is optional: older histories and backends without counts have none (AX-001f). */
   | { type: 'turn_finished'; status: TerminalStatus; usage?: TokenUsage };

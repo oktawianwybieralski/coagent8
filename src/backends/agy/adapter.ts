@@ -1,5 +1,6 @@
 import { createGeminiCollector, MAX_DENIED_ACTIONS } from './collector.js';
 import { classifyGeminiError, isNetworkFailure, isOutputLimitError } from './errors.js';
+import { supportsAgyAutoMode } from './version.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,30 +44,36 @@ export const VALID_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 const EXPECTED_PERMISSION_MODE = 'always-proceed';
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 /**
- * Sent once on `--conversation <id>` when a turn ends without an answer because headless
- * mode denied an action (#20); turns skip permission prompts (#211), so this is rare.
+ * Sent once on `--conversation <id>` when a turn ends without an answer after a denial (#20): a
+ * deny rule, a `PreToolUse` hook or the headless permission check.
  */
-export const SANDBOX_DENIAL_RECOVERY_PROMPT =
+export const DENIAL_RECOVERY_PROMPT =
   'An action was denied and your previous turn ended without an answer. Answer the previous request now, in the format it asks for, without that action, and say what you could not check.';
 
 /**
  * Sent once on `--conversation <id>` when a workspace-write turn ends without an answer after
  * a denial; natively, the same conversation then finished its edits (agy 1.4.12, 2026-10-31, #92).
  * @param workspace - The workspace directory the turn was started in.
- * @param deniedActions - Validated action names from agy's denial report.
+ * @param deniedActions - Validated names of the denied actions or stopped tools.
  */
 export function writeDenialRecoveryPrompt(workspace: string, deniedActions: readonly string[]): string {
   return (
-    `Headless mode ${deniedSummary(deniedActions)} and your previous turn ended without an answer. Continue the previous task now. ` +
+    `agy ${deniedSummary(deniedActions)} and your previous turn ended without an answer. Continue the previous task now. ` +
     `Read and edit only files inside ${workspace}, never another checkout of this repository, do not retry the denied action, ` +
     'and answer in the format the task asks for.'
   );
 }
 
-/** The denial named in an error or warning: the validated action names, or that agy named none. */
+/**
+ * The denial named in a warning, error or recovery prompt: the validated action names, or that agy
+ * named none, with the causes it can have. One wording, true for a deny rule, a hook and the
+ * headless permission check alike.
+ */
 function deniedSummary(deniedActions: readonly string[]): string {
-  if (!deniedActions.length) return 'denied an action it did not name';
-  return `denied ${deniedActions.length === 1 ? 'action' : 'actions'} ${deniedActions.join(', ')}`;
+  const actions = deniedActions.length
+    ? `${deniedActions.length === 1 ? 'action' : 'actions'} ${deniedActions.join(', ')}`
+    : 'an action it did not name';
+  return `denied ${actions} (a deny rule, a hook or a missing permission)`;
 }
 
 /**
@@ -470,7 +477,7 @@ export async function probe(context?: BackendReadContext): Promise<AdapterProbeR
  * @param probe - An installed probe result; nothing is read without one.
  * @param context - Optional cancellation and deadline context (`EXEC-001-T08e`).
  * @returns The measured quota, or undefined when agy does not report one.
- * @remarks Runs outside the turn request path and passes `--sandbox` for the `/usage` probe.
+ * @remarks Runs only from quota inspection (doctor), never on the request path, and passes `--sandbox` for the `/usage` probe.
  */
 export async function inspectQuota(probe?: AdapterProbeResult, context?: BackendReadContext): Promise<AdapterProbeResult['quota']> {
   checkPreflight(context, 'Gemini quota read');
@@ -510,14 +517,14 @@ function stoppedBeforeLaunch(signal: AbortSignal | undefined): TerminalExecution
 }
 
 /**
- * Runs one agy turn on the host with `--dangerously-skip-permissions` (#211, owner decision 2026-11-21).
+ * Runs one agy turn on the host without permission prompts (#211, owner decision 2026-11-21), by passing `--dangerously-skip-permissions`.
  * @remarks Every turn passes `--model`: agy keeps the model last selected in its interface
  * in internal state, so its own choice is unknown before the turn and could be top-tier
  * (AUD-P1-7). The deadline and cancellation are `runCommand`'s: it validates `timeoutMs`,
  * stops the process and reports `timed_out` or `cancelled`, which this result keeps.
- * When a headless auto-denial ends the turn with an empty answer, `execute` resumes the
+ * When a denial leaves the turn with an empty answer, `execute` resumes the
  * same native conversation at most once within the remaining `timeoutMs` and `abortSignal`
- * with a recovery prompt (#20).
+ * to ask for an answer without the denied action (#20).
  */
 export async function execute(
   prompt: string,
@@ -598,6 +605,8 @@ export async function execute(
   // with a write scope, keeps its own recovery text and its stricter end-of-turn rules.
   const writes = options.writeScope !== undefined;
   const baseArgs = [...resolved.argsPrefix, '--dangerously-skip-permissions', '--output-format', 'stream-json'];
+  // Explicit only where `auto` is already agy's default; the skip flag still decides permissions.
+  if (supportsAgyAutoMode(options.cliVersion)) baseArgs.push('--mode', 'auto');
   const turnPrompt = prompt;
   if (options.cwd) {
     baseArgs.push('--add-dir', path.resolve(options.cwd));
@@ -634,7 +643,7 @@ export async function execute(
       onStdoutLine: collector.line,
       onStderrLine(line) {
         if (/jetski:.*auto-denied/i.test(line)) {
-          collector.denySandbox(line);
+          collector.denyFromStderr(line);
         }
       },
     });
@@ -663,7 +672,8 @@ export async function execute(
   // The profile check before the recovery used up the turn's time: no recovery, the turn timed out.
   let timedOutBeforeRecovery = false;
 
-  // A turn that ended empty after a headless auto-denial can retry once with a recovery prompt.
+  // A denial that ends the turn empty can retry once with a recovery prompt; a writer gets its own,
+  // which keeps it in the workspace.
   const canRetryEmptyDenial =
     processResult.status === 'completed' &&
     !processResult.error &&
@@ -671,7 +681,7 @@ export async function execute(
     s.terminal &&
     Boolean(s.nativeSessionId) &&
     (!native || s.nativeSessionId === native) &&
-    s.sandboxDenied &&
+    s.actionDenied &&
     !s.output.trim() &&
     !options.abortSignal?.aborted;
 
@@ -705,7 +715,7 @@ export async function execute(
             }
           }
         : undefined;
-      const recoveryPrompt = writes ? writeDenialRecoveryPrompt(resolvedCwd, s.deniedActions) : SANDBOX_DENIAL_RECOVERY_PROMPT;
+      const recoveryPrompt = writes ? writeDenialRecoveryPrompt(resolvedCwd, s.deniedActions) : DENIAL_RECOVERY_PROMPT;
       // The recovery is another agy launch: the first turn's commands may have added a server or
       // plugin to the profile, so it is verified again and not started when it refuses (#224).
       const recoveryRefusal = usesAgyProfile()
@@ -745,7 +755,7 @@ export async function execute(
         s = {
           ...s2,
           model: s2.model ?? s.model,
-          sandboxDenied: s.sandboxDenied || s2.sandboxDenied,
+          actionDenied: s.actionDenied || s2.actionDenied,
           deniedActions: [...new Set([...s.deniedActions, ...s2.deniedActions])].slice(0, MAX_DENIED_ACTIONS),
           truncated: s.truncated || s2.truncated,
           usage: mergeUsage(s.usage, s2.usage),
@@ -754,14 +764,16 @@ export async function execute(
     }
   }
 
-  // A headless auto-denial keeps the answer and warns about the denied actions.
+  // A denial is a warning and keeps the answer, as with Claude permission denials.
   // The names reach the session history through this warning (#92).
-  if (s.sandboxDenied)
+  if (s.actionDenied)
     options.onEvent?.({
       type: 'warning',
+      // It comes after the stream's own warnings, which must not push it out of the result.
+      priority: true,
       message: writes
-        ? `agy headless mode ${deniedSummary(s.deniedActions)} during the change; the answer may be incomplete.`
-        : `agy headless mode ${deniedSummary(s.deniedActions)}; the answer may be incomplete.`,
+        ? `agy ${deniedSummary(s.deniedActions)} during the change; the answer may be incomplete.`
+        : `agy ${deniedSummary(s.deniedActions)}; the answer may be incomplete.`,
     });
   const expectedSessionId = retriedAfterDenial ? first.snapshot.nativeSessionId : native;
   const sessionMismatch = Boolean(expectedSessionId && s.nativeSessionId && s.nativeSessionId !== expectedSessionId);
@@ -829,15 +841,12 @@ export async function execute(
   }
   // A more specific failure of the first turn stays when its recovery found no time (below).
   const firstTurnError = error;
-  // A headless denial ends agy's turn before the model answers; an empty success is no answer.
-  if (!error && s.sandboxDenied && !s.output.trim()) {
+  // A denial can leave the turn without an answer; an empty success is no answer.
+  if (!error && s.actionDenied && !s.output.trim()) {
+    const retried = !retriedAfterDenial ? '' : `, including on automatic retry${writes ? ' inside the workspace' : ''}`;
     error = {
       code: 'POLICY_DENIED',
-      message: writes
-        ? `agy ended the turn without an answer after headless mode ${deniedSummary(s.deniedActions)}${retriedAfterDenial ? ', including on automatic retry inside the workspace' : ''}; headless agy ends its turn on a denial.`
-        : retriedAfterDenial
-          ? `agy ended the turn without an answer after headless mode ${deniedSummary(s.deniedActions)}, including on automatic retry (headless mode cannot ask for permission).`
-          : `agy ended the turn without an answer after headless mode ${deniedSummary(s.deniedActions)} (headless mode cannot ask for permission).`,
+      message: `agy ended the turn without an answer after it ${deniedSummary(s.deniedActions)}${retried}. Check the agy permission rules and hooks that apply to this turn.`,
       retryable: false,
     };
   }
@@ -848,7 +857,7 @@ export async function execute(
       ? { ...firstTurnError, message: `${firstTurnError.message} Also, ${recoveryTimeoutNote}` }
       : {
           code: 'TIMEOUT',
-          message: `agy ended the turn without an answer after headless mode ${deniedSummary(s.deniedActions)}, and ${recoveryTimeoutNote}`,
+          message: `agy ended the turn without an answer after it ${deniedSummary(s.deniedActions)}, and ${recoveryTimeoutNote}`,
           retryable: true,
         };
   }

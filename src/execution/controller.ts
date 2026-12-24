@@ -223,7 +223,7 @@ export function setTaskCanceller(canceller: ((handle: string) => Promise<CancelO
 /** What a result says when the job helper did not confirm that the turn's process tree ended (#211). */
 export const UNCONFIRMED_TREE_WARNING =
   'The Windows job helper did not confirm that every process of this turn ended; one may still be running and change the workspace.';
-/** Distinct adapter warnings carried into one result, such as headless denials or output limits. */
+/** Distinct adapter warnings carried into one result, such as denials; `priority` ones come first. */
 const MAX_ADAPTER_WARNINGS = 5;
 
 /**
@@ -587,6 +587,7 @@ async function executeTaskInternal(
       let lastEvent = Date.now();
       let lastPhase = 'Initialization';
       const adapterWarnings = new Set<string>();
+      const priorityWarnings = new Set<string>();
       // The progress reporter redacts each message once, where it leaves for the client.
       const report = (message: string) => onProgress?.({ message });
       const receive = (event: AdapterEvent) => {
@@ -613,7 +614,8 @@ async function executeTaskInternal(
           report(event.message);
         } else if (event.type === 'warning') {
           report(`Warning: ${event.message}`);
-          if (adapterWarnings.size < MAX_ADAPTER_WARNINGS) adapterWarnings.add(event.message);
+          const kept = event.priority ? priorityWarnings : adapterWarnings;
+          if (kept.size < MAX_ADAPTER_WARNINGS) kept.add(event.message);
         } else if (event.type === 'error') {
           report(`Error: ${event.error.message}`);
         } else if (event.type === 'assistant_message') {
@@ -684,6 +686,7 @@ async function executeTaskInternal(
           reasoningEffort,
           ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
           maxEventLineBytes: resolveEventLineLimitBytes(configSnapshot.config),
+          ...(backend.probe.version ? { cliVersion: backend.probe.version } : {}),
           nativeSessionId: effectiveThreadId,
           threadId: effectiveThreadId,
           timeoutMs: remainingExecutionMs,
@@ -784,7 +787,7 @@ async function executeTaskInternal(
         ...repeatWarnings,
         ...consentWarnings,
         ...prepared.effortWarnings,
-        ...adapterWarnings,
+        ...[...new Set([...priorityWarnings, ...adapterWarnings])].slice(0, MAX_ADAPTER_WARNINGS),
       ];
       const rawExecutionError = result.error;
 

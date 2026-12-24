@@ -48,7 +48,7 @@ if (args.includes('--version')) {
     }, delayMs);
     return;
   }
-  console.log('1.2.16');
+  console.log(process.env.AGY_FIXTURE_VERSION || '1.2.16');
   process.exit(0);
 }
 if (args[0] === 'mcp' && args[1] === 'list') {
@@ -393,6 +393,76 @@ function run() {
           'Your previous response was cut off because it exceeded the output token limit\nPlease continue from where you left off, keeping your response shorter\nRetries remaining: 3',
       },
     });
+    return;
+  }
+
+  // Tool steps of agy 1.6.3 (Windows, native turns of 2026-12-23, #327) with synthetic paths and ids.
+  // `step-<kind>` answers, `step-<kind>-empty` ends without an answer and answers on the recovery turn.
+  if (mode.startsWith('step-')) {
+    const empty = mode.endsWith('-empty') && !isRecoveryTurn;
+    const kind = mode.slice('step-'.length).replace(/-empty$/, '');
+    let index = 0;
+    const step = update => send({ event: 'step_update', step_update: { conversation_id: sid, step_index: index, ...update } });
+    const tool = (name, parameters, end) => {
+      index++;
+      const head = { step_type: 'tool', tool_name: name };
+      step({ state: 'ACTIVE', ...head, tool_info: { name, parameters } });
+      const error = end.error ? { error: { type: 'TOOL_ERROR', message: end.error } } : { output: end.output };
+      step({ state: end.error ? 'ERROR' : 'DONE', ...head, tool_info: { name, parameters, ...error } });
+    };
+    // coagent8_FIXTURE_UNKNOWN_TYPES: event types of a newer agy, sent before the steps.
+    for (let n = 0; n < Number(process.env.coagent8_FIXTURE_UNKNOWN_TYPES || 0); n++) send({ event: `future_event_${n}` });
+    const command = { CommandLine: 'echo one > a.txt' };
+    const file = { Path: '/work/b.txt' };
+    const headless =
+      'permission check failed for unsandboxed "echo one > a.txt": user denied permission to run command:\necho one > a.txt\n' +
+      'Do not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), ' +
+      'or accessing the same target resource. Proceed without performing this action.';
+    if (!isRecoveryTurn) {
+      if (kind === 'rule') {
+        tool('run_command', command, {
+          error:
+            'permission check failed for unsandboxed "echo one > a.txt": Permission denied for unsandboxed(echo one > a.txt). Matches user-configured deny rule.',
+        });
+        tool('write_file', file, {
+          error:
+            'permission check failed for write_file "/work/b.txt": Permission denied for write_file(/work/b.txt). Matches user-configured deny rule.',
+        });
+      }
+      if (kind === 'hook') tool('run_command', command, { error: 'tool call denied by pre-tool hook: blocked by test hook' });
+      if (kind === 'headless') tool('run_command', command, { error: headless });
+      if (kind === 'subagent') {
+        index++;
+        const head = { step_type: 'subagent', tool_name: 'invoke_subagent' };
+        const subagents = [{ type_name: 'self', role: 'Greeter', initial_prompt: 'Reply with the single word: hi' }];
+        step({ state: 'ACTIVE', ...head, subagent_info: { subagents } });
+        step({ state: 'ERROR', ...head, subagent_info: { subagents: [] } });
+      }
+      if (kind === 'ordinary') {
+        tool('run_command', { CommandLine: 'cmd /c exit 1' }, { output: 'Command exited with code 1.\n\nNo output from the command.' });
+        tool('read_file', { Path: '/work/missing.txt' }, { error: 'file does not exist' });
+      }
+    }
+    const response = empty ? '' : 'Report of the turn.';
+    if (response) {
+      index++;
+      step({ state: 'DONE', step_type: 'agent_response', text_delta: response });
+    }
+    // Only the headless permission check also reports `denied_actions` and a stderr line.
+    const reported = kind === 'headless' && !isRecoveryTurn;
+    send({
+      event: 'result',
+      result: {
+        conversation_id: sid,
+        status: 'SUCCESS',
+        response,
+        ...(reported ? { denied_actions: [{ action: 'command', display_name: 'Bash' }] } : {}),
+      },
+    });
+    if (reported)
+      process.stderr.write(
+        'jetski: no output produced - a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.\n',
+      );
     return;
   }
 

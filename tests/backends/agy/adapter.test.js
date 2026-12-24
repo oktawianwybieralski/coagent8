@@ -138,16 +138,19 @@ test('Gemini protocol errors are authoritative at exit zero and failures have ty
       if (e.type === 'warning') warnings.push(e.message);
     },
   });
-  assert.equal(deniedRes.status, 'completed', 'a denial shows the sandbox works; the answer stays');
+  assert.equal(deniedRes.status, 'completed', 'a denial is a warning; the answer stays');
   assert.equal(deniedRes.output, 'Answer from the files agy could read.');
   assert.equal(deniedRes.continuationAvailable, true);
-  assert.equal(warnings.filter(w => /headless mode denied/.test(w)).length, 1);
+  assert.equal(warnings.filter(w => /^agy denied /.test(w)).length, 1);
 
   process.env.coagent8_FIXTURE_MODE = 'sandbox-denied-empty';
   const empty = await execute('request', { model: MODEL, cwd: tempDir });
   assert.equal(empty.status, 'failed', 'a denial that ended the turn without an answer is not a completed answer');
   assert.equal(empty.error.code, 'POLICY_DENIED');
-  assert.match(empty.error.message, /without an answer after headless mode denied action command/);
+  assert.match(
+    empty.error.message,
+    /without an answer after it denied action command \(a deny rule, a hook or a missing permission\), including on automatic retry\. Check the agy permission rules and hooks/,
+  );
   delete process.env.coagent8_FIXTURE_MODE;
 });
 
@@ -216,22 +219,34 @@ test('#92: a delegate turn names the denied action and recovers once inside the 
       retry.args.includes('--conversation') && !retry.args.includes('--sandbox'),
       'the writer retries in its conversation without the sandbox',
     );
-    assert.match(retry.prompt, /^Headless mode denied action read_file and your previous turn ended without an answer\./);
+    assert.match(
+      retry.prompt,
+      /^agy denied action read_file \(a deny rule, a hook or a missing permission\) and your previous turn ended without an answer\./,
+    );
     assert.ok(retry.prompt.includes(`inside ${tempDir}, never another checkout`), 'the recovery prompt names the workspace');
-    assert.deepEqual(warnings, ['agy headless mode denied action read_file during the change; the answer may be incomplete.']);
+    assert.deepEqual(warnings, [
+      'agy denied action read_file (a deny rule, a hook or a missing permission) during the change; the answer may be incomplete.',
+    ]);
 
     process.env.coagent8_FIXTURE_MODE = 'sandbox-denied-empty';
     const empty = await execute('Change it', { model: MODEL, cwd: tempDir, writeScope: [] });
     assert.equal(empty.status, 'failed');
     assert.equal(empty.error.code, 'POLICY_DENIED');
-    assert.match(empty.error.message, /after headless mode denied action read_file, including on automatic retry inside the workspace; /);
+    assert.match(
+      empty.error.message,
+      /after it denied action read_file \(a deny rule, a hook or a missing permission\), including on automatic retry inside the workspace\. Check/,
+    );
 
     Object.assign(process.env, {
       coagent8_FIXTURE_DENIED_ACTION: 'a1,a2,a3,a4,a5',
       coagent8_FIXTURE_RETRY_DENIED_ACTION: 'b1,b2,b3,b4,b5',
     });
     const many = await execute('Change it', { model: MODEL, cwd: tempDir, writeScope: [] });
-    assert.match(many.error.message, /denied actions a1, a2, a3, a4, a5, including/, 'both turns together still name five actions at most');
+    assert.match(
+      many.error.message,
+      /denied actions a1, a2, a3, a4, a5 \(a deny rule, a hook or a missing permission\), including/,
+      'both turns together still name five actions at most',
+    );
   } finally {
     for (const key of [
       'coagent8_FIXTURE_MODE',
@@ -327,10 +342,10 @@ test("#89: an answer cut off at agy's output token limit is a completed, length-
 
 test('#92: denied action names come from agy reports and stderr, bounded and without operands', () => {
   const collector = createGeminiCollector();
-  collector.denySandbox(
+  collector.denyFromStderr(
     'jetski: no output produced - a tool required the "read_file" permission that headless mode cannot prompt for, so it was auto-denied.',
   );
-  collector.denySandbox('jetski: RunCommand auto-denied by sandbox policy');
+  collector.denyFromStderr('jetski: RunCommand auto-denied by sandbox policy');
   collector.line(
     JSON.stringify({
       event: 'result',
@@ -351,12 +366,228 @@ test('#92: denied action names come from agy reports and stderr, bounded and wit
     }),
   );
   const snapshot = collector.snapshot();
-  assert.equal(snapshot.sandboxDenied, true);
+  assert.equal(snapshot.actionDenied, true);
   assert.deepEqual(
     snapshot.deniedActions,
     ['read_file', 'command', 'a1', 'a2', 'a3'],
     'identifiers only, five at most, no paths or command text',
   );
+});
+
+/** Runs one turn of a `step-*` fixture mode and collects its warnings and tool results. */
+async function stepTurn(mode, options = {}) {
+  process.env.coagent8_FIXTURE_MODE = mode;
+  const warnings = [];
+  const failedTools = [];
+  try {
+    const result = await execute('request', {
+      model: MODEL,
+      cwd: tempDir,
+      onEvent: e => {
+        if (e.type === 'warning') warnings.push(e.message);
+        if (e.type === 'tool_finished' && !e.success) failedTools.push(e.name);
+      },
+      ...options,
+    });
+    return { result, warnings, failedTools };
+  } finally {
+    delete process.env.coagent8_FIXTURE_MODE;
+  }
+}
+
+test('#327: a tool step stopped by a deny rule or a PreToolUse hook is a denied action (fixture)', async () => {
+  for (const [mode, summary] of [
+    ['step-rule', 'denied actions run_command, write_file'],
+    ['step-hook', 'denied action run_command'],
+  ]) {
+    const { result, warnings } = await stepTurn(mode);
+    assert.equal(result.status, 'completed', `${mode}: ${JSON.stringify(result.error)}`);
+    assert.equal(result.output, 'Report of the turn.', mode);
+    assert.deepEqual(warnings, [`agy ${summary} (a deny rule, a hook or a missing permission); the answer may be incomplete.`], mode);
+  }
+});
+
+test('#327: an empty answer after a denied tool step gets the one recovery turn, and fails when none runs (fixture)', async () => {
+  let recoveries = 0;
+  const recovered = await stepTurn('step-rule-empty', {
+    beforeExtraTurn: async () => {
+      recoveries++;
+    },
+  });
+  assert.equal(recoveries, 1);
+  assert.equal(recovered.result.status, 'completed', JSON.stringify(recovered.result.error));
+  assert.equal(recovered.result.output, 'Report of the turn.');
+  assert.deepEqual(recovered.warnings, [
+    'agy denied actions run_command, write_file (a deny rule, a hook or a missing permission); the answer may be incomplete.',
+  ]);
+
+  const refused = await stepTurn('step-hook-empty', {
+    beforeExtraTurn: async () => {
+      throw new ToolError('ROOT_LIMIT', 'Root used its calls.');
+    },
+  });
+  assert.equal(refused.result.status, 'failed');
+  assert.equal(refused.result.error.code, 'POLICY_DENIED');
+  assert.match(
+    refused.result.error.message,
+    /without an answer after it denied action run_command \(a deny rule, a hook or a missing permission\)\. Check/,
+  );
+});
+
+test('#327: an action named by denied_actions is not named again from its tool step (fixture)', async () => {
+  const { result, warnings } = await stepTurn('step-headless');
+  assert.equal(result.status, 'completed', JSON.stringify(result.error));
+  assert.deepEqual(
+    warnings.filter(w => /^agy denied /.test(w)),
+    ['agy denied action command (a deny rule, a hook or a missing permission); the answer may be incomplete.'],
+  );
+});
+
+test('#327: an ordinary tool error is not a denial (fixture)', async () => {
+  const { result, warnings, failedTools } = await stepTurn('step-ordinary');
+  assert.equal(result.status, 'completed', JSON.stringify(result.error));
+  assert.deepEqual(failedTools, ['read_file']);
+  assert.deepEqual(warnings, []);
+  const empty = await stepTurn('step-ordinary-empty', {
+    beforeExtraTurn: async () => assert.fail('no recovery turn without a denial'),
+  });
+  assert.notEqual(empty.result.error?.code, 'POLICY_DENIED');
+});
+
+test('#327: a failed subagent start without a reason is warned about and not called a denial (fixture)', async () => {
+  const { result, warnings } = await stepTurn('step-subagent');
+  assert.equal(result.status, 'completed', JSON.stringify(result.error));
+  assert.deepEqual(warnings, ['agy could not start a subagent and gave no reason; the answer may be incomplete.']);
+});
+
+test('#327: the denial warning stays in the result when earlier warnings reach the cap (fixture)', async () => {
+  const { executeTask } = require('../../../src/execution/controller.ts');
+  const { saveConfig } = require('../../../src/config.ts');
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  Object.assign(process.env, { coagent8_FIXTURE_MODE: 'step-rule', coagent8_FIXTURE_UNKNOWN_TYPES: '5' });
+  try {
+    const parsed = readResult(await executeTask('request', 'request', { backend: 'agy' }, tempDir));
+    assert.equal(parsed.status, 'completed', JSON.stringify(parsed));
+    assert.equal(parsed.warnings.length, 5, parsed.text);
+    assert.equal(
+      parsed.warnings[0],
+      'agy denied actions run_command, write_file (a deny rule, a hook or a missing permission); the answer may be incomplete.',
+    );
+    assert.equal(parsed.warnings.filter(w => /Ignored unknown Gemini event type/.test(w)).length, 4, parsed.text);
+  } finally {
+    delete process.env.coagent8_FIXTURE_MODE;
+    delete process.env.coagent8_FIXTURE_UNKNOWN_TYPES;
+  }
+});
+
+test("#327: a headless check's step tool is named only when neither denied_actions nor stderr named the action", () => {
+  const step = JSON.stringify({
+    event: 'step_update',
+    step_update: {
+      step_index: 1,
+      state: 'ERROR',
+      step_type: 'tool',
+      tool_name: 'run_command',
+      tool_info: {
+        error: { message: 'permission check failed for unsandboxed "x": user denied permission to run command:\nx' },
+      },
+    },
+  });
+  const named = 'jetski: a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.';
+  const names = events => {
+    const collector = createGeminiCollector();
+    for (const event of events) event === step ? collector.line(event) : collector.denyFromStderr(event);
+    return collector.snapshot().deniedActions;
+  };
+  assert.deepEqual(names([step]), ['run_command']);
+  assert.deepEqual(names([step, 'jetski: RunCommand auto-denied by sandbox policy']), ['run_command'], 'stderr that names nothing');
+  assert.deepEqual(names([step, named]), ['command']);
+  assert.deepEqual(names([named, step]), ['command']);
+});
+
+test('#327: only a failed step whose error starts and ends as a measured denial counts', () => {
+  const rule =
+    'permission check failed for write_file "/work/b.txt": Permission denied for write_file(/work/b.txt). Matches user-configured deny rule.';
+  const denied = (state, message, name = 'write_file') => {
+    const collector = createGeminiCollector();
+    collector.line(
+      JSON.stringify({
+        event: 'step_update',
+        step_update: { step_index: 1, state, step_type: 'tool', tool_name: name, tool_info: { name, error: { message } } },
+      }),
+    );
+    return collector.snapshot();
+  };
+  assert.deepEqual(denied('ERROR', rule).deniedActions, ['write_file']);
+  assert.deepEqual(denied('ERROR', 'tool call denied by pre-tool hook').deniedActions, ['write_file']);
+  for (const [state, message] of [
+    ['DONE', rule],
+    ['ERROR', `cannot read the log: ${rule}`],
+    ['ERROR', `${rule} (from a log file)`],
+    ['ERROR', 'open /work/b.txt: permission denied'],
+    ['ERROR', 'the file says: tool call denied by pre-tool hook'],
+    ['ERROR', 'user denied permission to run command:'],
+    ['ERROR', { text: rule }],
+  ]) {
+    const snapshot = denied(state, message);
+    assert.equal(snapshot.actionDenied, false, String(message));
+    assert.deepEqual(snapshot.deniedActions, [], String(message));
+  }
+  const unnamed = denied('ERROR', rule, 'rm -rf /');
+  assert.equal(unnamed.actionDenied, true, 'a denial without a usable name still counts');
+  assert.deepEqual(unnamed.deniedActions, []);
+});
+
+test('#327: --mode auto is passed from agy 1.6.0 and not below or without a version (fixture)', async () => {
+  const capture = path.join(tempDir, 'mode-capture.json');
+  process.env.coagent8_FIXTURE_CAPTURE = capture;
+  try {
+    for (const [cliVersion, mode] of [
+      ['1.5.7', null],
+      ['1.5.32', null],
+      ['1.6.0', 'auto'],
+      ['1.6.3', 'auto'],
+      ['2.0.0', 'auto'],
+      ['unknown', null],
+      ['installed', null],
+      [undefined, null],
+    ]) {
+      const result = await execute('request', { model: MODEL, cwd: tempDir, cliVersion });
+      assert.equal(result.status, 'completed', `${cliVersion}: ${JSON.stringify(result.error)}`);
+      const { args } = JSON.parse(fs.readFileSync(capture, 'utf8'));
+      assert.equal(args.includes('--mode') ? args[args.indexOf('--mode') + 1] : null, mode, String(cliVersion));
+      assert.ok(args.includes('--dangerously-skip-permissions'), String(cliVersion));
+    }
+  } finally {
+    delete process.env.coagent8_FIXTURE_CAPTURE;
+  }
+});
+
+test('#327: a turn passes --mode auto from the version the probe read, on the first turn and the recovery (fixture)', async () => {
+  const { executeTask } = require('../../../src/execution/controller.ts');
+  const { saveConfig } = require('../../../src/config.ts');
+  const log = path.join(tempDir, 'mode-launches.jsonl');
+  await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  // `AGY_` variables are part of the probe cache key, so the version is read again.
+  Object.assign(process.env, {
+    AGY_FIXTURE_VERSION: '1.6.3',
+    coagent8_FIXTURE_MODE: 'step-rule-empty',
+    coagent8_FIXTURE_LAUNCH_LOG: log,
+  });
+  try {
+    const parsed = readResult(await executeTask('request', 'request', { backend: 'agy' }, tempDir));
+    assert.equal(parsed.status, 'completed', JSON.stringify(parsed));
+    const turns = fs
+      .readFileSync(log, 'utf8')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line).args)
+      .filter(isTurn);
+    assert.equal(turns.length, 2);
+    for (const args of turns) assert.equal(args[args.indexOf('--mode') + 1], 'auto', args.join(' '));
+  } finally {
+    for (const key of ['AGY_FIXTURE_VERSION', 'coagent8_FIXTURE_MODE', 'coagent8_FIXTURE_LAUNCH_LOG']) delete process.env[key];
+  }
 });
 
 test('Gemini deadline preserves a partial public answer (fixture)', async () => {
@@ -456,7 +687,7 @@ test('Gemini production adapter reports a denial independently of terminal order
       });
       assert.equal(result.status, 'completed', mode);
       assert.equal(result.output, 'Answer from the files agy could read.', mode);
-      assert.equal(warnings.filter(w => /headless mode denied/.test(w)).length, 1, mode);
+      assert.equal(warnings.filter(w => /^agy denied /.test(w)).length, 1, mode);
       assert.equal(result.continuationAvailable, true, mode);
       assert.equal(result.nativeSessionId, '11111111-aaaa-bbbb-cccc-123456789012');
     }
@@ -1432,7 +1663,7 @@ test('EXEC-001-T08e: stalled agy reads ended by budget expiration during run rej
   }
 });
 
-test('Issue #20: agy automatically resumes once when sandbox denies a command with an empty answer and preserves history across reused step_index', async () => {
+test('Issue #20: agy automatically resumes once when a command is denied with an empty answer and preserves history across reused step_index', async () => {
   const { executeTask } = require('../../../src/execution/controller.ts');
   const { sessionHistory } = require('../../../src/sessions/history/index.ts');
   const { saveConfig } = require('../../../src/config.ts');
@@ -1454,9 +1685,9 @@ test('Issue #20: agy automatically resumes once when sandbox denies a command wi
     assert.equal(direct.continuationAvailable, true);
     assert.deepEqual(direct.usage, { source: 'provider', inputTokens: 25, outputTokens: 25, totalTokens: 50 });
     assert.equal(
-      warnings.filter(w => /headless mode denied/.test(w)).length,
+      warnings.filter(w => /^agy denied /.test(w)).length,
       1,
-      'sandbox warning emitted exactly once across initial and recovery turns',
+      'denial warning emitted exactly once across initial and recovery turns',
     );
 
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
@@ -1494,12 +1725,8 @@ test('Issue #20: agy automatically resumes once when sandbox denies a command wi
     });
     assert.equal(stillEmpty.status, 'failed');
     assert.equal(stillEmpty.error.code, 'POLICY_DENIED');
-    assert.match(stillEmpty.error.message, /including on automatic retry \(headless mode cannot ask for permission\)/);
-    assert.equal(
-      emptyWarnings.filter(w => /headless mode denied/.test(w)).length,
-      1,
-      'sandbox warning emitted once even when retry also fails',
-    );
+    assert.match(stillEmpty.error.message, /\(a deny rule, a hook or a missing permission\), including on automatic retry\. Check/);
+    assert.equal(emptyWarnings.filter(w => /^agy denied /.test(w)).length, 1, 'denial warning emitted once even when retry also fails');
 
     // Verify retry ID mapper preserves 256-byte UTF-8 bound and distinctness for multibyte and long ASCII IDs
     const { createRetryIdMapper } = require('../../../src/backends/agy/adapter.ts');
@@ -1877,7 +2104,7 @@ test('#341: agy honors maxEventLineBytes on primary and recovery turns (default,
     assert.equal(nullOk.status, 'completed', nullOk.error?.message);
     assert.ok(nullOk.output.includes('const value = 42;'));
 
-    // Recovery turn after empty sandbox denial uses the same maxEventLineBytes bound.
+    // Recovery turn after an empty denial uses the same maxEventLineBytes bound.
     process.env.coagent8_FIXTURE_MODE = 'sandbox-denied-recover';
     delete process.env.coagent8_FIXTURE_RECORD_BYTES;
     process.env.coagent8_FIXTURE_RECOVER_RECORD_BYTES = String(2 * 1024 * 1024);
@@ -2024,12 +2251,12 @@ test('#327: agy warns once on unexpected permission_mode, also across recovery, 
       `expected one permission-mode warning across recovery: ${JSON.stringify(recovered.warnings)}`,
     );
     assert.equal(
-      recovered.warnings.filter(w => /headless mode denied/.test(w)).length,
+      recovered.warnings.filter(w => /^agy denied /.test(w)).length,
       1,
       `expected denial warning alongside permission-mode warning: ${JSON.stringify(recovered.warnings)}`,
     );
     assert.ok(
-      recovered.warnings.findIndex(w => /headless mode denied/.test(w)) <
+      recovered.warnings.findIndex(w => /^agy denied /.test(w)) <
         recovered.warnings.findIndex(w => /permission mode 'ask-every-time'/.test(w)),
       `denial warning must precede permission-mode warning: ${JSON.stringify(recovered.warnings)}`,
     );
@@ -2067,7 +2294,7 @@ test('#327: agy warns once on unexpected permission_mode, also across recovery, 
     const deniedExpected = await collectWarnings();
     assert.equal(deniedExpected.result.status, 'completed');
     assert.equal(deniedExpected.warnings.filter(w => /permission mode/.test(w)).length, 0);
-    assert.equal(deniedExpected.warnings.filter(w => /headless mode denied/.test(w)).length, 1);
+    assert.equal(deniedExpected.warnings.filter(w => /^agy denied /.test(w)).length, 1);
 
     clearFixtureEnv();
     process.env.coagent8_FIXTURE_MODE = 'sandbox-denied';
@@ -2075,9 +2302,9 @@ test('#327: agy warns once on unexpected permission_mode, also across recovery, 
     const deniedOther = await collectWarnings();
     assert.equal(deniedOther.result.status, 'completed');
     assert.equal(deniedOther.warnings.filter(w => /permission mode 'ask-every-time'/.test(w)).length, 1);
-    assert.equal(deniedOther.warnings.filter(w => /headless mode denied/.test(w)).length, 1);
+    assert.equal(deniedOther.warnings.filter(w => /^agy denied /.test(w)).length, 1);
     assert.ok(
-      deniedOther.warnings.findIndex(w => /headless mode denied/.test(w)) <
+      deniedOther.warnings.findIndex(w => /^agy denied /.test(w)) <
         deniedOther.warnings.findIndex(w => /permission mode 'ask-every-time'/.test(w)),
       `denial warning must precede permission-mode warning: ${JSON.stringify(deniedOther.warnings)}`,
     );
