@@ -54,7 +54,7 @@ export const DENIAL_RECOVERY_PROMPT =
  * Sent once on `--conversation <id>` when a workspace-write turn ends without an answer after
  * a denial; natively, the same conversation then finished its edits (agy 1.4.12, 2026-10-31, #92).
  * @param workspace - The workspace directory the turn was started in.
- * @param deniedActions - Validated action names from agy's denial report.
+ * @param deniedActions - Validated names of the denied actions or stopped tools.
  */
 export function writeDenialRecoveryPrompt(workspace: string, deniedActions: readonly string[]): string {
   return (
