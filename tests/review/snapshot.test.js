@@ -40,8 +40,9 @@ const { deadPid } = require('../helpers/dead-pid.cjs');
 const { canonicalPath } = require('../../src/workspace/identity.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
 const { turnEnvironment } = require('../../src/execution/nested-turn.ts');
+const { ownProcessIdentity, processIdentity, isRecordedProcessAlive } = require('../../src/sessions/activity.ts');
 const {
-  withReviewSnapshot,
+  withReviewSnapshot: withSnapshot,
   snapshotChanged,
   snapshotPath,
   snapshotRoot,
@@ -52,6 +53,9 @@ const {
 } = require('../../src/review/snapshot.ts');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+const PROCESSES = { ownProcessIdentity, isRecordedProcessAlive };
+const withReviewSnapshot = (info, workspace, context, fn) => withSnapshot(info, workspace, context, PROCESSES, fn);
 
 let count = 0;
 function repo() {
@@ -481,6 +485,7 @@ test('snapshot is a shared clone with owner record, empty template/hooks/attribu
     const owner = JSON.parse(fs.readFileSync(path.join(allocDir, SNAPSHOT_OWNER_FILE), 'utf8'));
     assert.equal(owner.pid, process.pid);
     assert.equal(typeof owner.serverId, 'string');
+    assert.equal(owner.pidIdentity, ownProcessIdentity());
     assert.equal(typeof owner.startedAt, 'string');
     assert.equal(typeof owner.workspaceKey, 'string');
     const rootKey = snapshotRootKey();
@@ -665,6 +670,59 @@ test('stale cleanup removes dead-owner dirs, >24h empty dirs, and orphaned pins 
         /* ignore */
       }
     }
+  }
+});
+
+test('stale cleanup judges an owner by its process identity, not by its PID alone (#415)', async () => {
+  const { dir, git } = repo();
+  const headSha = git('rev-parse', 'HEAD');
+  const sibling = spawnLiveSibling();
+  const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+  const rootKey = snapshotRootKey();
+  const records = {};
+  try {
+    const siblingIdentity = processIdentity(sibling.pid);
+    assert.ok(siblingIdentity, 'the system tells the identity of a live process');
+    for (const [label, owner] of Object.entries({
+      reused: { pid: sibling.pid, pidIdentity: 'another-process' },
+      ownReused: { pid: process.pid, pidIdentity: 'another-process' },
+      same: { pid: sibling.pid, pidIdentity: siblingIdentity },
+      earlier: { pid: sibling.pid },
+      malformed: { pid: sibling.pid, pidIdentity: 7 },
+      malformedDead: { pid: deadPid(), pidIdentity: 7 },
+    })) {
+      const allocDir = snapshotPath(dir);
+      const name = path.basename(allocDir);
+      const ref = `refs/coagent8/review/${rootKey}/${name}/head`;
+      records[label] = { allocDir, ref };
+      fs.mkdirSync(allocDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(allocDir, SNAPSHOT_OWNER_FILE),
+        JSON.stringify({
+          ...owner,
+          serverId: 'other-server',
+          startedAt: new Date().toISOString(),
+          workspaceKey: key,
+          headRef: ref,
+          headSha,
+        }),
+      );
+      git('update-ref', ref, headSha);
+    }
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'current\n');
+    await inSnapshot(dir, 'uncommitted', async snapshot => assert.ok(snapshot));
+    await whenStaleCleanupIdle();
+    for (const label of ['reused', 'ownReused', 'malformedDead']) {
+      assert.equal(fs.existsSync(records[label].allocDir), false, `${label}: directory removed`);
+      assert.equal(git('for-each-ref', records[label].ref), '', `${label}: pin ref removed`);
+    }
+    for (const label of ['same', 'earlier', 'malformed']) {
+      assert.equal(fs.existsSync(records[label].allocDir), true, `${label}: directory stays`);
+      assert.ok(git('for-each-ref', records[label].ref).includes('head'), `${label}: pin ref stays`);
+    }
+  } finally {
+    sibling.stop();
+    for (const { allocDir } of Object.values(records)) fs.rmSync(allocDir, { recursive: true, force: true });
   }
 });
 

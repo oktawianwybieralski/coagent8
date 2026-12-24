@@ -458,7 +458,8 @@ commit, branch or range scope its target revision. Each review allocates a new u
 (`<key>-<id>`) under the temporary snapshot root (`c8wt`) via exclusive non-recursive
 `fs.mkdirSync` (failing if it exists; never reused), so concurrent reviews of the same workspace
 run independently in their own snapshots (#290). An owner record (`.coagent8-owner.json` with
-`pid`, `serverId`, `startedAt`, `workspaceKey`, and pin ref names and expected SHAs) is written
+`pid`, `pidIdentity` (the process identity, when the system tells it), `serverId`, `startedAt`,
+`workspaceKey`, and pin ref names and expected SHAs) is written
 inside that freshly created directory, proving CoAgent8 created it; there are no sibling `.owner`
 markers, claim files, or rename-based reclamation (#287). Empty Git template (`tpl/`), empty hooks
 (`hooks/`), and a snapshot-owned `core.attributesFile` (`attrs`, copying the source's effective
@@ -502,7 +503,10 @@ has its pin refs deleted with expected SHAs, is renamed out of the way, and has 
 removal started in the background (tracked in `liveAllocations` and never awaited in the review
 path, ignoring `ENOENT`); stale cleanup also sweeps `git for-each-ref refs/coagent8/review/<rootHash8>/`
 in the source repository and deletes (with expected SHA) any pin of this snapshot root whose
-directory is absent or whose owner is dead. Unmarked directories and snapshots of live owners are
+directory is absent or whose owner is dead. An owner is dead when its PID is free or names a process
+with another identity; a record without one (of an earlier version) is judged by its PID. `review/`
+does not import `sessions/`, so the caller of `withReviewSnapshot` supplies both functions
+(`ProcessLiveness`). Unmarked directories and snapshots of live owners are
 never touched. A repository whose
 attributes name any filter (Git LFS and the like, in any attribute file the snapshot has,
 `info/attributes`, `core.attributesFile`, or the system or global file Git reports), submodules,
