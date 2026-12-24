@@ -24,6 +24,7 @@ const { ElicitRequestSchema, ListRootsRequestSchema } = require('@modelcontextpr
 const { createServer } = require('../../src/mcp/server.ts');
 const { adapterRegistry } = require('../../src/backends/registry.ts');
 const { loadConfig, saveConfig, getConfigFile } = require('../../src/config.ts');
+const { createRoot, reserveRootTask, bindRootTask, endRootTask } = require('../../src/sessions/roots.ts');
 const { readResult } = require('../helpers/result.cjs');
 
 const repo = path.join(tempDir, 'repo');
@@ -173,3 +174,31 @@ for (const [title, form] of Object.entries(forms)) {
     assert.equal(error.code, 'ABORTED', error.message);
   });
 }
+
+test("checks of an async review: the task's time, cut by its root, ends while the form is open", async () => {
+  const { rootHandle } = await createRoot({ maxMinutes: 1, graceMinutes: 0 });
+  const taskHandle = `task_${'a'.repeat(32)}`;
+  const sessionHandle = 'syn_sess_spent_root';
+  await reserveRootTask(rootHandle, { taskHandle });
+  await bindRootTask(rootHandle, taskHandle, sessionHandle);
+  // Leaves 5000 of the root's 60000 ms to a task that continues the session.
+  await endRootTask(rootHandle, taskHandle, 55_000);
+
+  let stillOpen;
+  try {
+    const error = await call(
+      { name: 'review', arguments: { checks: ['node check.js'], mode: 'async', session_handle: sessionHandle } },
+      {
+        timeoutMs: 60_000,
+        // The call's own end is a TIMEOUT too: a form open long past the task's time is cancelled, which reads as ABORTED.
+        answer: ({ abort }) =>
+          new Promise(() => {
+            stillOpen = setTimeout(abort, 20_000);
+          }),
+      },
+    );
+    assert.equal(error.code, 'TIMEOUT', error.message);
+  } finally {
+    clearTimeout(stillOpen);
+  }
+});

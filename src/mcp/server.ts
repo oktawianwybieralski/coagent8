@@ -234,7 +234,7 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
 
   // A model the governance policy asks for runs only after the user approves it in the client
   // (AUD-P1-7). Without form elicitation there is no prompt and the controller refuses it.
-  function consentPrompt(signal?: AbortSignal | null, budget?: ExecutionBudget): ConsentPrompt | undefined {
+  function consentPrompt(signal: AbortSignal, budget: ExecutionBudget): ConsentPrompt | undefined {
     if (!server.getClientCapabilities()?.elicitation?.form) return undefined;
     return async ({ backend, model, reason, offerRemember, budget: reqBudget, abortSignal: reqSignal }) => {
       const answer = await askForm(
@@ -267,7 +267,7 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
   }
 
   /** The one-time form for running agents on the host without a sandbox (#211). */
-  function hostConsentPrompt(budget?: ExecutionBudget): HostConsentPrompt | undefined {
+  function hostConsentPrompt(budget: ExecutionBudget): HostConsentPrompt | undefined {
     if (!server.getClientCapabilities()?.elicitation?.form) return undefined;
     return async signal => {
       const answer = await askForm(
@@ -292,7 +292,7 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
   }
 
   /** The form for checks the server would run (`DELEGATE-001f2`); only a checked box approves. */
-  function checkApprovalPrompt(budget?: ExecutionBudget, purpose: 'delegate' | 'review' = 'delegate'): CheckApprovalPrompt | undefined {
+  function checkApprovalPrompt(budget: ExecutionBudget, purpose: 'delegate' | 'review' = 'delegate'): CheckApprovalPrompt | undefined {
     if (!server.getClientCapabilities()?.elicitation?.form) return undefined;
     return async (checks, signal) => {
       const answer = await askForm(
@@ -435,62 +435,45 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
           break;
         }
       }
-      if ((executionNames.has(name) && !(name === CANONICAL_TOOL_NAMES.RUN && args.action === 'issue')) || isSessionSend) {
-        const mode = isSessionSend ? 'async' : resolveExecutionMode(args.mode, name === CANONICAL_TOOL_NAMES.DELEGATE ? 'async' : 'sync');
-        // A continued task keeps the timeout it was started with, so this call's budget must not cut it (#330).
-        const requestedMs = isSessionSend ? recordedTimeoutMs(args as { task_handle?: string }) : args.timeout_ms;
-        const resolvedTimeoutMs = resolveTurnTimeout(mode, requestedMs, resolveExecutionLimits());
-        budget = createExecutionBudget({
-          totalBudgetMs: resolvedTimeoutMs,
-          parentSignal: extra.signal,
-          clock: serverClock,
-        });
+      const startsTurns = isSessionSend || (executionNames.has(name) && !(name === CANONICAL_TOOL_NAMES.RUN && args.action === 'issue'));
+      if (!startsTurns) {
+        const { path: cwd } = await resolveWorkspace(args.workspace_path as string | undefined);
+        // The issue action returns a bug report, not an execution result.
+        return name === CANONICAL_TOOL_NAMES.RUN ? await handleRun(args, cwd, extra.signal, progress) : await handleSession(args, cwd);
       }
+      const mode = isSessionSend ? 'async' : resolveExecutionMode(args.mode, name === CANONICAL_TOOL_NAMES.DELEGATE ? 'async' : 'sync');
+      // A continued task keeps the timeout it was started with, so this call's budget must not cut it (#330).
+      const requestedMs = isSessionSend ? recordedTimeoutMs(args as { task_handle?: string }) : args.timeout_ms;
+      const resolvedTimeoutMs = resolveTurnTimeout(mode, requestedMs, resolveExecutionLimits());
+      budget = createExecutionBudget({
+        totalBudgetMs: resolvedTimeoutMs,
+        parentSignal: extra.signal,
+        clock: serverClock,
+      });
       const workspace = await resolveWorkspace(args.workspace_path as string | undefined);
       const cwd = workspace.path;
-      let readContext: BackendReadContext | undefined;
-      if (budget) {
-        readContext = {
-          abortSignal: budget.executionSignal,
-          budget,
-          timeoutMs: budget.remainingExecutionMs(),
-        };
-      }
+      const readContext: BackendReadContext = {
+        abortSignal: budget.executionSignal,
+        budget,
+        timeoutMs: budget.remainingExecutionMs(),
+      };
       const consent = { askConsent: consentPrompt(extra.signal, budget) };
       const execOptions = { ...consent, budget, context: readContext, ...(serverClock ? { clock: serverClock } : {}) };
       // Every call that can start a model turn needs the user's consent to run agents on the host (#211).
-      const startsTurns =
-        isSessionSend ||
-        (
-          [
-            CANONICAL_TOOL_NAMES.REVIEW,
-            CANONICAL_TOOL_NAMES.CONSULT,
-            CANONICAL_TOOL_NAMES.DELEGATE,
-            CANONICAL_TOOL_NAMES.ANALYZE,
-            CANONICAL_TOOL_NAMES.DEBUG,
-            CANONICAL_TOOL_NAMES.IMPLEMENT,
-          ] as string[]
-        ).includes(name) ||
-        (name === CANONICAL_TOOL_NAMES.RUN && args.action !== 'issue');
-      if (startsTurns) await ensureHostConsent(hostConsentPrompt(budget), extra.signal);
+      await ensureHostConsent(hostConsentPrompt(budget), extra.signal);
       switch (name) {
         case CANONICAL_TOOL_NAMES.SESSION:
-          return isSessionSend
-            ? withWorkspace(
-                await handleSession(args, cwd, {
-                  abortSignal: extra.signal,
-                  ...execOptions,
-                  clientName: server.getClientVersion()?.name,
-                  askChecks: checkApprovalPrompt(budget),
-                }),
-                workspace,
-              )
-            : await handleSession(args, cwd);
+          return withWorkspace(
+            await handleSession(args, cwd, {
+              abortSignal: extra.signal,
+              ...execOptions,
+              clientName: server.getClientVersion()?.name,
+              askChecks: checkApprovalPrompt(budget),
+            }),
+            workspace,
+          );
         case CANONICAL_TOOL_NAMES.RUN:
-          // The issue action returns a bug report, not an execution result.
-          return args.action === 'issue'
-            ? await handleRun(args, cwd, extra.signal, progress)
-            : withWorkspace(await handleRun(args, cwd, extra.signal, progress, execOptions), workspace);
+          return withWorkspace(await handleRun(args, cwd, extra.signal, progress, execOptions), workspace);
         case CANONICAL_TOOL_NAMES.REVIEW:
           return withWorkspace(
             await handleReview(name, args, cwd, extra.signal, progress, {

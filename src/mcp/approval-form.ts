@@ -10,16 +10,13 @@ import { errorCodeOf, ToolError, type ExecutionBudget } from '../contracts/index
 import { isBudgetExpired } from '../sessions/session.js';
 import { combineSignals } from '../storage/lock.js';
 
-/** Time the user has to answer when the call has no budget of its own. */
-const FORM_TIMEOUT_MS = 5 * 60 * 1000;
-
 /** How {@link askForm} waits and how it words a failed request. */
 export interface FormWait {
   /** What the form is, as errors name it: `The <name> failed`. */
   name: string;
   /** End the wait, besides the budget's own execution signal. */
   signals: Array<AbortSignal | null | undefined>;
-  budget?: ExecutionBudget;
+  budget: ExecutionBudget;
   /** Appended to the error of a request the client failed. */
   remedy?: string;
 }
@@ -35,7 +32,7 @@ export async function askForm(
   form: Parameters<Server['elicitInput']>[0],
   { name, signals, budget, remedy = '' }: FormWait,
 ): Promise<ElicitResult> {
-  const signal = combineSignals(...signals, budget?.executionSignal);
+  const signal = combineSignals(...signals, budget.executionSignal);
   const assertLive = (phase: 'before' | 'while', cause?: unknown) => {
     // A task's budget can end before the call's: its signal then carries TIMEOUT.
     if (isBudgetExpired(budget) || (signal?.aborted && errorCodeOf(signal.reason) === 'TIMEOUT')) {
@@ -53,7 +50,7 @@ export async function askForm(
   try {
     answer = await server.elicitInput(form, {
       signal: signal ?? undefined,
-      timeout: budget?.remainingExecutionMs() ?? FORM_TIMEOUT_MS,
+      timeout: budget.remainingExecutionMs(),
     });
   } catch (cause) {
     // First: the SDK reports an aborted signal as a request timeout too.
