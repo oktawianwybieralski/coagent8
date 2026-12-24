@@ -83,7 +83,7 @@ export function planProjectInstructions(input: ProjectInstructionPlanInput): Pro
 }
 
 /**
- * Computes the `projectInstructionsHash` patch to apply when persisting a turn's session record:
+ * Computes the `projectInstructionsHash` patch for the session record of a turn whose CLI may have run:
  * - On success: stores `plan.wantedHash` (or clears the field when `undefined`).
  * - On a failed fresh native turn: clears any previously stored hash because the new thread's state is unconfirmed.
  * - On a failed resumed turn with a prompt prefix: stores {@link UNKNOWN_INSTRUCTIONS_HASH}, since

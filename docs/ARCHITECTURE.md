@@ -751,12 +751,12 @@ clearing the field) is stored only when the turn succeeds, and a failed fresh tu
 whose thread id is saved clears it. A failed resumed turn that put the block or the
 line before the task text stores a hash that no text has, since the thread may or may
 not have heard it, so the next turn sends the current instructions or the line again
-(#396); otherwise it keeps the stored value. A turn stopped before its CLI launch is
-requested from the adapter keeps it too, while an adapter's own refusal before sending
-the prompt cannot be told apart and counts as sent. A normal shutdown records the
-stopped turn like any other failed one; a server that crashes or is killed writes
-nothing, so the stored value stays. Claude Code hooks come from the commit resolved
-for each turn.
+(#396); otherwise it keeps the stored value. A turn stopped before its adapter is
+called, or whose result says `notLaunched` (#409), keeps it too; in any other failed
+turn a refusal before the prompt is sent cannot be told apart and counts as sent. A
+normal shutdown records the stopped turn like any other; a server that crashes or is
+killed writes nothing, so the stored value stays. Claude Code hooks come from the
+commit resolved for each turn.
 
 Archive writes are best-effort. Initial/periodic/final failures warn and preserve
 execution/answer; coagent8_HISTORY=off suppresses new archives only. Session acquisition

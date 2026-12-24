@@ -802,7 +802,8 @@ async function executeTaskInternal(
             ? resumeAfterLimit(result.error, session.resumeAfter)
             : undefined;
         // Without the CLI's start nothing was sent, so what the session holds is unchanged.
-        const instructionUpdate = backendRan ? sessionInstructionHashUpdate(instructionPlan, isFreshNativeTurn, turnSucceeded) : {};
+        const cliMayHaveRun = backendRan && !result.notLaunched;
+        const instructionUpdate = cliMayHaveRun ? sessionInstructionHashUpdate(instructionPlan, isFreshNativeTurn, turnSucceeded) : {};
         if (protocolTrusted && (raw.nativeSessionId || raw.threadId) && (!options.freshNativeSession || turnSucceeded)) {
           await doUpdateSession(
             handle,

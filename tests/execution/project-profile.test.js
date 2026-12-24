@@ -885,6 +885,25 @@ test('a resumed turn stopped before its CLI starts keeps projectInstructionsHash
   assert.equal(getSession(first.sessionHandle).projectInstructionsHash, hashV1);
 });
 
+test('a resumed turn whose result says notLaunched keeps projectInstructionsHash (#396)', async () => {
+  const { repoDir, use } = initVersionedRepo('not-launched-repo');
+  const first = await executeTask('one', 'one', { backend: 'codex', model: 'gpt-6.1-sol' }, repoDir);
+  readAndRemove(process.env.CODEX_FIXTURE_CAPTURE);
+  const handle = first.sessionHandle;
+  const hashV1 = getSession(handle).projectInstructionsHash;
+  use('v2');
+  // Cancelled after the turn starts, so the adapter is called and never launches its CLI.
+  const cancel = new AbortController();
+  const stopped = await executeTask('two', 'two', { backend: 'codex', session_handle: handle }, repoDir, cancel.signal, null, {
+    onTurnStart: () => cancel.abort(),
+  });
+  assert.equal(readAndRemove(process.env.CODEX_FIXTURE_CAPTURE), null);
+  assert.equal(getSession(handle).projectInstructionsHash, hashV1);
+  const next = await executeTask('three', 'three', { backend: 'codex', session_handle: handle }, repoDir);
+  assert.equal(next.isError, false);
+  assert.match(readAndRemove(process.env.CODEX_FIXTURE_CAPTURE).prompt, /\[PROJECT INSTRUCTIONS\][\s\S]*FAILED RULE V2/);
+});
+
 /** A CoAgent8 MCP server over stdio for `repoDir`, with what a test does through it. */
 async function startServer(t, repoDir, env = {}) {
   const server = connect(process.execPath, ['--require', 'tsx/cjs', path.resolve(__dirname, '../../src/index.ts')], {
