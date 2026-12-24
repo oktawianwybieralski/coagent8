@@ -722,7 +722,7 @@ Every current execution needs a workspace/provider-bound disk session and lease;
 `activePid` records the CoAgent8 server process owning the active turn, not the
 backend CLI child PID. Explicit invalid/busy handles fail closed. Continuations retain
 model and effort; changing model does not inherit effort. Idle records expire after
-two hours, rate-limited ones two hours after their reset time; archive retention is
+two hours, rate-limited ones two hours after their reset time, counted up to 8 days ahead; archive retention is
 seven days. No implicit auto-resume or ephemeral mode exists. Close retains history
 unless delete_history is requested. Expired archives are removed by the first history
 flush of a turn and by the close of an open session, with coagent8_HISTORY=off too
@@ -732,9 +732,10 @@ workspace refuses; when none is readable, nothing is removed and the error names
 files that stay. A file that names the owner goes after one that does not, and stays
 when that one cannot be removed, so a retry still finds the owner. Files are removed
 and taken off the total under the capacity lock, inside the session's history lock, so
-no sweep counts in between. A failed history removal does not keep the stored task
-texts, and the answer reports both. A sweep or a removal never creates a missing
-history directory.
+no sweep counts in between. The sweep of a close with delete_history leaves the
+history of that session to this removal, so the answer says that it was removed. A
+failed history removal does not keep the stored task texts, and the answer reports
+both. A sweep or a removal never creates a missing history directory.
 When a project profile applies, `projectInstructionsHash` on the session record
 keeps the SHA-256 of the project instructions the session's native thread holds
 (absent = none; #335). With `wanted` (hash of current non-empty instructions,
@@ -1724,38 +1725,41 @@ consultation (`syn_sess_aefd355734534ae73f28805a`, 2026-11-05) changed the desig
 scope never hides a change, the whole-tree record stays where it was, and a request id is
 claimed before anything else happens.
 
-**Task contract.** Start is `delegate`, inspect is `session` with `action: task` or `root`,
-continue or queue is `session` with `action: send` (for a running or ended `delegate` task, #330) or `delegate`
-with `session_handle`, and cancel is `cancel`. Task records live in `<data>/delegations/` and
-carry `taskHandle`, `rootHandle`, optional `parentTask`, `depth`, `scope`, `sessionHandle`,
+**Task contract.** Start is `delegate`, inspect is `session` with `action: task` or `root`, continue
+or queue is `session` with `action: send` (for a running or ended `delegate` task, #330) or
+`delegate` with `session_handle`, and cancel is `cancel`. Task records live in `<data>/delegations/`
+and carry `taskHandle`, `rootHandle`, optional `parentTask`, `depth`, `scope`, `sessionHandle`,
 actual backend and model, plus the continuation metadata added for `send` (`loop`, bounded
 `originalTask` up to 256 KiB for async `delegate` calls, delivered follow-up `messages` and
 not-yet-delivered `queuedMessages` up to 64 KiB each / 100 entries / 512 KiB combined with
-`originalTask`, opaque `messageRequests` keys per accepted `request_id`, `continues`,
-`continuedBy`, explicit `reasoningEffort`, `requestedTimeoutMs`, `outputPriceBelow`, and the CLI's own
-`nativeSessionId` when the task ended, with the `projectInstructionsHash` that session then holds, null
-for none); `action: task` omits
-`originalTask`, `messages`, `queuedMessages`, `messageRequests`, `checks`, `nativeSessionId`,
-`projectInstructionsHash`, and internal continuation claimer PID fields. Async task records keep `originalTask`, `messages` and
-`queuedMessages` even when `coagent8_HISTORY=off`, so seeding and looped reviews work; finished
-records are pruned after 7 days, except `rate_limited` records with `resumeAfter`, which are
-kept until bounded `resumeAfter` (capped at 8 days) plus the 2-hour session idle lifetime.
-Calling `session` with `action: "close"` and `delete_history: true` strips `originalTask`,
-`messages` and `queuedMessages` from finished task records of that session, with the message texts
-in their "not delivered" warnings (also when `coagent8_HISTORY=off`), after which a later `send` cannot seed from them. End notes omit
-`originalTask`, `messages`, `queuedMessages` (restored from the underlying task record on
-read) and `nativeSessionId`; for an `interrupted` task with `queuedMessages`, `finishedTaskText` reports how many
-accepted messages were not delivered without exposing their text. States stay those of the task
-records as built: `running`, `completed`, `failed`, `cancelled`, `timed_out`, `interrupted`, and
-`rate_limited` (#262): a turn whose final error is `RATE_LIMITED` ends
-there, final like `failed`. Its record keeps `scope`, the `checks` of a `delegate` call and,
-when the provider's error gives the reset as a field, an absolute time or a relative "Resets
-in" form counted from the error, `resumeAfter`. A `rate_limited` task's session stays alive
-until `resumeAfter` (bounded to at most 8 days past `lastUsedAt`) plus the normal 2-hour idle
-lifetime, both on read and in the expiration sweep, and `resumeAfter` is preserved if a later
-start fails before the backend turn runs. The task text says when the limit resets
-and to continue a `delegate` task with `session` (`action: "send"` and `task_handle`), or to
-choose another backend; nothing resumes it automatically.
+`originalTask`, opaque `messageRequests` keys per accepted `request_id`, `continues`, `continuedBy`,
+explicit `reasoningEffort`, `requestedTimeoutMs`, `outputPriceBelow`, and the CLI's own
+`nativeSessionId` when the task ended, with the `projectInstructionsHash` that session then holds,
+null for none); `action: task` omits `originalTask`, `messages`, `queuedMessages`,
+`messageRequests`, `checks`, `nativeSessionId`, `projectInstructionsHash`, and internal continuation
+claimer PID fields. Async task records keep `originalTask`, `messages` and `queuedMessages` even
+when `coagent8_HISTORY=off`, so seeding and looped reviews work; finished records are pruned after 7
+days when a task starts, `rate_limited` records with `resumeAfter` not before the bounded
+`resumeAfter` (capped at 8 days) plus the 2-hour session idle lifetime. The sweeps of old
+tasks and of old roots do not depend on each other, and each takes one record at a time: one that
+cannot be removed, or that is damaged or cannot be read and has no end note to tell its state, is named
+in a warning on stderr and stays (#412). Calling `session`
+with `action: "close"` and `delete_history: true` strips `originalTask`, `messages` and
+`queuedMessages` from finished task records of that session, with the message texts in their "not
+delivered" warnings (also when `coagent8_HISTORY=off`), after which a later `send` cannot seed from
+them. End notes omit `originalTask`, `messages`, `queuedMessages` (restored from the underlying task
+record on read) and `nativeSessionId`; for an `interrupted` task with `queuedMessages`,
+`finishedTaskText` reports how many accepted messages were not delivered without exposing their
+text. States stay those of the task records as built: `running`, `completed`, `failed`, `cancelled`,
+`timed_out`, `interrupted`, and `rate_limited` (#262): a turn whose final error is `RATE_LIMITED`
+ends there, final like `failed`. Its record keeps `scope`, the `checks` of a `delegate` call and,
+when the provider's error gives the reset as a field, an absolute time or a relative "Resets in"
+form counted from the error, `resumeAfter`. A `rate_limited` task's session stays alive until
+`resumeAfter` (bounded to at most 8 days past `lastUsedAt`) plus the normal 2-hour idle lifetime,
+both on read and in the expiration sweep, and `resumeAfter` is preserved if a later start fails
+before the backend turn runs. The task text says when the limit resets and to continue a `delegate`
+task with `session` (`action: "send"` and `task_handle`), or to choose another backend; nothing
+resumes it automatically.
 
 `session` with `action: "send"` accepts running or ended `delegate` tasks (`review` and
 `consult` tasks are refused naming their `session_handle`). A task that runs in this server gets
@@ -1855,36 +1859,69 @@ writer of a claim is left, so one still running can name it; a writer that ended
 started is not its peer. The comparison covers the task's own workspace, so a worker in a subfolder
 does not see changes outside it. A check a worker runs sees the half-finished work of the others.
 
-**Root.** `delegate` without `root_handle` starts a root, in `<data>/delegations/roots/`. The limits
-are `rootLimits` of the user's configuration when the root is created: `maxCalls` 64 (first
-turns, every later backend turn of a loop and agy's recovery turn), `maxConcurrent` 8 (owner decision
-2026-11-06, with `maxCalls`), `maxChildren` 16, `maxDepth` 3, `maxMinutes` 240 and
-`graceMinutes` 60. A calling agent cannot raise them. Every reservation runs under the record's
-lock, also across server processes; a task's budget is its `timeout_ms` or the async default
-(60 minutes, configurable via `limits`), cut to what is left of the root's running time (and
-continuation grace when continuing a session of the root), and both the task handle response and
-the execution footer state which bound applied.
+**Root.** `delegate` starts a root, unless `root_handle` names one or a root holds its `parent_task` or
+`session_handle`, in `<data>/delegations/roots/`. The limits are `rootLimits` of the user's
+configuration when the root is created: `maxCalls` 64 (first turns, every later backend turn of a loop
+and agy's recovery turn), `maxConcurrent` 8 (owner decision 2026-11-06, with `maxCalls`), `maxChildren`
+16, `maxDepth` 3, `maxMinutes` 240 and `graceMinutes` 60. A calling agent cannot raise them. Every
+reservation runs under the record's lock, also across server processes; a task's budget is its
+`timeout_ms` or the async default (60 minutes, configurable via `limits`), cut to what is left of the
+root's running time (and continuation grace when continuing a session of the root), and both the task
+handle response and the execution footer state which bound applied.
 
-`maxMinutes` counts running time (#228): the union of the tasks' intervals, from a reservation to
-its end, so idle time between calls does not count and tasks running side by side count once; the
-call limit and `maxConcurrent` bound how much work runs in parallel. Every write of the record notes
-the tasks it sees running (`seenAt`), and a running task's server notes it once a minute, so a task
-whose server died without recording its end counts up to the last time it was seen; what a write counted stays counted, a refused reservation included. Times of a root are read on its own timeline: the clock plus the record's `clockOffsetMs` (absent in older records, meaning 0). Every write after the one creating the record, under the record's lock, raises the offset when the clock is behind that timeline, so after a clock is set back the timeline goes on: a recorded interval is not shortened, a new task starts after the recorded ones, and new work counts at its real length. Each of these writes also stores the host's monotonic clock with the timeline's now (`hostClock`, #235; `src/sessions/host-clock.ts`), and on the same boot the timeline advances by the larger of what that clock and the wall clock measured since, so a clock set back by any amount while tasks run gives a concurrent reservation no time they used and charges none extra. A clock set forward counts the jump as running time, which fails closed. A task's own server measures its running time monotonically and passes it with every note and its end, so a clock set back while it runs loses no time, also by less than the time since the last write; a measured time ahead of the clock raises the offset by as much, so a later write does not read it as a clock set back. Only a task whose server died counts to its last note. The stored reading is not used when it is absent (older records), when it belongs to another boot, or when the rest of the record no longer matches the digest stored with it (a server from before #235, which keeps the field but does not update it, wrote last). Since the task's own time reaches the root only with the next note, a clock found set back while tasks run then moves the timeline a full note interval (a minute) past the latest written time and notes them up to there, at most one interval too many per change, so another task cannot reserve time they may have used; without the reading, a clock set back by less than the time since the last write stays unnoticed until that note. Another boot shows as a lower monotonic value, on Linux also as another `boot_id`. Windows and macOS name no boot without starting a program, so there a reboot followed by a longer uptime passes for the same boot: the timeline still goes on from the last write, and no server noted before the reboot has survived it. Time asleep counts as the wall clock shows it, on Linux too, whose monotonic clock stops meanwhile. A task's deadline is what is left of the running time, measured on its server's clock. A reservation that reached no turn gives its call back and leaves the record, but the time only it covered, such as a form left open, stays in `refundedMs`. A worker that
-has not ended yet after its server on POSIX counts while it is seen and up to its last note after that. Past
-`maxMinutes`, a new task or child is refused; a continuation of a session of the root, its rounds and
-its recovery turn may run until `maxMinutes + graceMinutes` (0 allows none), so a task stopped by the
-limit can be finished. A task running when the limit is reached stops then; finishing it takes a
-continuation. The `ROOT_LIMIT` message names running time, the grace (also a grace of 0), the
-configuration keys and the file, and that a change applies to new roots; it advises continuing a
-session only while the grace is left. Records written before #228 keep a `deadlineAt` that is
-no longer read and get the default grace. At a limit a start fails with `ROOT_LIMIT` and a loop ends with
-`needs_input`. A continued session keeps its root and depth even without naming it, by
-reading the root records; a parent names its root; conflicting names are refused, as is another parent for a
-continued session. Root records are kept for 7 days without a running task, past any root's time; a session continued
-later starts a new root under the user's limits. Consult and review
-calls of the calling agent are not charged, and no monetary limit is claimed. A root has no
-succeeded state: a worker finishing never accepts the work. A root belongs to its data directory;
-one from another is refused as unknown, so clients with different data directories share
+`maxMinutes` counts running time (#228): the union of the tasks' intervals, from a reservation to its
+end, so idle time between calls does not count and tasks running side by side count once; the call limit
+and `maxConcurrent` bound how much work runs in parallel. Every write of the record notes the tasks it
+sees running (`seenAt`), and a running task's server notes it once a minute, so a task whose server died
+without recording its end counts up to the last time it was seen; what a write counted stays counted, a
+refused reservation included. Times of a root are read on its own timeline: the clock plus the record's
+`clockOffsetMs` (absent in older records, meaning 0). Every write after the one creating the record,
+under the record's lock, raises the offset when the clock is behind that timeline, so after a clock is
+set back the timeline goes on: a recorded interval is not shortened, a new task starts after the
+recorded ones, and new work counts at its real length. Each of these writes also stores the host's
+monotonic clock with the timeline's now (`hostClock`, #235; `src/sessions/host-clock.ts`), and on the
+same boot the timeline advances by the larger of what that clock and the wall clock measured since, so a
+clock set back by any amount while tasks run gives a concurrent reservation no time they used and
+charges none extra. A clock set forward counts the jump as running time, which fails closed. A task's
+own server measures its running time monotonically and passes it with every note and its end, so a clock
+set back while it runs loses no time, also by less than the time since the last write; a measured time
+ahead of the clock raises the offset by as much, so a later write does not read it as a clock set back.
+Only a task whose server died counts to its last note. The stored reading is not used when it is absent
+(older records), when it belongs to another boot, or when the rest of the record no longer matches the
+digest stored with it (a server from before #235, which keeps the field but does not update it, wrote
+last). Since the task's own time reaches the root only with the next note, a clock found set back while
+tasks run then moves the timeline a full note interval (a minute) past the latest written time and notes
+them up to there, at most one interval too many per change, so another task cannot reserve time they may
+have used; without the reading, a clock set back by less than the time since the last write stays
+unnoticed until that note. Another boot shows as a lower monotonic value, on Linux also as another
+`boot_id`. Windows and macOS name no boot without starting a program, so there a reboot followed by a
+longer uptime passes for the same boot: the timeline still goes on from the last write, and no server
+noted before the reboot has survived it. Time asleep counts as the wall clock shows it, on Linux too,
+whose monotonic clock stops meanwhile. A task's deadline is what is left of the running time, measured
+on its server's clock. A reservation that reached no turn gives its call back and leaves the record, but
+the time only it covered, such as a form left open, stays in `refundedMs`. A worker that has not
+ended yet after its server on POSIX counts while it is seen and up to its last note after that. Past `maxMinutes`, a new
+task or child is refused; a continuation of a session of the root, its rounds and its recovery turn may
+run until `maxMinutes + graceMinutes` (0 allows none), so a task stopped by the limit can be finished. A
+task running when the limit is reached stops then; finishing it takes a continuation. The `ROOT_LIMIT`
+message names running time, the grace (also a grace of 0), the configuration keys and the file, and that
+a change applies to new roots; it advises continuing a session only while the grace is left. Records
+written before #228 keep a `deadlineAt` that is no longer read and get the default grace. At a limit a
+start fails with `ROOT_LIMIT` and a loop ends with `needs_input`. A continued session keeps its root and
+depth even without naming it, by reading the root records; a parent names its root; conflicting names
+are refused, as is another parent for a continued session. Without a match in a readable root, a damaged
+root refuses such a lookup with `PROTOCOL_ERROR`, because it could be the one and its limits would be
+passed (#412); a match is used whatever the other roots are. A root the system refuses to read refuses it
+too, with the system's error code and the advice to try again; deleting the file is advised only for
+damaged content. Naming a root does not lift this refusal
+for a session or parent that no readable root holds, since a conflict with the damaged one cannot be
+ruled out. It is lifted where the answer is known: a session created for the start is in no root, and
+`send` to a task that its named root holds stays in that root, unless another readable root holds the session.
+The `root` report shows a task whose record cannot be read as `unreadable`. A root record is
+removed at the start of a task when it is 7 days old and none of its tasks runs, unless that task joins
+it; a session continued after the removal starts a new root under the user's limits. An asynchronous
+consult or review is charged to a root like a delegation, a synchronous one is not, and no monetary limit is claimed. A root has no succeeded state: a worker finishing never accepts the work. A root belongs to its
+data directory; one from another is refused as unknown, so clients with different data directories share
 writer exclusion but not a budget.
 
 **Start, in order.** A repeated `request_id` returns its task; `delegate`, `consult` and `review` take it for

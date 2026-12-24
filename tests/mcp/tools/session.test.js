@@ -1007,6 +1007,29 @@ test('the root report leaves out the host clock reading of the record', async ()
   assert.equal('hostClock' in structuredContent, false);
 });
 
+test('the root report shows a task with a damaged record as unreadable and the others as they are (#412)', async () => {
+  const { createRoot, reserveRootTask, endRootTask } = require('../../../src/sessions/roots.ts');
+  const { rootHandle } = await createRoot();
+  const [damaged, completed] = [createTaskHandle(), createTaskHandle()];
+  for (const taskHandle of [damaged, completed]) {
+    await reserveRootTask(rootHandle, { taskHandle });
+    await endRootTask(rootHandle, taskHandle);
+    const at = new Date().toISOString();
+    const base = { schemaVersion: 1, taskHandle, workspace: tempDir, sessionHandle: 'syn_sess_report', backend: 'codex', model: null };
+    await writeTask({ ...base, state: 'completed', serverPid: process.pid, startedAt: at, finishedAt: at });
+  }
+  fs.writeFileSync(path.join(process.env.coagent8_DIR, 'delegations', `${damaged}.json`), '{"schemaVersion":1,"ta');
+  const report = await handleSession({ action: 'root', root_handle: rootHandle });
+  assert.deepEqual(
+    report.structuredContent.tasks.map(task => [task.taskHandle, task.state]),
+    [
+      [damaged, 'unreadable'],
+      [completed, 'completed'],
+    ],
+  );
+  assert.ok(report.content[0].text.includes(`${damaged}: unreadable (its record cannot be read)`), report.content[0].text);
+});
+
 /** Runs `fn` with a data directory of its own and `coagent8_HISTORY` as given, and restores both. */
 async function withDataDir(historyMode, fn) {
   const saved = { dir: process.env.coagent8_DIR, history: process.env.coagent8_HISTORY };
@@ -1214,6 +1237,16 @@ for (const mode of [undefined, 'off']) {
       await releaseSessionTurn(running.handle, turn.data.token);
     }));
 }
+
+test('closing with delete_history says that an expired history of the open session was removed', () =>
+  withDataDir(undefined, async dir => {
+    const [closing, expired] = [await storedHistory(dir), await storedHistory(dir)];
+    for (const { log, snapshot } of [closing, expired]) for (const file of [log, snapshot]) age(file, 9);
+    const answer = await closeAndDelete(closing.handle, dir);
+    assert.match(answer.content[0].text, /closed successfully.*history was removed/);
+    for (const { log, snapshot } of [closing, expired]) assert.deepEqual([log, snapshot].map(fs.existsSync), [false, false]);
+    assertTotalMatchesDisk();
+  }));
 
 test('closing with delete_history creates no history directory when nothing was archived (#422)', () =>
   withDataDir('off', async dir => {

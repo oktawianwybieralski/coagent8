@@ -1149,3 +1149,63 @@ test('continuing an old idle root via root_handle or session_handle is not defea
   await finish(bySession);
   assert.equal(readRoot(rootHandle).tasks.at(-1).continuation, true);
 });
+
+/** Stores an old finished task and an old root without tasks, and returns their files. */
+async function oldRecords() {
+  const longAgo = new Date(Date.now() - 30 * 24 * 3600_000);
+  const at = longAgo.toISOString();
+  // Listed after the damaged record of the test.
+  const taskHandle = `task_${'f'.repeat(32)}`;
+  const task = path.join(process.env.coagent8_DIR, 'delegations', `${taskHandle}.json`);
+  const record = {
+    schemaVersion: 1,
+    taskHandle,
+    state: 'completed',
+    workspace: tempDir,
+    sessionHandle: 'syn_sess_old000',
+    backend: 'codex',
+  };
+  await atomicWrite(task, JSON.stringify({ ...record, model: null, serverPid: process.pid, startedAt: at, finishedAt: at }));
+  fs.utimesSync(task, longAgo, longAgo);
+  const created = await createRoot();
+  const root = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${created.rootHandle}.json`);
+  await atomicWrite(root, JSON.stringify({ ...created, createdAt: at }));
+  return { task, root, longAgo };
+}
+
+test('starting a task beside a damaged task record removes the old task and the old root (#412)', async () => {
+  const repo = fixtureRepo();
+  const { task, root, longAgo } = await oldRecords();
+  const damaged = path.join(path.dirname(task), `task_${'0'.repeat(32)}.json`);
+  fs.writeFileSync(damaged, '{"schemaVersion":1,"ta');
+  fs.utimesSync(damaged, longAgo, longAgo);
+  try {
+    const started = await handleDelegate({ ...REQUEST, scope: ['a'] }, repo, null, null, approve);
+    assert.deepEqual([task, root, damaged].map(fs.existsSync), [false, false, true]);
+    await finished(started.structuredContent.taskHandle);
+  } finally {
+    fs.rmSync(damaged, { force: true });
+  }
+});
+
+for (const failing of ['task', 'root']) {
+  test(`a failed sweep of old ${failing}s stops neither the other sweep nor the new task (#412)`, async t => {
+    const repo = fixtureRepo();
+    const old = await oldRecords();
+    const { readdirSync } = fs;
+    let failed = 0;
+    const { mock } = t.mock.method(fs, 'readdirSync', (dir, ...rest) => {
+      if (dir !== path.dirname(old[failing]) || failed++) return readdirSync(dir, ...rest);
+      throw Object.assign(new Error('fixture EIO'), { code: 'EIO' });
+    });
+    try {
+      const started = await handleDelegate({ ...REQUEST, scope: ['a'] }, repo, null, null, approve);
+      assert.ok(failed, 'the sweep failed');
+      assert.deepEqual([fs.existsSync(old.task), fs.existsSync(old.root)], [failing === 'task', failing === 'root']);
+      await finished(started.structuredContent.taskHandle);
+    } finally {
+      mock.restore();
+      for (const file of [old.task, old.root]) fs.rmSync(file, { force: true });
+    }
+  });
+}

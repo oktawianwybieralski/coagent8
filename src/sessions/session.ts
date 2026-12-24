@@ -476,7 +476,14 @@ export async function updateSession(
   if (!locked.ok) throw new Error(locked.error);
   return locked.data || null;
 }
-export async function closeSession(handle: string, workspace?: string): Promise<boolean> {
+/**
+ * Closes an idle session and sweeps the expired histories.
+ * @param options - `keepHistory` spares the history of this session in that sweep, for a caller that
+ * removes it next and reports what it removed.
+ * @returns False when the session is unknown or already closed.
+ * @throws When the session is busy, belongs to another workspace or its lock stays held.
+ */
+export async function closeSession(handle: string, workspace?: string, options: { keepHistory?: boolean } = {}): Promise<boolean> {
   const locked = await withSessionLock(handle, async file => {
     const s = readRecord(file, handle);
     if (!s) return false;
@@ -494,7 +501,7 @@ export async function closeSession(handle: string, workspace?: string): Promise<
     invalidateHistoryCache(handle);
     // Closing succeeded; reclaiming history space is maintenance and only reported.
     try {
-      await pruneHistoryDirectory();
+      await pruneHistoryDirectory(0, undefined, options.keepHistory ? handle : '');
     } catch (err) {
       process.stderr.write(`Warning: history pruning after close failed: ${redactDiagnostic((err as Error).message)}\n`);
     }

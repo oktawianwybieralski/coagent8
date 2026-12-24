@@ -196,6 +196,49 @@ test('lease failure returns fail-closed SESSION_INVALID error (AUD-P0-3 lease in
   }
 });
 
+test('a failed sweep with coagent8_HISTORY=off only warns on stderr and is no history error of the turn', async t => {
+  const original = adapterRegistry.agy;
+  const historyMode = process.env.coagent8_HISTORY;
+  const previousDir = process.env.coagent8_DIR;
+  const isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-failed-sweep-'));
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, version: 'fixture', config: { defaultModel: 'fixture-model' } }),
+    execute: async () => ({ status: 'completed', isError: false, output: 'The answer', truncated: false, continuationAvailable: false }),
+  };
+  try {
+    process.env.coagent8_HISTORY = 'off';
+    process.env.coagent8_DIR = isolatedDir;
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+    const historyDir = getHistoryDir();
+    fs.mkdirSync(historyDir, { recursive: true });
+    const fsp = require('node:fs/promises');
+    const { readdir } = fsp;
+    t.mock.method(fsp, 'readdir', async (dir, ...rest) => {
+      if (dir === historyDir) throw Object.assign(new Error('fixture EIO'), { code: 'EIO' });
+      return readdir(dir, ...rest);
+    });
+    let stderr = '';
+    t.mock.method(process.stderr, 'write', chunk => ((stderr += chunk), true));
+
+    const res = await executeTask('Prompt', 'Public question', { backend: 'agy' }, isolatedDir);
+    t.mock.restoreAll();
+
+    assert.equal(stderr.split('history pruning failed: fixture EIO').length - 1, 1, stderr);
+    assert.equal(res.isError, false);
+    assert.equal(readResult(res).answer, 'The answer');
+    assert.doesNotMatch(JSON.stringify(res), /History not saved|HISTORY_ERROR|fixture EIO/);
+  } finally {
+    t.mock.restoreAll();
+    adapterRegistry.agy = original;
+    if (historyMode === undefined) delete process.env.coagent8_HISTORY;
+    else process.env.coagent8_HISTORY = historyMode;
+    process.env.coagent8_DIR = previousDir;
+    fs.rmSync(isolatedDir, { recursive: true, force: true });
+  }
+});
+
 test('history disabled (coagent8_HISTORY=off) creates no history files', async () => {
   const original = adapterRegistry.agy;
   const prevHistoryEnv = process.env.coagent8_HISTORY;

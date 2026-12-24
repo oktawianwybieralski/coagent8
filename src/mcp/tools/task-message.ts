@@ -5,11 +5,11 @@
  *
  * @remarks
  * Keeps the original task's role, scope, checks, loop supervision, backend, model, explicit
- * reasoning effort, price limit, workspace and root without restating the task. An ended task whose
- * CoAgent8 session record expired continues the CLI's own session under a new record. When that is
- * not possible (closed, invalidated or no native session), a fresh session on the same backend, model
- * and effort is seeded with the original task, earlier messages, scope, checks and a notice to inspect
- * the work tree first.
+ * reasoning effort, price limit and workspace without restating the task, and its root while that is
+ * stored. An ended task whose CoAgent8 session record expired continues the CLI's own session, under a
+ * new record unless one holds it already. When that is not possible (closed, invalidated or no native
+ * session), a fresh session on the same backend, model and effort is seeded with the original task,
+ * earlier messages, scope, checks and a notice to inspect the work tree first.
  *
  * @packageDocumentation
  */
@@ -267,7 +267,7 @@ export async function handleSendTaskMessage(
     abortSignal: abortSignal ?? null,
     requestId,
     customFingerprint: fingerprint,
-    root,
+    root: { ...root, freshSession: resumesNative },
     taskMetadata: {
       loop,
       ...(prev.originalTask !== undefined ? { originalTask: prev.originalTask } : {}),

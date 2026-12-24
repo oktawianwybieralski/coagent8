@@ -35,9 +35,12 @@ import { DEFAULT_ROOT_LIMITS, ROOT_LIMIT_BOUNDS, type RootLimits } from '../cont
 import { getConfigFile } from '../config.js';
 import { getDataDir } from '../paths.js';
 import { atomicWrite, withFileLock } from '../storage/lock.js';
+import { redactDiagnostic } from '../security/redaction.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { isRecordedProcessAlive, ownProcessIdentity } from './activity.js';
 import { hostClockElapsedMs, readHostClock, type HostClockReading } from './host-clock.js';
+import { eachRecord, sweepRecords } from './record-sweep.js';
+import { refusedReadCode } from './tasks.js';
 import { writerMayStillRun } from './writer.js';
 
 /** One task of a root. */
@@ -92,7 +95,7 @@ export const ROOT_WATCH_MS = 1000;
 export const ROOT_SEEN_TICKS = 60;
 /** The longest a running task goes unnoted while its server lives (a minute). */
 const ROOT_SEEN_INTERVAL_MS = ROOT_WATCH_MS * ROOT_SEEN_TICKS;
-/** Roots without a running task older than this are removed when a new root is created. */
+/** Roots without a running task older than this are removed when a task starts. */
 const ROOT_RETENTION_MS = 7 * 24 * 3600 * 1000;
 
 function rootsDir(): string {
@@ -110,9 +113,24 @@ function parseRoot(file: string): RootRecord | null {
     record = JSON.parse(readBoundedFileSync(file, MAX_ROOT_BYTES)) as Partial<RootRecord> | null;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw new ToolError('PROTOCOL_ERROR', `The root record ${path.basename(file)} cannot be read.`);
+    const refused = refusedReadCode(err);
+    throw new ToolError(
+      'PROTOCOL_ERROR',
+      `The root record ${path.basename(file)} ${refused ? `cannot be read (${refused})` : 'is not valid'}.`,
+      { cause: err },
+    );
   }
-  if (!record || record.schemaVersion !== 1 || !Array.isArray(record.tasks) || typeof record.calls !== 'number' || !record.limits) {
+  if (
+    !record ||
+    record.schemaVersion !== 1 ||
+    record.rootHandle !== path.basename(file, '.json') ||
+    typeof record.createdAt !== 'string' ||
+    !Number.isFinite(Date.parse(record.createdAt)) ||
+    !Array.isArray(record.tasks) ||
+    !record.tasks.every(task => typeof task?.taskHandle === 'string') ||
+    typeof record.calls !== 'number' ||
+    !record.limits
+  ) {
     throw new ToolError('PROTOCOL_ERROR', `The root record ${path.basename(file)} is not valid.`);
   }
   return record as RootRecord;
@@ -121,7 +139,8 @@ function parseRoot(file: string): RootRecord | null {
 /**
  * Reads a root.
  * @returns The record, or null when this data directory has none.
- * @throws `INPUT_LIMIT` for a malformed handle, `PROTOCOL_ERROR` for a damaged record.
+ * @throws `INPUT_LIMIT` for a malformed handle, `PROTOCOL_ERROR` for a record that is damaged
+ * or that the system refuses to read.
  */
 export function readRoot(handle: string): RootRecord | null {
   return parseRoot(rootFile(handle));
@@ -401,15 +420,6 @@ function charge(record: RootRecord): void {
   record.calls++;
 }
 
-/**
- * Reserves one task of a root, atomically with every limit it is subject to.
- * @param request - The task, its parent, and the worker session it continues, whose place in the tree it keeps.
- * @returns The task's depth, its parent, named or inherited, and its deadline in epoch milliseconds:
- * now plus the root's running time left to it, which bounds it since its own time counts as running.
- * @throws `ROOT_LIMIT` at a limit, `ABORTED` for a cancelled root, `SESSION_BUSY` while the same task
- * is reserved, `INPUT_LIMIT` for a parent outside the root or another than a continued session has,
- * `SESSION_INVALID` without such a root.
- */
 /** Whether a root task already owns a worker session (initial, or a later turn such as a review). */
 function taskHasSession(task: RootTask, sessionHandle: string): boolean {
   return task.sessionHandle === sessionHandle || Boolean(task.sessionHandles?.includes(sessionHandle));
@@ -597,47 +607,78 @@ export function removeUnusedRoot(handle: string): Promise<void> {
   });
 }
 
-function eachRoot(options: { skipDamaged?: boolean } = {}): RootRecord[] {
-  let names: string[];
+/** The file names of the stored roots; none when no root was ever stored. */
+function rootNames(): string[] {
   try {
-    names = fs.readdirSync(rootsDir());
+    return fs.readdirSync(rootsDir()).filter(name => name.endsWith('.json') && ROOT_HANDLE.test(name.slice(0, -'.json'.length)));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw err;
   }
-  return names
-    .filter(name => name.endsWith('.json') && ROOT_HANDLE.test(name.slice(0, -'.json'.length)))
-    .flatMap(name => {
-      try {
-        const record = parseRoot(path.join(rootsDir(), name));
-        return record ? [record] : [];
-      } catch (err) {
-        if (!options.skipDamaged) throw err;
-        return [];
-      }
-    });
-}
-
-/** The root that holds a worker session, so a continuation stays under its budget. */
-export function findRootOfSession(sessionHandle: string): RootRecord | null {
-  return eachRoot().find(root => root.tasks.some(task => taskHasSession(task, sessionHandle))) ?? null;
-}
-
-/** The root that holds a task. */
-export function findRootOfTask(taskHandle: string): RootRecord | null {
-  return eachRoot().find(root => root.tasks.some(task => task.taskHandle === taskHandle)) ?? null;
 }
 
 /**
- * Removes roots past their retention that no running task uses.
+ * The root with a task that `holds`, or null when no root has one.
+ * @param sought - Names what is looked for in the error.
+ * @throws `PROTOCOL_ERROR` without a match while a root is damaged or cannot be read.
+ */
+function findRoot(sought: string, holds: (task: RootTask) => boolean): RootRecord | null {
+  let found: RootRecord | null = null;
+  const unread = eachRecord(rootNames(), name => {
+    if (found) return;
+    const root = parseRoot(path.join(rootsDir(), name));
+    if (root?.tasks.some(holds)) found = root;
+  });
+  if (found || !unread.length) return found;
+  // Severe on purpose: one unread root refuses this lookup of each session or task without a readable root until
+  // it can be read or the user acts. Taking it for no root would start work outside its limits.
+  const refused = unread.filter(({ error }) => refusedReadCode(error.cause)).map(({ name }) => name);
+  const damaged = unread.filter(({ name }) => !refused.includes(name)).map(({ name }) => name);
+  const advice = [
+    // The file of a refused read can be healthy, so only the damaged ones are named for deletion.
+    ...(refused.length
+      ? [`The system refused to read ${refused.join(', ')}: try again shortly, or check the permissions of the file.`]
+      : []),
+    ...(damaged.length
+      ? [
+          `If the work of a damaged root is no longer needed, delete its file (${damaged.join(', ')}) in ${redactDiagnostic(rootsDir())} and try again.`,
+        ]
+      : []),
+    'Or start a new task without session_handle and parent_task, restating the work.',
+  ];
+  throw new ToolError(
+    'PROTOCOL_ERROR',
+    `${unread.map(({ error }) => error.message).join(' ')} The root of ${sought} could be ${unread.length > 1 ? 'one of these' : 'this one'}, and its limits would then be passed. ${advice.join(' ')}`,
+  );
+}
+
+/**
+ * The root that holds a worker session, so a continuation stays under its budget.
+ * @throws `PROTOCOL_ERROR` when only a root that cannot be read could hold it.
+ */
+export function findRootOfSession(sessionHandle: string): RootRecord | null {
+  return findRoot(`session ${sessionHandle.slice(0, 80)}`, task => taskHasSession(task, sessionHandle));
+}
+
+/**
+ * The root that holds a task.
+ * @throws `PROTOCOL_ERROR` when only a root that cannot be read could hold it.
+ */
+export function findRootOfTask(taskHandle: string): RootRecord | null {
+  return findRoot(`task ${taskHandle.slice(0, 80)}`, task => task.taskHandle === taskHandle);
+}
+
+/**
+ * Removes roots past their retention that no running task uses. One that cannot be read or removed is
+ * named in a warning and stays.
  * @param now - Reference time in epoch milliseconds.
  * @param keep - Root handle to spare, such as one the caller is about to reserve.
  */
 export function pruneRoots(now = Date.now(), keep?: string): void {
-  for (const root of eachRoot()) {
-    if (root.rootHandle === keep) continue;
-    if (now - Date.parse(root.createdAt) >= ROOT_RETENTION_MS && !root.tasks.some(isRootTaskActive)) {
-      fs.rmSync(rootFile(root.rootHandle), { force: true });
-    }
-  }
+  sweepRecords(rootNames(), name => {
+    const file = path.join(rootsDir(), name);
+    const root = parseRoot(file);
+    if (!root || root.rootHandle === keep) return;
+    if (now - Date.parse(root.createdAt) >= ROOT_RETENTION_MS && !root.tasks.some(isRootTaskActive)) fs.rmSync(file, { force: true });
+  });
 }

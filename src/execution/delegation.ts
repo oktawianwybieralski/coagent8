@@ -781,16 +781,27 @@ export async function cancelRootTasks(rootHandle: string, waitMs = CANCEL_SETTLE
  * Finds the root of a request: the named one, or that of its parent or of the session it continues.
  * @returns The root, or null when the request starts a new one.
  * @throws `SESSION_INVALID` for a root or parent this data directory does not have, `INPUT_LIMIT`
- * when they name different roots.
+ * when they name different roots, `PROTOCOL_ERROR` when a damaged root leaves open which one it is.
  */
 function requestedRoot(start: Pick<BackgroundTaskStart, 'root' | 'args'>): string | null {
   const named = start.root?.handle;
-  if (named && !readRoot(named)) throw new ToolError('SESSION_INVALID', `No root ${named.slice(0, 80)} in this data directory.`);
+  const namedRoot = named ? readRoot(named) : null;
+  if (named && !namedRoot) throw new ToolError('SESSION_INVALID', `No root ${named.slice(0, 80)} in this data directory.`);
   const parent = start.root?.parentTask;
   const ofParent = parent ? findRootOfTask(parent)?.rootHandle : undefined;
   if (parent && !ofParent) throw new ToolError('SESSION_INVALID', `No task ${parent.slice(0, 80)} in a root of this data directory.`);
   const session = start.args.session_handle;
-  const ofSession = typeof session === 'string' ? findRootOfSession(session)?.rootHandle : undefined;
+  let ofSession: string | undefined;
+  if (typeof session === 'string' && !start.root?.freshSession) {
+    try {
+      ofSession = findRootOfSession(session)?.rootHandle;
+    } catch (err) {
+      // The continued task settles the root. Without it a damaged root could be the session's own, and
+      // joining the named one would leave the limits of the damaged one behind.
+      const settled = namedRoot?.tasks.some(task => task.taskHandle === start.root?.continuesTask);
+      if (!settled || errorCodeOf(err) !== 'PROTOCOL_ERROR') throw err;
+    }
+  }
   const roots = new Set([named, ofParent, ofSession].filter((root): root is string => Boolean(root)));
   if (roots.size > 1) throw new ToolError('INPUT_LIMIT', 'root_handle, parent_task and session_handle name different roots.');
   return [...roots][0] ?? null;
@@ -866,8 +877,11 @@ export interface BackgroundTaskStart {
   requestSignal?: AbortSignal | null;
   /** Caller's pre-launch budget from server setup, so elapsed setup time is deducted cleanly. */
   callerBudget?: ExecutionBudget;
-  /** The root to join and the parent to name; without either a new root starts with `limits`. */
-  root?: { handle?: string; parentTask?: string; continuesTask?: string; limits?: Partial<RootLimits> };
+  /**
+   * The root to join and the parent to name; a new root, for a request that belongs to none, starts with `limits`.
+   * `freshSession` says that the session was created for this start, so no root can hold it yet.
+   */
+  root?: { handle?: string; parentTask?: string; continuesTask?: string; freshSession?: boolean; limits?: Partial<RootLimits> };
   /** Configured turn timeout limits; defaults to `resolveExecutionLimits(loadConfig())`. */
   limits?: Partial<ExecutionLimits>;
   /** Extra delegation continuation fields persisted on the task record (#330). */
@@ -905,8 +919,11 @@ export interface DelegationStart {
   supervise?: Supervise;
   /** Holds the whole work tree whatever the scope. */
   exclusive?: boolean;
-  /** The root to join and the parent to name; without either a new root starts with `limits`. */
-  root?: { handle?: string; parentTask?: string; continuesTask?: string; limits?: Partial<RootLimits> };
+  /**
+   * The root to join and the parent to name; a new root, for a request that belongs to none, starts with `limits`.
+   * `freshSession` says that the session was created for this start, so no root can hold it yet.
+   */
+  root?: { handle?: string; parentTask?: string; continuesTask?: string; freshSession?: boolean; limits?: Partial<RootLimits> };
   /** Configured turn timeout limits; defaults to `resolveExecutionLimits(loadConfig())`. */
   limits?: Partial<ExecutionLimits>;
   /** Extra delegation continuation fields persisted on the task record (#330). */
@@ -1066,12 +1083,16 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
 
   try {
     const joined = requestedRoot(start);
-    try {
-      pruneTasks();
-      pruneRoots(undefined, joined ?? undefined);
-    } catch (err) {
-      // Old records are housekeeping; a new task does not depend on removing them.
-      process.stderr.write(`CoAgent8: old tasks were not removed: ${redactDiagnostic((err as Error).message, 512)}\n`);
+    // Old records are housekeeping: neither a new task nor the other sweep depends on removing them.
+    for (const [kind, sweep] of [
+      ['tasks', () => pruneTasks()],
+      ['roots', () => pruneRoots(undefined, joined ?? undefined)],
+    ] as const) {
+      try {
+        sweep();
+      } catch (err) {
+        process.stderr.write(`CoAgent8: the removal of old ${kind} did not finish: ${redactDiagnostic((err as Error).message, 512)}\n`);
+      }
     }
     const clock = start.options.clock ?? (() => performance.now());
     const rootHandle = joined ?? (await createRoot(start.root?.limits)).rootHandle;
@@ -1205,9 +1226,9 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     const storeResult = async (result: DelegationTask['result']) => {
       await store({ result }).catch(logUnstored);
     };
-    /** Never rejects: a waiter must learn the end, and nobody awaits this but the shutdown. */
     /** Whether the final state was stored; a reader cannot learn the end when it was not. */
     let finalStored = false;
+    /** Never rejects: a waiter must learn the end, and nobody awaits this but the shutdown. */
     const finish = async (update: Pick<DelegationTask, 'state' | 'result' | 'sessionHandle' | 'review' | 'resumeAfter'>) => {
       if (!task) return;
       const session = start.role === 'delegate' ? getSession(update.sessionHandle) : null;
