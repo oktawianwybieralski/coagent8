@@ -23,6 +23,7 @@ import type { AdapterEvent, ConversationEvent, ProviderId, BackendReadContext, E
 import { SESSION_LIMIT, getHistoryDir, fileFor, logFileFor, sizeIfExists, validateEvent, sanitize } from './types.js';
 import { load, invalidateHistoryCache } from './reader.js';
 import { reserveCapacity, releaseCapacity, adjustCapacityMeta, pruneHistoryDirectoryInternal } from './retention.js';
+import { ownProcessIdentity } from '../activity.js';
 
 /** Bytes read per step while scanning a log backward for its last record. */
 const TAIL_BLOCK_BYTES = 8 * 1024;
@@ -223,6 +224,8 @@ export function createHistoryWriter(
         const dir = getHistoryDir();
         await fs.mkdir(dir, { recursive: true, mode: 0o700 });
         const sessionLockFile = path.join(dir, `${handle}.lock`);
+        // The sweeps under these locks ask which sessions are active (#417).
+        ownProcessIdentity();
         await withFileLock(
           sessionLockFile,
           async () => {
