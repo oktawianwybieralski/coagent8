@@ -34,7 +34,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { spawn, ChildProcess } from 'node:child_process';
+import { spawn, ChildProcess, type SpawnOptions } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import type { Duplex } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
@@ -160,15 +160,34 @@ export function withWorkerGroups<T>(run: () => Promise<T>, observer: WorkerStart
  * @param env - Its environment.
  * @param helper - The Windows job helper to start it through.
  * @returns The process, whose three standard streams are pipes.
+ * @throws When no descriptors are left for its streams.
  */
 export function launch(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, helper?: string): ChildProcess {
   return process.platform !== 'win32' ? launchPosix(command, args, cwd, env) : launchWindows(command, args, cwd, env, helper);
 }
 
+/**
+ * Spawns a process that has its streams.
+ * @param program - The program to name in the error; `command` can be a wrapper that starts it.
+ * @remarks
+ * Without free descriptors (EMFILE, ENFILE) Node returns a child without `stdio` and `pid` and
+ * emits its `error` later, which ends this server when nobody listens
+ * (Node 24.19.0, `lib/internal/child_process.js`).
+ */
+function spawnWithStreams(program: string, command: string, args: string[], options: SpawnOptions): ChildProcess {
+  const proc = spawn(command, args, options);
+  if (!proc.stdio) {
+    // The throw below reports it.
+    proc.on('error', () => {});
+    throw new Error(`The CLI could not be started: too many open files (EMFILE or ENFILE) to start ${program}.`);
+  }
+  return proc;
+}
+
 function launchPosix(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): ChildProcess {
   const guarded = guardedCommand(command, args, env);
-  if (!guarded) return spawn(command, args, { cwd, env, stdio: 'pipe', shell: false, detached: true });
-  const proc = spawn(guarded.command, guarded.args, {
+  if (!guarded) return spawnWithStreams(command, command, args, { cwd, env, stdio: 'pipe', shell: false, detached: true });
+  const proc = spawnWithStreams(command, guarded.command, guarded.args, {
     cwd,
     env,
     stdio: ['pipe', 'pipe', 'ignore', 'pipe', 'pipe'],
@@ -198,8 +217,14 @@ function releaseGuard(proc: ChildProcess): Promise<void> {
 
 function launchWindows(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, helper: string | undefined) {
   return helper
-    ? spawn(helper, [command, ...args], { cwd, env, stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'], shell: false, windowsHide: true })
-    : spawn(command, args, { cwd, env, stdio: 'pipe', shell: false, windowsHide: true });
+    ? spawnWithStreams(command, helper, [command, ...args], {
+        cwd,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'],
+        shell: false,
+        windowsHide: true,
+      })
+    : spawnWithStreams(command, command, args, { cwd, env, stdio: 'pipe', shell: false, windowsHide: true });
 }
 
 /** A pipe of a run started through the job helper; `undefined` for any other run. */
