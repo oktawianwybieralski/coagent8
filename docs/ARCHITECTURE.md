@@ -2132,8 +2132,10 @@ task, and the caller continues with the session handle.
 turn of a message or a continued review, keeps that turn's warnings after its own, each marked once with
 `Earlier turn: `, so none reads as current. A text the later turn reports itself stands once, unmarked;
 equal earlier ones stand once; together the earlier ones are cut silently at the cap of a turn's adapter
-warnings (five), the oldest first. A turn refused before it starts, or a failed continuation, leaves
-the earlier result as it was. A delegated task also keeps the denied access its earlier turns observed.
+warnings (five), the oldest first. The warning that a turn's process tree was not confirmed ended is
+still current: it stays unmarked, once, and outside that cap. A turn refused before it starts, or a
+failed continuation, leaves the earlier result as it was. A delegated task also keeps the denied access
+its earlier turns observed, equal denials once.
 
 ## Owner decisions
 

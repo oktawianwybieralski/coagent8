@@ -565,8 +565,8 @@ test('the tool definition offers the loop', () => {
   assert.equal(getCanonicalDelegateToolDefinition().inputSchema.properties.loop.type, 'boolean');
 });
 
-/** A CLI that answers each turn with the next list of warnings. */
-async function withWarningTurns(turns, run) {
+/** A CLI that answers each turn with the next list of warnings, and of denials when given. */
+async function withWarningTurns(turns, run, denials = []) {
   const original = adapterRegistry.agy;
   let turn = 0;
   adapterRegistry.agy = {
@@ -583,6 +583,7 @@ async function withWarningTurns(turns, run) {
         nativeSessionId: '11111111-2222-3333-4444-555555555555',
         model: AGY_MODEL,
         output: `Report ${turn}.`,
+        denials: denials[turn - 1],
       };
     },
   };
@@ -661,6 +662,15 @@ test('over two fix rounds earlier warnings are marked once, not repeated, and ca
     'Earlier turn: A1',
     'Earlier turn: A2',
   ]);
+});
+
+test('fix rounds keep the denied access of earlier turns, equal denials once (#407)', async () => {
+  const read = { operation: 'read', path: '/outside/a.txt', reason: 'sandbox' };
+  const write = { operation: 'write', path: '/outside/a.txt', reason: 'sandbox' };
+  const result = await withWarningTurns([[], [], []], () => delegateOnAgy({ supervise: failingLoop }), [[read, write], [{ ...read }]]);
+  assert.equal(result.loop.fixRounds, 2);
+  assert.deepEqual(result.result.denials, [read, write]);
+  assert.ok(result.warnings.includes('The worker was denied access and changed no file.'), JSON.stringify(result.warnings));
 });
 
 test('a fix turn refused before it starts leaves the warnings unmarked (#407)', async () => {

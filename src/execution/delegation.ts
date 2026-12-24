@@ -96,10 +96,11 @@ const MAX_EARLIER_OUTPUT_BYTES = 1024 * 1024;
 
 /**
  * A later turn's result with the earlier warnings and denials. Denials are kept because what was
- * refused stays refused access of this task, whatever a later turn did.
+ * refused stays refused access of this task, whatever a later turn did; equal ones stand once.
  */
 function afterReplacedTurn(earlier: TaskExecutionResult, next: TaskExecutionResult): TaskExecutionResult {
-  const denials = [...(earlier.result.denials ?? []), ...(next.result.denials ?? [])];
+  const all = [...(earlier.result.denials ?? []), ...(next.result.denials ?? [])];
+  const denials = [...new Map(all.map(denial => [JSON.stringify([denial.operation, denial.path, denial.reason]), denial])).values()];
   return withEarlierWarnings(earlier.warnings, { ...next, result: { ...next.result, ...(denials.length ? { denials } : {}) } });
 }
 
