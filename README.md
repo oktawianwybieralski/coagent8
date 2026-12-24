@@ -208,8 +208,8 @@ supports stdio MCP in Agent mode through the same definition, following
   A call can also set a strict price limit.
 - **Sessions you can continue.** A follow-up with the session handle keeps the
   other agent's context; history is paged and scoped to the workspace.
-- **Quiet, bounded processes.** No shell, no console windows, only processes
-  CoAgent8 started, bounded buffers and one deadline for the whole call.
+- **Quiet, bounded processes.** No command text parsed by a shell, no console
+  windows, only processes CoAgent8 started, bounded buffers and one deadline for the whole call.
 - **Self-diagnosing.** `doctor` lists models, efforts and prices and checks
   installation, sign-in and quota; `issue` prepares a filled-in, sanitized bug report for you to review.
 - **Skills and editor integration.** One skill per function for each CLI's
@@ -360,10 +360,18 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
 
 ### Safety and bounds
 
-- `shell: false`; prompts go through stdin, at most 4 MiB.
-- Cancellation and deadlines interrupt Codex and Claude Code through their own
-  protocol, then stop only the process CoAgent8 started (Windows: its handle;
-  POSIX: its process group). Nothing is selected by process ID or name.
+- No shell parses the command of a backend CLI or a check. On Linux and macOS a fixed
+  launch script usually gets the program and its arguments as separate parameters and
+  replaces itself with the program; the rest start directly. Prompts go through stdin,
+  at most 4 MiB.
+- Cancellation and deadlines interrupt Codex and Claude Code through their own protocol,
+  then stop only what CoAgent8 started (Windows: the job that holds the process and its
+  children, or the process alone; POSIX: its process group). Nothing is selected by
+  process ID or name.
+- If the server itself is killed, the processes of its turns end too: at once on Windows
+  with the job helper, usually within seconds and at most about 50 on Linux and macOS.
+  There, a process that started its own session can stay, and a few setups run without
+  this protection ([limits](docs/ARCHITECTURE.md#posix-server-death-186)).
 - Output is bounded: 512 KiB per collected backend answer (16 MiB per backend turn event-stream line by default, configurable from 1 to 511 MiB or turned off with `null` via `limits.maxEventLineMiB`; non-turn reads keep 512 KiB), 1 MiB per response.
 - `timeout_ms` (minimum 100 ms) covers Git, preparation, approval, the turn and
   teardown, with progress notifications. Synchronous calls (`consult`, `review`,
@@ -737,7 +745,7 @@ Independent review of Git changes with a server-derived `Verdict: READY | BLOCKE
 - `scope` (string, default `"uncommitted"`): Git scope to review: `"uncommitted"`, `"staged"`, a commit, a branch or a range `a...b`.
 - `target` (string, optional): Accepted alias of `scope`; used when `scope` is omitted.
 - `instructions` (string, optional): Extra review focus (acceptance criteria or risky areas). Adds to the full review and never narrows it. Pass the text itself rather than a path to a local or Git-ignored note file: CoAgent8 warns without blocking when `instructions` references an existing file missing from the reviewer's copy. Default: `"Review correctness, security, edge cases and architecture."`.
-- `checks` (string[], optional): Commands the server runs on the reviewed state before the model turn (one command with arguments, no shell). Requires user approval via MCP form unless listed verbatim in `allowedChecks`. If a check modifies reviewed files, the review fails with `POLICY_DENIED` before any turn starts.
+- `checks` (string[], optional): Commands the server runs on the reviewed state before the model turn (one command with arguments, not parsed by a shell). Requires user approval via MCP form unless listed verbatim in `allowedChecks`. If a check modifies reviewed files, the review fails with `POLICY_DENIED` before any turn starts.
 - `reviewer_checks` (`"none" | "run"`, default from `review.reviewerChecks`, which defaults to `"none"`): Whether the reviewer may run project checks in its snapshot. `"none"`: the reviewer is told to read Git, files and searches, may use the network, and is told to run no typecheck, tests, builds or other project commands (`CHECKS: not run by the reviewer`) and relies on server `checks`. `"run"`: reviewer may run project checks itself, though only server `checks` are gate evidence.
 - `request_id` (string, optional): Caller-supplied idempotency key for `mode: "async"` per workspace, shared with the other tools that take one; `mode: "sync"` ignores it. A repeat with the same arguments returns the existing task without a second turn; reusing it with different arguments fails with `INPUT_LIMIT`. The work tree is not one of the arguments: after it changes, the same id still returns the earlier task and its review, so use a new id to review the new state.
 - Execution parameters: `backend` (`"auto"` follows the effective routing: when it does not fix one backend, which a concrete `defaultBackend` does unless `routing.strategy` is `"smart_quota"`, it prefers a CLI other than the caller's among the eligible backends; a model or price constraint can also move it away from an ineligible default), `model`, `reasoning_effort`, `output_price_below`, `session_handle` (re-reviews in the same session; a repeat of a completed review with complete coverage and input, the same snapshot, scope, instructions, effective `reviewer_checks`, backend, model and effective reasoning effort, and no server `checks` returns the earlier verdict without a model turn), `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
@@ -1009,8 +1017,9 @@ Complete example `config.json`:
 - **Leftover agy processes on Windows.** Cancelling or timing out an agy turn
   stops agy itself, but a process agy started outside it, such as one of its MCP
   servers, can keep running until it exits or the CoAgent8 server stops.
-- **Parent crash on macOS and Linux.** If the host dies unexpectedly, the
-  processes CoAgent8 started are not cleaned up.
+- **Killed server on macOS and Linux.** A process that started its own session can
+  outlive a killed CoAgent8 server, and in a few setups so can the whole turn
+  ([limits](docs/ARCHITECTURE.md#posix-server-death-186)).
 - **Default model price.** A plain `consult` with no model and no price limit
   runs the backend's default model (still subject to your approval thresholds);
   pass `output_price_below` or a model to bound the price.

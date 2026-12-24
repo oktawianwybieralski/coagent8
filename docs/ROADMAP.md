@@ -87,7 +87,8 @@ the single runner (#208, #211), documentation access for Codex delegates
 ([milestone](https://github.com/oktawianwybieralski/coagent8/milestone/3)):
 release-candidate acceptance (#148, #149, #150, #156, #158, #166, #172, #184,
 #189), wake-up for Codex and agy (#113, #114, with #137), plugins (#151),
-form-less consent (#154), POSIX cleanup and agy isolation (#186, #239), the
+form-less consent (#154), the native runs of the POSIX cleanup after a server
+death, which is built (#186), agy isolation (#239), the
 remaining findings (#199, #200, #203, #235), the rest of the single runner
 (#208, #211), documentation access for Codex delegates (#227), the agy schema
 stall (#138), the additions requested after
@@ -234,7 +235,7 @@ keep their text in [ROADMAP at `a7c6f72`](https://github.com/oktawianwybieralski
 | `CLI-FIRST-001` | #170 |
 | `CLIMGMT-001` | #150 |
 | `COAGENT-001` to `COAGENT-008` | #159 to #166 |
-| `CUR-011` (POSIX parent-death cleanup) | #186 |
+| `CUR-011` (POSIX parent-death cleanup; built, what remains is in [ARCHITECTURE](ARCHITECTURE.md#posix-server-death-186)) | #186 |
 | `CUR-013` (other-tree review) | #187 |
 | `DELEGATE-001` (`001a` is #113, `001d` is #114, `001e5` is #192) | #168 |
 | `DOCS-003`, `PROPOSALS-001i` | #183 |

@@ -767,12 +767,16 @@ so accounted capacity is not an instantaneous physical disk ceiling.
 
 ## Processes and backend profiles
 
-Processes use shell: false, prompts on stdin and hidden Windows launches.
-Interrupt Codex/Claude through their protocol, then force-stop owned processes
-after bounded grace; agy has no supported headless interrupt. Windows targets only
-the owned root handle; native descendants depend on backend cleanup. POSIX owns
-a detached process group, SIGTERM then SIGKILL. Never select by PID/PPID/name or
-poll descendants. Unexpected POSIX parent-death cleanup remains open.
+No shell parses the command of a backend CLI or a check: processes use shell: false, and on Linux
+and macOS a fixed [launch script](#posix-server-death-186) gets the program and its arguments as
+separate parameters and replaces itself with the program, except where a CLI starts unguarded.
+Prompts go through stdin, and Windows launches are hidden. Interrupt Codex/Claude through their
+protocol, then force-stop owned processes after bounded grace; agy has no supported headless
+interrupt. Windows ends the helper's job with every process in it; without the helper it stops only
+the owned root handle, and native descendants depend on backend cleanup. POSIX owns a detached
+process group, SIGTERM then SIGKILL. Never select by PID/PPID/name or poll descendants. A server
+that dies without its teardown leaves the end of its POSIX groups to a [guard inside each
+group](#posix-server-death-186).
 
 Protocol grace is three seconds; POSIX forced cleanup follows 250 ms (agy two
 seconds); inherited pipes drain for at most two seconds after root exit.
@@ -1863,7 +1867,7 @@ its end, so idle time between calls does not count and tasks running side by sid
 call limit and `maxConcurrent` bound how much work runs in parallel. Every write of the record notes
 the tasks it sees running (`seenAt`), and a running task's server notes it once a minute, so a task
 whose server died without recording its end counts up to the last time it was seen; what a write counted stays counted, a refused reservation included. Times of a root are read on its own timeline: the clock plus the record's `clockOffsetMs` (absent in older records, meaning 0). Every write after the one creating the record, under the record's lock, raises the offset when the clock is behind that timeline, so after a clock is set back the timeline goes on: a recorded interval is not shortened, a new task starts after the recorded ones, and new work counts at its real length. Each of these writes also stores the host's monotonic clock with the timeline's now (`hostClock`, #235; `src/sessions/host-clock.ts`), and on the same boot the timeline advances by the larger of what that clock and the wall clock measured since, so a clock set back by any amount while tasks run gives a concurrent reservation no time they used and charges none extra. A clock set forward counts the jump as running time, which fails closed. A task's own server measures its running time monotonically and passes it with every note and its end, so a clock set back while it runs loses no time, also by less than the time since the last write; a measured time ahead of the clock raises the offset by as much, so a later write does not read it as a clock set back. Only a task whose server died counts to its last note. The stored reading is not used when it is absent (older records), when it belongs to another boot, or when the rest of the record no longer matches the digest stored with it (a server from before #235, which keeps the field but does not update it, wrote last). Since the task's own time reaches the root only with the next note, a clock found set back while tasks run then moves the timeline a full note interval (a minute) past the latest written time and notes them up to there, at most one interval too many per change, so another task cannot reserve time they may have used; without the reading, a clock set back by less than the time since the last write stays unnoticed until that note. Another boot shows as a lower monotonic value, on Linux also as another `boot_id`. Windows and macOS name no boot without starting a program, so there a reboot followed by a longer uptime passes for the same boot: the timeline still goes on from the last write, and no server noted before the reboot has survived it. Time asleep counts as the wall clock shows it, on Linux too, whose monotonic clock stops meanwhile. A task's deadline is what is left of the running time, measured on its server's clock. A reservation that reached no turn gives its call back and leaves the record, but the time only it covered, such as a form left open, stays in `refundedMs`. A worker that
-outlives its server on POSIX counts while it is seen and up to its last note after that. Past
+has not ended yet after its server on POSIX counts while it is seen and up to its last note after that. Past
 `maxMinutes`, a new task or child is refused; a continuation of a session of the root, its rounds and
 its recovery turn may run until `maxMinutes + graceMinutes` (0 allows none), so a task stopped by the
 limit can be finished. A task running when the limit is reached stops then; finishing it takes a
@@ -1892,7 +1896,7 @@ charged just before it starts, a loop's review included. A deadline that passes
 during that charge leaves it spent, which costs nothing: the task's time is over. After a crash
 the charge stays; an entry without a session started no turn, and one with a session reads as possibly
 interrupted, as its record says. A task of a dead server stops counting as running only when its writer
-record shows no worker that can have outlived it (#186). A task whose process tree could not be confirmed
+record shows no worker that is still ending (#186). A task whose process tree could not be confirmed
 ended keeps its place in the root until its server ends, like its writer slot, and a cancel reports it as still stopping.
 
 **Cancel.** `cancel` with `root_handle` marks the root cancelled under the same lock, so no
@@ -1902,7 +1906,7 @@ a second, which reaches other server processes and also stops the checks and rev
 another server's turn past its last check can still start, and it stops within that second; five
 failed reads in a row stop the worker too, as a root nobody can read could not cancel it. Nothing
 signals a process by a recorded PID. The answer lists what ended, what is still stopping, and tasks
-whose server died, whose processes can outlive it on POSIX (#186).
+whose server died, whose processes normally end some seconds after it on POSIX ([guard](#posix-server-death-186)).
 
 **Native runs (Windows, 2026-11-05, real Codex, Claude Code and agy through the built server over MCP stdio).** On each backend: two workers ran at once on disjoint scopes and wrote their files, an overlapping start was refused, and cancelling the root ended two running workers as `cancelled`. Claude ran below a price limit, as this client shows no form. POSIX is not run.
 
@@ -1989,6 +1993,66 @@ such as a running service or an existing browser instance. A program that needs 
 the job gets `ERROR_ACCESS_DENIED`; `WINDOWS-001e` tests browsers and Git credential
 helpers natively.
 
+## POSIX server death (#186)
+
+A server that dies without its teardown (SIGKILL, a crash, the OOM killer) can signal nothing, and a
+process ID kept elsewhere may name a foreign process by then. So `launch` in `process.ts`, which
+`runCommand` and the setup checks (`src/integrations/rpc.ts`) use, starts every CLI through a small
+shell script (`src/execution/runtime/server-death-guard.ts`): the shell leads the new
+process group, leaves a guard in it and becomes the CLI with `exec`. The guard waits on a pipe the
+server holds, and the system closes that pipe however the server ends.
+
+**Guaranteed.** After the server's death every process still in the CLI's group gets SIGTERM.
+SIGKILL follows once the CLI has ended, checked every second, or after 50 seconds. A stopped and
+continued server changes nothing. The CLI keeps its process ID, arguments, directory, standard
+streams, exit code and signal, and inherits no extra descriptor. After a normal end the server
+releases the guard. In a turn or a check, a program the shell cannot start is `CLI_NOT_FOUND` or
+`PROCESS_ERROR`, told by the exit code, the shell's name and the script's interpreter, not by the
+shell's words, which follow the user's language. What the shell itself reports while it starts, such
+as a locale that is not installed, never reaches the CLI's standard error, which travels on a
+descriptor of its own until the `exec`.
+
+**Why 50 seconds.** `codex app-server` (source of 0.164.0 and 0.180.0) reacts to the end of its input
+with up to 30 seconds of request draining and then ends its threads, all inside a deadline of 45
+seconds. Killed earlier it could not end the commands it runs in their own sessions, and those would
+stay for good. A CLI that ends sooner shortens the wait, so only one that hangs lives that long.
+
+**Writer slot.** The guard is a member of the group and ends last, up to about a second after the CLI
+because it looks once per second. Until then the work tree's writer slot stays taken: a client that
+restarts its server and continues the task within that time gets `SESSION_BUSY` and can send again
+shortly after. The refusal names `kill -KILL` for a group that stays, since the guard ignores SIGTERM
+and has already sent it to the group.
+
+**Environment.** dash and busybox drop variables whose names are not identifiers (`a-b`,
+`npm_config_//registry...`, exported bash functions), so the script runs in `/bin/bash -p` where that
+exists; `-p` neither runs `BASH_ENV` nor imports functions. Otherwise `/bin/sh` runs it. Shells still
+maintain their own variables, such as `PWD` and an exported `SHELLOPTS`. The guard alone drops
+`TMOUT`, which would end its wait in bash, and looks for `sleep` in the system's directories first, so
+a replacement on the user's `PATH` counts only where these have none; the CLI gets both variables
+unchanged. macOS purges `DYLD_*` variables when a protected program such as `/bin/bash` starts (Apple,
+System Integrity Protection Guide, "Runtime Protections"), so a CLI there does not get them.
+
+**Not guaranteed.**
+
+- A descendant in its own session or process group is outside the guard's reach. Codex starts its
+  shell commands that way. They stay when Codex does not end them before its own deadline or is
+  killed; on Linux Codex also asks the kernel to send such a command SIGTERM when it dies, on macOS
+  there is no such request.
+- A guard killed on its own ends nothing.
+- When the system refuses the fork that starts the guard (process limit) after it allowed the one
+  before it, the CLI runs without a guard, and nothing reports it.
+- Without `/bin/bash`, an environment with such names starts the CLI unguarded, so that it keeps them.
+  A server that is process 1 starts every CLI unguarded, as it would never reap the guards.
+- Under another process 1 that does not reap, each ended guard stays as a zombie in its group: every
+  launch then takes the full signal grace longer and the group looks alive. Use an init (`docker run --init`).
+
+**Measured** on 2026-12-24 on Ubuntu 24.04 (WSL 2) with Node 24.19.0 and 26.15.1, with fixture CLIs of
+all three backends: a killed server's delegate and review turns, with a descendant that ignores
+SIGTERM, ended within 3 seconds, a CLI with three seconds of cleanup finished it, and one that ignores
+SIGTERM was killed after 50 seconds. A launch costs about 1.6 ms more (median 3.2 instead of 1.6 ms).
+dash and busybox ash were run as the script's shell too, and so was bash 3.2, the version of the
+`/bin/bash` of macOS (Debian's 3.2.39). NOT_RUN: native CLI turns, and macOS outside CI.
+
 ## Asynchronous delegation and caller wake-up (DELEGATE-001c)
 
 Owner request 2026-10-21: `delegate` delegates. The call returns as soon as the
@@ -2007,8 +2071,8 @@ there is no `queued` state on disk, because a task is recorded only when its tur
 task record (`<data>/delegations/`) stores the result before the writer is released and turns
 final after the release, so a woken caller can delegate again at once. A `request_id` reused for
 another request is refused, the root and parent included in what it stands for. A task of a dead server reads `interrupted` with a warning, because
-on POSIX its process group can outlive the server (`CUR-011`); the writer record stores those groups
-and is not taken over while one lives, so a second delegation cannot overlap that worker. A Codex scope reaching a folder that does not inherit the workspace's permissions is refused before the
+on POSIX its process group normally ends some seconds after the server and a process outside that group can stay (#186); the writer record stores those groups
+and is not taken over while one lives, so a second delegation cannot overlap a worker still in its group. A Codex scope reaching a folder that does not inherit the workspace's permissions is refused before the
 turn on Windows, because Codex's grant stops above it (#127). A worker
 starts only after that mark is stored, and a crash or a failed later write leaves it, which refuses
 takeover until the user deletes the record (#108). A final state the data directory refuses is left as a short note in a directory of the user's under the
@@ -2138,7 +2202,7 @@ arbitrary `checks` strings.
 
 **As built, first slice (`loop: true`, owner decision 2026-11-02).** The server runs `checks` after
 the worker, with the user's account and outside any sandbox, ahead of `COAGENT-002`'s bounded command
-profile. They execute code the worker may have changed, so an argument list without a shell limits
+profile. They execute code the worker may have changed, so an argument list that no shell parses limits
 their syntax only. A check runs only if it is an exact entry of `allowedChecks` in the user's
 configuration, or the user approves it on a form before the task starts; a calling agent cannot approve
 one. Only an accepted form, checked or left unchecked, is reported as the user's answer. A declined or
@@ -2235,7 +2299,7 @@ only with a new owner decision; details and evidence remain in Git history.
 | CUR-007 | Preparation excluded from timeout/footer | EXEC-001, CLI-INTERACT-001 |
 | CUR-008 | Mandatory disk session; first handle only at return | SESSION-001, COAGENT-004 |
 | CUR-009 | Auth/profile/UI evidence incomplete | DIAGNOSTICS-001, AX-003/005 |
-| CUR-011 | POSIX unexpected-parent-death cleanup absent | WINDOWS-001 |
+| CUR-011 | After an unexpected server death on POSIX, a descendant in its own session or process group stays; the rest of the turn is ended ([limits](#posix-server-death-186)) | #186 |
 | CUR-013 | Other-tree review refused, not implemented | COAGENT-004, SURFACE-001 |
 | CUR-014 | Codex Windows sandbox: the unelevated backend is verified only with the user's own `CODEX_HOME`; an isolated `CODEX_HOME` once failed closed by policy ([0.7.0 handoff notes](https://github.com/oktawianwybieralski/coagent8/blob/7eec83a/docs/delivered/0.7.0/handoff-notes.md), row 2.12d lane 4) | COAGENT-002 |
 | AX-001, AX-003 through 006 | Request estimates, config/approval/readiness/first-use gaps | Roadmap agent usability acceptance |
@@ -2281,7 +2345,7 @@ short-path mismatches on Windows:
   any parent spelling of an overridden name (Windows `Temp` beside `TEMP`). The runner
   never mutates its own `process.env`.
 - Processes: every child (npm, the VS Code CLI, the installed runtime) runs through the
-  runtime supervisor `runCommand` (`src/execution/process.ts`): no shell, 512 KiB output
+  runtime supervisor `runCommand` (`src/execution/process.ts`): no command text parsed by a shell, 512 KiB output
   bound, deadline and owned teardown. On Windows the VS Code `code.cmd` shim is resolved to
   the `Code.exe` and `cli.js` it starts with `ELECTRON_RUN_AS_NODE=1`; a shim of another
   shape is refused, never run through `cmd.exe`.
