@@ -767,7 +767,9 @@ so accounted capacity is not an instantaneous physical disk ceiling.
 
 ## Processes and backend profiles
 
-Processes use shell: false, prompts on stdin and hidden Windows launches.
+No command text is parsed by a shell: processes use shell: false, and on Linux and macOS a fixed
+[launch script](#posix-server-death-186) gets the program and its arguments as separate parameters and
+replaces itself with the program. Prompts go through stdin, and Windows launches are hidden.
 Interrupt Codex/Claude through their protocol, then force-stop owned processes
 after bounded grace; agy has no supported headless interrupt. Windows targets only
 the owned root handle; native descendants depend on backend cleanup. POSIX owns
@@ -2017,7 +2019,9 @@ writer slot stays taken until then.
 **Environment.** dash and busybox drop variables whose names are not identifiers (`a-b`,
 `npm_config_//registry...`, exported bash functions), so the script runs in `/bin/bash -p` where that
 exists; `-p` neither runs `BASH_ENV` nor imports functions. Otherwise `/bin/sh` runs it. Shells still
-maintain their own variables, such as `PWD` and an exported `SHELLOPTS`. macOS purges `DYLD_*`
+maintain their own variables, such as `PWD` and an exported `SHELLOPTS`. The guard alone drops
+`TMOUT`, which would end its wait in bash, and looks for `sleep` in the system's directories first, so a
+replacement on the user's `PATH` cannot cut the 50 seconds short; the CLI gets both variables unchanged. macOS purges `DYLD_*`
 variables when a protected program such as `/bin/bash` starts (Apple, System Integrity Protection
 Guide, "Runtime Protections"), so a CLI there does not get them.
 
@@ -2189,7 +2193,7 @@ arbitrary `checks` strings.
 
 **As built, first slice (`loop: true`, owner decision 2026-11-02).** The server runs `checks` after
 the worker, with the user's account and outside any sandbox, ahead of `COAGENT-002`'s bounded command
-profile. They execute code the worker may have changed, so an argument list without a shell limits
+profile. They execute code the worker may have changed, so an argument list that no shell parses limits
 their syntax only. A check runs only if it is an exact entry of `allowedChecks` in the user's
 configuration, or the user approves it on a form before the task starts; a calling agent cannot approve
 one. Only an accepted form, checked or left unchecked, is reported as the user's answer. A declined or
@@ -2332,7 +2336,7 @@ short-path mismatches on Windows:
   any parent spelling of an overridden name (Windows `Temp` beside `TEMP`). The runner
   never mutates its own `process.env`.
 - Processes: every child (npm, the VS Code CLI, the installed runtime) runs through the
-  runtime supervisor `runCommand` (`src/execution/process.ts`): no shell, 512 KiB output
+  runtime supervisor `runCommand` (`src/execution/process.ts`): no command text parsed by a shell, 512 KiB output
   bound, deadline and owned teardown. On Windows the VS Code `code.cmd` shim is resolved to
   the `Code.exe` and `cli.js` it starts with `ELECTRON_RUN_AS_NODE=1`; a shim of another
   shape is refused, never run through `cmd.exe`.
