@@ -521,6 +521,26 @@ test('layer 2 (POSIX): a group that has exited ends teardown at once; other sign
   ]);
 });
 
+test('layer 2 (POSIX): EPERM for an ended group that is not reaped yet is no warning (#186)', async t => {
+  t.mock.property(process, 'platform', 'darwin');
+  const warnings = [];
+  let calls = 0;
+  // macOS answers EPERM while the group has only zombies, then ESRCH.
+  t.mock.method(process, 'kill', () => {
+    calls++;
+    throw Object.assign(new Error('kill'), { code: calls < 6 ? 'EPERM' : 'ESRCH' });
+  });
+  t.mock.method(process.stderr, 'write', text => {
+    warnings.push(String(text));
+    return true;
+  });
+  const started = Date.now();
+  await terminateProcessTree({ pid: 454545, exitCode: 0, signalCode: null }, 5000);
+  assert.equal(calls, 6);
+  assert.deepEqual(warnings, []);
+  assert.ok(Date.now() - started < 2500, 'the teardown ends with the group, not with the grace period');
+});
+
 test('layer 2 (POSIX): a normal exit does not wait for the signal grace', async t => {
   if (process.platform === 'win32') {
     t.skip('POSIX process-group signals only');

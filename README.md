@@ -365,8 +365,9 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   protocol, then stop only the process CoAgent8 started (Windows: its handle;
   POSIX: its process group). Nothing is selected by process ID or name.
 - If the server itself is killed, the processes of its turns end too: at once on
-  Windows, within about 10 seconds on Linux and macOS, except a process that
-  started its own session.
+  Windows, usually within seconds and at most about 50 on Linux and macOS. There,
+  a process that started its own session can stay, and a few setups run without
+  this protection ([limits](docs/ARCHITECTURE.md#posix-server-death-186)).
 - Output is bounded: 512 KiB per collected backend answer (16 MiB per backend turn event-stream line by default, configurable from 1 to 511 MiB or turned off with `null` via `limits.maxEventLineMiB`; non-turn reads keep 512 KiB), 1 MiB per response.
 - `timeout_ms` (minimum 100 ms) covers Git, preparation, approval, the turn and
   teardown, with progress notifications. Synchronous calls (`consult`, `review`,

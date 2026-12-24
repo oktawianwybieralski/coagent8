@@ -3,11 +3,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { connect } = require('../helpers/stdio.cjs');
 const { runCommand } = require('../../src/execution/process.ts');
-const { guardedCommand } = require('../../src/execution/runtime/server-death-guard.ts');
+const { guardedCommand, guardedStartFailure } = require('../../src/execution/runtime/server-death-guard.ts');
 const { isProcessAlive, isProcessGroupAlive } = require('../../src/sessions/activity.ts');
 
 // #186: a server that dies without its teardown leaves no process of a turn behind. The real server
@@ -15,7 +15,7 @@ const { isProcessAlive, isProcessGroupAlive } = require('../../src/sessions/acti
 
 const skip = process.platform === 'win32' ? 'POSIX process groups; on Windows the job helper ends the tree' : false;
 const FIXTURES = path.resolve(__dirname, '../fixtures');
-/** The guard's ten seconds for the CLI, with room for a loaded CI machine. */
+/** These CLIs end within seconds of SIGTERM; the rest is room for a loaded CI machine. */
 const GONE_WITHIN_MS = 15_000;
 
 const BACKENDS = {
@@ -240,6 +240,56 @@ test('a CLI that cannot start is still a typed error that names it (#186)', { sk
   assert.ok(noDirectory.error.message.includes(path.basename(process.execPath)), noDirectory.error.message);
   // The program's own 127 is no failed start.
   assert.equal((await runCommand(process.execPath, ['-e', 'console.error("x: not found"); process.exit(127)'])).error, undefined);
+});
+
+test('a locale that is not installed changes neither the stderr nor the diagnosis of a CLI (#186)', { skip }, async () => {
+  for (const name of ['LC_ALL', 'LC_CTYPE']) {
+    const env = { ...process.env, [name]: 'xx_XX.UTF-8' };
+    const code = `console.log(process.env.${name}); console.error('own'); process.exit(127)`;
+    const result = await runCommand(process.execPath, ['-e', code], { env });
+    assert.equal(result.stderr, 'own\n', name);
+    assert.equal(result.stdout, 'xx_XX.UTF-8\n', name);
+    assert.equal(result.exitCode, 127);
+    assert.equal(result.error, undefined, 'the CLI ran');
+  }
+});
+
+test('a failed start is recognized in any language (#186)', { skip }, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-launch-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const script = (name, interpreter) => {
+    fs.writeFileSync(path.join(dir, name), `#!${interpreter}\n`, { mode: 0o755 });
+    return path.join(dir, name);
+  };
+  const translated = 'coagent8-launch: Zeile 18: Datei oder Verzeichnis nicht gefunden\n';
+  // bash 3.2 exits with 126 for a missing interpreter, bash 5.2 with 127.
+  assert.equal(guardedStartFailure(script('missing', '/no/such/interpreter'), 126, translated).code, 'CLI_NOT_FOUND');
+  assert.equal(guardedStartFailure(script('present', '/bin/sh'), 126, translated).code, 'PROCESS_ERROR');
+  assert.equal(guardedStartFailure(path.join(dir, 'absent'), 127, translated).code, 'CLI_NOT_FOUND');
+  assert.doesNotMatch(guardedStartFailure(path.join(dir, 'absent'), 127, translated).message, /Zeile/);
+  assert.equal(guardedStartFailure(path.join(dir, 'present'), 1, translated), undefined);
+});
+
+test('the setup check leaves no CLI behind when its process is killed (#186)', { skip }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-rpc-death-'));
+  const file = path.join(dir, 'pid');
+  // The CLI stays when its input closes, so only the guard ends it.
+  const cli = "require('fs').writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 60000)";
+  const check = `require('tsx/cjs'); require('./src/integrations/rpc.ts').withStdioRpc(process.execPath, ['-e', process.argv[1], process.argv[2]], rpc => rpc.request('probe', {}))`;
+  const owner = spawn(process.execPath, ['-e', check, cli, file], { cwd: path.resolve(__dirname, '../..'), stdio: 'ignore' });
+  const group = () => (fs.existsSync(file) ? Number(fs.readFileSync(file, 'utf8')) : 0);
+  t.after(() => {
+    owner.kill('SIGKILL');
+    if (group() && isProcessGroupAlive(group())) process.kill(-group(), 'SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await until(group, 30_000, () => 'the CLI starts');
+  owner.kill('SIGKILL');
+  await until(
+    () => !isProcessGroupAlive(group()),
+    GONE_WITHIN_MS,
+    () => 'the CLI of the killed check ends',
+  );
 });
 
 test('a normal end leaves no guard and does not wait for one (#186)', { skip }, async () => {
