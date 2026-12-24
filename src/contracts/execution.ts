@@ -201,6 +201,7 @@ export const ROOT_LIMIT_BOUNDS: Readonly<RootLimits> = Object.freeze({
 /** The last round of the server-owned loop of a delegated change. */
 export interface LoopReport {
   outcome: 'passed' | 'checks_failed' | 'review_blocked' | 'review_failed' | 'worker_failed' | 'needs_input' | 'cancelled' | 'timed_out';
+  /** Fix turns whose CLI may have run, however they ended. */
   fixRounds: number;
   /** The checks of the last round, up to the first that did not pass. */
   checks: CheckResult[];
@@ -272,6 +273,8 @@ export interface ExecutionResult {
   error?: ExecutionError;
   nativeSessionId?: string | null;
   signal?: NodeJS.Signals | null;
+  /** The CLI of the turn was certainly never started; absent, it may have run. */
+  notLaunched?: true;
   model?: string;
   truncated?: boolean;
   /**

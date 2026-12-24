@@ -241,6 +241,7 @@ test('a CLI that cannot start is still a typed error that names it (#186)', { sk
   const noInterpreter = await runCommand(cli, []);
   assert.equal(noInterpreter.error?.code, 'CLI_NOT_FOUND', JSON.stringify(noInterpreter));
   assert.match(noInterpreter.error.message, /could not be started: .*cli/);
+  assert.equal(noInterpreter.notLaunched, true);
   fs.writeFileSync(cli, `#!${dir}\n`);
   const denied = await runCommand(cli, []);
   assert.equal(denied.error?.code, 'PROCESS_ERROR', JSON.stringify(denied));

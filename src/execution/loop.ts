@@ -27,8 +27,12 @@ export interface LoopSteps {
   remainingMs: () => number;
   /** Runs the messages sent to the worker meanwhile, so the checks and the review see their work (#330). */
   runMessages?: (last: TaskExecutionResult) => Promise<TaskExecutionResult>;
-  /** One more turn in the worker's session after `last`. */
-  fix: (prompt: string, last: TaskExecutionResult) => Promise<TaskExecutionResult>;
+  /**
+   * One more turn in the worker's session after `last`. It calls `onStart` just before its adapter
+   * runs: from then on the change may differ from what was checked and reviewed, unless the result
+   * says `notLaunched`.
+   */
+  fix: (prompt: string, last: TaskExecutionResult, onStart: () => void) => Promise<TaskExecutionResult>;
   /** One review of the current change in a session of its own. */
   review: () => Promise<TaskExecutionResult>;
 }
@@ -97,9 +101,14 @@ function ended(last: TaskExecutionResult, report: LoopReport, outcome: LoopRepor
   return { ...last, loop: { ...report, outcome, ...(detail ? { detail: redactDiagnostic(detail, 1024) } : {}) } };
 }
 
-/** A check or review stopped by cancellation or the deadline ends the task the same way. */
-function interrupted(last: TaskExecutionResult, report: LoopReport, status: 'cancelled' | 'timed_out'): TaskExecutionResult {
-  const stopped = ended(last, report, status);
+/** A step that ended the task, such as by cancellation or the deadline, gives the last result its status. */
+function interrupted(
+  last: TaskExecutionResult,
+  report: LoopReport,
+  status: 'cancelled' | 'timed_out' | 'failed',
+  detail?: string,
+): TaskExecutionResult {
+  const stopped = ended(last, report, status === 'failed' ? 'worker_failed' : status, detail);
   return { ...stopped, isError: true, result: { ...stopped.result, status, isError: true } as TaskExecutionResult['result'] };
 }
 
@@ -163,22 +172,27 @@ export async function superviseChange(first: TaskExecutionResult, steps: LoopSte
 
     if (round >= LOOP_FIX_ROUNDS) return ended(last, report, failed.length ? 'checks_failed' : 'review_blocked');
     const prompt = fixPrompt(round + 1, failed, findings);
+    let started = false;
     // A later change invalidates earlier evidence, also when the turn making it fails.
-    const evidence = { checks: report.checks, review: report.review };
-    report.checks = [];
-    delete report.review;
-    try {
-      const fixed = await steps.fix(prompt, last);
-      // Refused before its turn: the change is what it was, and the caller decides.
-      if (fixed.result.error?.code === 'ROOT_LIMIT' || fixed.result.error?.code === 'ABORTED') {
-        const unchanged: LoopReport = { ...report, checks: evidence.checks, ...(evidence.review ? { review: evidence.review } : {}) };
-        return fixed.result.error.code === 'ABORTED'
-          ? interrupted(last, unchanged, 'cancelled')
-          : ended(last, unchanged, 'needs_input', fixed.result.error.message);
-      }
-      last = fixed;
+    const countRound = () => {
       report.fixRounds = round + 1;
+      report.checks = [];
+      delete report.review;
+    };
+    try {
+      const fixed = await steps.fix(prompt, last, () => {
+        started = true;
+      });
+      const ran = started && !fixed.result.notLaunched;
+      if (ran) countRound();
+      const { error } = fixed.result;
+      // The root refused the turn a call: the caller decides.
+      if (error?.code === 'ROOT_LIMIT') return ended(last, report, 'needs_input', error.message);
+      // A turn that never ran has no answer: the earlier result stays.
+      if (!ran) return interrupted(last, report, error ? terminalStatusOf(error.code) : 'failed', error?.message);
+      last = fixed;
     } catch (err) {
+      if (started) countRound();
       const code = errorCodeOf(err);
       const status = terminalStatusOf(code);
       if (status !== 'failed') return interrupted(last, report, status);

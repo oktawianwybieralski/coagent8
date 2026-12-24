@@ -411,6 +411,8 @@ export interface RunCommandResult {
    * process of the run has ended. A writer must not be released on `false`.
    */
   treeEnded?: boolean;
+  /** The command was certainly never started. */
+  notLaunched?: true;
 }
 
 function failure(code: ExecutionError['code'], message: string): RunCommandResult {
@@ -423,6 +425,11 @@ function failure(code: ExecutionError['code'], message: string): RunCommandResul
     error: { code, message: redactDiagnostic(message), retryable: code === 'TIMEOUT' },
     isTruncated: false,
   };
+}
+
+/** A run ended before its command was started. */
+function refusal(code: ExecutionError['code'], message: string): RunCommandResult {
+  return { ...failure(code, message), notLaunched: true };
 }
 
 /**
@@ -450,39 +457,39 @@ export function abortOutcome(signal: AbortSignal | null | undefined, cancelled: 
  * stopped only when it has not exited within `interruptGraceMs`.
  */
 export function runCommand(command: string, args: string[], options: RunCommandOptions = {}): Promise<RunCommandResult> {
-  if (shuttingDown) return Promise.resolve(failure('ABORTED', 'Server shutdown has stopped subprocess admission.'));
+  if (shuttingDown) return Promise.resolve(refusal('ABORTED', 'Server shutdown has stopped subprocess admission.'));
   if (options.abortSignal?.aborted)
-    return Promise.resolve(failure(...abortOutcome(options.abortSignal, 'Operation cancelled before launch.')));
+    return Promise.resolve(refusal(...abortOutcome(options.abortSignal, 'Operation cancelled before launch.')));
   const timeout = options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     limit = options.maxBufferBytes ?? MAX_BUFFER_BYTES;
   const grace = options.interruptGraceMs ?? INTERRUPT_GRACE_MS;
   const signalGrace = options.signalGraceMs ?? SIGNAL_GRACE_MS;
   if (!Number.isFinite(timeout) || timeout <= 0 || !Number.isSafeInteger(limit) || limit < 1)
-    return Promise.resolve(failure('INPUT_LIMIT', 'Invalid deadline or buffer budget.'));
+    return Promise.resolve(refusal('INPUT_LIMIT', 'Invalid deadline or buffer budget.'));
   if (!Number.isSafeInteger(grace) || grace < 0 || !Number.isSafeInteger(signalGrace) || signalGrace < 0)
-    return Promise.resolve(failure('INPUT_LIMIT', 'Invalid grace period.'));
+    return Promise.resolve(refusal('INPUT_LIMIT', 'Invalid grace period.'));
   if (
     options.maxLineBytes !== undefined &&
     options.maxLineBytes !== null &&
     (!Number.isSafeInteger(options.maxLineBytes) || options.maxLineBytes < 1)
   )
-    return Promise.resolve(failure('INPUT_LIMIT', 'Invalid line buffer budget.'));
+    return Promise.resolve(refusal('INPUT_LIMIT', 'Invalid line buffer budget.'));
   if (options.maxLineStringLength !== undefined && (!Number.isSafeInteger(options.maxLineStringLength) || options.maxLineStringLength < 1))
-    return Promise.resolve(failure('INPUT_LIMIT', 'Invalid line string length budget.'));
+    return Promise.resolve(refusal('INPUT_LIMIT', 'Invalid line string length budget.'));
   if (Buffer.byteLength(options.stdinInput || '') > (options.maxInputBytes ?? MAX_PROMPT_BYTES))
-    return Promise.resolve(failure('INPUT_LIMIT', 'Prompt exceeds the UTF-8 byte limit.'));
+    return Promise.resolve(refusal('INPUT_LIMIT', 'Prompt exceeds the UTF-8 byte limit.'));
   const requiredHelper = requiredJobHelper.getStore();
   const helper = requiredHelper ? requiredHelper.locate() : jobHelperPath();
   if (requiredHelper && !helper) {
     return Promise.resolve(
-      failure('SANDBOX_UNAVAILABLE', 'The Windows job helper is missing or failed its digest check; the writer was not started.'),
+      refusal('SANDBOX_UNAVAILABLE', 'The Windows job helper is missing or failed its digest check; the writer was not started.'),
     );
   }
   const startObserver = process.platform === 'win32' ? undefined : workerStartObserver.getStore();
   try {
     startObserver?.workerStarting();
   } catch (err) {
-    return Promise.resolve(failure('PROCESS_ERROR', `The worker was not started: ${(err as Error).message}`));
+    return Promise.resolve(refusal('PROCESS_ERROR', `The worker was not started: ${(err as Error).message}`));
   }
   let child: ChildProcess;
   let program: string;
@@ -495,7 +502,7 @@ export function runCommand(command: string, args: string[], options: RunCommandO
     startObserver?.workerStarted();
     const error = err as Error & { code?: string };
     return Promise.resolve(
-      failure(
+      refusal(
         error.code === 'CLI_NOT_FOUND' ? 'CLI_NOT_FOUND' : error.code === 'CLI_UNSUPPORTED' ? 'CLI_UNSUPPORTED' : 'PROCESS_ERROR',
         error.message,
       ),
@@ -550,9 +557,9 @@ export function runCommand(command: string, args: string[], options: RunCommandO
         child.stderr?.destroy();
       });
     };
-    const stop = (code: ExecutionError['code'], message: string) => {
+    const stop = (code: ExecutionError['code'], message: string, notLaunched = false) => {
       if (stopped) return;
-      stopped = failure(code, message);
+      stopped = notLaunched ? refusal(code, message) : failure(code, message);
       if (!session || !started || hasExited(child)) {
         forceStop();
         return;
@@ -567,9 +574,14 @@ export function runCommand(command: string, args: string[], options: RunCommandO
       }
     };
     cancel = () => stop(...abortOutcome(options.abortSignal, 'Operation cancelled.'));
-    // The error names the file Node started, which can be the shell of the guard.
+    // The error names the file Node started, which can be the shell of the guard. Without a PID the
+    // spawn itself failed, so nothing started.
     child.on('error', (err: NodeJS.ErrnoException) =>
-      stop(err.code === 'ENOENT' ? 'CLI_NOT_FOUND' : 'PROCESS_ERROR', err.message.replace(child.spawnfile, program)),
+      stop(
+        err.code === 'ENOENT' ? 'CLI_NOT_FOUND' : 'PROCESS_ERROR',
+        err.message.replace(child.spawnfile, program),
+        child.pid === undefined,
+      ),
     );
     child.stdin?.on('error', (err: NodeJS.ErrnoException) => {
       // On macOS, libuv translates EPROTOTYPE from a closing stdin peer to ECONNRESET (#386).
@@ -632,7 +644,8 @@ export function runCommand(command: string, args: string[], options: RunCommandO
         if (statusText.length >= MAX_JOB_STATUS_BYTES) return;
         statusText += chunk.toString('latin1');
         const failed = parseJobStatus(statusText);
-        if (failed) stop(failed.code, failed.message);
+        // A failed start: the CLI never ran.
+        if (failed) stop(failed.code, failed.message, true);
       });
     }
     child.stdout?.on('data', (chunk: Buffer) => collect(chunk, 'stdout'));
@@ -666,7 +679,7 @@ export function runCommand(command: string, args: string[], options: RunCommandO
       else errDecoder.end();
       if (!stopped && process.platform !== 'win32') {
         const failed = guardedStartFailure(program, exitCode, stderr);
-        if (failed) stopped = failure(failed.code, failed.message);
+        if (failed) stopped = refusal(failed.code, failed.message);
       }
       try {
         await terminateProcessTree(child, signalGrace);

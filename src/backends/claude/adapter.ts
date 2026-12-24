@@ -10,6 +10,7 @@ import {
   type StdinChannel,
   type StdinSession,
 } from '../../execution/process.js';
+import { trackLaunch, type Launch } from '../launch.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 import { createClaudeStreamCollector } from './collector.js';
@@ -497,6 +498,10 @@ export async function listModels(probe?: AdapterProbeResult, context?: BackendRe
  * progress together with any background tasks still running (#231).
  */
 export async function executeClaude(prompt: string, options: ExecutionOptions = {}): Promise<TerminalExecutionResult> {
+  return trackLaunch(launch => runClaudeTurn(prompt, options, launch));
+}
+
+async function runClaudeTurn(prompt: string, options: ExecutionOptions, launch: Launch): Promise<TerminalExecutionResult> {
   const rejected = (code: ExecutionError['code'], message: string, model?: string): TerminalExecutionResult => ({
     status: 'failed',
     isError: true,
@@ -607,20 +612,22 @@ export async function executeClaude(prompt: string, options: ExecutionOptions = 
   };
   let result: Awaited<ReturnType<typeof runCommand>>;
   try {
-    result = await runCommand(claudeCommand(), args, {
-      cwd: options.cwd,
-      // An inherited CLAUDE_CODE_EFFORT_LEVEL outranks --effort, so an applied effort sets it too;
-      // without one the inherited value (the CLI's default) stays.
-      env: { ...claudeTurnEnvironment(options.timeoutMs), ...(applied ? { [CLAUDE_EFFORT_ENV]: applied } : {}) },
-      stdinInput: prompt,
-      session,
-      abortSignal: options.abortSignal,
-      timeoutMs: options.timeoutMs,
-      maxBufferBytes: 512 * 1024,
-      maxLineBytes: options.maxEventLineBytes !== undefined ? options.maxEventLineBytes : MAX_EVENT_LINE_BYTES,
-      lineLimitHint: EVENT_LINE_LIMIT_HINT,
-      onStdoutLine,
-    });
+    result = await launch(
+      runCommand(claudeCommand(), args, {
+        cwd: options.cwd,
+        // An inherited CLAUDE_CODE_EFFORT_LEVEL outranks --effort, so an applied effort sets it too;
+        // without one the inherited value (the CLI's default) stays.
+        env: { ...claudeTurnEnvironment(options.timeoutMs), ...(applied ? { [CLAUDE_EFFORT_ENV]: applied } : {}) },
+        stdinInput: prompt,
+        session,
+        abortSignal: options.abortSignal,
+        timeoutMs: options.timeoutMs,
+        maxBufferBytes: 512 * 1024,
+        maxLineBytes: options.maxEventLineBytes !== undefined ? options.maxEventLineBytes : MAX_EVENT_LINE_BYTES,
+        lineLimitHint: EVENT_LINE_LIMIT_HINT,
+        onStdoutLine,
+      }),
+    );
   } finally {
     for (const artifact of turnArtifacts) {
       fs.rmSync(artifact, { force: true });

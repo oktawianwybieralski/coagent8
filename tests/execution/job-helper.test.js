@@ -22,6 +22,7 @@ test('the status line tells a failed start from a running command', () => {
   const other = parseJobStatus('error attribute-job 87\n');
   assert.equal(other.code, 'PROCESS_ERROR');
   assert.match(other.message, /attribute-job.*87/);
+  assert.equal(parseJobStatus('ready\nerror process-wait 6\n'), undefined, 'the CLI had started, so this is no failed start');
 });
 
 test('only the final line confirms the end of the tree', () => {
@@ -274,6 +275,7 @@ test('runCommand maps a program the system cannot start to a typed failure', { s
   assert.equal(result.status, 'failed');
   assert.equal(result.error.code, 'PROCESS_ERROR');
   assert.match(result.error.message, /job helper could not start the CLI at process-create/);
+  assert.equal(result.notLaunched, true);
 });
 
 test('a writer learns when the end of the tree stays unconfirmed, and not otherwise', { skip }, async t => {

@@ -22,6 +22,7 @@ const { createExecutionBudget } = require('../../../src/execution/runtime/budget
 const { ToolError } = require('../../../src/contracts/error.ts');
 const { adapterRegistry } = require('../../../src/backends/registry.ts');
 const { createTaskMessages } = require('../../../src/execution/message-queue.ts');
+const { until } = require('../../helpers/wait.cjs');
 
 const node = JSON.stringify(process.execPath);
 const PASS = `${node} -e "process.exit(0)"`;
@@ -53,7 +54,8 @@ function steps(overrides = {}) {
       cwd: tempDir,
       signal: null,
       remainingMs: () => 60000,
-      fix: async prompt => {
+      fix: async (prompt, _last, onStart) => {
+        onStart();
         calls.fix.push(prompt);
         return workerResult();
       },
@@ -180,7 +182,8 @@ test('a failed check goes back to the worker, stops later checks, and runs again
   const flaky = `${node} -e "process.exit(require('fs').existsSync(${JSON.stringify(marker).replaceAll('"', "'")})?0:3)"`;
   const { calls, steps: s } = steps({
     checks: [flaky, PASS],
-    fix: async prompt => {
+    fix: async (prompt, _last, onStart) => {
+      onStart();
       calls.fix.push(prompt);
       fs.writeFileSync(marker, '');
       return workerResult();
@@ -228,7 +231,8 @@ test('the report holds only the evidence of the last round', async () => {
       runs++;
       return reviewResult('BLOCKED', FINDING);
     },
-    fix: async () => {
+    fix: async (_prompt, _last, onStart) => {
+      onStart();
       fs.writeFileSync(marker, '');
       return workerResult();
     },
@@ -265,7 +269,10 @@ test('a stopped worker turn ends the loop the same way, and a failed fix turn le
   }
   const { steps: s } = steps({
     checks: [FAIL],
-    fix: async () => workerResult('failed'),
+    fix: async (_prompt, _last, onStart) => {
+      onStart();
+      return workerResult('failed');
+    },
   });
   const result = await superviseChange(workerResult(), s);
   assert.equal(result.loop.outcome, 'worker_failed');
@@ -486,7 +493,7 @@ test('a later turn has its own time limit, also without a limit on the task', as
       loopTurnMs: 4000,
       supervise: async (first, turn) => {
         process.env.CODEX_FIXTURE_MODE = 'interruptible';
-        stopped = await turn.fix('Now hang', first);
+        stopped = await turn.fix('Now hang', first, () => {});
         return stopped;
       },
     });
@@ -512,12 +519,12 @@ test('a task budget spent before a fix turn ends the task as timed out', async (
         // What the worker's first turn left: nothing.
         budget.remainingExecutionMs = () => 0;
         return superviseChange(first, {
-          checks: [FAIL],
+          checks: [PASS],
           cwd: repo,
           signal: turn.signal,
           remainingMs: () => 60000,
           fix: turn.fix,
-          review: async () => reviewResult('READY'),
+          review: async () => reviewResult('BLOCKED', FINDING),
         });
       },
     });
@@ -525,39 +532,227 @@ test('a task budget spent before a fix turn ends the task as timed out', async (
     assert.equal(result.result.status, 'timed_out');
     assert.equal(result.isError, true);
     assert.equal(result.loop.fixRounds, 0);
+    assert.deepEqual(
+      result.loop.checks.map(check => check.status),
+      ['passed'],
+    );
+    assert.equal(result.loop.review.verdict, 'BLOCKED');
   } finally {
     budget.dispose();
   }
   assert.equal(fs.existsSync(path.join(repo, '.git', 'coagent8-writer.json')), false);
 });
 
-test('a fix turn whose time limit ends before its CLI starts ends the loop as timed out', async () => {
+test('a fix turn whose time limit ends before its CLI starts ends the loop as timed out, without a round (#409)', async () => {
   const repo = fixtureRepo();
   let now = 1000;
   const clock = () => now;
   const budget = createExecutionBudget({ totalBudgetMs: 120000, clock });
-  const { steps: s } = steps({
-    checks: [FAIL],
-    cwd: repo,
-    fix: prompt =>
-      executeTask(prompt, prompt, { backend: 'codex', model: MODEL }, repo, null, null, {
-        ...approve,
-        budget,
-        clock,
-        // Called after the session lock and before the CLI start.
-        createHistoryWriter: (...args) => {
-          now += 240000;
-          return createHistoryWriter(...args);
-        },
-      }),
-  });
+  const context = { abortSignal: budget.executionSignal, budget, timeoutMs: budget.remainingExecutionMs() };
+  let turns = 0;
   try {
-    const result = await superviseChange(workerResult(), s);
-    assert.equal(result.result.error.code, 'TIMEOUT');
+    const result = await executeDelegation('Change it', 'Change it', { backend: 'codex', model: MODEL }, repo, [], null, null, {
+      ...approve,
+      requireEnvelope: false,
+      budget,
+      context,
+      clock,
+      // Called after the session lock and before the CLI start.
+      createHistoryWriter: (...args) => {
+        if (++turns === 2) now += 240000;
+        return createHistoryWriter(...args);
+      },
+      supervise: (first, turn) =>
+        superviseChange(first, {
+          checks: [FAIL],
+          cwd: repo,
+          signal: turn.signal,
+          remainingMs: () => 60000,
+          fix: turn.fix,
+          review: async () => assert.fail('no review of a failing check'),
+        }),
+    });
+    assert.equal(turns, 2, 'the fix turn reached its history writer');
     assert.equal(result.loop.outcome, 'timed_out');
     assert.equal(result.result.status, 'timed_out');
+    assert.match(result.loop.detail, /Execution deadline exceeded/);
+    assert.equal(result.result.error, undefined, "the answer is the worker's, not a partial one");
+    assert.equal(result.isError, true);
+    assert.equal(result.loop.fixRounds, 0);
+    assert.deepEqual(
+      result.loop.checks.map(check => check.status),
+      ['failed'],
+    );
+    assert.match(result.result.output, /Final \*\*Markdown\*\*/, "the worker's answer stays");
   } finally {
     budget.dispose();
+  }
+});
+
+test('an agy fix turn stopped before agy launches leaves the round, the evidence and the answer (#409)', async t => {
+  const cases = [
+    {
+      name: 'cancelled',
+      outcome: 'cancelled',
+      reason: /Cancelled before launch/,
+      stop: controller => controller.abort(),
+    },
+    {
+      // The profile check of agy turns runs on Windows only (#224).
+      name: 'profile with an MCP server',
+      skip: process.platform !== 'win32',
+      outcome: 'worker_failed',
+      reason: /so the turn did not start/,
+      stop: () => {
+        process.env.coagent8_FIXTURE_AGY_MCP = JSON.stringify([['added', 'enabled']]);
+      },
+    },
+  ];
+  const saved = process.env.AGY_PATH;
+  process.env.AGY_PATH = path.resolve(__dirname, '../../fixtures/agy-cli/agy.cjs');
+  try {
+    for (const { name, skip, outcome, reason, stop } of cases) {
+      await t.test(name, { skip }, async () => {
+        const controller = new AbortController();
+        const repo = fixtureRepo();
+        const result = await executeDelegation(
+          'Change it',
+          'Change it',
+          { backend: 'agy', model: AGY_MODEL },
+          repo,
+          [],
+          controller.signal,
+          null,
+          {
+            ...approve,
+            requireEnvelope: false,
+            // Runs after the fix turn is reported as started and before its adapter.
+            beforeRound: async () => stop(controller),
+            supervise: (first, turn) =>
+              superviseChange(first, {
+                checks: [PASS],
+                cwd: repo,
+                signal: null,
+                remainingMs: () => 60000,
+                fix: turn.fix,
+                review: async () => reviewResult('BLOCKED', FINDING),
+              }),
+          },
+        );
+        assert.equal(result.loop.fixRounds, 0);
+        assert.equal(result.loop.checks.length, 1);
+        assert.equal(result.loop.review.verdict, 'BLOCKED');
+        assert.match(result.result.output, /Final \*\*Markdown\*\*/);
+        assert.equal(result.loop.outcome, outcome);
+        assert.match(result.loop.detail, reason);
+        assert.equal(result.result.error, undefined);
+      });
+    }
+  } finally {
+    delete process.env.coagent8_FIXTURE_AGY_MCP;
+    if (saved === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = saved;
+  }
+});
+
+test('a started fix turn that is cancelled counts and leaves no earlier evidence (#409)', async () => {
+  const repo = fixtureRepo();
+  const script = path.join(repo, '.git', 'turns.json');
+  const startedFile = path.join(repo, '.git', 'fix-started');
+  fs.writeFileSync(script, JSON.stringify([{}, { mode: 'interruptible', writes: { 'a.ts': 'export const a = 2;\n' }, startedFile }]));
+  process.env.CODEX_FIXTURE_TURN_SCRIPT = script;
+  const controller = new AbortController();
+  try {
+    const running = executeDelegation('Change it', 'Change it', { backend: 'codex', model: MODEL }, repo, [], controller.signal, null, {
+      ...approve,
+      requireEnvelope: false,
+      supervise: (first, turn) =>
+        superviseChange(first, {
+          checks: [PASS],
+          cwd: repo,
+          signal: turn.signal,
+          remainingMs: () => 60000,
+          fix: turn.fix,
+          review: async () => reviewResult('BLOCKED', FINDING),
+        }),
+    });
+    await Promise.race([
+      until(
+        () => fs.existsSync(startedFile),
+        60_000,
+        () => 'the fix turn starts',
+      ),
+      running.then(() => assert.fail('the task ended before the fix turn started')),
+    ]);
+    controller.abort();
+    const result = await running;
+    assert.equal(result.loop.outcome, 'cancelled');
+    assert.equal(result.result.status, 'cancelled');
+    assert.equal(result.loop.fixRounds, 1);
+    assert.deepEqual(result.loop.checks, []);
+    assert.equal(result.loop.review, undefined);
+    assert.ok(result.changes.changed.some(change => change.path === 'a.ts'));
+  } finally {
+    delete process.env.CODEX_FIXTURE_TURN_SCRIPT;
+  }
+});
+
+test('only a fix turn that started counts and drops the earlier evidence, however it ends (#409)', async () => {
+  const failed = code => ({
+    ...workerResult('failed'),
+    result: {
+      status: code === 'ABORTED' ? 'cancelled' : code === 'TIMEOUT' ? 'timed_out' : 'failed',
+      isError: true,
+      output: '',
+      error: { code, message: `${code} here`, retryable: false },
+    },
+  });
+  const throwing = new Set();
+  const thrown = code => {
+    const end = () => {
+      throw new ToolError(code, `${code} here`);
+    };
+    throwing.add(end);
+    return end;
+  };
+  const cases = [
+    [() => failed('ABORTED'), 'cancelled', 'cancelled'],
+    [() => failed('TIMEOUT'), 'timed_out', 'timed_out'],
+    [() => failed('ROOT_LIMIT'), 'needs_input', 'completed'],
+    [() => failed('SESSION_INVALID'), 'worker_failed', 'failed'],
+    [thrown('ABORTED'), 'cancelled', 'cancelled'],
+    [thrown('TIMEOUT'), 'timed_out', 'timed_out'],
+    [thrown('ROOT_LIMIT'), 'needs_input', 'completed'],
+    [thrown('POLICY_DENIED'), 'needs_input', 'completed'],
+    [thrown('SESSION_BUSY'), 'worker_failed', 'completed'],
+  ];
+  for (const [started, notLaunched] of [
+    [false, false],
+    [true, true],
+    [true, false],
+  ]) {
+    for (const [end, outcome, status] of cases) {
+      // A thrown error carries no mark.
+      if (notLaunched && throwing.has(end)) continue;
+      const ran = started && !notLaunched;
+      const { steps: s } = steps({
+        checks: [PASS],
+        review: async () => reviewResult('BLOCKED', FINDING),
+        fix: async (_prompt, _last, onStart) => {
+          if (started) onStart();
+          const result = end();
+          if (notLaunched) result.result.notLaunched = true;
+          return result;
+        },
+      });
+      const result = await superviseChange(workerResult(), s);
+      const label = `started ${started}, notLaunched ${notLaunched}, ${outcome}`;
+      assert.equal(result.loop.outcome, outcome, label);
+      assert.equal(result.result.status, status, label);
+      assert.equal(result.loop.fixRounds, ran ? 1 : 0, label);
+      assert.equal(result.loop.checks.length, ran ? 0 : 1, label);
+      assert.equal(result.loop.review?.verdict, ran ? undefined : 'BLOCKED', label);
+    }
   }
 });
 
@@ -618,10 +813,10 @@ test('the loop keeps the denied actions of its first turn, marked as earlier (#4
             cwd: repo,
             signal: null,
             remainingMs: () => 60000,
-            fix: (prompt, last) => {
+            fix: (prompt, last, onStart) => {
               process.env.coagent8_FIXTURE_MODE = 'ok';
               fs.writeFileSync(marker, '');
-              return turn.fix(prompt, last);
+              return turn.fix(prompt, last, onStart);
             },
             review: async () => reviewResult('READY'),
           }),

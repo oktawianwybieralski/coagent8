@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { abortOutcome, DEFAULT_TIMEOUT_MS, EVENT_LINE_LIMIT_HINT, MAX_EVENT_LINE_BYTES, runCommand } from '../../execution/process.js';
+import { trackLaunch, type Launch } from '../launch.js';
 import { summarizeQuotaWindows } from '../quota.js';
 import { reportedUsage, sumUsage } from '../token-usage.js';
 import { redactDiagnostic } from '../../security/redaction.js';
@@ -516,6 +517,14 @@ export async function execute(
   prompt: string,
   options: ExecutionOptions & { clock?: MonotonicClock } = {},
 ): Promise<TerminalExecutionResult> {
+  return trackLaunch(launch => runAgyTurn(prompt, options, launch));
+}
+
+async function runAgyTurn(
+  prompt: string,
+  options: ExecutionOptions & { clock?: MonotonicClock },
+  launch: Launch,
+): Promise<TerminalExecutionResult> {
   const model = options.model;
   if (model === undefined) {
     return failed({
@@ -615,7 +624,7 @@ export async function execute(
   ) => {
     const collector = createGeminiCollector(onEvent);
     const args = conversationId ? [...baseArgs, '--conversation', conversationId] : [...baseArgs];
-    const processResult = await runCommand(resolved.command, args, {
+    const running = runCommand(resolved.command, args, {
       cwd: resolvedCwd,
       env,
       stdinInput: turnPrompt,
@@ -633,6 +642,7 @@ export async function execute(
         }
       },
     });
+    const processResult = await launch(running);
     return { processResult, snapshot: collector.snapshot() };
   };
 
