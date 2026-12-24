@@ -36,7 +36,7 @@ export type CheckApproval = 'approved' | 'unchecked' | 'declined' | 'unanswered'
 export type CheckApprovalPrompt = (checks: readonly string[], signal: AbortSignal | null) => Promise<CheckApproval>;
 
 /** How the user can allow a check without a form, and who may not. */
-const CHECK_APPROVAL_REMEDY =
+export const CHECK_APPROVAL_REMEDY =
   'Tell the user: they can list the exact commands in allowedChecks of the CoAgent8 configuration, or approve them in a client that shows MCP forms. You cannot approve them.';
 
 /** The refusal for each answer that is not an approval. */

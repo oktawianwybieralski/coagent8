@@ -8,8 +8,9 @@ import {
   RootsListChangedNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { fileURLToPath } from 'node:url';
-import type { ElicitResult, Tool, Resource, ResourceTemplate } from '@modelcontextprotocol/sdk/types.js';
+import type { Tool, Resource, ResourceTemplate } from '@modelcontextprotocol/sdk/types.js';
 import { createProgressReporter } from './progress.js';
+import { askForm } from './approval-form.js';
 import { chooseWorkspace, deletedSessionWorkspace, type ResolvedWorkspace } from '../workspace/workspace.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { COORDINATE_REMOVED } from './tools/delegate.tool.js';
@@ -41,8 +42,7 @@ import {
   type MonotonicClock,
 } from '../contracts/index.js';
 import { createExecutionBudget } from '../execution/runtime/budget.js';
-import { listSessions, isBudgetExpired } from '../sessions/session.js';
-import { combineSignals } from '../storage/lock.js';
+import { listSessions } from '../sessions/session.js';
 import { canonicalPath } from '../workspace/identity.js';
 import { sanitizeHandle } from '../sessions/identity.js';
 import { beginServerActivity } from '../sessions/activity.js';
@@ -50,7 +50,7 @@ import { getHistory } from '../sessions/history/index.js';
 import { readTask } from '../sessions/tasks.js';
 import { continuedTimeoutMs } from './tools/task-message.js';
 import { composeExecutionCancellation, type ConsentPrompt } from '../execution/controller.js';
-import type { CheckApprovalPrompt } from '../execution/checks.js';
+import { CHECK_APPROVAL_REMEDY, type CheckApprovalPrompt } from '../execution/checks.js';
 import { providerForClient, setCallerProvider } from '../execution/routing.js';
 import { isValidModelIdentifier } from '../models/identifier.js';
 import { resolveExecutionLimits, resolveTurnTimeout } from '../config.js';
@@ -184,8 +184,6 @@ export function validateToolArguments(value: unknown, schema: Schema, field = 'a
 
 /** Bound on the client's answer to roots/list. */
 const ROOTS_TIMEOUT_MS = 5000;
-/** Time the user has to answer a top-tier model approval request. */
-const CONSENT_TIMEOUT_MS = 5 * 60 * 1000;
 
 /** The explicit timeout the task of a `send` call was started with, within today's limit. */
 function recordedTimeoutMs(args: { task_handle?: string }): number | undefined {
@@ -239,67 +237,21 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
   function consentPrompt(signal?: AbortSignal | null, budget?: ExecutionBudget): ConsentPrompt | undefined {
     if (!server.getClientCapabilities()?.elicitation?.form) return undefined;
     return async ({ backend, model, reason, offerRemember, budget: reqBudget, abortSignal: reqSignal }) => {
-      const effectiveBudget = reqBudget ?? budget;
-      const effectiveSignal = combineSignals(signal, reqSignal, effectiveBudget?.executionSignal);
-
-      if (effectiveSignal?.aborted || isBudgetExpired(effectiveBudget)) {
-        if (isBudgetExpired(effectiveBudget)) {
-          throw new ToolError('TIMEOUT', 'Execution budget expired before requesting user consent.');
-        }
-        throw new ToolError('ABORTED', 'Request cancelled before requesting user consent.');
-      }
-
-      let timeout: number;
-      if (effectiveBudget) {
-        const remaining = effectiveBudget.remainingExecutionMs();
-        if (remaining <= 0) {
-          throw new ToolError('TIMEOUT', 'Execution budget expired before requesting user consent.');
-        }
-        timeout = remaining;
-      } else {
-        timeout = CONSENT_TIMEOUT_MS;
-      }
-
-      let answer: ElicitResult;
-      try {
-        answer = await server.elicitInput(
-          {
-            message: `${BRAND.NAME}: run '${model}' on ${backend}? ${reason}`,
-            requestedSchema: {
-              type: 'object',
-              required: ['approve'],
-              properties: {
-                approve: { type: 'boolean', title: `Run ${model}`, default: true },
-                ...(offerRemember ? { remember: { type: 'boolean', title: `Do not ask again for ${model}`, default: false } } : {}),
-              },
+      const answer = await askForm(
+        server,
+        {
+          message: `${BRAND.NAME}: run '${model}' on ${backend}? ${reason}`,
+          requestedSchema: {
+            type: 'object',
+            required: ['approve'],
+            properties: {
+              approve: { type: 'boolean', title: `Run ${model}`, default: true },
+              ...(offerRemember ? { remember: { type: 'boolean', title: `Do not ask again for ${model}`, default: false } } : {}),
             },
           },
-          { signal: effectiveSignal ?? undefined, timeout },
-        );
-      } catch (cause) {
-        if (effectiveSignal?.aborted) {
-          if (isBudgetExpired(effectiveBudget)) {
-            throw new ToolError('TIMEOUT', 'Execution budget expired while waiting for user consent.', { cause });
-          }
-          throw new ToolError('ABORTED', 'Request cancelled while waiting for the user.', { cause });
-        }
-        if (isBudgetExpired(effectiveBudget)) {
-          throw new ToolError('TIMEOUT', 'Execution budget expired while waiting for user consent.', { cause });
-        }
-        const causeMsg = (cause as Error)?.message || '';
-        if (/timed? ?out/i.test(causeMsg) || (cause as { code?: number })?.code === -32001) {
-          throw new ToolError('TIMEOUT', `The approval request for model '${model}' timed out.`, { cause });
-        }
-        throw new ToolError('POLICY_DENIED', `The approval request for model '${model}' failed: ${(cause as Error).message}`, { cause });
-      }
-
-      // Late response after deadline or cancellation during wait must not start a turn:
-      if (effectiveSignal?.aborted || isBudgetExpired(effectiveBudget)) {
-        if (isBudgetExpired(effectiveBudget)) {
-          throw new ToolError('TIMEOUT', 'Execution budget expired while waiting for user consent.');
-        }
-        throw new ToolError('ABORTED', 'Request cancelled while waiting for the user.');
-      }
+        },
+        { name: `approval request for model '${model}'`, signals: [signal, reqSignal], budget: reqBudget ?? budget },
+      );
 
       // Only an accepted form with the box checked is consent (CUR-003); a missing field is not.
       const approved = answer.action === 'accept' && answer.content?.approve === true;
@@ -318,28 +270,18 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
   function hostConsentPrompt(budget?: ExecutionBudget): HostConsentPrompt | undefined {
     if (!server.getClientCapabilities()?.elicitation?.form) return undefined;
     return async signal => {
-      const effectiveSignal = combineSignals(signal, budget?.executionSignal);
-      const remaining = budget?.remainingExecutionMs();
-      if (effectiveSignal?.aborted || (remaining !== undefined && remaining <= 0)) {
-        throw new ToolError('ABORTED', 'Request cancelled before asking for consent.');
-      }
-      let answer: ElicitResult;
-      try {
-        answer = await server.elicitInput(
-          {
-            message: `${BRAND.NAME}: ${HOST_EXECUTION_NOTICE} Allow this from now on?`,
-            requestedSchema: {
-              type: 'object',
-              required: ['approve'],
-              properties: { approve: { type: 'boolean', title: 'Run agents on this computer', default: false } },
-            },
+      const answer = await askForm(
+        server,
+        {
+          message: `${BRAND.NAME}: ${HOST_EXECUTION_NOTICE} Allow this from now on?`,
+          requestedSchema: {
+            type: 'object',
+            required: ['approve'],
+            properties: { approve: { type: 'boolean', title: 'Run agents on this computer', default: false } },
           },
-          { signal: effectiveSignal ?? undefined, timeout: remaining ?? CONSENT_TIMEOUT_MS },
-        );
-      } catch (cause) {
-        if (effectiveSignal?.aborted) throw new ToolError('ABORTED', 'Request cancelled while waiting for the user.', { cause });
-        throw new ToolError('POLICY_DENIED', `The consent request failed: ${(cause as Error).message}`, { cause });
-      }
+        },
+        { name: 'consent request', signals: [signal], budget },
+      );
       // Only an accepted form with the box checked is consent, as for models (CUR-003).
       return {
         approved: answer.action === 'accept' && answer.content?.approve === true,
@@ -353,7 +295,8 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
   function checkApprovalPrompt(budget?: ExecutionBudget, purpose: 'delegate' | 'review' = 'delegate'): CheckApprovalPrompt | undefined {
     if (!server.getClientCapabilities()?.elicitation?.form) return undefined;
     return async (checks, signal) => {
-      const answer = await server.elicitInput(
+      const answer = await askForm(
+        server,
         {
           message: `${BRAND.NAME}: ${purpose === 'review' ? "before the review, run these commands with your account's rights, outside any sandbox? They execute the code under review." : "after the worker, run these commands with your account's rights, outside any sandbox? They execute code the worker may have changed."}\n${checks.map(check => `- ${check}`).join('\n')}`,
           requestedSchema: {
@@ -362,7 +305,12 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
             properties: { approve: { type: 'boolean', title: 'Run these commands', default: false } },
           },
         },
-        { signal: signal ?? undefined, timeout: budget?.remainingExecutionMs() ?? CONSENT_TIMEOUT_MS },
+        {
+          name: 'approval request for these checks',
+          signals: [signal],
+          budget,
+          remedy: `. ${CHECK_APPROVAL_REMEDY} No worker started.`,
+        },
       );
       if (answer.action === 'accept') return answer.content?.approve === true ? 'approved' : 'unchecked';
       return answer.action === 'decline' ? 'declined' : 'unanswered';
