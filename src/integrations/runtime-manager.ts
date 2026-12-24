@@ -19,6 +19,7 @@ import path from 'node:path';
 import { BRAND } from '../brand.js';
 import { resolveCliCommand } from '../execution/cli-resolver.js';
 import { redactDiagnostic } from '../security/redaction.js';
+import { findNodeRefusal } from '../execution/runtime/node-requirement.js';
 import { LockTimeoutError, withFileLock } from '../storage/lock.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { object, withStdioRpc } from './rpc.js';
@@ -1124,6 +1125,7 @@ function removeProbeLease(runtime: { leasesDir: string; digest: string }, pid: n
 /**
  * Initializes a registered runtime and reads its tool catalog without claiming native host discovery.
  * @remarks After the probe's confirmed end, the runtime lease it wrote is removed.
+ * @throws With the runtime's own reason when it refuses the Node.js that starts it.
  */
 export async function probeRuntime(
   entry: { command: string; args: string[]; env?: Record<string, string> },
@@ -1156,6 +1158,7 @@ export async function probeRuntime(
     {
       env: { ...env, ...entry.env },
       cwd,
+      explain: findNodeRefusal,
       onEnded: runtime && (pid => removeProbeLease(runtime, pid, startedAt, Date.now())),
     },
   );

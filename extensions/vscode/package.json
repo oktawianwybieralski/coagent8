@@ -249,7 +249,7 @@
           "default": "node",
           "scope": "machine",
           "order": 31,
-          "markdownDescription": "Node.js 24+ executable used to run the bundled MCP server. Set an absolute executable path if Node.js is not on PATH."
+          "markdownDescription": "Node.js 24.15+ executable used to run the bundled MCP server. Set an absolute executable path if Node.js is not on PATH."
         }
       }
     }

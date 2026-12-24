@@ -13,27 +13,41 @@ import { pruneExpiredSessions } from '../sessions/session.js';
 import { waitForActiveExecutionTasks } from '../execution/controller.js';
 import { stopActiveDelegations } from '../execution/delegation.js';
 import { settlePriceReads } from '../models/prices.js';
+import { unsupportedNodeReason } from '../execution/runtime/node-requirement.js';
 
 export interface StdioServerOptions {
-  /** Background maintenance started after the connection; shutdown waits for it. Defaults to the session sweep. */
+  /**
+   * Maintenance of stored data, started by the first tool call, so a probe that only lists the
+   * tools changes nothing; shutdown waits for it. Defaults to the session sweep.
+   */
   maintenance?: () => Promise<void>;
 }
 
 /**
  * Serves MCP on stdin/stdout until stdin ends or SIGINT/SIGTERM arrives, then waits for
- * maintenance and running executions, closes the server and exits.
+ * maintenance and running executions, closes the server and exits. On an unsupported Node.js
+ * it serves nothing: it writes the reason and sets a failing exit code.
  */
 export async function serveStdio(options: StdioServerOptions = {}): Promise<void> {
-  const server = createServer();
+  const refusal = unsupportedNodeReason();
+  if (refusal) {
+    process.stderr.write(`${refusal}\n`);
+    process.exitCode = 1;
+    return;
+  }
+  const maintenance = options.maintenance ?? (() => pruneExpiredSessions(true));
+  let backgroundMaintenance: Promise<void> | undefined;
+  const server = createServer({
+    onToolCall: () => {
+      backgroundMaintenance ??= maintenance().catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        process.stderr.write(`Warning: background session maintenance failed: ${redactDiagnostic(message)}\n`);
+      });
+    },
+  });
   const transport = new StdioServerTransport();
   await server.connect(transport);
   process.stderr.write(`${BRAND.NAME} MCP Server (${BRAND.TAGLINE}) running on stdio\n`);
-
-  const maintenance = options.maintenance ?? (() => pruneExpiredSessions(true));
-  const backgroundMaintenance: Promise<void> = maintenance().catch((error: unknown) => {
-    const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`Warning: background session maintenance failed: ${redactDiagnostic(message)}\n`);
-  });
 
   let shuttingDown = false;
   const shutdown = async () => {

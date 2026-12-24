@@ -16,6 +16,7 @@ const { extractRuntimePath, setupShapedEntry, entryOwnership, readSelection } = 
 const { parse } = require('jsonc-parser');
 const { parse: toml } = require('smol-toml');
 const { hasManualVscodeRegistration } = require('../../src/integrations/vscode-profile.ts');
+const { oldNodeOptions, REFUSAL } = require('../helpers/old-node.cjs');
 const source = path.resolve(__dirname, '../../dist/index.cjs');
 function profile(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-setup-'));
@@ -1238,4 +1239,27 @@ test('setupClients surfaces redacted cleanupWarning for post-selection lease fai
     assert.equal(results[0].action, 'installed');
     assert.match(results[0].cleanupWarning ?? '', new RegExp(`Retained unreferenced runtime copy ${lockedDigest.slice(0, 12)}`));
   }
+});
+
+test('an unsupported Node.js stops setup before any client registration or the runtime pointer changes', async t => {
+  const options = profile(t);
+  const files = ['.codex/config.toml', '.claude.json', '.gemini/config/mcp_config.json', '.coagent8/setup.json'];
+  const pointer = '.coagent8/runtime/current/pointer.json';
+  const read = () =>
+    [...files, pointer].map(name => {
+      const file = path.join(options.home, name);
+      return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    });
+  const env = { ...options.env, NODE_OPTIONS: oldNodeOptions() };
+
+  const empty = read();
+  await assert.rejects(setupClients({ ...options, env }), REFUSAL);
+  assert.deepEqual(read(), empty, 'a first setup registers nothing');
+
+  assert.ok((await setupClients(options)).every(result => result.action === 'installed'));
+  const installed = read();
+  const newer = path.join(options.home, 'newer/index.cjs');
+  write(newer, fs.readFileSync(source, 'utf8') + '\n// newer\n');
+  await assert.rejects(setupClients({ ...options, env, runtimeSource: newer, version: '99.0.0' }), REFUSAL);
+  assert.deepEqual(read(), installed, 'an update keeps the working registrations and runtime');
 });

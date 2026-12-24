@@ -1,13 +1,15 @@
 /**
  * `coagent8 doctor`: runs diagnostics on the command line (`CLI-FIRST-001e`).
  * Default scope is `models` (cached catalog view); scope `health` verifies CLI discovery,
- * authentication status, and quota headroom. Creates no execution sessions, preserves diagnostic
+ * authentication status, and quota headroom. On an unsupported Node.js it reports
+ * only that. Creates no execution sessions, preserves diagnostic
  * redaction, and exits cleanly on SIGINT (exit code 130).
  *
  * @packageDocumentation
  */
 import { PROVIDERS, type ProviderId } from '../contracts/index.js';
 import { redactDiagnostic, redactDiagnosticData } from '../security/redaction.js';
+import { unsupportedNodeReason } from '../execution/runtime/node-requirement.js';
 import { DOCTOR_SUMMARY_MAX_BYTES, formatDoctorSummary, formatModelSummary, runDoctor, runModelReport } from './doctor.js';
 
 const USAGE = 'Usage: coagent8 doctor [--scope models|health] [--backend codex|claude|agy] [--json]';
@@ -81,6 +83,12 @@ export async function runDoctorCli(
       err.write(`Unknown argument '${redactDiagnostic(arg, 64)}'. ${USAGE}\n`);
       return 2;
     }
+  }
+
+  const refusal = unsupportedNodeReason();
+  if (refusal) {
+    err.write(`Error: ${refusal}\n`);
+    return 1;
   }
 
   const ac = new AbortController();

@@ -55,6 +55,7 @@ import {
   type VscodeRegistration,
   type VscodeServer,
 } from '../../../src/integrations/vscode-profile.js';
+import { findNodeRefusal } from '../../../src/execution/runtime/node-requirement.js';
 import { clearCliResolverCache } from '../../../src/execution/cli-resolver.js';
 import { EDITOR_SETTINGS, EDITOR_SETTINGS_ENV } from '../../../src/config-overrides.js';
 import { VSCODE_EXTENSION_EXECUTABLE } from '../../../src/backends/executable.js';
@@ -483,7 +484,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
   /** The server's command and environment, shared by the profile entry and the provider. */
   function server(): VscodeServer {
     const command = vscode.workspace.getConfiguration('coagent8').get<string>('nodePath', 'node').trim();
-    if (!command) throw new Error('CoAgent8: configure coagent8.nodePath with a Node.js 24+ executable.');
+    if (!command) throw new Error('CoAgent8: configure coagent8.nodePath with a Node.js 24.15+ executable.');
     return {
       command,
       env: {
@@ -636,6 +637,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           folders: folders(),
           restore,
           beforeWrite,
+          env: setupEnvironment(),
           onCleanupWarning: warning => report({ profileCleanupWarning: warning }),
         });
         if (reg !== 'deferred') {
@@ -830,7 +832,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       } else {
         const nodePath = vscode.workspace.getConfiguration('coagent8').get<string>('nodePath', 'node').trim();
         if (!nodePath) {
-          report({ runtimeSwitchError: 'Configure coagent8.nodePath with a Node.js 24+ executable.' });
+          report({ runtimeSwitchError: 'Configure coagent8.nodePath with a Node.js 24.15+ executable.' });
           return;
         }
         try {
@@ -859,6 +861,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           report({ runtimeSwitch: { version: res.version, digest: res.digest, action: res.action } });
         } catch (error) {
           report({ runtimeSwitchError: redactDiagnostic(error instanceof Error ? error.message : 'Runtime switch failed.') });
+          if (error instanceof Error && findNodeRefusal(error.message)) showLifecycleError(error);
           return;
         }
       }
@@ -934,8 +937,13 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       watcher.onDidDelete(registrationChanged),
     );
   }
+  const shownRefusals = new Set<string>();
   function showLifecycleError(error: unknown): void {
     if (isDeactivating) return;
+    // Synchronization and runtime installation both meet an unsupported Node.js; say it once.
+    const refusal = error instanceof Error ? findNodeRefusal(error.message) : undefined;
+    if (refusal && shownRefusals.has(refusal)) return;
+    if (refusal) shownRefusals.add(refusal);
     void vscode.window.showErrorMessage(
       `CoAgent8: ${redactDiagnostic(error instanceof Error ? error.message : 'MCP configuration refresh failed.')}`,
     );
@@ -960,7 +968,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
    */
   function localOptions() {
     const nodePath = vscode.workspace.getConfiguration('coagent8').get<string>('nodePath', 'node').trim();
-    if (!nodePath) throw new Error('Configure coagent8.nodePath with a Node.js 24+ executable.');
+    if (!nodePath) throw new Error('Configure coagent8.nodePath with a Node.js 24.15+ executable.');
     const folders = vscode.workspace.workspaceFolders ?? [];
     clearCliResolverCache();
     return {
@@ -1139,7 +1147,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           if (pathChoice === 'Yes') {
             const nodePath = vscode.workspace.getConfiguration('coagent8').get<string>('nodePath', 'node').trim();
             try {
-              if (!nodePath) throw new Error('Configure coagent8.nodePath with a Node.js 24+ executable.');
+              if (!nodePath) throw new Error('Configure coagent8.nodePath with a Node.js 24.15+ executable.');
               const res = await enablePathIntegration(
                 {
                   home: os.homedir(),
@@ -1431,7 +1439,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     }
     const nodePath = vscode.workspace.getConfiguration('coagent8').get<string>('nodePath', 'node').trim();
     try {
-      if (!nodePath) throw new Error('Configure coagent8.nodePath with a Node.js 24+ executable.');
+      if (!nodePath) throw new Error('Configure coagent8.nodePath with a Node.js 24.15+ executable.');
       const res = await trackTask(
         enablePathIntegration(
           {
@@ -2918,7 +2926,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     : trackTask(
         (async () => {
           const nodePath = vscode.workspace.getConfiguration('coagent8').get<string>('nodePath', 'node').trim();
-          if (!nodePath) throw new Error('Configure coagent8.nodePath with a Node.js 24+ executable.');
+          if (!nodePath) throw new Error('Configure coagent8.nodePath with a Node.js 24.15+ executable.');
           const res = await installAndSelectVerifiedRuntime({
             home: os.homedir(),
             runtimeSource: servingBundle.bundlePath,
@@ -2948,6 +2956,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           return true;
         })().catch(error => {
           report({ runtimeInstallError: redactDiagnostic(error instanceof Error ? error.message : 'Runtime install failed.') });
+          if (error instanceof Error && findNodeRefusal(error.message)) showLifecycleError(error);
           return false;
         }),
       );

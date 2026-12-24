@@ -13,7 +13,7 @@
 [![Status](https://img.shields.io/badge/status-preview-orange)](#status)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[![Node.js](https://img.shields.io/badge/node-%3E%3D%2024-5FA04E)](package.json)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D%2024.15-5FA04E)](package.json)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)](.github/workflows/ci.yml)
 [![MCP](https://img.shields.io/badge/MCP-stdio-black)](https://modelcontextprotocol.io)
 [![Backends](https://img.shields.io/badge/backends-Codex%20%7C%20Claude%20Code%20%7C%20Antigravity-6f42c1)](#backends-and-execution)
@@ -122,14 +122,19 @@ incomplete, and one damaged file no longer stops the removal of old records.
 
 ## Quick start
 
-You need **Node.js 24 or later** and at least one of these CLIs, installed and
-signed in:
+You need **Node.js 24.15.0 or later** and at least one of these CLIs, installed
+and signed in:
 
 | CLI | Notes |
 | --- | --- |
 | [Codex CLI](https://github.com/openai/codex) | Also found inside the OpenAI VS Code extension |
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | 2.1.289 or later; subscription login or API key |
 | Antigravity CLI (`agy`) | Also installed by the Google Antigravity VS Code extension (`~/.gemini/bin`) |
+
+Node.js older than 24.15.0, or one whose SQLite is older than 3.51.3, is refused:
+the server ends at start with an error that names both versions, and setup and
+the VS Code extension keep the server you already have. A registration you wrote
+yourself that runs the newest npm package has no such check before it switches.
 
 ### VS Code
 
@@ -1103,7 +1108,7 @@ directly: only "What happened" is required.
 
 ## Building and contributing
 
-Building from source needs Node.js 24.11+ or 26+:
+Building from source needs Node.js 24.15+ or 26+:
 
 ```bash
 npm ci

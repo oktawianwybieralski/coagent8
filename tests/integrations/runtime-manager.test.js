@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { connect } = require('../helpers/stdio.cjs');
+const { oldNodeOptions, REFUSAL } = require('../helpers/old-node.cjs');
 const { compareSemver, newerVersion, isDevSemver } = require('../../src/integrations/runtime-version.ts');
 const {
   cleanupUnreferencedRuntimes,
@@ -1555,4 +1556,29 @@ test('a probe whose end is not confirmed keeps its lease', async t => {
     for (const stop of stops) stop.mock.restore();
     for (const kill of survivors) await kill();
   }
+});
+
+test('an unsupported Node.js refuses an update, a rollback, a pin and an unpin, and the pointer stays', async t => {
+  const home = makeHome(t);
+  const root = coagentRootForHome(home);
+  const bundle = fs.readFileSync(distBundle, 'utf8');
+  const v1 = path.join(home, 'v1.cjs');
+  const v2 = path.join(home, 'v2.cjs');
+  fs.writeFileSync(v1, bundle);
+  fs.writeFileSync(v2, bundle + '\n// v2\n');
+  const first = await installAndSelectVerifiedRuntime({ home, runtimeSource: v1, version: '0.8.0' });
+  const pointerFile = path.join(root, 'runtime', 'current', 'pointer.json');
+  const env = { ...process.env, NODE_OPTIONS: oldNodeOptions() };
+  const unchanged = async operation => {
+    const before = fs.readFileSync(pointerFile, 'utf8');
+    await assert.rejects(operation, REFUSAL);
+    assert.equal(fs.readFileSync(pointerFile, 'utf8'), before);
+    assert.deepEqual(fs.readdirSync(path.dirname(pointerFile)).sort(), ['index.cjs', 'pointer.json'], 'no staged pointer is left');
+  };
+
+  await unchanged(installAndSelectVerifiedRuntime({ home, runtimeSource: v2, version: '0.9.0', env }));
+  await unchanged(rollbackOrPinRuntime({ home, runtimeSource: v2, version: '0.9.0', env }));
+  await unchanged(rollbackOrPinRuntime({ home, digest: first.digest, version: '0.8.0', env }));
+  await rollbackOrPinRuntime({ home, digest: first.digest, version: '0.8.0' });
+  await unchanged(unpinRuntime(home, 'current', { env }));
 });

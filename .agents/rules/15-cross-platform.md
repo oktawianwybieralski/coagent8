@@ -15,8 +15,9 @@ Release acceptance requires all six jobs for the exact candidate; the configured
 matrix is:
 * **Operating Systems:** Ubuntu (`ubuntu-latest`), macOS (`macos-latest`), Windows (`windows-latest`).
 * **Node.js Versions:** Node 24.x (LTS) and Node 26.x. The minimum supported
-  version is 24.0 (`engines` in `package.json`); older release lines are not
-  supported. Building a checkout requires Node 24.11+ (or Node 26+).
+  version is 24.15.0 with SQLite 3.51.3 (`engines` in `package.json` and
+  `src/execution/runtime/node-requirement.ts`); older releases are not
+  supported. Building a checkout requires the same Node (or Node 26+).
 
 ---
 
@@ -68,9 +69,9 @@ guarantees for window suppression.
    - The MCP server bundle (`dist/index.cjs`, shared by the npm package and the VSIX) is built
      with tsdown targeting Node 24. The VS Code extension entry (`extension.cjs`) stays on
      esbuild because it is not on the server start-up path. No polyfill or preload is required.
-   - Runtime minimum stays Node 24.0 (`engines`). The build tooling minimum is Node 24.11
-     (`devEngines`), because tsdown 0.23.5 declares `^22.18.0 || ^24.11.0 || >=26.0.0`. CI
-     uses the latest 24.x and 26.x, which satisfy both.
+   - Runtime and build minimum are Node 24.15.0 (`engines`, `devEngines`): the tests start the
+     server, which refuses anything older, and tsdown 0.23.5 declares
+     `^22.18.0 || ^24.11.0 || >=26.0.0`. CI uses the latest 24.x and 26.x, which satisfy both.
    - The bundle carries no comments, including license comments. License notices of the
      bundled packages ship in `dist/THIRD_PARTY_NOTICES.txt`, generated from the modules that
      reach the bundle; the build fails if a bundled package has no license file.

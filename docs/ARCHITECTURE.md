@@ -41,7 +41,7 @@ flowchart LR
 
 | Owner | Responsibility |
 | --- | --- |
-| src/index.ts, src/mcp/stdio-server.ts | Entry dispatch, stdio transport, maintenance and shutdown |
+| src/index.ts, src/mcp/stdio-server.ts | Entry dispatch, stdio transport, Node.js requirement, maintenance and shutdown |
 | src/mcp/server.ts | Seven tools, strict arguments, client roots, human elicitation, workspace resources |
 | src/mcp/tools/, src/mcp/result.ts | Task prompts, management and transport result formatting |
 | src/execution/ | Turn lifecycle, routing, model selection and consent orchestration |
@@ -858,6 +858,17 @@ only the fields setup writes; a data directory in VS Code global storage
 gone is replaced without the checks that protect a working connection.
 Status reads registration files without running every registered host's doctor.
 
+CoAgent8 needs Node.js 24.15.0 or newer with SQLite 3.51.3 or newer (#378): earlier
+SQLite releases can corrupt a database that several connections write
+([WAL](https://www.sqlite.org/wal.html)). One function,
+`src/execution/runtime/node-requirement.ts`, reads `process.versions`, which loads no
+`node:sqlite`. The stdio server refuses before it connects; `setup`, `repair` and
+`doctor` on the command line refuse the Node.js that runs them. A probe starts the
+candidate with the Node.js that would run it and relays the server's refusal line, so a
+runtime pointer, a host registration and the VS Code entry stay as they were. A probe
+only initializes and lists tools; the session sweep starts with the first tool call, so a
+probe changes no stored data.
+
 VS Code lists only `mcp.json` entries and gallery installs as installed MCP
 servers; a definition provider's server appears only under "Extensions" in the
 Agent Customizations editor (source of 1.141, 2026-10-11). The extension
@@ -874,7 +885,9 @@ never replaced by an older one, nor its runtime copy deleted, so windows running
 different builds or environments never rewrite it in turn. Each synchronization
 and the uninstall cleanup run under one lease in `~/.coagent8`, so copying a
 runtime, writing the entry and record, and pruning copies are one step and no
-window prunes a copy another is registering. Ownership is the digest in
+window prunes a copy another is registering. An entry that would start another
+Node.js or runtime copy is written only after that server started and listed its
+tools; otherwise the entry stays and VS Code shows the reason. Ownership is the digest in
 `~/.coagent8/vscode-mcp.json`; only when no record exists does that copy's path
 shape identify the entry. Every write, the first included, records the new digest
 as pending before it writes the entry, so an interrupted write leaves either entry

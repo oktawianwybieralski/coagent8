@@ -9,7 +9,7 @@ By [Oktawian Wybieralski](https://oki.dev)
 [![Issues: report a problem](https://img.shields.io/badge/issues-report_a_problem-0078D4?style=flat&logo=github)](https://github.com/oktawianwybieralski/coagent8/issues)\
 [![Status: preview](https://img.shields.io/badge/status-preview-F59E0B?style=flat)](#known-limitations)
 ![MCP: stdio](https://img.shields.io/badge/MCP-stdio-6E40C9?style=flat&logo=modelcontextprotocol)
-![Node.js 24+](https://img.shields.io/badge/Node.js-24%2B-5FA04E?style=flat&logo=nodedotjs&logoColor=white)
+![Node.js 24.15+](https://img.shields.io/badge/Node.js-24.15%2B-5FA04E?style=flat&logo=nodedotjs&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3DA639?style=flat)](https://github.com/oktawianwybieralski/coagent8/blob/develop/LICENSE)
 
 CoAgent8 connects VS Code chat to **OpenAI Codex**, **Claude Code** and
@@ -36,7 +36,7 @@ chats.
 | Requirement | Details |
 | --- | --- |
 | VS Code | 1.101 or newer, with a chat agent that can call MCP tools |
-| Node.js | 24 or newer, available to the extension host |
+| Node.js | 24.15.0 or newer, available to the extension host |
 | Workspace | A trusted folder on disk; virtual workspaces are not supported |
 | Coding CLI | At least one installed and signed-in CLI: Codex, Claude Code (2.1.289 or newer) or Antigravity |
 
@@ -200,7 +200,7 @@ setting is machine-scoped: a workspace cannot change backends or models.
 | `coagent8.routing.strategy` | `fixed` | `fixed` uses the default backend; `smart_quota` prefers one with quota left |
 | `coagent8.codex.defaultModel`, `coagent8.claude.defaultModel`, `coagent8.agy.defaultModel` | empty | Model when a request names none; empty uses `config.json`, then the CLI's default |
 | `coagent8.configPath` | empty | Configuration file; empty uses `coagent8_CONFIG`, then `~/.coagent8/config.json` |
-| `coagent8.nodePath` | `node` | Node.js 24+ executable that starts the bundled server |
+| `coagent8.nodePath` | `node` | Node.js 24.15+ executable that starts the bundled server |
 
 A setting you save, even with its default value, takes precedence over the same
 option in `config.json`; a setting you never set keeps the file's value, and an
