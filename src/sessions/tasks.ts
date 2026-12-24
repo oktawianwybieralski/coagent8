@@ -724,8 +724,8 @@ export function readTask(handle: string): DelegationTask | null {
  * What a reader is told about a finished task.
  * @param task - The record.
  * @returns The result. An interrupted task gets a warning instead of a final answer: its stored
- * result is not final, and on POSIX its processes end some seconds after a server that died, except
- * one that left their process group (#186).
+ * result is not final, and on POSIX its processes normally end some seconds after a server that died, but
+ * one that left their process group stays (#186).
  */
 export function finishedTaskText(task: DelegationTask): string {
   if (task.state === 'rate_limited') {
@@ -741,8 +741,8 @@ export function finishedTaskText(task: DelegationTask): string {
       : '';
   const warning =
     kind === 'delegation'
-      ? `The server ended before this delegation finished. On Linux and macOS its processes end within a minute, but one that started its own session may still be running: check them, then inspect the work tree with git status before you edit or continue with session (action "send", task_handle=${task.taskHandle}).${queuedNote}`
-      : `The server ended before this ${kind} finished. On Linux and macOS its processes end within a minute, but one that started its own session may still be running: check them before you retry.`;
+      ? `The server ended before this delegation finished. On Linux and macOS its processes normally end within a minute, but one that started its own session may still be running: check them, then inspect the work tree with git status before you edit or continue with session (action "send", task_handle=${task.taskHandle}).${queuedNote}`
+      : `The server ended before this ${kind} finished. On Linux and macOS its processes normally end within a minute, but one that started its own session may still be running: check them before you retry.`;
   return task.result ? `${warning}\n\nStored before the server ended, not final:\n\n${task.result.text}` : warning;
 }
 

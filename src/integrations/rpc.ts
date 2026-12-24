@@ -1,5 +1,5 @@
 /**
- * Bounded stdio probes for installation; owns and awaits the complete process tree.
+ * Bounded stdio probes for installation; owns the process it starts and awaits its teardown.
  * @packageDocumentation
  */
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';

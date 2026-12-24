@@ -495,7 +495,7 @@ async function cancelRootHandle(rootHandle: string) {
   if (running.length) parts.push(`Still stopping: ${running.join(', ')}; read the root again shortly.`);
   if (interrupted.length)
     parts.push(
-      `Their server ended: on Linux and macOS their processes end within a minute, but one that started its own session may still run: ${interrupted.join(', ')}.`,
+      `Their server ended: on Linux and macOS their processes normally end within a minute, but one that started its own session may still run: ${interrupted.join(', ')}.`,
     );
   const message = parts.join(' ');
   return {
