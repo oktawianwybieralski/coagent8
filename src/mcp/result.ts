@@ -177,6 +177,7 @@ export interface FormatExecutionOptions {
  * reached the size from which the list prices prompts differently shows none either, since a
  * turn's total does not say how large each request was. Unknown is never taken as zero. It is
  * a list-price equivalent, not billing: a subscription CLI may charge nothing per token.
+ * Incomplete counts are labelled and get no amount, which would be too low (#397).
  * @returns The line, or undefined when the backend reported no counts.
  */
 export function formatUsage(usage: TokenUsage | undefined, price: ListPrice | undefined): string | undefined {
@@ -187,7 +188,7 @@ export function formatUsage(usage: TokenUsage | undefined, price: ListPrice | un
     parts.push(`${n(usage.inputTokens)} input${usage.cachedInputTokens ? ` (${n(usage.cachedInputTokens)} cached)` : ''}`);
   if (usage.outputTokens !== undefined)
     parts.push(`${n(usage.outputTokens)} output${usage.reasoningTokens ? ` (${n(usage.reasoningTokens)} reasoning)` : ''}`);
-  let line = `Usage: ${parts.join(' - ')} tokens`;
+  let line = `Usage${usage.incomplete ? ' (incomplete, the turn ended early)' : ''}: ${parts.join(' - ')} tokens`;
   const cost = listPriceEquivalent(usage, price);
   if (cost !== undefined && price) line += ` - list price ~${formatUsd(cost)} USD (${price.source})`;
   return line;
@@ -203,7 +204,15 @@ function formatUsd(amount: number): string {
 /** USD at list price, or undefined when a needed count or price is unknown. */
 function listPriceEquivalent(usage: TokenUsage, price: ListPrice | undefined): number | undefined {
   const { inputTokens, cachedInputTokens: cached, cacheWriteInputTokens: written, outputTokens } = usage;
-  if (!price || inputTokens === undefined || outputTokens === undefined || cached === undefined || written === undefined) return undefined;
+  if (
+    usage.incomplete ||
+    !price ||
+    inputTokens === undefined ||
+    outputTokens === undefined ||
+    cached === undefined ||
+    written === undefined
+  )
+    return undefined;
   if (price.inputUsdPerMTok === null || price.outputUsdPerMTok === null) return undefined;
   if (price.tieredFromInputTokens !== null && inputTokens >= price.tieredFromInputTokens) return undefined;
   const regular = inputTokens - cached - written;

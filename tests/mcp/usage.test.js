@@ -137,3 +137,10 @@ test('AX-001g: from the prompt size where the list changes prices, a turn total 
     'tiers unknown',
   );
 });
+
+test('#397: incomplete usage is labelled and gets no list price, which would be too low', () => {
+  assert.equal(
+    formatUsage(known({ inputTokens: 6590, outputTokens: 48, incomplete: true }), price),
+    'Usage (incomplete, the turn ended early): 6,590 input - 48 output tokens',
+  );
+});

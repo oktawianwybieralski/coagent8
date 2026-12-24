@@ -14,8 +14,9 @@ import type { ErrorCode, ExecutionError } from './error.js';
  * `cacheWriteInputTokens` are the parts read from and written to the prompt cache, and
  * `cacheWriteLongInputTokens` the part of the writes kept for an hour instead of minutes.
  * `outputTokens` counts every output token, reasoning included; `reasoningTokens` is the
- * reasoning part. These are counts, not billing: a subscription CLI may charge nothing per
- * token, and a list-price equivalent is a separate calculation.
+ * reasoning part. `incomplete` marks counts of a turn that ended before the backend reported
+ * all of them, so each is a lower bound. These are counts, not billing: a subscription CLI
+ * may charge nothing per token, and a list-price equivalent is a separate calculation.
  */
 export interface TokenUsage {
   source: 'provider';
@@ -26,6 +27,7 @@ export interface TokenUsage {
   outputTokens?: number;
   reasoningTokens?: number;
   totalTokens?: number;
+  incomplete?: true;
 }
 
 export type TerminalStatus = 'completed' | 'failed' | 'cancelled' | 'timed_out';
