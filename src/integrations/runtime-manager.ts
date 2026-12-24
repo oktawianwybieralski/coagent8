@@ -25,7 +25,7 @@ import { object, withStdioRpc } from './rpc.js';
 import { copyJobHelperBeside, removeRuntimeDirectory } from './runtime-files.js';
 import { compareSemver, isDevSemver, parseSemver, type RuntimeNamespace } from './runtime-version.js';
 import { SETUP_CLIENTS, type SetupClient } from './setup-clients.js';
-import { configPath, document, json, read, servers } from './setup-storage.js';
+import { classifyRuntimePath, configPath, document, json, read, servers } from './setup-storage.js';
 
 const SHA256_HEX = /^[a-f0-9]{64}$/;
 const POINTER_LIMIT = 64 * 1024;
@@ -1076,13 +1076,62 @@ function verifyInstalledRuntimeCopy(root: string, digest: string, explicitVersio
 }
 
 /**
+ * The leases directory and runtime digest a probe of `args` registers itself under, when they name a
+ * stable launcher or an immutable copy; otherwise undefined.
+ */
+function probedRuntime(args: string[], cwd: string): { leasesDir: string; digest: string } | undefined {
+  for (const [index, arg] of args.entries()) {
+    const file = path.resolve(cwd, arg);
+    const kind = classifyRuntimePath(file);
+    if (!kind) continue;
+    const dir = path.dirname(file);
+    const leasesDir = path.join(path.dirname(dir), 'leases');
+    if (kind === 'legacy') return { leasesDir, digest: path.basename(dir) };
+    const pointer = args[index + 1] === `${PROBE_POINTER_ARG_PREFIX}${STAGED_POINTER_NAME}` ? STAGED_POINTER_NAME : 'pointer.json';
+    try {
+      const { digest } = validateRuntimePointer(JSON.parse(readBoundedFileSync(path.join(dir, pointer), POINTER_LIMIT)));
+      return { leasesDir, digest };
+    } catch {
+      // Without a valid pointer the lease the probe may write stays for the runtime cleanup.
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Removes the lease an ended probe left: a forced stop runs no exit handler, and until the lease ages
+ * a later process with the same PID can keep its copy in use where the system does not tell the two
+ * processes apart (#418).
+ * @remarks Only a lease of this PID and digest created between the start of the probe and the end of
+ * its teardown is its own.
+ */
+function removeProbeLease(runtime: { leasesDir: string; digest: string }, pid: number, startedAt: number, endedAt: number): void {
+  try {
+    for (const name of fs.readdirSync(runtime.leasesDir)) {
+      if (!name.startsWith(`${pid}-`) || !name.endsWith('.json')) continue;
+      const file = path.join(runtime.leasesDir, name);
+      const lease = parseLeaseRecord(JSON.parse(readBoundedFileSync(file, LEASE_LIMIT)));
+      if (lease?.pid === pid && lease.digest === runtime.digest && lease.createdAt >= startedAt && lease.createdAt <= endedAt) {
+        fs.rmSync(file, { force: true });
+      }
+    }
+  } catch {
+    // The probe's result stands; runtime cleanup judges a lease left here by its PID and age.
+  }
+}
+
+/**
  * Initializes a registered runtime and reads its tool catalog without claiming native host discovery.
+ * @remarks After the probe's confirmed end, the runtime lease it wrote is removed.
  */
 export async function probeRuntime(
   entry: { command: string; args: string[]; env?: Record<string, string> },
   env: NodeJS.ProcessEnv,
   cwd: string,
 ): Promise<string[]> {
+  const runtime = probedRuntime(entry.args, cwd);
+  const startedAt = Date.now();
   return withStdioRpc(
     entry.command,
     entry.args,
@@ -1104,7 +1153,11 @@ export async function probeRuntime(
       }
       return names as string[];
     },
-    { env: { ...env, ...entry.env }, cwd },
+    {
+      env: { ...env, ...entry.env },
+      cwd,
+      onEnded: runtime && (pid => removeProbeLease(runtime, pid, startedAt, Date.now())),
+    },
   );
 }
 
