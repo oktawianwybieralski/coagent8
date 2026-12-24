@@ -24,7 +24,9 @@ const LAUNCH_NAME = 'coagent8-launch';
 // The pipe is the signal because the system closes it however the server ends; a line on it is a
 // normal end. The second fork leaves the program no child it did not start. The guard gives up the
 // program's streams and directory, or their users would wait for it. It ignores the SIGTERM it sends
-// to its own group, and SIGKILL then ends it with what is left. PATH may lack the system's `sleep`.
+// to its own group, and SIGKILL then ends it with what is left. bash ends a `read` after an inherited
+// TMOUT, which would pass for a closed pipe. The user's PATH may lack `sleep` or name a replacement
+// that does not wait, so the system's directories come first.
 // Codex exits by itself at most 45 s after its input closed; killed earlier, it would leave commands
 // it started in their own sessions, so the wait is longer than that. bash warns on descriptor 2 while
 // it starts, for example about a locale that is not installed, and that is not the program's output.
@@ -32,8 +34,9 @@ const GUARD_SCRIPT = `( (
 trap '' TERM HUP INT
 cd /
 exec 0<&3 3<&- 4>&- >/dev/null 2>&1
+unset TMOUT
 read -r line && exit 0
-PATH="$PATH:/usr/bin:/bin"
+PATH="/usr/bin:/bin:$PATH"
 kill -s TERM 0
 i=0
 while [ $i -lt 50 ] && sleep 1 && kill -s 0 $$; do i=$((i+1)); done

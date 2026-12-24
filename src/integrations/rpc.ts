@@ -18,7 +18,7 @@ export function object(value: unknown): Record<string, unknown> {
 
 /**
  * Starts a probe with bounded output and requests, and awaits teardown on every exit.
- * @param command - Executable or supported shim; no shell is invoked.
+ * @param command - Executable or supported shim; no command text is parsed by a shell.
  * @param args - Host/server arguments, without credentials in diagnostics.
  * @param operation - Requests to issue after process startup.
  * @param options - Effective local environment, working directory, request deadline, and `onEnded`,

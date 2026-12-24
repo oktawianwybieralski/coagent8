@@ -161,14 +161,24 @@ describe('server death', { concurrency: 4 }, () => {
     );
   });
 
-  test('a CLI finishes three seconds of cleanup after its server died (#186)', { skip }, async t => {
-    const server = await startServer(t, 'agy', { HEARTBEAT_CLEANUP_MS: '3000' });
-    await server.delegate();
-    const turns = await server.turns(1);
-    await server.kill();
-    await assertGone(turns);
-    assert.ok(fs.existsSync(path.join(server.beats, `cleanup-${turns[0].pid}`)), 'the cleanup reached its end');
-  });
+  for (const replaced of [false, true]) {
+    const name = `a CLI finishes three seconds of cleanup after its server died${replaced ? ', also with a sleep on PATH that does not wait' : ''} (#186)`;
+    test(name, { skip }, async t => {
+      const env = { HEARTBEAT_CLEANUP_MS: '3000' };
+      if (replaced) {
+        const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-sleep-'));
+        t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+        fs.writeFileSync(path.join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
+      }
+      const server = await startServer(t, 'agy', env);
+      await server.delegate();
+      const turns = await server.turns(1);
+      await server.kill();
+      await assertGone(turns);
+      assert.ok(fs.existsSync(path.join(server.beats, `cleanup-${turns[0].pid}`)), 'the cleanup reached its end');
+    });
+  }
 
   test('known limit: a descendant in its own session outlives the server (#186)', { skip }, async t => {
     const server = await startServer(t, 'agy', { HEARTBEAT_OWN_SESSION: '1' });
@@ -223,6 +233,13 @@ test('a guarded CLI gets its arguments, its directory and every variable, and no
   assert.equal(fs.existsSync(path.join(dir, 'startup-ran')), false, "the user's startup file did not run");
   const descriptor = await runCommand('/bin/sh', ['-c', '(: <&3) 2>/dev/null && echo open || echo closed']);
   assert.equal(descriptor.stdout.trim(), 'closed');
+});
+
+test('an inherited TMOUT neither ends a running CLI nor gets lost (#186)', { skip }, async () => {
+  // Four times the timeout: a guard that gives up its wait sends SIGTERM after one second.
+  const code = 'setTimeout(() => console.log(process.env.TMOUT), 4000)';
+  const result = await runCommand(process.execPath, ['-e', code], { env: { ...process.env, TMOUT: '1' } });
+  assert.deepEqual([result.status, result.exitCode, result.signal, result.stdout], ['completed', 0, null, '1\n']);
 });
 
 test('a CLI that cannot start is still a typed error that names it (#186)', { skip }, async t => {
