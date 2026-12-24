@@ -563,14 +563,15 @@ export async function readObservedModel(
 
 /**
  * Records that a turn completed on this backend with `model` (`AX-005b`).
- * @remarks Bound to the current CLI installation's key, so an update of the CLI, its
- * configuration or its environment starts without the evidence. Reuses the cached probe
- * (no process starts when it is fresh). Best-effort: a store failure is not thrown.
+ * @param probe - The probe the turn was prepared with: a configuration that changed during
+ * the turn names a program the turn is no evidence for.
+ * @remarks Bound to the key of `probe`, so a later update of the CLI, its configuration or
+ * its environment starts without the evidence. The key stamps files as they are at this
+ * call. Starts no process. Best-effort: a store failure is not thrown.
  */
-export async function recordTurnSuccess(id: ProviderId, model: string, context?: BackendReadContext): Promise<void> {
+export async function recordTurnSuccess(id: ProviderId, model: string, probe: AdapterProbeResult): Promise<void> {
   // Without a valid model name there is nothing to attribute the evidence to.
   if (!isValidModelIdentifier(model)) return;
-  const probe = await probeBackend(id, { context });
   if (!probe.installed) return;
   await recordObservedModels(id, probeKey(probe), { success: model });
 }
