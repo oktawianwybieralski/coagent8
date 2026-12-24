@@ -1215,6 +1215,16 @@ for (const mode of [undefined, 'off']) {
     }));
 }
 
+test('closing with delete_history says that an expired history of the open session was removed', () =>
+  withDataDir(undefined, async dir => {
+    const [closing, expired] = [await storedHistory(dir), await storedHistory(dir)];
+    for (const { log, snapshot } of [closing, expired]) for (const file of [log, snapshot]) age(file, 9);
+    const answer = await closeAndDelete(closing.handle, dir);
+    assert.match(answer.content[0].text, /closed successfully.*history was removed/);
+    for (const { log, snapshot } of [closing, expired]) assert.deepEqual([log, snapshot].map(fs.existsSync), [false, false]);
+    assertTotalMatchesDisk();
+  }));
+
 test('closing with delete_history creates no history directory when nothing was archived (#422)', () =>
   withDataDir('off', async dir => {
     const { sessionHandle } = createSession('agy', dir);

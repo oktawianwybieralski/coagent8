@@ -206,7 +206,9 @@ export async function pruneHistoryDirectoryInternal(dir: string, extraBytes = 0,
             await withFileLock(
               path.join(dir, `${sessionHandle}.lock`),
               async () => {
-                await fs.rm(file, { force: true });
+                // A turn can have started since the check above.
+                if (sessionMayBeActive(sessionHandle)) total += stat.size;
+                else await fs.rm(file, { force: true });
               },
               1,
             );

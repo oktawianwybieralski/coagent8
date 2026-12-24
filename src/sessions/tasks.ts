@@ -19,6 +19,7 @@ import { atomicWrite, withFileLock } from '../storage/lock.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { canonicalPath } from '../workspace/identity.js';
 import { hasActiveServerCalls, hasActiveSessionTurns, isRecordedProcessAlive, ownProcessIdentity } from './activity.js';
+import { sweepRecords } from './record-sweep.js';
 import { rateLimitRetentionDeadlineMs } from './session.js';
 
 /**
@@ -677,13 +678,19 @@ function removeEndNote(handle: string): void {
 function pruneEndNotes(now: number): void {
   const dir = endNotesDir(false);
   if (!dir) return;
-  for (const name of fs.readdirSync(dir)) {
-    // A waiter can name any directory: only what this code wrote there is ever removed.
-    if (!END_NOTE_FILE.test(name)) continue;
+  // A waiter can name any directory: only what this code wrote there is ever removed.
+  const notes = fs.readdirSync(dir).filter(name => END_NOTE_FILE.test(name));
+  sweepRecords(notes, name => {
     const file = path.join(dir, name);
     const modified = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
     if (modified !== undefined && now - modified >= TASK_RETENTION_MS) fs.rmSync(file, { force: true });
-  }
+  });
+}
+
+/** Whether a parsed record has what tells its state and whose it is. */
+function isTaskShaped(value: unknown): value is DelegationTask {
+  const task = value as Partial<DelegationTask> | null;
+  return typeof task?.state === 'string' && typeof task.workspace === 'string';
 }
 
 /**
@@ -691,12 +698,15 @@ function pruneEndNotes(now: number): void {
  * @param handle - The task handle.
  * @returns The record, or null when there is none. A running record of a dead server reads as
  * `interrupted`: the worker ended with its server, and partial changes stay for inspection.
+ * @throws `PROTOCOL_ERROR` for a damaged record without an end note, `INPUT_LIMIT` for a malformed handle.
  */
 export function readTask(handle: string): DelegationTask | null {
   const file = taskFile(handle);
   let task: DelegationTask;
   try {
-    task = JSON.parse(readBoundedFileSync(file, MAX_TASK_BYTES)) as DelegationTask;
+    const stored: unknown = JSON.parse(readBoundedFileSync(file, MAX_TASK_BYTES));
+    if (!isTaskShaped(stored)) throw new Error('Not a task record.');
+    task = stored;
   } catch (err) {
     // The data directory itself may be what failed, so a note can answer for its record.
     const code = (err as NodeJS.ErrnoException).code;
@@ -842,40 +852,45 @@ export function hasRunningTasks(dataDir = getDataDir()): boolean {
   return false;
 }
 
-/**
- * Removes finished task records past their retention.
- * @param now - Reference time in epoch milliseconds.
- */
-export function pruneTasks(now = Date.now()): void {
-  pruneEndNotes(now);
-  let names: string[];
-  try {
-    names = fs.readdirSync(tasksDir());
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
-    throw err;
-  }
-  for (const name of names) {
-    // A claim left by a dead process is taken over by its request; one that never returns ages out.
-    if (name.endsWith('.json.starting')) {
-      const claimed = path.join(tasksDir(), name);
-      const at = fs.statSync(claimed, { throwIfNoEntry: false })?.mtimeMs;
-      if (at !== undefined && now - at >= TASK_RETENTION_MS) fs.rmSync(claimed, { force: true });
-      continue;
-    }
-    if (!name.endsWith('.json')) continue;
-    const file = path.join(tasksDir(), name);
-    const modified = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
-    if (modified === undefined || now - modified < TASK_RETENTION_MS) continue;
+/** Removes one old task record or claim; see {@link pruneTasks}. */
+function pruneTaskFile(name: string, now: number): void {
+  const file = path.join(tasksDir(), name);
+  const modified = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+  if (modified === undefined || now - modified < TASK_RETENTION_MS) return;
+  // A claim left by a dead process is taken over by its request; one that never returns ages out.
+  if (!name.endsWith('.json.starting')) {
     const task = readTask(name.slice(0, -'.json'.length));
-    if (!task || !isTaskFinished(task.state)) continue;
+    if (!task || !isTaskFinished(task.state)) return;
     // Keep a rate_limited task record until its bounded resumeAfter plus the session's idle lifetime (#330).
     if (task.state === 'rate_limited' && task.resumeAfter) {
       const finishedMs = task.finishedAt ? Date.parse(task.finishedAt) : Number.NaN;
       const anchorMs = Number.isFinite(finishedMs) ? finishedMs : modified;
       const keepUntil = rateLimitRetentionDeadlineMs(anchorMs, task.resumeAfter);
-      if (keepUntil !== null && now <= keepUntil) continue;
+      if (keepUntil !== null && now <= keepUntil) return;
     }
-    fs.rmSync(file, { force: true });
+  }
+  fs.rmSync(file, { force: true });
+}
+
+/**
+ * Removes finished task records past their retention, with old claims and end notes. One that cannot be
+ * read or removed is named in a warning and stays.
+ * @param now - Reference time in epoch milliseconds.
+ */
+export function pruneTasks(now = Date.now()): void {
+  try {
+    pruneEndNotes(now);
+  } finally {
+    // The notes are in another directory: a failure to list them says nothing about the records.
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(tasksDir());
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    const stored = names.filter(
+      name => name.endsWith('.json.starting') || (name.endsWith('.json') && TASK_HANDLE.test(name.slice(0, -'.json'.length))),
+    );
+    sweepRecords(stored, name => pruneTaskFile(name, now));
   }
 }

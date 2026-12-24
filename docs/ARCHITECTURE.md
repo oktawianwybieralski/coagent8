@@ -732,9 +732,10 @@ workspace refuses; when none is readable, nothing is removed and the error names
 files that stay. A file that names the owner goes after one that does not, and stays
 when that one cannot be removed, so a retry still finds the owner. Files are removed
 and taken off the total under the capacity lock, inside the session's history lock, so
-no sweep counts in between. A failed history removal does not keep the stored task
-texts, and the answer reports both. A sweep or a removal never creates a missing
-history directory.
+no sweep counts in between. The sweep of a close with delete_history leaves the
+history of that session to this removal, so the answer says that it was removed. A
+failed history removal does not keep the stored task texts, and the answer reports
+both. A sweep or a removal never creates a missing history directory.
 When a project profile applies, `projectInstructionsHash` on the session record
 keeps the SHA-256 of the project instructions the session's native thread holds
 (absent = none; #335). With `wanted` (hash of current non-empty instructions,
@@ -1724,38 +1725,40 @@ consultation (`syn_sess_aefd355734534ae73f28805a`, 2026-11-05) changed the desig
 scope never hides a change, the whole-tree record stays where it was, and a request id is
 claimed before anything else happens.
 
-**Task contract.** Start is `delegate`, inspect is `session` with `action: task` or `root`,
-continue or queue is `session` with `action: send` (for a running or ended `delegate` task, #330) or `delegate`
-with `session_handle`, and cancel is `cancel`. Task records live in `<data>/delegations/` and
-carry `taskHandle`, `rootHandle`, optional `parentTask`, `depth`, `scope`, `sessionHandle`,
+**Task contract.** Start is `delegate`, inspect is `session` with `action: task` or `root`, continue
+or queue is `session` with `action: send` (for a running or ended `delegate` task, #330) or
+`delegate` with `session_handle`, and cancel is `cancel`. Task records live in `<data>/delegations/`
+and carry `taskHandle`, `rootHandle`, optional `parentTask`, `depth`, `scope`, `sessionHandle`,
 actual backend and model, plus the continuation metadata added for `send` (`loop`, bounded
 `originalTask` up to 256 KiB for async `delegate` calls, delivered follow-up `messages` and
 not-yet-delivered `queuedMessages` up to 64 KiB each / 100 entries / 512 KiB combined with
-`originalTask`, opaque `messageRequests` keys per accepted `request_id`, `continues`,
-`continuedBy`, explicit `reasoningEffort`, `requestedTimeoutMs`, `outputPriceBelow`, and the CLI's own
-`nativeSessionId` when the task ended, with the `projectInstructionsHash` that session then holds, null
-for none); `action: task` omits
-`originalTask`, `messages`, `queuedMessages`, `messageRequests`, `checks`, `nativeSessionId`,
-`projectInstructionsHash`, and internal continuation claimer PID fields. Async task records keep `originalTask`, `messages` and
-`queuedMessages` even when `coagent8_HISTORY=off`, so seeding and looped reviews work; finished
-records are pruned after 7 days, except `rate_limited` records with `resumeAfter`, which are
-kept until bounded `resumeAfter` (capped at 8 days) plus the 2-hour session idle lifetime.
-Calling `session` with `action: "close"` and `delete_history: true` strips `originalTask`,
-`messages` and `queuedMessages` from finished task records of that session, with the message texts
-in their "not delivered" warnings (also when `coagent8_HISTORY=off`), after which a later `send` cannot seed from them. End notes omit
-`originalTask`, `messages`, `queuedMessages` (restored from the underlying task record on
-read) and `nativeSessionId`; for an `interrupted` task with `queuedMessages`, `finishedTaskText` reports how many
-accepted messages were not delivered without exposing their text. States stay those of the task
-records as built: `running`, `completed`, `failed`, `cancelled`, `timed_out`, `interrupted`, and
-`rate_limited` (#262): a turn whose final error is `RATE_LIMITED` ends
-there, final like `failed`. Its record keeps `scope`, the `checks` of a `delegate` call and,
-when the provider's error gives the reset as a field, an absolute time or a relative "Resets
-in" form counted from the error, `resumeAfter`. A `rate_limited` task's session stays alive
-until `resumeAfter` (bounded to at most 8 days past `lastUsedAt`) plus the normal 2-hour idle
-lifetime, both on read and in the expiration sweep, and `resumeAfter` is preserved if a later
-start fails before the backend turn runs. The task text says when the limit resets
-and to continue a `delegate` task with `session` (`action: "send"` and `task_handle`), or to
-choose another backend; nothing resumes it automatically.
+`originalTask`, opaque `messageRequests` keys per accepted `request_id`, `continues`, `continuedBy`,
+explicit `reasoningEffort`, `requestedTimeoutMs`, `outputPriceBelow`, and the CLI's own
+`nativeSessionId` when the task ended, with the `projectInstructionsHash` that session then holds,
+null for none); `action: task` omits `originalTask`, `messages`, `queuedMessages`,
+`messageRequests`, `checks`, `nativeSessionId`, `projectInstructionsHash`, and internal continuation
+claimer PID fields. Async task records keep `originalTask`, `messages` and `queuedMessages` even
+when `coagent8_HISTORY=off`, so seeding and looped reviews work; finished records are pruned after 7
+days when a task starts, except `rate_limited` records with `resumeAfter`, which are kept until
+bounded `resumeAfter` (capped at 8 days) plus the 2-hour session idle lifetime. The sweeps of old
+tasks and of old roots do not depend on each other, and each takes one record at a time: one that is
+damaged or cannot be removed is named in a warning on stderr and stays (#412). Calling `session`
+with `action: "close"` and `delete_history: true` strips `originalTask`, `messages` and
+`queuedMessages` from finished task records of that session, with the message texts in their "not
+delivered" warnings (also when `coagent8_HISTORY=off`), after which a later `send` cannot seed from
+them. End notes omit `originalTask`, `messages`, `queuedMessages` (restored from the underlying task
+record on read) and `nativeSessionId`; for an `interrupted` task with `queuedMessages`,
+`finishedTaskText` reports how many accepted messages were not delivered without exposing their
+text. States stay those of the task records as built: `running`, `completed`, `failed`, `cancelled`,
+`timed_out`, `interrupted`, and `rate_limited` (#262): a turn whose final error is `RATE_LIMITED`
+ends there, final like `failed`. Its record keeps `scope`, the `checks` of a `delegate` call and,
+when the provider's error gives the reset as a field, an absolute time or a relative "Resets in"
+form counted from the error, `resumeAfter`. A `rate_limited` task's session stays alive until
+`resumeAfter` (bounded to at most 8 days past `lastUsedAt`) plus the normal 2-hour idle lifetime,
+both on read and in the expiration sweep, and `resumeAfter` is preserved if a later start fails
+before the backend turn runs. The task text says when the limit resets and to continue a `delegate`
+task with `session` (`action: "send"` and `task_handle`), or to choose another backend; nothing
+resumes it automatically.
 
 `session` with `action: "send"` accepts running or ended `delegate` tasks (`review` and
 `consult` tasks are refused naming their `session_handle`). A task that runs in this server gets
@@ -1880,7 +1883,9 @@ session only while the grace is left. Records written before #228 keep a `deadli
 no longer read and get the default grace. At a limit a start fails with `ROOT_LIMIT` and a loop ends with
 `needs_input`. A continued session keeps its root and depth even without naming it, by
 reading the root records; a parent names its root; conflicting names are refused, as is another parent for a
-continued session. Root records are kept for 7 days without a running task, past any root's time; a session continued
+continued session. Without a match in a readable root, a damaged root refuses such a lookup with
+`PROTOCOL_ERROR`, because it could be the one and its limits would be passed (#412); a match is used
+whatever the other roots are. Root records are kept for 7 days without a running task, past any root's time; a session continued
 later starts a new root under the user's limits. Consult and review
 calls of the calling agent are not charged, and no monetary limit is claimed. A root has no
 succeeded state: a worker finishing never accepts the work. A root belongs to its data directory;

@@ -21,7 +21,10 @@ const {
   clearHistoryCache,
   invalidateHistoryCache,
   deleteHistory,
+  pruneHistoryDirectory,
+  setSessionActivityChecker,
 } = require('../../src/sessions/history/index.ts');
+const { isSessionActive } = require('../../src/sessions/activity.ts');
 const { createSession, closeSession } = require('../../src/sessions/session.ts');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
@@ -669,6 +672,27 @@ test('a turn with coagent8_HISTORY=off removes expired histories, not that of it
   }
   assert.deepEqual(expired.files.map(fs.existsSync), [false, false]);
   assert.deepEqual(resumed.files.map(fs.existsSync), [true, true]);
+});
+
+test('the sweep keeps the expired history of a session whose turn starts before it holds the lock', async t => {
+  const { sessionHandle } = createSession('agy', tempDir);
+  const writer = createHistoryWriter(sessionHandle, tempDir, 'agy', randomUUID());
+  writer.accept({ type: 'user_message', text: 'stored before' });
+  await writer.flush();
+  const files = ['.jsonl', '.json'].map(extension => path.join(getHistoryDir(), sessionHandle + extension));
+  const nineDaysAgo = new Date(Date.now() - 9 * 24 * 3600 * 1000);
+  for (const file of files) fs.utimesSync(file, nineDaysAgo, nineDaysAgo);
+  // Idle at the first question, running at each later one: the turn starts right after the first.
+  let asked = 0;
+  setSessionActivityChecker(handle => handle === sessionHandle && ++asked > 1);
+  t.after(() => setSessionActivityChecker(isSessionActive));
+  const total = await pruneHistoryDirectory();
+  assert.deepEqual(files.map(fs.existsSync), [true, true]);
+  const onDisk = fs
+    .readdirSync(getHistoryDir())
+    .filter(name => /^syn_sess_.*\.jsonl?$/.test(name))
+    .reduce((sum, name) => sum + fs.statSync(path.join(getHistoryDir(), name)).size, 0);
+  assert.equal(total, onDisk, 'a file that stays is counted');
 });
 
 test('history survives a fresh process and failed turns; duplicate native snapshots are canonical', async () => {

@@ -588,7 +588,7 @@ export async function handleCloseSession(args: ToolArguments, workspace = resolv
   if (typeof args.session_handle !== 'string' || !args.session_handle)
     throw new ToolError('INPUT_LIMIT', 'Validation Error: session_handle is required for action "close".');
   const nativeSessionId = getSession(args.session_handle, { workspace })?.threadId;
-  const closed = await closeSession(args.session_handle, workspace);
+  const closed = await closeSession(args.session_handle, workspace, { keepHistory: Boolean(args.delete_history) });
   await forgetNativeSession(args.session_handle, workspace, nativeSessionId);
   let text = closed
     ? `Session '${args.session_handle}' closed successfully.`

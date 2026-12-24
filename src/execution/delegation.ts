@@ -781,7 +781,7 @@ export async function cancelRootTasks(rootHandle: string, waitMs = CANCEL_SETTLE
  * Finds the root of a request: the named one, or that of its parent or of the session it continues.
  * @returns The root, or null when the request starts a new one.
  * @throws `SESSION_INVALID` for a root or parent this data directory does not have, `INPUT_LIMIT`
- * when they name different roots.
+ * when they name different roots, `PROTOCOL_ERROR` when only a damaged root could be the one.
  */
 function requestedRoot(start: Pick<BackgroundTaskStart, 'root' | 'args'>): string | null {
   const named = start.root?.handle;
@@ -1066,12 +1066,16 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
 
   try {
     const joined = requestedRoot(start);
-    try {
-      pruneTasks();
-      pruneRoots(undefined, joined ?? undefined);
-    } catch (err) {
-      // Old records are housekeeping; a new task does not depend on removing them.
-      process.stderr.write(`CoAgent8: old tasks were not removed: ${redactDiagnostic((err as Error).message, 512)}\n`);
+    // Old records are housekeeping: neither a new task nor the other sweep depends on removing them.
+    for (const [kind, sweep] of [
+      ['tasks', () => pruneTasks()],
+      ['roots', () => pruneRoots(undefined, joined ?? undefined)],
+    ] as const) {
+      try {
+        sweep();
+      } catch (err) {
+        process.stderr.write(`CoAgent8: old ${kind} were not removed: ${redactDiagnostic((err as Error).message, 512)}\n`);
+      }
     }
     const clock = start.options.clock ?? (() => performance.now());
     const rootHandle = joined ?? (await createRoot(start.root?.limits)).rootHandle;
