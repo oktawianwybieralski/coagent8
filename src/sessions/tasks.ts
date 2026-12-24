@@ -79,6 +79,11 @@ export interface DelegationTask {
   reasoningEffort?: string;
   /** The CLI's own session id when a `delegate` task ended, so it can continue after the session record expired (#330). */
   nativeSessionId?: string;
+  /**
+   * What the CLI's session held when a `delegate` task ended, stored with `nativeSessionId` (#363):
+   * the hash of the project instructions, or null for none. Absent means not known.
+   */
+  projectInstructionsHash?: string | null;
   /** Explicit `timeout_ms` passed to the task, kept for continuations (#330). */
   requestedTimeoutMs?: number;
   /** Explicit `output_price_below` passed to the task, kept for continuations and seeds (#330). */
@@ -324,23 +329,19 @@ export async function releaseTaskContinuation(taskHandle: string, successorHandl
 }
 
 /**
- * Finds the most recently finished `delegate` task record belonging to `sessionHandle` in
- * `workspace`, so an async `delegate` continuing a session via `session_handle` can carry forward
- * its original task text and follow-up messages (#330).
+ * The finished `delegate` task records of `workspace`, the one that ended last at the end. A record
+ * of an interrupted task counts from its start.
  */
-export function findLatestFinishedDelegateTask(sessionHandle: string, workspace: string): DelegationTask | null {
+function finishedDelegateTasks(workspace: string): DelegationTask[] {
   let names: string[];
   try {
     names = fs.readdirSync(tasksDir());
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw err;
   }
   const canonicalWorkspace = canonicalPath(workspace);
-  let latest: DelegationTask | null = null;
-  let latestEndedMs = -Infinity;
-  let latestStartedMs = -Infinity;
-  let latestMessages = -1;
+  const found: DelegationTask[] = [];
   for (const name of names) {
     if (!name.endsWith('.json')) continue;
     const handle = name.slice(0, -'.json'.length);
@@ -351,23 +352,49 @@ export function findLatestFinishedDelegateTask(sessionHandle: string, workspace:
     } catch {
       continue;
     }
-    if (!task || task.sessionHandle !== sessionHandle || (task.role ?? 'delegate') !== 'delegate' || !isTaskFinished(task.state)) continue;
+    if (!task || (task.role ?? 'delegate') !== 'delegate' || !isTaskFinished(task.state)) continue;
     if (canonicalPath(task.workspace) !== canonicalWorkspace) continue;
-    const startedMs = Date.parse(task.startedAt) || 0;
-    const endedMs = task.finishedAt ? Date.parse(task.finishedAt) || startedMs : startedMs;
-    const msgCount = Array.isArray(task.messages) ? task.messages.length : 0;
-    if (
-      !latest ||
-      endedMs > latestEndedMs ||
-      (endedMs === latestEndedMs && (startedMs > latestStartedMs || (startedMs === latestStartedMs && msgCount > latestMessages)))
-    ) {
-      latest = task;
-      latestEndedMs = endedMs;
-      latestStartedMs = startedMs;
-      latestMessages = msgCount;
-    }
+    found.push(task);
   }
-  return latest;
+  const started = (task: DelegationTask) => Date.parse(task.startedAt) || 0;
+  const ended = (task: DelegationTask) => (task.finishedAt && Date.parse(task.finishedAt)) || started(task);
+  const messages = (task: DelegationTask) => (Array.isArray(task.messages) ? task.messages.length : 0);
+  return found.sort((a, b) => ended(a) - ended(b) || started(a) - started(b) || messages(a) - messages(b));
+}
+
+/**
+ * Finds the most recently finished `delegate` task record belonging to `sessionHandle` in
+ * `workspace`, so an async `delegate` continuing a session via `session_handle` can carry forward
+ * its original task text and follow-up messages (#330).
+ */
+export function findLatestFinishedDelegateTask(sessionHandle: string, workspace: string): DelegationTask | null {
+  return (
+    finishedDelegateTasks(workspace)
+      .filter(task => task.sessionHandle === sessionHandle)
+      .at(-1) ?? null
+  );
+}
+
+/**
+ * The finished `delegate` task records of one CLI session, over all its session records, the one
+ * that ended last at the end (#363). A record without a `nativeSessionId`, such as an interrupted
+ * task's, belongs to it when an earlier one of these shares its session record or is the task it
+ * continues.
+ */
+export function nativeSessionTasks(backend: string, workspace: string, nativeSessionId: string): DelegationTask[] {
+  const sessions = new Set<string>();
+  const handles = new Set<string>();
+  return finishedDelegateTasks(workspace).filter(task => {
+    if (task.backend !== backend) return false;
+    const belongs = task.nativeSessionId
+      ? task.nativeSessionId === nativeSessionId
+      : sessions.has(task.sessionHandle) || (task.continues !== undefined && handles.has(task.continues));
+    if (belongs) {
+      sessions.add(task.sessionHandle);
+      handles.add(task.taskHandle);
+    }
+    return belongs;
+  });
 }
 
 /**

@@ -6,6 +6,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-exec-project-profile-'));
 const configFile = path.join(tempDir, 'config.json');
@@ -24,7 +25,10 @@ const { executeTask } = require('../../src/execution/controller.ts');
 const { handleReview } = require('../../src/mcp/tools/review.tool.ts');
 const { runDoctor, runModelReport, formatDoctorSummary } = require('../../src/diagnostics/doctor.ts');
 const { CLAUDE_TOOLS, CLAUDE_TURN_SYSTEM_PROMPT } = require('../../src/backends/claude/adapter.ts');
-const { getSession } = require('../../src/sessions/session.ts');
+const { getSession, getSessionFilePath } = require('../../src/sessions/session.ts');
+const { readTask, writeTask, createTaskHandle, nativeSessionTasks } = require('../../src/sessions/tasks.ts');
+const { carriedInstructionsHash, UNKNOWN_INSTRUCTIONS_HASH } = require('../../src/execution/project-instructions.ts');
+const { connect } = require('../helpers/stdio.cjs');
 const { readResult } = require('../helpers/result.cjs');
 
 test.after(() => {
@@ -393,7 +397,7 @@ test('all three backends deliver new/changed instructions in prompt on resume, o
     );
     if (backend === 'claude') {
       assert.match(cap3.settingsFileContent, /echo v2/);
-      assert.equal(cap3.systemPromptFileContent, null);
+      assert.match(cap3.systemPromptFileContent, /UPDATED RULE V2/);
     }
     const hashV2 = getSession(t1.sessionHandle).projectInstructionsHash;
     assert.notEqual(hashV2, hashV1);
@@ -749,4 +753,234 @@ test('controller invariant: failed resume retry, emptied/removed profile notice 
   const backToV1Cap = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
   assert.match(backToV1Cap.stdin, /\[PROJECT INSTRUCTIONS\][\s\S]*INVARIANT RULE V1[\s\S]*\[END PROJECT INSTRUCTIONS\]\nf3 back to v1$/);
   assert.equal(getSession(freshTest.sessionHandle).projectInstructionsHash, hashV1);
+});
+
+/** A CoAgent8 MCP server over stdio for `repoDir`, with what a test does through it. */
+async function startServer(t, repoDir, env = {}) {
+  const server = connect(process.execPath, ['--require', 'tsx/cjs', path.resolve(__dirname, '../../src/index.ts')], {
+    env: { ...process.env, ...env },
+    timeoutMs: 60_000,
+  });
+  t.after(() => server.cleanup());
+  await server.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } });
+  server.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+  const call = async (name, args) => {
+    const response = await server.request('tools/call', { name, arguments: { ...args, workspace_path: repoDir } });
+    assert.ok(response.result && !response.result.isError, JSON.stringify(response));
+    return response.result;
+  };
+  const finished = async started => {
+    const handle = started.structuredContent.taskHandle;
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      const task = readTask(handle);
+      if (task && task.state !== 'running') {
+        assert.equal(task.state, 'completed', task.result?.text);
+        return task;
+      }
+      assert.ok(Date.now() < deadline, `task ${handle} finished in time`);
+      await delay(25);
+    }
+  };
+  const send = async (task, message) => {
+    const next = await finished(await call('session', { action: 'send', task_handle: task.taskHandle, message }));
+    assert.notEqual(next.sessionHandle, task.sessionHandle, 'a new session record continues the task');
+    const capture = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+    assert.ok(capture.argv.includes('--resume'), 'the native session is resumed');
+    t.diagnostic(`prompt received by the CLI: ${JSON.stringify(capture.stdin)}`);
+    t.diagnostic(`new session record hash: ${getSession(next.sessionHandle).projectInstructionsHash}`);
+    return { next, prompt: capture.stdin };
+  };
+  const removeRecord = task => fs.rmSync(getSessionFilePath(task.sessionHandle));
+  return { server, call, finished, send, removeRecord };
+}
+
+test('session send over MCP stdio keeps projectInstructionsHash when the session record is gone (#363)', async t => {
+  const repoDir = path.join(tempDir, 'send-repo');
+  initRepo(repoDir, {
+    'AGENTS.md': 'SEND RULE\n',
+    '.agents/coagent8.json': JSON.stringify({ schemaVersion: 1, instructions: ['AGENTS.md'] }),
+  });
+  writeConfig({ projects: [{ root: repoDir, ref: 'HEAD' }] });
+  const { call, finished, send, removeRecord } = await startServer(t, repoDir);
+
+  const first = await finished(await call('delegate', { task: 'first turn', backend: 'claude', model: 'claude-sonnet-4-6' }));
+  assert.match(readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE).systemPromptFileContent, /SEND RULE/);
+  const hash = getSession(first.sessionHandle).projectInstructionsHash;
+  assert.match(hash, /^[a-f0-9]{64}$/);
+  t.diagnostic(`first session record hash: ${hash}`);
+
+  // A later turn of the same session holds other instructions before the repository is reset.
+  commitFiles(repoDir, { 'AGENTS.md': 'LATER RULE\n' }, 'later');
+  await finished(await call('delegate', { task: 'later turn', backend: 'claude', session_handle: first.sessionHandle }));
+  assert.match(readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE).stdin, /LATER RULE/);
+  git(repoDir, 'reset', '-q', '--hard', 'HEAD~1');
+  removeRecord(first);
+  const back = await send(first, 'back turn');
+  assert.match(back.prompt, /\[PROJECT INSTRUCTIONS\][\s\S]*SEND RULE[\s\S]*\[END PROJECT INSTRUCTIONS\]/);
+
+  // Unchanged instructions are not sent again.
+  removeRecord(back.next);
+  const second = await send(back.next, 'second turn');
+  assert.doesNotMatch(second.prompt, /\[PROJECT INSTRUCTIONS\]/);
+  assert.equal(getSession(second.next.sessionHandle).projectInstructionsHash, hash);
+
+  // A task record written before the hash was stored still continues and gets the instructions.
+  const { projectInstructionsHash: _hash, ...old } = readTask(second.next.taskHandle);
+  await writeTask(old);
+  removeRecord(second.next);
+  const third = await send(second.next, 'third turn');
+  assert.match(third.prompt, /\[PROJECT INSTRUCTIONS\][\s\S]*SEND RULE[\s\S]*\[END PROJECT INSTRUCTIONS\]\n[\s\S]*third turn/);
+  assert.equal(getSession(third.next.sessionHandle).projectInstructionsHash, hash);
+
+  // The project is removed: the turn is told once that the instructions no longer apply.
+  writeConfig({});
+  removeRecord(third.next);
+  const fourth = await send(third.next, 'fourth turn');
+  assert.match(
+    fourth.prompt,
+    /\[PROJECT INSTRUCTIONS\] The earlier project instructions of this session no longer apply\.\n[\s\S]*fourth turn/,
+  );
+  assert.equal(getSession(fourth.next.sessionHandle).projectInstructionsHash, undefined);
+});
+
+test('a resumed Claude turn passes the instructions file again, and none once the project is removed (#363)', async () => {
+  const repoDir = path.join(tempDir, 'resume-file-repo');
+  initRepo(repoDir, {
+    'AGENTS.md': 'RESUMED RULE\n',
+    '.agents/coagent8.json': JSON.stringify({ schemaVersion: 1, instructions: ['AGENTS.md'] }),
+  });
+  writeConfig({ projects: [{ root: repoDir, ref: 'HEAD' }] });
+  const first = await executeTask('one', 'one', { backend: 'claude', model: 'claude-sonnet-4-6' }, repoDir);
+  readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+  const turn = async task => {
+    const result = await executeTask(task, task, { backend: 'claude', session_handle: first.sessionHandle }, repoDir);
+    assert.equal(result.isError, false);
+    const capture = readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+    assert.ok(capture.argv.includes('--resume'));
+    return capture;
+  };
+
+  const resumed = await turn('two');
+  const file = resumed.argv[resumed.argv.indexOf('--append-system-prompt-file') + 1];
+  assert.ok(resumed.argv.includes('--append-system-prompt-file'), 'a compaction rebuilds the system prompt from this turn');
+  assert.ok(!resumed.argv.includes('--append-system-prompt'));
+  assert.ok(resumed.systemPromptFileContent.startsWith(`${CLAUDE_TURN_SYSTEM_PROMPT}\n\n`));
+  assert.match(resumed.systemPromptFileContent, /RESUMED RULE/);
+  assert.equal(fs.existsSync(file), false, 'the artifact is removed after the resumed turn');
+  assert.doesNotMatch(resumed.stdin, /PROJECT INSTRUCTIONS/);
+
+  writeConfig({});
+  const removed = await turn('three');
+  assert.ok(!removed.argv.includes('--append-system-prompt-file'));
+  assert.equal(removed.argv[removed.argv.indexOf('--append-system-prompt') + 1], CLAUDE_TURN_SYSTEM_PROMPT);
+  assert.match(removed.stdin, /no longer apply/);
+});
+
+/** Starts a `delegate` turn on the task's session and ends its server while the CLI works. */
+async function interruptTurn(t, repoDir, task, message) {
+  const { server, call } = await startServer(t, repoDir, { CLAUDE_FIXTURE_SCENARIO: 'interruptible' });
+  const started = await call('delegate', { task: message, backend: 'claude', session_handle: task.sessionHandle });
+  const deadline = Date.now() + 60_000;
+  const received = () => {
+    try {
+      return JSON.parse(fs.readFileSync(process.env.CLAUDE_FIXTURE_CAPTURE, 'utf8')).stdin.includes(message);
+    } catch {
+      return false;
+    }
+  };
+  while (!received()) {
+    assert.ok(Date.now() < deadline, 'the CLI received the turn');
+    await delay(25);
+  }
+  server.proc.kill('SIGKILL');
+  await server.cleanup();
+  readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+  const record = readTask(started.structuredContent.taskHandle);
+  assert.equal(record.state, 'interrupted');
+  assert.equal(record.nativeSessionId, undefined);
+  assert.equal(record.projectInstructionsHash, undefined);
+}
+
+test('session send goes by what the CLI session last heard, over all its session records (#363)', async t => {
+  const repoDir = path.join(tempDir, 'native-state-repo');
+  initRepo(repoDir, {
+    'AGENTS.md': 'RULE A\n',
+    '.agents/coagent8.json': JSON.stringify({ schemaVersion: 1, instructions: ['AGENTS.md'] }),
+  });
+  const instructionsB = () => commitFiles(repoDir, { 'AGENTS.md': 'RULE B\n' }, 'b');
+  const instructionsA = () => git(repoDir, 'reset', '-q', '--hard', 'HEAD~1');
+  writeConfig({ projects: [{ root: repoDir, ref: 'HEAD' }] });
+  const { call, finished, send, removeRecord } = await startServer(t, repoDir);
+  const sentA = /\[PROJECT INSTRUCTIONS\][\s\S]*RULE A[\s\S]*\[END PROJECT INSTRUCTIONS\]/;
+  const cleared = /The earlier project instructions of this session no longer apply\./;
+
+  const t1 = await finished(await call('delegate', { task: 'one', backend: 'claude', model: 'claude-sonnet-4-6' }));
+  const t2 = await finished(await call('delegate', { task: 'two', backend: 'claude', session_handle: t1.sessionHandle }));
+  readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
+  removeRecord(t2);
+  instructionsB();
+  const t3 = await send(t2, 'three');
+  assert.match(t3.prompt, /RULE B/);
+  instructionsA();
+  removeRecord(t3.next);
+  const t4 = await send(t1, 'four');
+  assert.match(t4.prompt, sentA, 'another session record heard B since');
+
+  // An interrupted turn leaves nothing to know by: the instructions are sent again.
+  instructionsB();
+  await interruptTurn(t, repoDir, t4.next, 'doomed five');
+  instructionsA();
+  removeRecord(t4.next);
+  const t6 = await send(t4.next, 'six');
+  assert.match(t6.prompt, sentA);
+
+  // With the project removed, the line is sent once, and not again once it is known to hold none.
+  await interruptTurn(t, repoDir, t6.next, 'doomed seven');
+  writeConfig({});
+  removeRecord(t6.next);
+  const t8 = await send(t6.next, 'eight');
+  assert.match(t8.prompt, cleared);
+  assert.equal(t8.next.projectInstructionsHash, null);
+  removeRecord(t8.next);
+  const t9 = await send(t8.next, 'nine');
+  assert.doesNotMatch(t9.prompt, cleared);
+});
+
+test('the records of one CLI session say what a replacing session record holds (#363)', async () => {
+  const workspace = path.join(tempDir, 'records-workspace');
+  fs.mkdirSync(workspace, { recursive: true });
+  const [a, b] = ['a', 'b'].map(letter => letter.repeat(64));
+  let minute = 0;
+  const record = async (sessionHandle, fields) => {
+    const task = {
+      schemaVersion: 1,
+      taskHandle: createTaskHandle(),
+      state: 'completed',
+      role: 'delegate',
+      workspace,
+      sessionHandle,
+      backend: 'claude',
+      model: null,
+      serverPid: process.pid,
+      startedAt: new Date(Date.UTC(2026, 0, 1, 0, ++minute)).toISOString(),
+      ...fields,
+    };
+    await writeTask(task);
+    return task;
+  };
+  const state = () => carriedInstructionsHash(nativeSessionTasks('claude', workspace, 'native-1').map(t => t.projectInstructionsHash));
+  const first = await record('s1', { nativeSessionId: 'native-1', projectInstructionsHash: a });
+  await record('other', { nativeSessionId: 'native-2', projectInstructionsHash: b });
+  await record('other', { state: 'interrupted' });
+  assert.equal(state(), a, 'records of another CLI session do not count');
+  await record('s2', { nativeSessionId: 'native-1', projectInstructionsHash: null });
+  assert.equal(state(), undefined, 'known to hold none');
+  await record('s3', { state: 'interrupted', continues: first.taskHandle });
+  assert.equal(state(), UNKNOWN_INSTRUCTIONS_HASH, 'an interrupted continuation under a new session record');
+  await record('s4', { nativeSessionId: 'native-1', projectInstructionsHash: b });
+  assert.equal(state(), b);
+  await record('s4', { nativeSessionId: 'native-1' });
+  assert.equal(state(), UNKNOWN_INSTRUCTIONS_HASH, 'a record without the field');
+  assert.equal(carriedInstructionsHash([null, undefined]), undefined, 'no record names a hash');
 });

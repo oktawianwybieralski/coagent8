@@ -534,7 +534,9 @@ export async function executeClaude(prompt: string, options: ExecutionOptions = 
   } else {
     settingsArg = claudeTurnSettings();
   }
-  const projectInstructions = !resumeId ? options.projectProfile?.instructionsText : undefined;
+  // Also on a resumed turn (#363): Claude Code keeps the recorded system prompt until a compaction, then
+  // takes this launch's (CLI reference "System prompt flags in resumed conversations"; run on 2.1.357, 2026-12-23).
+  const projectInstructions = options.projectProfile?.instructionsText;
   let systemPromptArgs: string[];
   if (projectInstructions) {
     const promptFile = writeTurnArtifact('claude-system-prompt', '.txt', `${CLAUDE_TURN_SYSTEM_PROMPT}\n\n${projectInstructions}`);
