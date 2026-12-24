@@ -621,6 +621,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     restore = false,
     adopt = false,
     beforeWrite?: () => boolean | Promise<boolean>,
+    showError = showLifecycleError,
   ): Promise<ProfileSyncOutcome | undefined> {
     if (isDeactivating) return Promise.resolve(undefined);
     profileSync = profileSync.then(async (): Promise<ProfileSyncOutcome | undefined> => {
@@ -647,7 +648,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
         return reg;
       } catch (error) {
         profileRegistration = undefined;
-        showLifecycleError(error);
+        showError(error);
         return 'error';
       }
     });
@@ -694,7 +695,8 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       "CoAgent8 is registered in this workspace's .vscode/mcp.json and in your user MCP servers, so VS Code lists it twice. Remove one of them.",
     );
   }
-  const activated = syncProfile(false, false, () => !isDeactivating && !hasActiveCoagentTasks()).then(reg => {
+  const beforeActivationWrite = () => !isDeactivating && !hasActiveCoagentTasks();
+  const activated = syncProfile(false, false, beforeActivationWrite, showActivationError).then(reg => {
     if (reg === 'deferred' && !isDeactivating) {
       const noWaitNotice = () => {};
       trackDeferredActivation(
@@ -937,16 +939,22 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       watcher.onDidDelete(registrationChanged),
     );
   }
-  const shownRefusals = new Set<string>();
   function showLifecycleError(error: unknown): void {
     if (isDeactivating) return;
-    // Synchronization and runtime installation both meet an unsupported Node.js; say it once.
-    const refusal = error instanceof Error ? findNodeRefusal(error.message) : undefined;
-    if (refusal && shownRefusals.has(refusal)) return;
-    if (refusal) shownRefusals.add(refusal);
     void vscode.window.showErrorMessage(
       `CoAgent8: ${redactDiagnostic(error instanceof Error ? error.message : 'MCP configuration refresh failed.')}`,
     );
+  }
+  /**
+   * Activation synchronizes the entry and installs the runtime side by side, and both meet an
+   * unsupported Node.js; it says that once. Every later action reports for itself.
+   */
+  let activationRefusal: string | undefined;
+  function showActivationError(error: unknown): void {
+    const refusal = error instanceof Error ? findNodeRefusal(error.message) : undefined;
+    if (refusal && refusal === activationRefusal) return;
+    activationRefusal = refusal ?? activationRefusal;
+    showLifecycleError(error);
   }
   let output: vscode.OutputChannel | undefined;
   /**
@@ -2956,7 +2964,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
           return true;
         })().catch(error => {
           report({ runtimeInstallError: redactDiagnostic(error instanceof Error ? error.message : 'Runtime install failed.') });
-          if (error instanceof Error && findNodeRefusal(error.message)) showLifecycleError(error);
+          if (error instanceof Error && findNodeRefusal(error.message)) showActivationError(error);
           return false;
         }),
       );
@@ -2987,7 +2995,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       .filter(item => item.state === 'owned' && item.legacy && !item.isNewer && offered[item.client] !== runtime)
       .map(item => item.client);
     if (!legacy.length || isDeactivating) return;
-    const migrated = await startTracked(() => setupClients({ ...localOptions(), clients: legacy }));
+    const migrated = await startTracked(() => setupClients({ ...localOptions(), clients: legacy, unattended: true }));
     report({ migrated });
     // Record completion only per successfully migrated client so failed or deferred clients retry on later activations.
     const completed: Partial<Record<SetupClient, string>> = {};

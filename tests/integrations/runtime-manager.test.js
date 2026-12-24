@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { connect } = require('../helpers/stdio.cjs');
-const { oldNodeOptions, REFUSAL } = require('../helpers/old-node.cjs');
+const { oldNodeOptions, register, registerOnOldNode, REFUSAL } = require('../helpers/old-node.cjs');
 const { compareSemver, newerVersion, isDevSemver } = require('../../src/integrations/runtime-version.ts');
 const {
   cleanupUnreferencedRuntimes,
@@ -1581,4 +1581,60 @@ test('an unsupported Node.js refuses an update, a rollback, a pin and an unpin, 
   await unchanged(rollbackOrPinRuntime({ home, digest: first.digest, version: '0.8.0', env }));
   await rollbackOrPinRuntime({ home, digest: first.digest, version: '0.8.0' });
   await unchanged(unpinRuntime(home, 'current', { env }));
+});
+
+/** A home whose runtime, without a Node.js requirement, serves the CLI chats; `newer` has one. */
+async function homeWithOlderRuntime(t) {
+  const home = makeHome(t);
+  const root = coagentRootForHome(home);
+  const older = path.join(home, 'older.cjs');
+  const newer = path.join(home, 'newer.cjs');
+  fs.writeFileSync(older, validMcpBundle('older'));
+  fs.copyFileSync(distBundle, newer);
+  const first = await installAndSelectVerifiedRuntime({ home, runtimeSource: older, version: '0.8.0' });
+  const launcher = path.join(root, 'runtime', 'current', 'index.cjs');
+  const pointer = () => fs.readFileSync(path.join(root, 'runtime', 'current', 'pointer.json'), 'utf8');
+  return { home, root, older, newer, first, launcher, pointer };
+}
+
+test('the pointer stays while a CLI chat registration names a Node.js the new runtime refuses', async t => {
+  const h = await homeWithOlderRuntime(t);
+  const { file } = registerOnOldNode(h.home, 'claude', h.launcher);
+  const registered = fs.readFileSync(file, 'utf8');
+  const before = h.pointer();
+  const blocked = error => {
+    assert.match(error.message, /registration of claude/);
+    assert.match(error.message, REFUSAL);
+    assert.match(error.message, /coagent8 setup/);
+    return true;
+  };
+  await assert.rejects(installAndSelectVerifiedRuntime({ home: h.home, runtimeSource: h.newer, version: '0.9.0' }), blocked);
+  await assert.rejects(rollbackOrPinRuntime({ home: h.home, runtimeSource: h.newer, version: '0.9.0' }), blocked);
+  assert.equal(h.pointer(), before);
+  assert.equal(fs.readFileSync(file, 'utf8'), registered, 'only explicit setup rewrites a registration');
+});
+
+test('a rollback to a runtime without the requirement stays possible for that registration', async t => {
+  const h = await homeWithOlderRuntime(t);
+  const current = await installAndSelectVerifiedRuntime({ home: h.home, runtimeSource: h.newer, version: '0.9.0' });
+  // The older runtime runs on that Node.js, so only a move to the current one would stop it.
+  registerOnOldNode(h.home, 'claude', h.launcher);
+  await rollbackOrPinRuntime({ home: h.home, digest: h.first.digest, version: '0.8.0' });
+  assert.equal(readRuntimePointer(h.root).digest, h.first.digest);
+  await assert.rejects(rollbackOrPinRuntime({ home: h.home, digest: current.digest, version: '0.9.0' }), REFUSAL);
+  await unpinRuntime(h.home, 'current');
+});
+
+test('a registration that did not work before, or that setup does not own, blocks no update', async t => {
+  const h = await homeWithOlderRuntime(t);
+  register(h.home, 'claude', { command: path.join(h.home, 'removed', 'node'), args: [h.launcher, 'mcp'] });
+  const manual = path.join(h.home, '.gemini', 'config', 'mcp_config.json');
+  fs.mkdirSync(path.dirname(manual), { recursive: true });
+  const preload = path.resolve(__dirname, '../fixtures/old-node-versions.cjs');
+  fs.writeFileSync(
+    manual,
+    JSON.stringify({ mcpServers: { coagent8: { command: process.execPath, args: ['--require', preload, h.launcher, 'mcp'] } } }),
+  );
+  const updated = await installAndSelectVerifiedRuntime({ home: h.home, runtimeSource: h.newer, version: '0.9.0' });
+  assert.equal(updated.action, 'updated');
 });

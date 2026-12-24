@@ -1,5 +1,5 @@
 const { test } = require('node:test');
-const { oldNodeOptions, REFUSAL } = require('../helpers/old-node.cjs');
+const { oldNodeOptions, registerOnOldNode, REFUSAL } = require('../helpers/old-node.cjs');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -5557,3 +5557,49 @@ for (const remoteName of [undefined, 'ssh-remote']) {
     assert.match(result.errors[0], REFUSAL);
   });
 }
+
+test('activation reports an unsupported Node.js once, and a later change of the setting reports it again', async t => {
+  const saved = process.env.NODE_OPTIONS;
+  t.after(() => {
+    if (saved === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = saved;
+  });
+  process.env.NODE_OPTIONS = oldNodeOptions(saved);
+  const result = await runExtension({
+    activationOnly: true,
+    nodePath: process.execPath,
+    runtimeBundle: fs.readFileSync(path.resolve(__dirname, '../../dist/index.cjs'), 'utf8'),
+    onAfterActivate: async ({ fireConfigurationChange, whenIdle }) => {
+      await whenIdle();
+      await fireConfigurationChange('coagent8.nodePath');
+    },
+  });
+  assert.equal(result.errors.length, 2, JSON.stringify(result.errors));
+  for (const error of result.errors) assert.match(error, REFUSAL);
+});
+
+test('activation keeps the runtime while a CLI chat registration names a Node.js the update refuses', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-stranded-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const { installAndSelectVerifiedRuntime, readRuntimePointer, coagentRootForHome } = require('../../src/integrations/runtime-manager.ts');
+  const root = coagentRootForHome(home);
+  const older = path.join(home, 'older.cjs');
+  fs.writeFileSync(older, respondingBundle('older'));
+  const incumbent = await installAndSelectVerifiedRuntime({ home, runtimeSource: older, version: '0.7.0' });
+  registerOnOldNode(home, 'claude', path.join(root, 'runtime', 'current', 'index.cjs'));
+
+  const result = await runExtension({
+    home,
+    activationOnly: true,
+    nodePath: process.execPath,
+    extensionVersion: '0.9.0',
+    runtimeBundle: fs.readFileSync(path.resolve(__dirname, '../../dist/index.cjs'), 'utf8'),
+    onAfterActivate: ({ whenIdle }) => whenIdle(),
+  });
+
+  assert.equal(readRuntimePointer(root, 'current').digest, incumbent.digest);
+  assert.equal(result.errors.length, 1, JSON.stringify(result.errors));
+  assert.match(result.errors[0], /registration of claude would stop starting/);
+  assert.match(result.errors[0], REFUSAL);
+  assert.match(result.errors[0], /coagent8 setup/);
+});

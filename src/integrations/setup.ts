@@ -64,6 +64,7 @@ import {
   type Registration,
   type RegistrationOrigin,
 } from './setup-storage.js';
+import { findNodeRefusal } from '../execution/runtime/node-requirement.js';
 export { extractRuntimePath } from './setup-storage.js';
 import { inspectCli, type CliReadiness } from './cli-readiness.js';
 import { assertSkillRoot, describeSkills, readSkillCatalog, type SkillPackage, type SkillStatus } from './skills.js';
@@ -123,6 +124,11 @@ export interface SetupOptions {
   pin?: boolean;
   /** Clear an existing runtime pin before evaluating precedence. */
   unpin?: boolean;
+  /**
+   * A run the user did not ask for. It never rewrites a registration because of its Node.js;
+   * the runtime pointer stays instead.
+   */
+  unattended?: boolean;
 }
 /** The runtime backend each setup client runs as. */
 export const SETUP_PROVIDERS: Record<SetupClient, ProviderId> = { codex: 'codex', claude: 'claude', agy: 'agy' };
@@ -665,32 +671,7 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
     let candidateVersion = options.version ?? extractRuntimeVersion(options.runtimeSource) ?? BRAND.SERVER_VERSION;
     let pointerMessage: string | undefined;
     const cleanupWarnings: string[] = [];
-    if (!options.statusOnly) {
-      // An invalid catalog is a package defect; it stops setup before any client changes.
-      if (options.skillsSource) catalog = readSkillCatalog(options.skillsSource);
-      const namespace = resolveRuntimeNamespace(candidateVersion, options);
-      candidate = candidateRegistration(root, namespace, options, env, cwd);
-      const selected = await installAndSelectVerifiedRuntime({
-        home,
-        runtimeSource: options.runtimeSource,
-        version: candidateVersion,
-        namespace,
-        allowDevInCurrent: options.allowDevInCurrent,
-        pin: options.pin,
-        unpin: options.unpin,
-        nodePath: options.nodePath,
-        env,
-        cwd,
-        probeEnv: candidate.env,
-      });
-      if (selected.action === 'kept-incumbent' || selected.action === 'downgrade-blocked' || selected.action === 'pinned-blocked') {
-        pointerMessage = selected.message;
-      }
-      if (selected.cleanupWarning) {
-        cleanupWarnings.push(redactDiagnostic(selected.cleanupWarning, 512));
-      }
-    }
-    const results: SetupStatus[] = (selected.length ? selected : SETUP_CLIENTS).map(client => ({
+    const pending = (client: SetupClient): SetupStatus => ({
       client,
       version: null,
       compatibility: 'unknown',
@@ -704,17 +685,70 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
       tools: [],
       action: 'blocked',
       message: '',
-    }));
+    });
+    /** Registrations rewritten before the pointer moved, because their Node.js would not start the new runtime. */
+    const replaced = new Map<SetupClient, SetupStatus>();
+    const notReplaced: string[] = [];
+    async function replaceRegistrations(stranded: { client: SetupClient; reason: string }[]): Promise<void> {
+      for (const { client, reason } of stranded) {
+        const result = pending(client);
+        const origin = saved.origin[client];
+        await check(result, reason);
+        if (result.action !== 'updated') {
+          notReplaced.push(`Setup could not replace the ${client} registration: ${result.message}`);
+          continue;
+        }
+        replaced.set(client, result);
+        // Replacing an entry the user did not select leaves who removes it on uninstall.
+        if (!selected.includes(client)) {
+          if (origin) saved.origin[client] = origin;
+          else delete saved.origin[client];
+        }
+      }
+    }
+    if (!options.statusOnly) {
+      // An invalid catalog is a package defect; it stops setup before any client changes.
+      if (options.skillsSource) catalog = readSkillCatalog(options.skillsSource);
+      const namespace = resolveRuntimeNamespace(candidateVersion, options);
+      candidate = candidateRegistration(root, namespace, options, env, cwd);
+      const installed = await installAndSelectVerifiedRuntime({
+        home,
+        runtimeSource: options.runtimeSource,
+        version: candidateVersion,
+        namespace,
+        allowDevInCurrent: options.allowDevInCurrent,
+        pin: options.pin,
+        unpin: options.unpin,
+        nodePath: options.nodePath,
+        env,
+        cwd,
+        probeEnv: candidate.env,
+        ...(options.unattended ? {} : { replaceRegistrations }),
+      }).catch((error: unknown) => {
+        // A replaced entry starts with either runtime; its ownership record must survive.
+        if (replaced.size) writeChecked(stateFile, stateBefore, serializeSelection(saved));
+        if (!notReplaced.length) throw error;
+        throw new Error(redactDiagnostic([error instanceof Error ? error.message : 'Setup failed.', ...notReplaced].join(' '), 1024));
+      });
+      if (installed.action === 'kept-incumbent' || installed.action === 'downgrade-blocked' || installed.action === 'pinned-blocked') {
+        pointerMessage = installed.message;
+      }
+      if (installed.cleanupWarning) {
+        cleanupWarnings.push(redactDiagnostic(installed.cleanupWarning, 512));
+      }
+    }
+    const results: SetupStatus[] = (selected.length ? selected : SETUP_CLIENTS).map(client => replaced.get(client) ?? pending(client));
     // Status checks only read, so clients run in parallel; setup writes stay serial under the lease.
-    if (options.statusOnly) await Promise.all(results.map(check));
+    if (options.statusOnly) await Promise.all(results.map(result => check(result)));
     else
       for (const result of results) {
-        await check(result);
+        if (!replaced.has(result.client)) await check(result);
         if (catalog && ['installed', 'updated', 'preserved'].includes(result.action)) {
           syncSkills(result, catalog);
           stateBefore = read(stateFile);
         }
       }
+    for (const [client, result] of replaced) if (!selected.includes(client)) results.push(result);
     if (!options.statusOnly) {
       saved.clients = selected;
       writeChecked(stateFile, stateBefore, serializeSelection(saved));
@@ -751,7 +785,7 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
       );
       result.message += ' ' + describeSkills(client, result.skills);
     }
-    async function check(result: SetupStatus): Promise<void> {
+    async function check(result: SetupStatus, stranded?: string): Promise<void> {
       const client = result.client;
       try {
         let cli: CliCommand | null = null;
@@ -781,6 +815,7 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
           return;
         }
         checkScopes(client, config, cwd, file, home);
+        let replacedNode: string | undefined;
         if (entry !== undefined) {
           const existing = registration(entry);
           result.action = 'preserved';
@@ -814,12 +849,22 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
             broken = owned && (!existingRuntime || !fs.existsSync(existingRuntime));
             existingVersion = existingRuntime ? extractRuntimeVersion(existingRuntime) : null;
           }
-          if (!broken) {
-            result.tools = await probeRuntime(existing, env, cwd);
-            result.runtimeCallable = true;
-            result.hostCallable = await hostCallable(client, cli, env, cwd);
-          }
           const isNewer = existingVersion ? newerVersion(existingVersion, candidateVersion) : false;
+          // A registration on a Node.js the runtime refuses is a broken connection that explicit
+          // setup and repair replace with the candidate, which names a supported one.
+          let refused = stranded;
+          broken ||= refused !== undefined;
+          if (!broken) {
+            try {
+              result.tools = await probeRuntime(existing, env, cwd);
+              result.runtimeCallable = true;
+              result.hostCallable = await hostCallable(client, cli, env, cwd);
+            } catch (error) {
+              refused = error instanceof Error ? findNodeRefusal(error.message) : undefined;
+              if (!refused || !owned || isNewer || options.unattended) throw error;
+              broken = true;
+            }
+          }
           result.message = pointerMessage ?? 'Existing registration preserved. Start a new chat to refresh cached tools.';
           if (isDeepStrictEqual(existing, candidate) && !broken) {
             if (isNewer) {
@@ -835,6 +880,7 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
             result.message = `Existing registration points to a newer CoAgent8 version (${existingVersion}); preserved.`;
             return;
           }
+          replacedNode = refused;
           if (!broken && HOST_CHECKED_CLIENTS.includes(client) && !result.hostCallable) {
             result.message =
               'Managed runtime update deferred: the native host did not call the current registration; old connection retained.';
@@ -911,6 +957,7 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
             : 'Registered; the runtime starts and lists its tools. Native host discovery and icon presentation still need acceptance in a new chat.';
           if (entry !== undefined && !result.hostCallable)
             result.message += ' The previous runtime stays until cleanup; restart running chats to use this one.';
+          if (replacedNode) result.message = `Replaced a registration whose Node.js is not supported. ${replacedNode} ${result.message}`;
           saved.owned[client] = hash(JSON.stringify(servers(client, document(client, after)).coagent8));
           if (options.origin) saved.origin[client] = options.origin;
           else delete saved.origin[client];

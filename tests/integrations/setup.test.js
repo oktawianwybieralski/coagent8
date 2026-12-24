@@ -16,7 +16,7 @@ const { extractRuntimePath, setupShapedEntry, entryOwnership, readSelection } = 
 const { parse } = require('jsonc-parser');
 const { parse: toml } = require('smol-toml');
 const { hasManualVscodeRegistration } = require('../../src/integrations/vscode-profile.ts');
-const { oldNodeOptions, REFUSAL } = require('../helpers/old-node.cjs');
+const { oldNodeOptions, registerOnOldNode, REFUSAL } = require('../helpers/old-node.cjs');
 const source = path.resolve(__dirname, '../../dist/index.cjs');
 function profile(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-setup-'));
@@ -1262,4 +1262,78 @@ test('an unsupported Node.js stops setup before any client registration or the r
   write(newer, fs.readFileSync(source, 'utf8') + '\n// newer\n');
   await assert.rejects(setupClients({ ...options, env, runtimeSource: newer, version: '99.0.0' }), REFUSAL);
   assert.deepEqual(read(), installed, 'an update keeps the working registrations and runtime');
+});
+
+for (const [situation, requirement] of [
+  ['the update moves the pointer past it', false],
+  ['the pointer already moved past it', true],
+]) {
+  test(`setup replaces an owned registration on an unsupported Node.js when ${situation}`, async t => {
+    const options = profile(t);
+    const root = path.join(options.home, '.coagent8');
+    const launcher = path.join(root, 'runtime', 'current', 'index.cjs');
+    const older = path.join(options.home, 'older/index.cjs');
+    write(
+      older,
+      "require('node:readline').createInterface({ input: process.stdin }).on('line', line => { const m = JSON.parse(line); if (m.id) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: m.method === 'initialize' ? { serverInfo: { name: 'coagent8' } } : { tools: [{ name: 'doctor' }] } }) + '\\n'); });",
+    );
+    await setupClients({ ...options, runtimeSource: requirement ? source : older, version: '0.8.0' });
+    const claude = registerOnOldNode(options.home, 'claude', launcher);
+    const agy = registerOnOldNode(options.home, 'agy', launcher);
+    const newer = path.join(options.home, 'newer/index.cjs');
+    write(newer, fs.readFileSync(source, 'utf8') + '\n// newer\n');
+
+    // agy is not among the selected clients: its server must not stop starting either.
+    const results = await setupClients({ ...options, runtimeSource: newer, version: '0.9.0', clients: ['claude'] });
+    const selected = requirement ? ['claude'] : ['claude', 'agy'];
+    assert.deepEqual(
+      results.map(result => result.client),
+      selected,
+      JSON.stringify(results),
+    );
+    for (const result of results) {
+      assert.equal(result.action, 'updated', result.message);
+      assert.match(result.message, /Replaced a registration whose Node\.js/);
+      assert.match(result.message, REFUSAL);
+    }
+    for (const { file } of requirement ? [claude] : [claude, agy]) {
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.coagent8.args, [launcher, 'mcp']);
+    }
+    assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'runtime/current/pointer.json'), 'utf8')).version, '0.9.0');
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'setup.json'), 'utf8')).clients, ['claude']);
+  });
+}
+
+test('an unattended run keeps the runtime and the registration on an unsupported Node.js', async t => {
+  const options = profile(t);
+  const launcher = path.join(options.home, '.coagent8/runtime/current/index.cjs');
+  await setupClients({ ...options, version: '0.9.0' });
+  const { file } = registerOnOldNode(options.home, 'claude', launcher);
+  const registered = fs.readFileSync(file, 'utf8');
+  const [result] = await setupClients({ ...options, version: '0.9.0', clients: ['claude'], unattended: true });
+  assert.equal(result.action, 'blocked');
+  assert.match(result.message, REFUSAL);
+  assert.equal(fs.readFileSync(file, 'utf8'), registered);
+});
+
+test('setup keeps the runtime and says why when it cannot replace a registration', async t => {
+  const options = profile(t);
+  const root = path.join(options.home, '.coagent8');
+  const older = path.join(options.home, 'older/index.cjs');
+  write(
+    older,
+    "require('node:readline').createInterface({ input: process.stdin }).on('line', line => { const m = JSON.parse(line); if (m.id) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: m.method === 'initialize' ? { serverInfo: { name: 'coagent8' } } : { tools: [{ name: 'doctor' }] } }) + '\\n'); });",
+  );
+  await setupClients({ ...options, runtimeSource: older, version: '0.8.0' });
+  const { file } = registerOnOldNode(options.home, 'claude', path.join(root, 'runtime/current/index.cjs'));
+  const registered = fs.readFileSync(file, 'utf8');
+  const pointer = () => fs.readFileSync(path.join(root, 'runtime/current/pointer.json'), 'utf8');
+  const before = pointer();
+  // A pinned entry is newer than the candidate, so setup may not rewrite it.
+  await assert.rejects(
+    setupClients({ ...options, version: '0.7.0', pin: true, clients: ['claude'] }),
+    /registration of claude would stop starting.*could not replace the claude registration/s,
+  );
+  assert.equal(pointer(), before);
+  assert.equal(fs.readFileSync(file, 'utf8'), registered);
 });

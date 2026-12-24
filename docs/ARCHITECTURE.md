@@ -869,6 +869,17 @@ runtime pointer, a host registration and the VS Code entry stay as they were. A 
 only initializes and lists tools; the session sweep starts with the first tool call, so a
 probe changes no stored data.
 
+Every registration from setup starts the same stable launcher with its own Node.js, so a
+probe with the caller's Node.js says nothing about the others. Before the pointer moves,
+the one publication path (`selectVerifiedRuntimeCopyLocked`) starts the candidate with
+each owned registration's command wherever it differs from the probed one. A
+registration blocks the move when the candidate refuses its Node.js and the current runtime
+starts with it. Any other, for example one whose Node.js was removed, was broken before and
+blocks nothing, which also leaves a rollback to a runtime without the requirement open. Explicit `setup` and `repair` first replace
+such a registration with the candidate entry, and replace a non-newer owned entry that
+the current runtime already refuses. The extension's unattended migration replaces
+neither. Manual registrations are not examined.
+
 VS Code lists only `mcp.json` entries and gallery installs as installed MCP
 servers; a definition provider's server appears only under "Extensions" in the
 Agent Customizations editor (source of 1.141, 2026-10-11). The extension

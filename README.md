@@ -132,9 +132,20 @@ and signed in:
 | Antigravity CLI (`agy`) | Also installed by the Google Antigravity VS Code extension (`~/.gemini/bin`) |
 
 Node.js older than 24.15.0, or one whose SQLite is older than 3.51.3, is refused:
-the server ends at start with an error that names both versions, and setup and
-the VS Code extension keep the server you already have. A registration you wrote
-yourself that runs the newest npm package has no such check before it switches.
+the server ends at start with an error that names both versions, and the server
+you already have stays. Each registration from setup names its own Node.js, so
+with several installed (for example through nvm):
+
+- `coagent8 setup` or `repair`, run with a supported Node.js, replaces a
+  registration whose Node.js is refused and says so.
+- Anything else that would switch the runtime (a VS Code extension update,
+  rollback, pin, unpin or PATH integration) keeps the current one while such a
+  registration still works with it. The error names the client and both
+  versions: update that Node.js or run `coagent8 setup`.
+
+A registration you wrote yourself is never checked or changed, so one that runs
+the newest npm package, or the shared launcher with an older Node.js, can stop
+starting after an update.
 
 ### VS Code
 
