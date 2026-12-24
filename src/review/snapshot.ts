@@ -8,9 +8,10 @@
  * commit of the index alone; committed scopes use their target revision. Each review allocates a
  * brand-new unique directory (`<key>-<id>`) under the short temporary snapshot root (`c8wt`) via
  * exclusive non-recursive `fs.mkdirSync` (never reused), and writes an owner record
- * (`.coagent8-owner.json` with `pid`, `serverId`, `startedAt`, `workspaceKey`, and pin ref names
- * and expected SHAs) inside that freshly created directory (#287, #290). Empty Git template,
- * hooks, and `core.attributesFile` paths are created inside the allocation directory (copying the
+ * (`.coagent8-owner.json` with `pid`, `pidIdentity` when the system tells it, `serverId`,
+ * `startedAt`, `workspaceKey`, and pin ref names and expected SHAs) inside that freshly created
+ * directory (#287, #290). Empty Git template, hooks, and `core.attributesFile` paths are created
+ * inside the allocation directory (copying the
  * source's effective `GIT_ATTR_GLOBAL` / `core.attributesFile` content into the snapshot-owned
  * file), and the copy is initialized into `<allocation>/repo` with
  * `git init --object-format=<fmt> --template=<tpl>` (stripping repository-local Git routing
@@ -314,8 +315,17 @@ function snapshotBaseRef(name: string, rootKey = snapshotRootKey()): string {
   return `${SNAPSHOT_REF_PREFIX}${rootKey}/${name}/base`;
 }
 
+/** Process liveness, supplied by the caller: review/ does not import sessions/. */
+export interface ProcessLiveness {
+  /** May block for seconds on its first call (#417). */
+  ownProcessIdentity(): string | undefined;
+  /** A record without an identity is judged by its PID. */
+  isRecordedProcessAlive(pid: number, identity: string | undefined): boolean;
+}
+
 interface OwnerRecord {
   pid: number;
+  pidIdentity?: string;
   serverId: string;
   startedAt: string;
   workspaceKey: string;
@@ -351,6 +361,7 @@ function readOwnerRecord(allocDir: string): OwnerRecord | null {
     ) {
       return {
         pid: parsed.pid,
+        ...(typeof parsed.pidIdentity === 'string' && parsed.pidIdentity ? { pidIdentity: parsed.pidIdentity } : {}),
         serverId: parsed.serverId,
         startedAt: parsed.startedAt,
         workspaceKey: parsed.workspaceKey,
@@ -366,21 +377,12 @@ function readOwnerRecord(allocDir: string): OwnerRecord | null {
   return null;
 }
 
-function isProcessAlive(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'EPERM';
-  }
-}
-
-function isOwnerDead(name: string, owner: OwnerRecord): boolean {
+function isOwnerDead(name: string, owner: OwnerRecord, processes: ProcessLiveness): boolean {
   if (owner.pid === process.pid && owner.serverId === SERVER_ID) {
     return !liveAllocations.has(name);
   }
-  return !isProcessAlive(owner.pid);
+  // Also for this PID under another server id: the identity tells a dead server's record.
+  return !processes.isRecordedProcessAlive(owner.pid, owner.pidIdentity);
 }
 
 function logCleanupFailure(detail: string, err?: unknown): void {
@@ -420,6 +422,7 @@ function canFallbackToWorkspace(info: Pick<GitScopeInfo, 'type'>): boolean {
  * @param info - The collected review scope.
  * @param workspace - The user's work tree.
  * @param context - The call's read context; its budget bounds the Git commands that build the snapshot.
+ * @param processes - Identifies this process in the owner record and judges other records' owners.
  * @param fn - Gets the snapshot, or undefined and why there is none.
  * @returns What `fn` returns.
  */
@@ -427,6 +430,7 @@ export async function withReviewSnapshot<T>(
   info: GitScopeInfo,
   workspace: string,
   context: BackendReadContext | undefined,
+  processes: ProcessLiveness,
   fn: (snapshot: ReviewSnapshot | undefined, skipped?: string) => Promise<T>,
 ): Promise<T> {
   // A snapshot inside the reviewed work tree would add itself to the change it copies.
@@ -446,7 +450,7 @@ export async function withReviewSnapshot<T>(
     }
     return fn(undefined, reason);
   }
-  return runInSnapshot(info, workspace, context, fn);
+  return runInSnapshot(info, workspace, context, processes, fn);
 }
 
 interface SnapshotState {
@@ -478,6 +482,7 @@ async function runInSnapshot<T>(
   info: GitScopeInfo,
   workspace: string,
   context: BackendReadContext | undefined,
+  processes: ProcessLiveness,
   fn: (snapshot: ReviewSnapshot | undefined, skipped?: string) => Promise<T>,
 ): Promise<T> {
   const git = (args: string[], env?: NodeJS.ProcessEnv, cwd = workspace) =>
@@ -512,7 +517,7 @@ async function runInSnapshot<T>(
   let snapshot: ReviewSnapshot | undefined;
   let skipped: string | undefined;
   try {
-    const made = await materialize(info, workspace, git, copyGit, list, eachLine, key, context, state);
+    const made = await materialize(info, workspace, git, copyGit, list, eachLine, key, context, processes, state);
     if (typeof made === 'string') {
       skipped = made;
       if (state.allocated) await releaseAllocated(workspace, state, context);
@@ -562,6 +567,7 @@ async function materialize(
   eachLine: (args: string[], onLine: (line: string) => void) => Promise<unknown>,
   key: string,
   context: BackendReadContext | undefined,
+  processes: ProcessLiveness,
   state: SnapshotState,
 ): Promise<ReviewSnapshot | string> {
   const revision = targetRevision(info);
@@ -601,8 +607,8 @@ async function materialize(
   const sourceRoot = topLevelLine ? path.resolve(workspace, topLevelLine) : undefined;
   const sourceObjectsDir = path.resolve(workspace, objectsDirLine.trim());
   const sourceShallowFile = shallowFileLine.trim() ? path.resolve(workspace, shallowFileLine.trim()) : '';
-  // Best-effort stale cleanup in the background so materialization starts at once; never fails the review.
-  startBackgroundStaleCleanup(git, key, context);
+  // Not awaited, so materialization does not wait for the removals; never fails the review.
+  startBackgroundStaleCleanup(git, key, context, processes);
   // Exactly as Git prints it, without its trailing slash: a directory name may start with a space.
   const prefix = prefixLine.replace(/\/+$/, '');
   // Any filter in any attribute source keeps the review in the workspace, before a filter could run.
@@ -660,6 +666,7 @@ async function materialize(
     state.allocated = true;
     const ownerRecord: OwnerRecord = {
       pid: process.pid,
+      pidIdentity: processes.ownProcessIdentity(),
       serverId: SERVER_ID,
       startedAt: new Date().toISOString(),
       workspaceKey: key,
@@ -923,15 +930,21 @@ function startBackgroundRemoval(allocDir: string, name: string): void {
 }
 
 /**
- * Starts best-effort stale cleanup in the background without awaiting it, so snapshot
- * materialization begins at once. Tracked in {@link activeStaleCleanups}; failures are logged.
+ * Starts best-effort stale cleanup without awaiting it. Reading the identity of another owner's
+ * process may block for seconds first (#417). Tracked in {@link activeStaleCleanups}; failures are
+ * logged.
  */
-function startBackgroundStaleCleanup(git: (args: string[]) => Promise<string>, key: string, context: BackendReadContext | undefined): void {
+function startBackgroundStaleCleanup(
+  git: (args: string[]) => Promise<string>,
+  key: string,
+  context: BackendReadContext | undefined,
+  processes: ProcessLiveness,
+): void {
   const root = snapshotRoot();
   const rootKey = snapshotRootKey(root);
   const cleanupKey = `${rootKey}:${key}`;
   if (activeStaleCleanups.has(cleanupKey)) return;
-  const work = cleanStaleSnapshots(git, key, context, root, rootKey)
+  const work = cleanStaleSnapshots(git, key, context, processes, root, rootKey)
     .catch(err => {
       logCleanupFailure('could not complete background stale cleanup', err);
     })
@@ -952,6 +965,7 @@ async function cleanStaleSnapshots(
   git: (args: string[]) => Promise<string>,
   key: string,
   context: BackendReadContext | undefined,
+  processes: ProcessLiveness,
   root: string,
   rootKey: string,
 ): Promise<void> {
@@ -977,7 +991,7 @@ async function cleanStaleSnapshots(
       const owner = readOwnerRecord(allocDir);
       if (owner) {
         if (owner.workspaceKey !== key) continue;
-        if (!isOwnerDead(item.name, owner)) continue;
+        if (!isOwnerDead(item.name, owner, processes)) continue;
         handledNames.add(item.name);
         if (owner.headSha) {
           await deletePinnedRef(git, owner.headRef ?? snapshotHeadRef(item.name, rootKey), owner.headSha).catch(() => undefined);
@@ -1033,7 +1047,7 @@ async function cleanStaleSnapshots(
         continue;
       }
       const owner = readOwnerRecord(allocDir);
-      if (owner && isOwnerDead(name, owner)) {
+      if (owner && isOwnerDead(name, owner, processes)) {
         const expected = kind === 'head' ? (owner.headSha ?? sha) : (owner.baseSha ?? sha);
         await deletePinnedRef(git, refName, expected).catch(() => undefined);
       }

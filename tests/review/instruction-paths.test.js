@@ -17,7 +17,11 @@ const {
   warnMissingInstructionPaths,
 } = require('../../src/review/instruction-paths.ts');
 const { collectGitScope } = require('../../src/workspace/git.ts');
-const { withReviewSnapshot } = require('../../src/review/snapshot.ts');
+const { ownProcessIdentity, isRecordedProcessAlive } = require('../../src/sessions/activity.ts');
+const { withReviewSnapshot: withSnapshot } = require('../../src/review/snapshot.ts');
+
+const PROCESSES = { ownProcessIdentity, isRecordedProcessAlive };
+const withReviewSnapshot = (info, workspace, context, fn) => withSnapshot(info, workspace, context, PROCESSES, fn);
 
 function makeTempDir(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));

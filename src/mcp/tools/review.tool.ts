@@ -27,6 +27,7 @@ import { resolveProjectProfile } from '../../workspace/project-profile.js';
 import { startBackgroundTask } from '../../execution/delegation.js';
 import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode } from './async-task.js';
 import { snapshotChanged, withReviewSnapshot, type ReviewSnapshot } from '../../review/snapshot.js';
+import { isRecordedProcessAlive, ownProcessIdentity } from '../../sessions/activity.js';
 import { INSTRUCTION_PATHS_TIMEOUT_MS, warnMissingInstructionPaths } from '../../review/instruction-paths.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { getSession, hashReviewInstructions } from '../../sessions/session.js';
@@ -500,7 +501,8 @@ export async function executeReview(
     return notes.length ? { ...outcome, warnings: [...(outcome.warnings ?? []), ...notes] } : outcome;
   };
   try {
-    return await withReviewSnapshot(scopeInfo, workspaceCwd, reviewReadContext, reviewIn);
+    const processes = { ownProcessIdentity, isRecordedProcessAlive };
+    return await withReviewSnapshot(scopeInfo, workspaceCwd, reviewReadContext, processes, reviewIn);
   } catch (err) {
     // A snapshot cancelled, out of time, or refused before the turn reports the trace, as an early end does.
     if (
