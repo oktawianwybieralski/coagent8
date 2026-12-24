@@ -13,9 +13,9 @@ import { ToolError, isValidModelIdentifier, type ProviderId } from '../contracts
 import { readObservedModels, recordObservedModels } from '../models/store.js';
 import type { AdapterProbeResult, CliAdapter, ModelCatalog, BackendReadContext } from './types.js';
 
-/** Upper bound for reusing a probe; doctor always probes afresh. */
+/** Upper bound for reusing a probe; a `fresh` read ignores it. */
 const PROBE_TTL_MS = 5 * 60 * 1000;
-/** Upper bound for reusing a catalog or an observed model from `models.json`; doctor reads afresh. */
+/** Upper bound for reusing a catalog or an observed model from `models.json`; a `fresh` read ignores it. */
 const STORED_TTL_MS = 24 * 60 * 60 * 1000;
 /** Environment that locates an executable or its home. */
 const PROBE_ENVIRONMENT = ['PATH', 'Path', 'PATHEXT', 'HOME', 'USERPROFILE'] as const;
