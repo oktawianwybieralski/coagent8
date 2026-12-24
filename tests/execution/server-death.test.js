@@ -246,8 +246,11 @@ test('a CLI that cannot start is still a typed error that names it (#186)', { sk
   assert.equal(denied.error?.code, 'PROCESS_ERROR', JSON.stringify(denied));
   const noDirectory = await runCommand(process.execPath, [], { cwd: path.join(dir, 'absent') });
   assert.ok(noDirectory.error.message.includes(path.basename(process.execPath)), noDirectory.error.message);
-  // The program's own 127 is no failed start.
-  assert.equal((await runCommand(process.execPath, ['-e', 'console.error("x: not found"); process.exit(127)'])).error, undefined);
+  // The program's own exit code is no failed start.
+  for (const code of [1, 126, 127]) {
+    const own = await runCommand(process.execPath, ['-e', `console.error("x: not found"); process.exit(${code})`]);
+    assert.deepEqual([own.exitCode, own.error], [code, undefined]);
+  }
 });
 
 test('a locale that is not installed changes neither the stderr nor the diagnosis of a CLI (#186)', { skip }, async () => {
@@ -270,12 +273,35 @@ test('a failed start is recognized in any language (#186)', { skip }, t => {
     return path.join(dir, name);
   };
   const translated = 'coagent8-launch: Zeile 18: Datei oder Verzeichnis nicht gefunden\n';
-  // bash 3.2 exits with 126 for a missing interpreter, bash 5.2 with 127.
-  assert.equal(guardedStartFailure(script('missing', '/no/such/interpreter'), 126, translated).code, 'CLI_NOT_FOUND');
+  assert.equal(guardedStartFailure(script('missing', '/no/such/interpreter'), 127, translated).code, 'CLI_NOT_FOUND');
   assert.equal(guardedStartFailure(script('present', '/bin/sh'), 126, translated).code, 'PROCESS_ERROR');
   assert.equal(guardedStartFailure(path.join(dir, 'absent'), 127, translated).code, 'CLI_NOT_FOUND');
   assert.doesNotMatch(guardedStartFailure(path.join(dir, 'absent'), 127, translated).message, /Zeile/);
-  assert.equal(guardedStartFailure(path.join(dir, 'present'), 1, translated), undefined);
+  assert.equal(guardedStartFailure(path.join(dir, 'present'), 2, translated), undefined, 'no exit code of a failed exec');
+});
+
+test('a failed start is recognized by the exit codes of bash 3.2 and of a current bash (#186)', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-launch-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = (name, content, mode) => {
+    fs.writeFileSync(path.join(dir, name), content, { mode });
+    return path.join(dir, name);
+  };
+  // Exit codes measured with bash 3.2 (the version of macOS) and with a current one.
+  const cases = [
+    { what: 'a missing interpreter', program: file('missing', '#!/no/such/interpreter\n', 0o755), codes: [1, 127], error: 'CLI_NOT_FOUND' },
+    { what: 'an absent program', program: path.join(dir, 'absent'), codes: [126, 127], error: 'CLI_NOT_FOUND' },
+    { what: 'a directory as interpreter', program: file('directory', `#!${dir}\n`, 0o755), codes: [1, 126], error: 'PROCESS_ERROR', skip },
+    { what: 'no execute permission', program: file('denied', '#!/bin/sh\n', 0o644), codes: [126, 126], error: 'PROCESS_ERROR', skip },
+  ];
+  for (const { what, program, codes, error, skip: skipped = false } of cases) {
+    await t.test(what, { skip: skipped }, () => {
+      for (const code of codes) {
+        assert.equal(guardedStartFailure(program, code, 'coagent8-launch: line 18: failed\n')?.code, error, `exit code ${code}`);
+        assert.equal(guardedStartFailure(program, code, 'failed\n'), undefined, `the program's own exit code ${code}`);
+      }
+    });
+  }
 });
 
 test('the setup check leaves no CLI behind when its process is killed (#186)', { skip }, async t => {
