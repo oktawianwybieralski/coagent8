@@ -1091,7 +1091,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
       try {
         sweep();
       } catch (err) {
-        process.stderr.write(`CoAgent8: old ${kind} were not removed: ${redactDiagnostic((err as Error).message, 512)}\n`);
+        process.stderr.write(`CoAgent8: the removal of old ${kind} did not finish: ${redactDiagnostic((err as Error).message, 512)}\n`);
       }
     }
     const clock = start.options.clock ?? (() => performance.now());

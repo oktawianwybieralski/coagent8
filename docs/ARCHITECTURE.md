@@ -1741,8 +1741,9 @@ claimer PID fields. Async task records keep `originalTask`, `messages` and `queu
 when `coagent8_HISTORY=off`, so seeding and looped reviews work; finished records are pruned after 7
 days when a task starts, `rate_limited` records with `resumeAfter` not before the bounded
 `resumeAfter` (capped at 8 days) plus the 2-hour session idle lifetime. The sweeps of old
-tasks and of old roots do not depend on each other, and each takes one record at a time: one that is
-damaged, cannot be read or cannot be removed is named in a warning on stderr and stays (#412). Calling `session`
+tasks and of old roots do not depend on each other, and each takes one record at a time: one that
+cannot be removed, or that is damaged or cannot be read and has no end note to tell its state, is named
+in a warning on stderr and stays (#412). Calling `session`
 with `action: "close"` and `delete_history: true` strips `originalTask`, `messages` and
 `queuedMessages` from finished task records of that session, with the message texts in their "not
 delivered" warnings (also when `coagent8_HISTORY=off`), after which a later `send` cannot seed from

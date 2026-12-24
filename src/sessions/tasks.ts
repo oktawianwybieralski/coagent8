@@ -899,7 +899,7 @@ function pruneTaskFile(name: string, now: number): void {
 
 /**
  * Removes finished task records past their retention, with old claims and end notes. One that cannot be
- * read or removed is named in a warning and stays.
+ * removed, or that cannot be read and has no end note to tell its state, is named in a warning and stays.
  * @param now - Reference time in epoch milliseconds.
  */
 export function pruneTasks(now = Date.now()): void {
