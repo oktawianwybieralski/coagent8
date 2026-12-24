@@ -992,3 +992,13 @@ test('task progress takes the last text after redacting many short values that g
   assert.match(last, /REDACTED/);
   assert.doesNotMatch(last, /truncated/);
 });
+
+test('the root report leaves out the host clock reading of the record', async () => {
+  const { createRoot, readRoot, reserveRootTask } = require('../../../src/sessions/roots.ts');
+  const { rootHandle } = await createRoot();
+  await reserveRootTask(rootHandle, { taskHandle: `task_${'c'.repeat(32)}` });
+  assert.ok(readRoot(rootHandle).hostClock, 'the record holds a reading');
+  const { structuredContent } = await handleSession({ action: 'root', root_handle: rootHandle });
+  assert.equal(structuredContent.rootHandle, rootHandle);
+  assert.equal('hostClock' in structuredContent, false);
+});

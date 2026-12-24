@@ -17,10 +17,13 @@
  * task; a new task or child may not.
  *
  * Times of a root are read on its own timeline: the clock plus `clockOffsetMs`, which a write raises
- * whenever the clock is behind a time the record holds. After a clock is set back the timeline goes on
- * from the latest recorded time, so new work counts at its real length; a clock set forward counts the
- * jump as running time, which fails closed. A task's own server passes its running time, measured on a
- * monotonic clock, with every note and its end, so a clock set back while it runs loses no time.
+ * whenever the clock is behind that timeline. Every write after the one creating the record also stores the
+ * host's monotonic clock (`hostClock`), and on the same boot the timeline advances at least by what that
+ * clock measured since, so a clock set back by any amount neither hides time nor adds any (#235). After a
+ * detected reboot, or without a usable reading, such as after a write by a server from before #235, the
+ * timeline goes on from the latest recorded time. A clock set forward counts the jump as running time,
+ * which fails closed. A task's own server passes its running time, measured on a monotonic clock, with
+ * every note and its end, so also without a usable reading it loses no time.
  *
  * @packageDocumentation
  */
@@ -34,6 +37,7 @@ import { getDataDir } from '../paths.js';
 import { atomicWrite, withFileLock } from '../storage/lock.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { isRecordedProcessAlive, ownProcessIdentity } from './activity.js';
+import { hostClockElapsedMs, readHostClock, type HostClockReading } from './host-clock.js';
 import { writerMayStillRun } from './writer.js';
 
 /** One task of a root. */
@@ -70,6 +74,11 @@ export interface RootRecord {
   refundedMs?: number;
   /** Added to the clock for the root's timeline after a clock was set back; absent before, meaning 0. */
   clockOffsetMs?: number;
+  /**
+   * The host's monotonic clock at the last write, the timeline's now then and a digest of the rest of
+   * the record as written; absent before #235 and until a new record's first later write.
+   */
+  hostClock?: HostClockReading & { timelineMs: number; recordDigest?: string };
   calls: number;
   tasks: RootTask[];
 }
@@ -184,7 +193,7 @@ async function updateRoot<T>(handle: string, change: (record: RootRecord, now: n
     const now = advanceRootClock(record, measured);
     noteRunningTasks(record, now);
     // A refused change still records what it counted, so a crash right after cannot give that time back.
-    const noted = JSON.stringify(record);
+    const noted = serializeRoot(record);
     let result: T;
     try {
       result = change(record, now);
@@ -192,7 +201,7 @@ async function updateRoot<T>(handle: string, change: (record: RootRecord, now: n
       await atomicWrite(file, noted);
       throw err;
     }
-    await atomicWrite(file, JSON.stringify(record));
+    await atomicWrite(file, serializeRoot(record));
     return result;
   });
 }
@@ -214,12 +223,37 @@ function clockOffsetMs(record: RootRecord): number {
   return typeof offset === 'number' && Number.isFinite(offset) && offset > 0 ? offset : 0;
 }
 
+/** The digest of a record without its reading. */
+function recordDigest(record: RootRecord): string {
+  const { hostClock: _reading, ...content } = record;
+  return crypto.createHash('sha256').update(JSON.stringify(content)).digest('hex');
+}
+
+/** The record as it is written, its reading bound to this content. */
+function serializeRoot(record: RootRecord): string {
+  if (record.hostClock) record.hostClock.recordDigest = recordDigest(record);
+  return JSON.stringify(record);
+}
+
+/**
+ * Now on a root's timeline as the host's monotonic clock measured it since the last write.
+ * @returns Epoch milliseconds, or undefined when the stored reading is missing, of another boot, or the
+ * record changed since: a server from before #235 keeps the reading whatever it writes, also a time
+ * or a clock offset that the reading does not fit.
+ */
+function measuredNow(record: RootRecord, reading: HostClockReading): number | undefined {
+  const last = record.hostClock;
+  if (!last || !Number.isFinite(last.timelineMs) || last.recordDigest !== recordDigest(record)) return undefined;
+  const elapsed = hostClockElapsedMs(last, reading);
+  return elapsed === undefined ? undefined : last.timelineMs + elapsed;
+}
+
 /**
  * Now on a root's timeline, in epoch milliseconds: the clock plus the root's offset, and never before
- * a time the record holds, also when it is read without the lock.
+ * a time the record holds or the monotonic clock measured, also when it is read without the lock.
  */
 export function rootNow(record: RootRecord): number {
-  return Math.max(Date.now() + clockOffsetMs(record), latestRecordedMs(record));
+  return Math.max(Date.now() + clockOffsetMs(record), measuredNow(record, readHostClock()) ?? -Infinity, latestRecordedMs(record));
 }
 
 /**
@@ -236,14 +270,19 @@ function noteMeasured(record: RootRecord, measured: RootTaskElapsed): void {
 }
 
 /**
- * Raises the root's clock offset when the clock is behind a recorded time, so after a clock is set
+ * Raises the root's clock offset when the clock is behind the root's timeline, so after a clock is set
  * back the timeline goes on from where it was instead of placing new work inside earlier intervals,
  * where the union would not count it. Runs under the record's lock, so servers agree on the offset.
  *
- * Every time written is the root's now, so a clock behind one was set back. Tasks running then ran an
- * unknown time since their last note, at most a note interval, so the timeline goes on a full note
- * interval after the latest written time and they are noted up to there: at most one interval too many
- * per change, which fails closed. Their measured time, given later, only raises their times further.
+ * With a usable reading of the host's monotonic clock the time since the last write is known, and the
+ * larger of it and the wall clock's counts. Where no boot has a name, a reboot can pass for the same
+ * boot; the timeline then still goes on from the last write, and no server it noted has survived.
+ *
+ * Without one, every time written is the root's now, so a clock behind one was set back. Tasks running
+ * then ran an unknown time since their last note, at most a note interval, so the timeline goes on a
+ * full note interval after the latest written time and they are noted up to there: at most one interval
+ * too many per change, which fails closed. Their measured time, given later, only raises their times
+ * further.
  * @param measured - A running task's measured time; applied after the check, so the drift of a
  * monotonic clock against the wall clock never reads as a clock set back.
  * @returns Now on the root's timeline.
@@ -251,17 +290,20 @@ function noteMeasured(record: RootRecord, measured: RootTaskElapsed): void {
 function advanceRootClock(record: RootRecord, measured?: RootTaskElapsed): number {
   const clock = Date.now() + clockOffsetMs(record);
   const written = latestRecordedMs(record);
-  const setBack = clock < written;
-  // Applied whether or not the check saw a change: a clock set back by less than the time since the
-  // last write passes the check, and only the measured time keeps what the task ran. A measured time
+  const reading = readHostClock();
+  const measuredNowMs = measuredNow(record, reading);
+  const setBackUnmeasured = measuredNowMs === undefined && clock < written;
+  // Applied whether or not the check saw a change: without a usable reading, a clock set back by less
+  // than the time since the last write passes it, and only this keeps what the task ran. A measured time
   // ahead of the clock, by drift or a set-back clock, raises the offset below by as much, so the next
   // write does not find the clock behind it and charges no note interval.
   if (measured) noteMeasured(record, measured);
-  let now = Math.max(clock, latestRecordedMs(record));
-  if (setBack && record.tasks.some(task => !task.endedAt && isRootTaskActive(task))) {
+  let now = Math.max(clock, measuredNowMs ?? -Infinity, latestRecordedMs(record));
+  if (setBackUnmeasured && record.tasks.some(task => !task.endedAt && isRootTaskActive(task))) {
     now = Math.max(now, written + ROOT_SEEN_INTERVAL_MS);
   }
   if (now > clock) record.clockOffsetMs = clockOffsetMs(record) + (now - clock);
+  record.hostClock = { ...reading, timelineMs: now };
   return now;
 }
 
