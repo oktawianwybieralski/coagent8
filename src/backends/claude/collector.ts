@@ -5,7 +5,7 @@ import { redactDiagnostic } from '../../security/redaction.js';
 import { ToolError, validEventIdentifier, type AdapterEvent, type ExecutionError, type TokenUsage } from '../../contracts/index.js';
 import type { TerminalExecutionResult } from '../types.js';
 import { classifyClaudeFailure } from './errors.js';
-import { ENDED_EARLY, reportedUsage, reportsLess, sumUsage } from '../token-usage.js';
+import { failedResultUsage, reportedUsage, sumUsage } from '../token-usage.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 
 /**
@@ -151,7 +151,7 @@ function parseCallUsage({ start, delta }: CallUsage): TokenUsage | undefined {
  * and per-result `usage` sums every counted result. The `usage` of the main loop's model calls
  * since the last counted result (#397) is added when the turn ends without their result, and
  * replaces an error result's `usage` that reports less; the sum is then marked incomplete, as
- * it is when an error result has no `usage` at all.
+ * it is when an error result has no count above zero.
  * `modelUsage` is not read: it is a running total of the session, subagents included.
  * A notification `result` with `is_error` keeps the delivered answer and warns with the task
  * and error; an unexpected `origin.kind` warns once and behaves like a notification. A
@@ -542,10 +542,8 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
     const errors = Array.isArray(event.errors) ? event.errors.filter((entry): entry is string => typeof entry === 'string') : [];
     const subtype = typeof event.subtype === 'string' ? event.subtype : null;
     const apiErrorStatus = typeof event.api_error_status === 'number' ? event.api_error_status : null;
-    const reported = parseResultUsage(event.usage),
-      ofCalls = callUsage();
-    // An error result ended early: without any count it leaves the earlier ones a lower bound.
-    const counted = !isError ? reported : ofCalls && reportsLess(reported, ofCalls) ? ofCalls : (reported ?? ENDED_EARLY);
+    const reported = parseResultUsage(event.usage);
+    const counted = isError ? failedResultUsage(reported, callUsage()) : reported;
     usage = countedResults === 0 ? counted : sumUsage([usage, counted]);
     countedResults += 1;
     calls.clear();

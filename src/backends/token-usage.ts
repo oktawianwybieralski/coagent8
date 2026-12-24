@@ -45,10 +45,20 @@ export function sumUsage(parts: readonly (TokenUsage | undefined)[]): TokenUsage
   return incomplete ? { ...sum, incomplete } : reportedUsage(sum);
 }
 
-/**
- * Whether a result's usage lacks or undercounts the input or output that parts of its turn
- * already reported, as the zeroed usage of an error result does (#397).
- */
-export function reportsLess(result: TokenUsage | undefined, parts: TokenUsage): boolean {
+/** Whether a result's usage lacks or undercounts the input or output its turn's parts reported. */
+function reportsLess(result: TokenUsage | undefined, parts: TokenUsage): boolean {
   return (['inputTokens', 'outputTokens'] as const).some(field => (result?.[field] ?? 0) < (parts[field] ?? 0));
+}
+
+/**
+ * What a failed result counts (#397). Its usage can be all zeros (Agent SDK documentation
+ * "Track cost and usage", read 2026-12-24), so zeros do not show that nothing was used.
+ * @param result - The usage the failed result states.
+ * @param parts - The sum of what the parts of its turn reported before it.
+ * @returns The parts when the result reports less, {@link ENDED_EARLY} when the result has no
+ * count above zero and the parts do not replace it, otherwise the result's usage.
+ */
+export function failedResultUsage(result: TokenUsage | undefined, parts: TokenUsage | undefined): TokenUsage | undefined {
+  if (parts && reportsLess(result, parts)) return parts;
+  return result && COUNTS.some(field => (result[field] ?? 0) > 0) ? result : ENDED_EARLY;
 }

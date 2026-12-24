@@ -2416,3 +2416,21 @@ test('#397: a failed agy recovery turn without usage keeps the usage of the firs
     delete process.env.coagent8_FIXTURE_RETRY_ERROR;
   }
 });
+
+test('#397: a failed agy result with zeroed usage and no steps states no usage and keeps earlier counts', async () => {
+  try {
+    process.env.coagent8_FIXTURE_MODE = 'usage-error-silent';
+    const first = await execute('x', { model: MODEL, cwd: tempDir });
+    assert.equal(first.status, 'failed', JSON.stringify(first));
+    assert.equal(first.usage, undefined);
+
+    process.env.coagent8_FIXTURE_MODE = 'sandbox-denied-recover';
+    process.env.coagent8_FIXTURE_RETRY_ERROR = 'zero';
+    const recovery = await execute('x', { model: MODEL, cwd: tempDir });
+    assert.equal(recovery.status, 'failed', JSON.stringify(recovery));
+    assert.deepEqual(recovery.usage, { source: 'provider', inputTokens: 10, outputTokens: 0, totalTokens: 10, incomplete: true });
+  } finally {
+    delete process.env.coagent8_FIXTURE_MODE;
+    delete process.env.coagent8_FIXTURE_RETRY_ERROR;
+  }
+});

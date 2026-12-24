@@ -105,6 +105,7 @@ const recordings = {
   'run-hooks': ['success-partial', 0],
   'usage-interruptible': ['success-partial', 0],
   'usage-error': ['success-partial', 1],
+  'usage-error-silent': ['success-partial', 1],
 };
 const [file, exitCode] = recordings[scenario] || [];
 if (!file) {
@@ -253,6 +254,17 @@ function unfinishedCalls() {
     { type: 'usage_calls_sent' },
   ];
 }
+// An `error_during_execution` result can carry zeroed usage (Agent SDK documentation "Track cost and usage").
+const zeroedError = () => ({
+  type: 'result',
+  subtype: 'error_during_execution',
+  is_error: true,
+  session_id: sessionId,
+  errors: [],
+  total_cost_usd: 0,
+  usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 },
+  modelUsage: {},
+});
 function runFixtureHooks() {
   if (scenario !== 'run-hooks') return [];
   const raw = readOptionalArgFile('--settings') || valueOf('--settings');
@@ -353,19 +365,17 @@ function answer() {
       earlier[1] = { ...earlier[1], event: { ...earlier[1].event, message: { ...earlier[1].event.message, id: 'msg_earlier' } } };
       out.push(...earlier);
     }
-    // An `error_during_execution` result can carry zeroed usage (Agent SDK documentation "Track cost and usage").
     if (scenario === 'usage-error' && event.type === 'result') {
-      out.push(...unfinishedCalls(), {
-        type: 'result',
-        subtype: 'error_during_execution',
-        is_error: true,
-        session_id: sessionId,
-        errors: [],
-        total_cost_usd: 0,
-        usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 },
-        modelUsage: {},
-      });
+      out.push(...unfinishedCalls(), zeroedError());
       continue;
+    }
+    // `usage-error-silent`: the failed turn reported no call of its own.
+    if (scenario === 'usage-error-silent') {
+      if (event.type === 'stream_event') continue;
+      if (event.type === 'result') {
+        out.push(zeroedError());
+        continue;
+      }
     }
     if (scenario === 'streaming-interruptible') {
       if (event.subtype !== 'init') continue;
@@ -454,7 +464,10 @@ function answer() {
     // CLAUDE_FIXTURE_TASK_MS sets how long the task runs.
     setTimeout(
       () => {
-        for (const event of notificationTurn(TASK, 'Final report: sleep 25 completed.', 1)) send(event);
+        const events = notificationTurn(TASK, 'Final report: sleep 25 completed.', 1);
+        // CLAUDE_FIXTURE_NOTIFICATION_FAILED: the notification turn fails before it reports a call.
+        if (env.CLAUDE_FIXTURE_NOTIFICATION_FAILED) events.splice(-1, 1, { ...zeroedError(), origin: events.at(-1).origin });
+        for (const event of events) send(event);
       },
       Number(env.CLAUDE_FIXTURE_TASK_MS || 500),
     );

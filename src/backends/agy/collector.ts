@@ -3,7 +3,7 @@ import { BufferLimitError } from '../../execution/runtime/stream.js';
 import { StreamReducer } from '../../execution/stream-reducer.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { validEventIdentifier, type AdapterEvent, type ExecutionError, type TokenUsage } from '../../contracts/index.js';
-import { ENDED_EARLY, reportsLess, sumUsage } from '../token-usage.js';
+import { ENDED_EARLY, failedResultUsage, sumUsage } from '../token-usage.js';
 import { extractStructuredGeminiError } from './errors.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 /** Distinct unknown event types reported per turn; later ones are ignored silently. */
@@ -357,14 +357,13 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
   }
 
   /**
-   * The `result` states the whole turn, unless it failed and reports less than the steps did.
-   * Without its usage the steps' incomplete sum stands; with neither, a turn that did not
-   * succeed is {@link ENDED_EARLY}.
+   * A successful `result` states the whole turn; without its usage the steps' incomplete sum
+   * stands. A turn without a `result` and without steps is {@link ENDED_EARLY}.
    */
   function turnUsage(): TokenUsage | undefined {
     const steps = sumUsage([...stepUsage.values()]);
-    if (!resultUsage) return steps ?? (terminal && !resultFailed ? undefined : ENDED_EARLY);
-    return resultFailed && steps && reportsLess(resultUsage, steps) ? steps : resultUsage;
+    if (resultFailed) return failedResultUsage(resultUsage, steps);
+    return resultUsage ?? steps ?? (terminal ? undefined : ENDED_EARLY);
   }
 
   function snapshot() {

@@ -385,15 +385,17 @@ with such a part is incomplete too, keeps every reported count and is shown as
 `Usage (incomplete, the CLI did not report all of it):` without a price. A part that
 ended early without counts marks the others incomplete; one that succeeded without
 counts leaves the sum unknown; a result never carries a usage without counts.
+A failed `result` (both backends) is replaced by what its calls or steps reported when
+it reports less; else, with no count above zero, it says nothing: the earlier counts are
+marked incomplete, and there is no usage when there are none. A successful `result` with
+zeros stays as it is.
 Claude Code: the `usage` of a successful `result` is the only source. When a turn ends
 without a `result`, or an error `result` reports less, the main loop's calls since the
 last counted `result` are added: `message_start`, completed by `message_delta`; a call
-without the latter counts no output. An error `result` without `usage` and without such
-calls leaves the earlier counts, marked incomplete. Subagent calls are left out, as they are from a
+without the latter counts no output. Subagent calls are left out, as they are from a
 result's `usage`, and `modelUsage` is not used (a running total of the session).
 agy: the `usage` of the `result` replaces the sum of the steps, which is incomplete on
-its own (agy 1.6.4, 2026-12-24); an error `result` that reports less than that sum does
-not replace it. A recovery turn after an empty denial adds its usage to the first
+its own (agy 1.6.4, 2026-12-24). A recovery turn after an empty denial adds its usage to the first
 turn's; when it ends without a successful `result` and reported none, the first turn's
 counts stay, marked incomplete. A successful `result` without `usage` leaves the steps'
 incomplete sum. agy's input and total leave out `cache_read_tokens`, so both get them

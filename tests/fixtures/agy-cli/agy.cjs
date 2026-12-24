@@ -437,6 +437,13 @@ function run() {
     return;
   }
 
+  // `usage-error-silent`: a failed result with zeroed usage and no step before it.
+  if (mode === 'usage-error-silent') {
+    const usage = { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 };
+    send({ event: 'result', result: { conversation_id: sid, status: 'ERROR', error: 'internal backend crash', usage } });
+    return;
+  }
+
   // Tool steps of agy 1.6.3 (Windows, native turns of 2026-12-23, #327) with synthetic paths and ids.
   // `step-<kind>` answers, `step-<kind>-empty` ends without an answer and answers on the recovery turn.
   if (mode.startsWith('step-')) {
@@ -515,8 +522,11 @@ function run() {
         setInterval(() => {}, 1000);
         return;
       }
-      if (process.env.coagent8_FIXTURE_RETRY_ERROR === '1') {
-        send({ event: 'result', result: { conversation_id: sid, status: 'ERROR', error: 'internal backend crash' } });
+      // coagent8_FIXTURE_RETRY_ERROR: the recovery fails, with `zero` also with zeroed usage.
+      const retryError = process.env.coagent8_FIXTURE_RETRY_ERROR;
+      if (retryError) {
+        const zeroed = retryError === 'zero' ? { usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } } : {};
+        send({ event: 'result', result: { conversation_id: sid, status: 'ERROR', error: 'internal backend crash', ...zeroed } });
         return;
       }
       const rawRecovered = process.env.coagent8_FIXTURE_RECOVER_RESPONSE || 'Recovered answer from read_file without shell commands.';

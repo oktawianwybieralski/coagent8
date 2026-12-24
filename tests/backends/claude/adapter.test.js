@@ -1114,3 +1114,20 @@ test('#397: a notification turn cancelled before its model call keeps the usage 
     assert.equal(silent.status, 'cancelled');
     assert.equal(silent.usage, undefined);
   }));
+
+test('#397: a failed Claude result with zeroed usage and no calls states no usage and keeps earlier counts', () =>
+  withFixture(async ({ dir }) => {
+    process.env.CLAUDE_FIXTURE_SCENARIO = 'usage-error-silent';
+    const first = await executeClaude('x', { cwd: dir, model: MODEL });
+    assert.equal(first.status, 'failed');
+    assert.equal(first.usage, undefined);
+
+    process.env.CLAUDE_FIXTURE_SCENARIO = 'background-task';
+    process.env.CLAUDE_FIXTURE_TASK_MS = '50';
+    process.env.CLAUDE_FIXTURE_NOTIFICATION_FAILED = '1';
+    const notified = await executeClaude('x', { cwd: dir, model: MODEL });
+    assert.equal(notified.status, 'completed', notified.error?.message);
+    assert.equal(notified.usage.incomplete, true);
+    assert.equal(notified.usage.inputTokens, 6590);
+    assert.equal(notified.usage.outputTokens, 48);
+  }));
