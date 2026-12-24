@@ -295,12 +295,12 @@ export async function reserveCapacity(
   );
 }
 
-/** Takes bytes that are not on disk, of a failed write or a removed file, off the directory total. Never rejects. */
+/** Returns bytes reserved for a write that failed. Never rejects. */
 export async function releaseCapacity(dir: string, bytes: number): Promise<void> {
   try {
     await withFileLock(path.join(dir, '.capacity.lock'), () => adjustCapacityMeta(path.join(dir, '.capacity.meta'), -bytes));
   } catch {
-    // A cache left high only makes the next eviction earlier, and the next directory scan
-    // recomputes it, so this does not hide the outcome of the write or the removal.
+    // The write error is reported; a cache left high only makes the next eviction earlier,
+    // and the next directory scan recomputes it.
   }
 }

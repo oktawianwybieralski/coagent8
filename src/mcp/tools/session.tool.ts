@@ -575,7 +575,10 @@ export async function handleCancelSession(args: {
  * Closes a session and, with `delete_history`, removes its history files and stored task texts.
  * @remarks The two removals are independent: a failure of one does not keep what the other removes.
  * @returns What was and what was not removed; `isError` when a requested removal failed.
- * @throws When the session is busy or its record names another workspace; nothing is removed then.
+ * @throws When the handle is missing or invalid, the session is busy, its record names another
+ * workspace, or its lock stays held: the session is then not closed. Also when the CLI's session id
+ * cannot be removed from the task records: the session is then already closed, and closing it again
+ * retries. `delete_history` has removed nothing in any of these cases.
  */
 export async function handleCloseSession(args: ToolArguments, workspace = resolveWorkspacePath(args.workspace_path)) {
   if (typeof args.session_handle !== 'string' || !args.session_handle)

@@ -12,13 +12,15 @@ const {
   createSession,
   getSession,
   acquireSessionTurn,
+  releaseSessionTurn,
   cancelSession,
   getSessionFilePath,
   isProcessAlive,
   setExecutionCanceller,
 } = require('../../../src/sessions/session.ts');
 const { handleSession, handleCancelSession, sessionToolDefinition } = require('../../../src/mcp/tools/session.tool.ts');
-const { createHistoryWriter } = require('../../../src/sessions/history/index.ts');
+const { createHistoryWriter, pruneHistoryDirectory } = require('../../../src/sessions/history/index.ts');
+const { withFileLock } = require('../../../src/storage/lock.ts');
 const { createTaskHandle, readTask, writeTask } = require('../../../src/sessions/tasks.ts');
 const { canonicalPath } = require('../../../src/workspace/identity.ts');
 const { redactDiagnostic } = require('../../../src/security/redaction.ts');
@@ -1188,7 +1190,8 @@ test('with coagent8_HISTORY=off, delete_history removes the stored files (#422)'
 for (const mode of [undefined, 'off']) {
   test(`a close removes expired histories, damaged ones too, and keeps recent ones (history ${mode ?? 'on'}, #422)`, () =>
     withDataDir(mode, async dir => {
-      const [expired, damaged, recent, closing] = [
+      const [expired, damaged, recent, closing, running] = [
+        await storedHistory(dir),
         await storedHistory(dir),
         await storedHistory(dir),
         await storedHistory(dir),
@@ -1196,15 +1199,19 @@ for (const mode of [undefined, 'off']) {
       ];
       damageLine(damaged.log, 0);
       damageSnapshot(damaged.snapshot);
-      for (const { log, snapshot } of [expired, damaged]) for (const file of [log, snapshot]) age(file, 9);
+      for (const { log, snapshot } of [expired, damaged, running]) for (const file of [log, snapshot]) age(file, 9);
       for (const file of [recent.log, recent.snapshot]) age(file, 6);
+      const turn = await acquireSessionTurn(running.handle);
+      assert.equal(turn.ok, true);
       await handleSession({ action: 'close', session_handle: closing.handle }, dir);
       for (const { log, snapshot } of [expired, damaged]) {
         assert.equal(fs.existsSync(log), false);
         assert.equal(fs.existsSync(snapshot), false);
       }
       for (const { log, snapshot } of [recent, closing]) assert.ok(fs.existsSync(log) && fs.existsSync(snapshot));
+      assert.ok(fs.existsSync(running.log) && fs.existsSync(running.snapshot), 'the history of a running turn stays, whatever its age');
       assertTotalMatchesDisk();
+      await releaseSessionTurn(running.handle, turn.data.token);
     }));
 }
 
@@ -1217,4 +1224,129 @@ test('closing with delete_history creates no history directory when nothing was 
     const answer = await closeAndDelete(sessionHandle, dir);
     assert.match(answer.content[0].text, /No stored history was found/);
     assert.equal(fs.existsSync(path.join(dir, 'history')), false);
+  }));
+
+/** Replaces one `fs/promises` function while `fn` runs. */
+async function withPatchedFs(name, replace, fn) {
+  const fsp = require('node:fs/promises');
+  const original = fsp[name];
+  fsp[name] = replace(original.bind(fsp));
+  try {
+    return await fn();
+  } finally {
+    fsp[name] = original;
+  }
+}
+
+/** Fails calls of an `fs/promises` function whose argument at `index` is `file`. */
+const failFor =
+  (file, code, index = 0) =>
+  original =>
+  async (...args) => {
+    if (args[index] === file) throw Object.assign(new Error(`fixture ${code}`), { code });
+    return original(...args);
+  };
+
+for (const [name, silent, owner, damage] of [
+  ['log', 'log', 'snapshot', h => damageLine(h.log, 0)],
+  ['snapshot', 'snapshot', 'log', h => damageSnapshot(h.snapshot)],
+]) {
+  test(`when a damaged ${name} cannot be removed, the only file that names the owner stays, so a retry works (#421)`, () =>
+    withDataDir(undefined, async dir => {
+      const stored = await storedHistory(dir);
+      damage(stored);
+      dropRecord(stored);
+      const answer = await withPatchedFs('rm', failFor(stored[silent], 'EPERM'), () => closeAndDelete(stored.handle, dir));
+      assert.equal(answer.isError, true);
+      assert.ok(fs.existsSync(stored[silent]) && fs.existsSync(stored[owner]));
+      for (const file of [stored.log, stored.snapshot]) assert.ok(answer.content[0].text.includes(`${path.basename(file)} (`));
+      assert.doesNotMatch(answer.content[0].text, /Removed:/);
+      const retried = await closeAndDelete(stored.handle, dir);
+      assert.match(retried.content[0].text, /history was removed/);
+      assert.ok(!fs.existsSync(stored.log) && !fs.existsSync(stored.snapshot));
+      assertTotalMatchesDisk();
+    }));
+}
+
+test('a sweep during delete_history does not make the removed bytes count twice (#421)', () =>
+  withDataDir(undefined, async dir => {
+    await storedHistory(dir);
+    const stored = await storedHistory(dir);
+    let swept = false;
+    const sweepAfterRemoval =
+      rm =>
+      async (file, ...rest) => {
+        await rm(file, ...rest);
+        if (file !== stored.log || swept) return;
+        swept = true;
+        // The sweep either runs whole here or finds the directory locked by the removal.
+        await pruneHistoryDirectory(0, 50).catch(err => assert.equal(err.name, 'LockTimeoutError'));
+      };
+    const answer = await withPatchedFs('rm', sweepAfterRemoval, () => closeAndDelete(stored.handle, dir));
+    assert.equal(swept, true);
+    assert.match(answer.content[0].text, /history was removed/);
+    assertTotalMatchesDisk();
+  }));
+
+test('the header of a log over the size limit still names its workspace (#421)', () =>
+  withDataDir(undefined, async dir => {
+    const other = path.join(dir, 'other');
+    fs.mkdirSync(other);
+    for (const [workspace, isOwner] of [
+      [dir, true],
+      [other, false],
+    ]) {
+      const stored = await storedHistory(dir);
+      fs.truncateSync(stored.log, 11 * 1024 * 1024);
+      damageSnapshot(stored.snapshot);
+      dropRecord(stored);
+      const answer = await closeAndDelete(stored.handle, workspace);
+      assert.match(answer.content[0].text, isOwner ? /history was removed/ : /workspace mismatch/);
+      assert.equal(fs.existsSync(stored.log), !isOwner);
+      assert.equal(fs.existsSync(stored.snapshot), !isOwner);
+    }
+  }));
+
+test('delete_history names the files that stay when one cannot be read or the storage is busy (#421)', () =>
+  withDataDir(undefined, async dir => {
+    const stored = await storedHistory(dir);
+    const assertStays = (answer, reason) => {
+      const { text } = answer.content[0];
+      assert.equal(answer.isError, true);
+      assert.match(text, reason);
+      for (const file of [stored.log, stored.snapshot]) {
+        assert.ok(fs.existsSync(file));
+        assert.ok(text.includes(path.basename(file)), text);
+      }
+    };
+    assertStays(await withPatchedFs('open', failFor(stored.log, 'EACCES'), () => closeAndDelete(stored.handle, dir)), /EACCES/);
+    const lock = path.join(path.dirname(stored.log), `${stored.handle}.lock`);
+    assertStays(await withFileLock(lock, () => closeAndDelete(stored.handle, dir)), /busy, so nothing was removed/);
+  }));
+
+test('a failed removal of stored task text is reported beside the removed history (#421)', () =>
+  withDataDir(undefined, async dir => {
+    const stored = await storedHistory(dir);
+    const taskHandle = createTaskHandle();
+    await writeTask({
+      schemaVersion: 1,
+      taskHandle,
+      state: 'completed',
+      role: 'delegate',
+      workspace: dir,
+      sessionHandle: stored.handle,
+      backend: 'agy',
+      model: 'fixture',
+      serverPid: process.pid,
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      originalTask: 'Stored task text',
+    });
+    const taskFile = path.join(dir, 'delegations', `${taskHandle}.json`);
+    const answer = await withPatchedFs('rename', failFor(taskFile, 'ENOSPC', 1), () => closeAndDelete(stored.handle, dir));
+    assert.equal(answer.isError, true);
+    assert.match(answer.content[0].text, /closed successfully.*history was removed.*task text failed.*ENOSPC/);
+    assert.doesNotMatch(answer.content[0].text, /task text was removed/);
+    assert.equal(fs.existsSync(stored.log), false);
+    assert.equal(readTask(taskHandle).originalTask, 'Stored task text');
   }));
