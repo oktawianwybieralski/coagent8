@@ -4,13 +4,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const fsp = require('node:fs/promises');
 const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 
 const { DATABASE_FILE, assertSafeSqlite, openDatabase } = require('../../src/storage/database.ts');
 const { DatabaseError, toDatabaseError } = require('../../src/storage/database-error.ts');
-const { LockTimeoutError } = require('../../src/storage/lock.ts');
-const { macNetworkType, networkFilesystem } = require('../../src/storage/network-directory.ts');
+const { LockTimeoutError, storageWait } = require('../../src/storage/lock.ts');
+const { MountListError, listMounts, macNetworkType, networkFilesystem } = require('../../src/storage/network-directory.ts');
 const { APPLICATION_ID, SCHEMA_STEPS } = require('../../src/storage/schema.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
 const { redactDiagnostic } = require('../../src/security/redaction.ts');
@@ -142,6 +143,17 @@ test('a transaction that throws or returns a promise changes nothing', async () 
     }),
     { name: 'TypeError', message: /must be synchronous/ },
   );
+  // A statement kept for later cannot commit on its own after the transaction.
+  let late;
+  await assert.rejects(
+    database.transact(prepare => {
+      const kept = prepare("INSERT INTO meta (key, value) VALUES ('late', '')");
+      late = Promise.resolve().then(() => kept.run());
+      return late;
+    }),
+    { name: 'TypeError' },
+  );
+  await assert.rejects(late, /after its transaction had ended/);
   let nested;
   await database.transact(() => {
     nested = assert.rejects(database.transact(insert), /inside another one/);
@@ -154,8 +166,9 @@ test('a transaction that throws or returns a promise changes nothing', async () 
 
 test('statements are compiled once per connection', async () => {
   const database = await open(dataDirectory());
-  const statement = () => database.read(prepare => prepare('SELECT 1'));
-  assert.equal(await statement(), await statement());
+  const statement = () => database.read(prepare => [prepare('SELECT 1')]);
+  const [[first], [second]] = [await statement(), await statement()];
+  assert.ok(first === second);
 });
 
 test('waiting for another writer leaves the event loop running', async t => {
@@ -268,7 +281,7 @@ test('a full disk rolls the transaction back and the database stays usable', asy
       prepare("INSERT INTO meta (key, value) VALUES ('small', '')").run();
       prepare("INSERT INTO meta (key, value) VALUES ('large', ?)").run('x'.repeat(1024 * 1024));
     }),
-    isRefusal('full', 'PROCESS_ERROR', /no space left.*was not saved.*Free some disk space/),
+    isRefusal('full', 'PROCESS_ERROR', /no space left.*Nothing was saved.*Free some disk space/),
   );
   assert.deepEqual(await keys(database), ['before']);
   await database.read(prepare => prepare('PRAGMA max_page_count = 1000000').get());
@@ -282,7 +295,11 @@ test('a damaged database is refused and left as it is', async () => {
   await put(first, 'a', 'x'.repeat(100000));
   first.close();
   const good = fs.readFileSync(fileOf(dataDir));
-  const damaged = isRefusal('corrupt', 'PROTOCOL_ERROR', /is damaged\. It was left as it is.*restore the file from a backup/);
+  const damaged = isRefusal(
+    'corrupt',
+    'PROTOCOL_ERROR',
+    /is damaged\. It was left as it is.*move the file away together with its -wal and -shm files\. After that, copy a backup/,
+  );
   for (const content of [Buffer.alloc(0), Buffer.from('not a database'), Buffer.alloc(8192, 65), good.subarray(0, 8192)]) {
     fs.writeFileSync(fileOf(dataDir), content);
     await refuses(dataDir, {}, damaged);
@@ -303,7 +320,15 @@ test('a missing database is created only on request, and never next to a log tha
 
   fs.mkdirSync(dataDir);
   fs.writeFileSync(`${fileOf(dataDir)}-wal`, 'log');
-  await refuses(dataDir, {}, isRefusal('missing', 'PROCESS_ERROR', /No new database was created.*Restore the file next to its log/));
+  await refuses(
+    dataDir,
+    {},
+    isRefusal(
+      'missing',
+      'PROCESS_ERROR',
+      /No new database was created.*put this same file back next to its log\. Otherwise move the -wal and -shm files away first, then copy a backup/,
+    ),
+  );
 });
 
 test('a database of another program, a newer schema and a retired database are refused', async t => {
@@ -333,6 +358,137 @@ test('a database of another program, a newer schema and a retired database are r
   await put(database, 'a newer minor version only adds');
   await put(await open(dataDir), 'and is not set back');
   assert.equal(await pragma(database, 'user_version'), 1007);
+});
+
+test('a database whose log cannot be moved into the file is not published', async t => {
+  const dataDir = dataDirectory();
+  // A reader keeps the last part of the log out of the file, as a full disk does.
+  let reader;
+  t.after(() => reader?.close());
+  const read = connection => {
+    reader = new DatabaseSync(connection.location(), { readOnly: true });
+    reader.exec('BEGIN; SELECT * FROM sqlite_schema');
+    connection.exec('CREATE TABLE late (x)');
+  };
+  await assert.rejects(
+    openDatabase(dataDir, { timeoutMs: 100, steps: [...SCHEMA_STEPS, { version: 1001, apply: read }] }),
+    LockTimeoutError,
+  );
+  assert.equal(fs.existsSync(fileOf(dataDir)), false);
+  reader.close();
+  reader = undefined;
+  assert.deepEqual(await keys(await open(dataDir)), []);
+});
+
+test('a really full disk gives the defined error and never an incomplete database', async t => {
+  const mountPoint = fs.mkdtempSync(path.join(root, 'full-'));
+  const script = path.join(__dirname, '..', 'fixtures', 'storage', 'full-disk.cjs');
+  // Without rights of root: a namespace of its own lets a user mount a small tmpfs, where Linux allows it.
+  const allowed = process.platform === 'linux' && spawnSync('unshare', ['-Urm', 'mount', '-t', 'tmpfs', 'tmpfs', mountPoint]).status === 0;
+  if (!allowed) return t.skip('this system lets no ordinary user mount a small disk');
+  const child = spawnSync('unshare', ['-Urm', process.execPath, script, mountPoint], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  const reports = child.stdout
+    .trim()
+    .split('\n')
+    .map(line => JSON.parse(line));
+  for (const report of reports) {
+    const text = JSON.stringify(report);
+    assert.ok(['opened', 'full'].includes(report.open), text);
+    if (report.open === 'opened') assert.equal(report.write, 'full', text);
+    assert.equal(report.later, report.written, `after some space was freed: ${text}`);
+  }
+  assert.ok(reports.some(report => report.open === 'full') && reports.some(report => report.written > 0));
+});
+
+test('a used up quota is reported as missing space', async t => {
+  const database = await open(dataDirectory());
+  // What SQLite raises for EDQUOT, and for a full disk while it extends the index of the log.
+  const attempt = errcode =>
+    database.transact(() => {
+      throw Object.assign(new Error('disk I/O error'), { code: 'ERR_SQLITE_ERROR', errcode });
+    });
+  await assert.rejects(attempt(778), isRefusal('unavailable', 'PROCESS_ERROR', /SQLite error 778/));
+  t.mock.method(fsp, 'writeFile', async () => {
+    throw Object.assign(new Error('EDQUOT'), { code: 'EDQUOT', syscall: 'write' });
+  });
+  for (const errcode of [778, 4874]) await assert.rejects(attempt(errcode), isRefusal('full', 'PROCESS_ERROR', /quota is used up/));
+  assert.deepEqual(
+    fs.readdirSync(path.dirname(database.file)).filter(name => name.includes('.new-')),
+    [],
+  );
+});
+
+test('an open connection refuses a file that was moved, deleted or replaced', { skip: process.platform === 'win32' }, async () => {
+  const moved = isRefusal('missing', 'PROCESS_ERROR', /was moved, deleted or replaced while it was open/);
+  const changes = {
+    moved: file => fs.renameSync(file, `${file}.old`),
+    deleted: file => fs.rmSync(file),
+    replaced: file => {
+      fs.copyFileSync(file, `${file}.copy`);
+      fs.renameSync(`${file}.copy`, file);
+    },
+  };
+  for (const change of Object.values(changes)) {
+    const dataDir = dataDirectory();
+    const database = await open(dataDir);
+    const reader = await open(dataDir, { readOnly: true });
+    await put(database, 'a');
+    change(database.file);
+    await assert.rejects(put(database, 'b'), moved);
+    await assert.rejects(keys(reader), moved);
+    await assert.rejects(database.checkpoint(), moved);
+  }
+});
+
+test('Windows refuses to move or delete an open database', { skip: process.platform !== 'win32' }, async () => {
+  const database = await open(dataDirectory());
+  await put(database, 'a');
+  assert.throws(() => fs.renameSync(database.file, `${database.file}.old`), { code: 'EBUSY' });
+  assert.throws(() => fs.rmSync(database.file), /EPERM|EBUSY/);
+  assert.throws(() => fs.renameSync(path.dirname(database.file), `${path.dirname(database.file)}.old`), /EPERM|EBUSY/);
+});
+
+test('a temporary name that cannot be removed does not fail the creation, and a later opening removes it', async t => {
+  const dataDir = dataDirectory();
+  const leftovers = () => fs.readdirSync(dataDir).filter(name => name.includes('.new-'));
+  // As on Windows, while another program has the name open.
+  const rm = t.mock.method(fsp, 'rm', async () => {
+    throw Object.assign(new Error('EBUSY'), { code: 'EBUSY', syscall: 'rm' });
+  });
+  const database = await open(dataDir);
+  await put(database, 'a');
+  assert.equal(leftovers().length, 1);
+  database.close();
+  rm.mock.restore();
+
+  // Of this process, which lives, but another name of the database; and of a process that ended.
+  const { pid } = spawnSync(process.execPath, ['-e', ''], { windowsHide: true });
+  for (const suffix of ['', '-wal']) fs.writeFileSync(`${fileOf(dataDir)}.new-${pid}-x${suffix}`, '');
+  const inUse = `${DATABASE_FILE}.new-${process.pid}-other`;
+  fs.writeFileSync(path.join(dataDir, inUse), '');
+  assert.deepEqual(await keys(await open(dataDir)), ['a']);
+  assert.deepEqual(leftovers(), [inUse]);
+});
+
+test('one opening has one deadline for all its waits', async t => {
+  const dataDir = dataDirectory();
+  (await open(dataDir)).close();
+  const other = raw(t, dataDir);
+  // The opening and each step meet a lock that is released before the time of a single wait ends. A
+  // microtask runs after the commit of its step and before the next step begins.
+  const block = () => {
+    other.exec('BEGIN IMMEDIATE');
+    setTimeout(() => other.exec('COMMIT'), 300);
+  };
+  const step = version => ({ version, apply: () => queueMicrotask(block) });
+  block();
+  await assert.rejects(
+    openDatabase(dataDir, { timeoutMs: 450, steps: [...SCHEMA_STEPS, step(1001), step(1002), step(1003)] }),
+    LockTimeoutError,
+  );
+  // The last lock of this test is released before the connection is closed.
+  while (other.isTransaction) await new Promise(resolve => setTimeout(resolve, 10));
 });
 
 test('schema steps run once and in order; a failed one leaves the previous version', async () => {
@@ -402,7 +558,7 @@ test('errors of the file system and of SQLite have a defined form', () => {
 });
 
 test('a directory on a network file system is refused', async t => {
-  assert.equal(await networkFilesystem(root), null);
+  assert.equal(await networkFilesystem(root, storageWait()), null);
   const mounts = [
     '/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)',
     '/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse)',
@@ -420,6 +576,41 @@ test('a directory on a network file system is refused', async t => {
   if (!share || !fs.existsSync(share)) return t.diagnostic('no network path to open here');
   await assert.rejects(openDatabase(share), isRefusal('network', 'PROCESS_ERROR', /network directory \(UNC path\).*local disk/));
   assert.equal(fs.existsSync(fileOf(root)), false);
+});
+
+test('each Linux network file system is refused when the database is opened', { skip: process.platform !== 'linux' }, async t => {
+  // Numbers of include/uapi/linux/magic.h; a negative one is how a 32-bit system gives the same bits.
+  const types = [
+    [0x6969, 'NFS'],
+    [0x517b, 'SMB'],
+    [0xff534d42, 'CIFS'],
+    [0xff534d42 | 0, 'CIFS'],
+    [0xfe534d42, 'SMB2'],
+    [0x01021997, '9p'],
+    [0x5346414f, 'AFS'],
+    [0x6b414653, 'AFS'],
+    [0x00c36400, 'Ceph'],
+    [0x73757245, 'Coda'],
+    [0x564c, 'NCP'],
+  ];
+  const dataDir = dataDirectory();
+  const statfs = t.mock.method(fsp, 'statfs');
+  for (const [type, name] of types) {
+    statfs.mock.mockImplementation(async () => ({ type }));
+    await assert.rejects(openDatabase(dataDir), isRefusal('network', 'PROCESS_ERROR', new RegExp(`network directory \\(${name}\\)`)));
+  }
+  assert.deepEqual(fs.readdirSync(dataDir), []);
+});
+
+test('the list of mounts obeys the caller and names its own failure', async () => {
+  const hanging = [process.execPath, '-e', 'setInterval(() => {}, 1000)'];
+  await assert.rejects(listMounts(storageWait({ timeoutMs: 50 }), hanging), LockTimeoutError);
+  const caller = new AbortController();
+  const listing = listMounts(storageWait({ timeoutMs: 60000, abortSignal: caller.signal }), hanging);
+  caller.abort(new Error('stopped by the user'));
+  await assert.rejects(listing, { code: 'ABORTED', message: 'stopped by the user' });
+  await assert.rejects(listMounts(storageWait(), [process.execPath, '-e', 'process.exit(3)']), MountListError);
+  assert.equal(await listMounts(storageWait({ timeoutMs: 0 }), [process.execPath, '-p', '1']), '1\n');
 });
 
 test('a Node.js without a safe SQLite is refused', () => {

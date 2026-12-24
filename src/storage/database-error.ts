@@ -30,13 +30,14 @@ export class DatabaseError extends ToolError {
   }
 }
 
-const MOVE_AWAY = 'move the file away together with its -wal and -shm files to start with empty data';
+/** A log belongs to one file: next to another copy SQLite would write it into that copy. */
+const MOVE_AWAY = 'move the file away together with its -wal and -shm files';
 
 /** The file is damaged; nothing was changed in it. */
 export function corruptDatabase(file: string, cause?: unknown): DatabaseError {
   return new DatabaseError(
     'corrupt',
-    `The CoAgent8 database "${file}" is damaged. It was left as it is. Close every MCP client that runs CoAgent8, then restore the file from a backup, or ${MOVE_AWAY}.`,
+    `The CoAgent8 database "${file}" is damaged. It was left as it is. Close every MCP client that runs CoAgent8, then ${MOVE_AWAY}. After that, copy a backup to its place, or start with empty data.`,
     { cause },
   );
 }
@@ -69,7 +70,7 @@ export function olderDatabase(file: string, version: number): DatabaseError {
 export function retiredDatabase(file: string): DatabaseError {
   return new DatabaseError(
     'retired',
-    `The data in "${file}" was exported to an older version of CoAgent8, so this database is no longer used. Continue with that older version, or ${MOVE_AWAY}.`,
+    `The data in "${file}" was exported to an older version of CoAgent8, so this database is no longer used. Continue with that older version, or ${MOVE_AWAY} to start with empty data.`,
   );
 }
 
@@ -86,7 +87,16 @@ export function missingDatabase(file: string, cause?: unknown): DatabaseError {
 export function lostDatabase(file: string): DatabaseError {
   return new DatabaseError(
     'missing',
-    `The CoAgent8 database "${file}" is missing, but its log "${file}-wal" is still there. No new database was created. Restore the file next to its log, or move the -wal and -shm files away to start with empty data.`,
+    `The CoAgent8 database "${file}" is missing, but its log "${file}-wal" is still there. No new database was created. If you moved the file, put this same file back next to its log. Otherwise move the -wal and -shm files away first, then copy a backup to its place or start with empty data.`,
+  );
+}
+
+/** The open connection no longer writes to the file that others find at the path. */
+export function movedDatabase(file: string, cause?: unknown): DatabaseError {
+  return new DatabaseError(
+    'missing',
+    `The CoAgent8 database "${file}" was moved, deleted or replaced while it was open. Nothing more is saved to the old file. Close every MCP client that runs CoAgent8, check which file you want to keep there, then start the clients again.`,
+    { cause },
   );
 }
 
@@ -99,11 +109,11 @@ export function readOnlyDatabase(file: string, cause?: unknown): DatabaseError {
   );
 }
 
-/** The disk, the quota or the page limit is used up; the transaction was rolled back. */
+/** The disk, the user's quota or the page limit of the database is used up. */
 export function fullDatabase(file: string, cause?: unknown): DatabaseError {
   return new DatabaseError(
     'full',
-    `There is no space left to write the CoAgent8 database "${file}". The last change was not saved. Free some disk space, then try again.`,
+    `There is no space left to write the CoAgent8 database "${file}": the disk is full or your quota is used up. Nothing was saved by this attempt. Free some disk space, then try again.`,
     { cause },
   );
 }
@@ -139,7 +149,8 @@ interface SqliteError extends Error {
   errcode: number;
 }
 
-function isSqliteError(err: unknown): err is SqliteError {
+/** Whether SQLite raised the error. */
+export function isSqliteError(err: unknown): err is SqliteError {
   return err instanceof Error && (err as NodeJS.ErrnoException).code === 'ERR_SQLITE_ERROR' && 'errcode' in err;
 }
 
@@ -149,6 +160,11 @@ function isSqliteError(err: unknown): err is SqliteError {
  */
 export function isBusy(err: unknown): boolean {
   return isSqliteError(err) && [5, 15].includes(err.errcode & 0xff);
+}
+
+/** Whether the file system refused to store more: the disk is full or the quota is used up. */
+export function isNoSpace(err: unknown): boolean {
+  return ['ENOSPC', 'EDQUOT'].includes((err as NodeJS.ErrnoException).code ?? '');
 }
 
 /**
@@ -163,7 +179,7 @@ export function toDatabaseError(err: unknown, file: string): unknown {
     switch (err.errcode & 0xff) {
       case 8: // SQLITE_READONLY
         // SQLITE_READONLY_DBMOVED: the file was moved or deleted under the open connection.
-        return err.errcode === 1032 ? missingDatabase(file, err) : readOnlyDatabase(file, err);
+        return err.errcode === 1032 ? movedDatabase(file, err) : readOnlyDatabase(file, err);
       case 11: // SQLITE_CORRUPT
       case 26: // SQLITE_NOTADB
         return corruptDatabase(file, err);
@@ -180,7 +196,7 @@ export function toDatabaseError(err: unknown, file: string): unknown {
   if (err instanceof Error && 'syscall' in err) {
     const code = (err as NodeJS.ErrnoException).code ?? 'unknown error';
     if (['EACCES', 'EPERM', 'EROFS'].includes(code)) return readOnlyDatabase(file, err);
-    if (['ENOSPC', 'EDQUOT'].includes(code)) return fullDatabase(file, err);
+    if (isNoSpace(err)) return fullDatabase(file, err);
     return unavailableDatabase(file, code, err);
   }
   return err;

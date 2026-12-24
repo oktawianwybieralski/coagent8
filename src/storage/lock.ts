@@ -229,6 +229,8 @@ function parseFileLockOptions(options?: number | AbortSignal | FileLockOptions |
 export interface StorageWait {
   /** Longest duration of the wait in milliseconds. */
   timeoutMs: number;
+  /** @returns The milliseconds left of `timeoutMs` since the bounds were read; negative when it passed. */
+  remainingMs(): number;
   /** Aborts when the caller cancels or the budget ends; null when neither can happen. */
   signal: AbortSignal | null;
   /** @throws ToolError when the caller cancelled or the budget expired. */
@@ -245,8 +247,10 @@ export interface StorageWait {
 export function storageWait(options?: number | AbortSignal | FileLockOptions | BackendReadContext): StorageWait {
   const { timeoutMs, abortSignal, budget, budgetBound } = parseFileLockOptions(options);
   const signal = combineSignals(abortSignal, budget?.executionSignal);
+  const deadline = performance.now() + timeoutMs;
   return {
     timeoutMs,
+    remainingMs: () => deadline - performance.now(),
     signal,
     throwIfCancelled() {
       if (signal?.aborted) throw toAbortError(signal.reason, budget);
@@ -254,9 +258,9 @@ export function storageWait(options?: number | AbortSignal | FileLockOptions | B
         throw toAbortError(budget.abortReason(), budget);
       }
     },
-    // A wait the budget bounds ends at the budget's deadline. The wait is timed by the wall clock and
-    // the budget by a monotonic one, so the budget can still report a fraction of a millisecond left:
-    // the expiry is reported as the budget's, not as a lock timeout.
+    // A wait the budget bounds ends at the budget's deadline. The two are timed separately, so the
+    // budget can still report a fraction of a millisecond left: the expiry is reported as the
+    // budget's, not as a lock timeout.
     expired: () =>
       budgetBound ? new ToolError('TIMEOUT', 'Execution budget expired while waiting for storage lock.') : new LockTimeoutError(),
   };

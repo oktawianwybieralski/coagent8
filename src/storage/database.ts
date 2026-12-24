@@ -16,17 +16,23 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { statSync, type BigIntStats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { setImmediate as nextLoop, setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
+  DatabaseError,
   corruptDatabase,
   foreignDatabase,
+  fullDatabase,
   isBusy,
+  isNoSpace,
+  isSqliteError,
   lostDatabase,
   missingDatabase,
+  movedDatabase,
   networkDatabase,
   newerDatabase,
   olderDatabase,
@@ -36,13 +42,16 @@ import {
   unsupportedNode,
 } from './database-error.js';
 import { LockTimeoutError, alive, storageWait, type FileLockOptions, type StorageWait } from './lock.js';
-import { networkFilesystem } from './network-directory.js';
+import { MountListError, networkFilesystem } from './network-directory.js';
 import { APPLICATION_ID, RETIRED_VERSION, SCHEMA_STEPS, schemaMajor, type SchemaStep } from './schema.js';
 
 /** Name of the database file in the data directory. */
 export const DATABASE_FILE = 'coagent8.db';
 
-/** Before 3.51.3 two connections that write or checkpoint at once can corrupt a database in WAL mode. */
+/**
+ * The first release line in which two connections that write or checkpoint at once cannot corrupt a
+ * database in WAL mode. 3.44.6 and 3.50.7 have the fix too, but are not accepted, to keep one minimum.
+ */
 const SAFE_SQLITE = [3, 51, 3];
 /**
  * How long a busy step is repeated in every turn of the event loop before it waits for timers.
@@ -62,7 +71,16 @@ const CHECKPOINT_PAGES = 1000;
 /** Size to which SQLite cuts a longer log when it starts it again. */
 const LOG_LIMIT_BYTES = 8 * 1024 * 1024;
 
-/** Gives a statement that is compiled once per connection. */
+/** How often the removal of a published database's temporary name is tried, and the pause between. */
+const REMOVE_ATTEMPTS = 4;
+const REMOVE_PAUSE_MS = 25;
+/** More than SQLite asks for at once: it extends the index of the log by 32 KiB. */
+const SPACE_PROBE_BYTES = 64 * 1024;
+
+/**
+ * Gives a statement that is compiled once per connection. It works only while the transaction
+ * runs; later, for example after an `await`, using it throws.
+ */
 export type Prepare = (sql: string) => StatementSync;
 
 /** How a database is opened; the lock options bound the wait for other processes. */
@@ -75,7 +93,7 @@ export interface OpenDatabaseOptions extends FileLockOptions {
   steps?: readonly SchemaStep[];
 }
 
-/** @throws DatabaseError `unsupported-node` unless `version` is a SQLite release without the WAL defect. */
+/** @throws DatabaseError `unsupported-node` unless `version` is SQLite 3.51.3 or newer. */
 export function assertSafeSqlite(version: string | undefined): void {
   const parts = (version ?? '').split('.').map(Number);
   const difference = SAFE_SQLITE.map((wanted, index) => (parts[index] ?? 0) - wanted).find(value => value !== 0) ?? 0;
@@ -93,21 +111,20 @@ function unlessBusy<T>(step: () => T): T | typeof BUSY {
   }
 }
 
-/** Repeats a synchronous step while it reports `BUSY`, within the bounds of `wait`. */
+/** Repeats a synchronous step while it reports `BUSY`, until the one deadline of `wait`. */
 async function whenFree<T>(wait: StorageWait, step: () => T | typeof BUSY, spinMs = SPIN_MS): Promise<T> {
-  const started = performance.now();
-  let spinUntil = started + spinMs;
+  let spinUntil = performance.now() + spinMs;
   for (;;) {
     wait.throwIfCancelled();
     const result = step();
     if (result !== BUSY) return result;
-    const elapsed = performance.now() - started;
-    if (elapsed >= wait.timeoutMs) throw wait.expired();
+    const remaining = wait.remainingMs();
+    if (remaining <= 0) throw wait.expired();
     if (performance.now() < spinUntil) {
       await nextLoop();
       continue;
     }
-    const pause = Math.min(1 + Math.random() * (MAX_PAUSE_MS - 1), wait.timeoutMs - elapsed);
+    const pause = Math.min(1 + Math.random() * (MAX_PAUSE_MS - 1), remaining);
     await delay(pause, undefined, wait.signal ? { signal: wait.signal } : undefined).catch(err => {
       // The next turn of the loop reports the cancellation with its reason.
       if (!wait.signal?.aborted) throw err;
@@ -122,14 +139,14 @@ function pragma(connection: DatabaseSync, name: 'application_id' | 'user_version
 
 /**
  * Runs `body` in one transaction, all in one turn of the event loop.
- * @param check - Refuses the database by throwing; runs in the transaction, before `body`.
+ * @param check - Refuses the database by throwing; runs in the transaction and gives `body` its result.
  * @param committed - Runs directly after the commit, before another connection is likely to begin.
  */
-function runTransaction<T>(
+function runTransaction<C, T>(
   connection: DatabaseSync,
   mode: 'IMMEDIATE' | 'DEFERRED',
-  check: () => void,
-  body: () => T,
+  check: () => C,
+  body: (checked: C) => T,
   wait: StorageWait,
   committed?: () => void,
 ): Promise<T> {
@@ -139,10 +156,10 @@ function runTransaction<T>(
       const begun = unlessBusy(() => {
         connection.exec(`BEGIN ${mode}`);
         // A deferred transaction takes its snapshot here, so `body` does not meet a busy database.
-        check();
+        return { checked: check() };
       });
       if (begun === BUSY) return BUSY;
-      const result = body();
+      const result = body(begun.checked);
       if (typeof (result as PromiseLike<unknown> | null | undefined)?.then === 'function') {
         // Its rejection would be unhandled; the error below reports the mistake.
         Promise.resolve(result).catch(() => {});
@@ -158,23 +175,56 @@ function runTransaction<T>(
   });
 }
 
+/** Moves the whole log into the database and empties it; repeats while another connection uses it. */
+function emptyLog(connection: DatabaseSync, wait: StorageWait): Promise<true> {
+  const attempt = () => (connection.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()?.busy === 0 ? true : BUSY);
+  // No fast repetition: a reader can take long, and each attempt holds back the writers.
+  return whenFree(wait, () => unlessBusy<true | typeof BUSY>(attempt), 0);
+}
+
+/** What a connection verifies again after it was opened. */
+interface DatabaseCheck {
+  /** Refuses a file that is no longer the one at its path. */
+  inPlace(): void;
+  /** Does that and refuses a version this code cannot use; returns the version. */
+  all(): number;
+}
+
 /** An open connection to the database. */
 export class Database {
   /** Absolute path of the database file. */
   readonly file: string;
   readonly #connection: DatabaseSync;
   readonly #readOnly: boolean;
-  readonly #check: () => void;
+  readonly #check: DatabaseCheck;
   readonly #statements = new Map<string, StatementSync>();
+  readonly #guarded = new Map<string, StatementSync>();
   #checkpointAt = CHECKPOINT_PAGES;
 
   /** @internal Use {@link openDatabase}. */
-  constructor(file: string, connection: DatabaseSync, readOnly: boolean, checkVersion: (version: number) => void) {
+  constructor(file: string, connection: DatabaseSync, readOnly: boolean, check: DatabaseCheck) {
     this.file = file;
     this.#connection = connection;
     this.#readOnly = readOnly;
-    this.#check = () => checkVersion(Number(this.#prepare('PRAGMA user_version').get()?.user_version));
+    this.#check = check;
   }
+
+  /** The statement as a transaction gets it: a write after the end would commit on its own. */
+  readonly #prepareGuarded: Prepare = sql => {
+    let guarded = this.#guarded.get(sql);
+    if (!guarded) {
+      const connection = this.#connection;
+      guarded = new Proxy(this.#prepare(sql), {
+        get(statement, name) {
+          if (!connection.isTransaction) throw new Error('A database statement was used after its transaction had ended.');
+          const value: unknown = Reflect.get(statement, name, statement);
+          return typeof value === 'function' ? value.bind(statement) : value;
+        },
+      });
+      this.#guarded.set(sql, guarded);
+    }
+    return guarded;
+  };
 
   readonly #prepare: Prepare = sql => {
     let statement = this.#statements.get(sql);
@@ -244,14 +294,14 @@ export class Database {
       return await runTransaction(
         this.#connection,
         mode,
-        this.#check,
-        () => fn(this.#prepare),
+        this.#check.all,
+        () => fn(this.#prepareGuarded),
         storageWait(options),
         mode === 'IMMEDIATE' ? () => this.#limitLog() : undefined,
       );
     } catch (err) {
       this.#assertOpen();
-      throw toDatabaseError(err, this.file);
+      throw await definedError(err, this.file);
     }
   }
 
@@ -267,23 +317,19 @@ export class Database {
   async checkpoint(options?: FileLockOptions): Promise<boolean> {
     this.#assertOpen();
     try {
-      // No fast repetition: a reader can take long, and each attempt holds back the writers.
-      await whenFree(
-        storageWait(options),
-        () => unlessBusy(() => (this.#prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()?.busy === 0 ? true : BUSY)),
-        0,
-      );
-      return true;
+      this.#check.inPlace();
+      return await emptyLog(this.#connection, storageWait(options));
     } catch (err) {
       if (err instanceof LockTimeoutError) return false;
       this.#assertOpen();
-      throw toDatabaseError(err, this.file);
+      throw await definedError(err, this.file);
     }
   }
 
   /** Closes the connection; a call that still waits for the database fails. Closing twice is allowed. */
   close(): void {
     this.#statements.clear();
+    this.#guarded.clear();
     if (this.#connection.isOpen) this.#connection.close();
   }
 
@@ -323,7 +369,7 @@ async function applySteps(
   connection: DatabaseSync,
   current: number,
   steps: readonly SchemaStep[],
-  checkVersion: (version: number) => void,
+  check: () => number,
   wait: StorageWait,
 ): Promise<void> {
   for (const step of steps) {
@@ -331,10 +377,10 @@ async function applySteps(
     await runTransaction(
       connection,
       'IMMEDIATE',
-      () => checkVersion(pragma(connection, 'user_version')),
-      () => {
+      check,
+      version => {
         // Another process can have applied it since `current` was read.
-        if (pragma(connection, 'user_version') >= step.version) return;
+        if (version >= step.version) return;
         step.apply(connection);
         connection.exec(`PRAGMA user_version = ${step.version}`);
       },
@@ -343,25 +389,81 @@ async function applySteps(
   }
 }
 
-async function sizeOf(file: string): Promise<number | null> {
+/** @returns The metadata of a file without opening it, or null when there is none. */
+async function lookAt(file: string): Promise<BigIntStats | null> {
   try {
-    const stats = await fs.stat(file);
+    const stats = await fs.stat(file, { bigint: true });
     if (!stats.isFile()) throw unavailableDatabase(file, 'not a file');
-    return stats.size;
+    return stats;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw err;
   }
 }
 
-async function removeWithSideFiles(file: string): Promise<void> {
-  for (const suffix of ['', '-wal', '-shm', '-journal']) await fs.rm(file + suffix, { force: true });
+function isSameFile(one: BigIntStats, other: BigIntStats | null | undefined): boolean {
+  return one.dev === other?.dev && one.ino === other.ino;
+}
+
+/** The start of every temporary name next to `file`; the number of the process that uses it follows. */
+const temporaryPrefix = (file: string) => `${file}.new-`;
+const temporaryName = (file: string) => `${temporaryPrefix(file)}${process.pid}-${randomUUID()}`;
+
+/**
+ * Removes a temporary file with its side files, as far as that is possible.
+ * @remarks It never fails: what is left is no error of the call, and a later opening removes it. On
+ * Windows a program that has the name open, such as a virus scanner, can prevent the removal.
+ */
+async function removeTemporary(file: string, attempts: number): Promise<void> {
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    for (let attempt = 1; ; attempt++) {
+      const removed = await fs.rm(file + suffix, { force: true }).then(
+        () => true,
+        () => false,
+      );
+      if (removed || attempt >= attempts) break;
+      await delay(REMOVE_PAUSE_MS);
+    }
+  }
+}
+
+/**
+ * Removes what earlier processes left, as far as that is possible: files of dead ones, and other names of the database itself,
+ * which would keep its content after the user deletes it.
+ */
+async function removeLeftovers(file: string, database: BigIntStats): Promise<void> {
+  const prefix = path.basename(temporaryPrefix(file));
+  for (const name of await fs.readdir(path.dirname(file))) {
+    if (!name.startsWith(prefix)) continue;
+    const leftover = path.join(path.dirname(file), name);
+    const pid = Number.parseInt(name.slice(prefix.length), 10);
+    const isDead = pid > 0 && !alive(pid);
+    if (isDead || isSameFile(database, await lookAt(leftover).catch(() => null))) await fs.rm(leftover, { force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Gives an error its defined form, like {@link toDatabaseError}.
+ * @remarks SQLite reports a used up quota, and a full disk while it extends the index of the log, as
+ * a general I/O error without the reason, so the reason is found by writing a small file.
+ */
+async function definedError(err: unknown, file: string): Promise<unknown> {
+  const defined = toDatabaseError(err, file);
+  if (!isSqliteError(err) || !(defined instanceof DatabaseError) || defined.failure !== 'unavailable') return defined;
+  const probe = temporaryName(file);
+  try {
+    await fs.writeFile(probe, Buffer.alloc(SPACE_PROBE_BYTES, 1), { flag: 'wx', mode: 0o600 });
+    return defined;
+  } catch (reason) {
+    return isNoSpace(reason) ? fullDatabase(file, err) : defined;
+  } finally {
+    await removeTemporary(probe, 1);
+  }
 }
 
 /** Builds a complete database under a temporary name and publishes it, unless another process was first. */
 async function createDatabase(file: string, steps: readonly SchemaStep[], wait: StorageWait): Promise<void> {
-  const prefix = `${file}.new-`;
-  const temporary = `${prefix}${process.pid}-${randomUUID()}`;
+  const temporary = temporaryName(file);
   try {
     // SQLite gives its side files the permissions of the database file.
     await (await fs.open(temporary, 'wx', 0o600)).close();
@@ -369,7 +471,10 @@ async function createDatabase(file: string, steps: readonly SchemaStep[], wait: 
     try {
       // auto_vacuum has to come before the first page is written, which journal_mode does.
       connection.exec(`PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA application_id = ${APPLICATION_ID};`);
-      await applySteps(connection, 0, steps, () => {}, wait);
+      await applySteps(connection, 0, steps, () => pragma(connection, 'user_version'), wait);
+      // Closing would do this too, but SQLite ignores a failure there (sqlite3PagerClose), and only
+      // the file itself is published, without its log.
+      await emptyLog(connection, wait);
     } finally {
       connection.close();
     }
@@ -377,12 +482,7 @@ async function createDatabase(file: string, steps: readonly SchemaStep[], wait: 
       if (err.code !== 'EEXIST') throw err;
     });
   } finally {
-    await removeWithSideFiles(temporary);
-  }
-  // Remains of a process that was killed while it created the database.
-  for (const name of await fs.readdir(path.dirname(file))) {
-    const pid = name.startsWith(path.basename(prefix)) ? Number.parseInt(name.slice(path.basename(prefix).length), 10) : NaN;
-    if (pid > 0 && !alive(pid)) await fs.rm(path.join(path.dirname(file), name), { force: true });
+    await removeTemporary(temporary, REMOVE_ATTEMPTS);
   }
 }
 
@@ -401,59 +501,75 @@ export async function openDatabase(dataDir: string, options: OpenDatabaseOptions
   const file = path.join(directory, DATABASE_FILE);
   const wait = storageWait(options);
   const target = steps[steps.length - 1].version;
-  const checkVersion = (version: number) => {
-    if (version === RETIRED_VERSION) throw retiredDatabase(file);
-    if (schemaMajor(version) > schemaMajor(target)) throw newerDatabase(file, version);
-  };
 
   wait.throwIfCancelled();
   // Before the first file is created: an unsafe SQLite must not leave anything behind.
   assertSafeSqlite(process.versions.sqlite);
   try {
     if (create && !readOnly) await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-    const filesystem = await networkFilesystem(directory).catch((err: NodeJS.ErrnoException) => {
+    const filesystem = await networkFilesystem(directory, wait).catch((err: NodeJS.ErrnoException) => {
+      if (err instanceof MountListError) throw unavailableDatabase(file, err.message, err);
       throw err.code === 'ENOENT' ? missingDatabase(file, err) : err;
     });
     if (filesystem) throw networkDatabase(file, filesystem);
 
-    let size = await sizeOf(file);
-    if (size === null) {
-      const logLeft = (await sizeOf(`${file}-wal`)) !== null;
+    let found = await lookAt(file);
+    if (!found) {
+      const logLeft = (await lookAt(`${file}-wal`)) !== null;
       // Another process can have created the database, and its log, between the two looks.
-      size = await sizeOf(file);
-      if (size === null) {
+      found = await lookAt(file);
+      if (!found) {
         if (logLeft) throw lostDatabase(file);
         if (!create || readOnly) throw missingDatabase(file);
         await createDatabase(file, steps, wait);
-        size = await sizeOf(file);
+        found = await lookAt(file);
+        if (!found) throw missingDatabase(file);
       }
     }
     // SQLite takes an empty file for a new database, but a created one is never empty.
-    if (size === 0) throw corruptDatabase(file);
+    if (found.size === 0n) throw corruptDatabase(file);
     if (!readOnly) {
       // SQLite opens a file it cannot write for reading and fails at the first change only.
       await fs.access(file, fs.constants.W_OK);
       await fs.access(directory, fs.constants.W_OK);
+      await removeLeftovers(file, found);
     }
 
+    const identity = found;
     const connection = await connect(file, readOnly, wait);
+    let userVersion: StatementSync | undefined;
+    const check: DatabaseCheck = {
+      inPlace() {
+        // Windows refuses to move or delete a file SQLite has open, since SQLite does not share it for
+        // deletion (os_win.c). POSIX allows it, and SQLite then goes on with the old file.
+        if (process.platform === 'win32') return;
+        if (!isSameFile(identity, statSync(file, { bigint: true, throwIfNoEntry: false }))) throw movedDatabase(file);
+      },
+      all() {
+        check.inPlace();
+        userVersion ??= connection.prepare('PRAGMA user_version');
+        const version = Number(userVersion.get()?.user_version);
+        if (version === RETIRED_VERSION) throw retiredDatabase(file);
+        if (schemaMajor(version) > schemaMajor(target)) throw newerDatabase(file, version);
+        return version;
+      },
+    };
     try {
       const current = await whenFree(wait, () =>
         unlessBusy(() => {
           if (pragma(connection, 'application_id') !== APPLICATION_ID) throw foreignDatabase(file);
-          const version = pragma(connection, 'user_version');
-          checkVersion(version);
+          const version = check.all();
           if (readOnly && version < target) throw olderDatabase(file, version);
           return version;
         }),
       );
-      if (!readOnly) await applySteps(connection, current, steps, checkVersion, wait);
-      return new Database(file, connection, readOnly, checkVersion);
+      if (!readOnly) await applySteps(connection, current, steps, check.all, wait);
+      return new Database(file, connection, readOnly, check);
     } catch (err) {
       connection.close();
       throw err;
     }
   } catch (err) {
-    throw toDatabaseError(err, file);
+    throw await definedError(err, file);
   }
 }

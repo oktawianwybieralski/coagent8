@@ -800,9 +800,18 @@ database is opened, never at server start or in the VS Code extension.
 
 **Location.** `<data directory>/coagent8.db` with `-wal` and `-shm` next to it. A new
 database is built completely under a temporary name, with mode 0600, which SQLite
-passes on to the side files, and is published with `link`: no process sees half of
-it, and one of several creators wins. A process must not read or copy the file
-itself while it has it open: on POSIX, closing any descriptor of it drops the locks.
+passes on to the side files. Its log is moved into the file with a confirmed
+checkpoint, since SQLite ignores a failure of the one at closing, and only then the
+file is published with `link`: no process sees half of it, and one of several
+creators wins. A temporary name that cannot be removed fails nothing; each opening
+for writing removes those of dead processes and other names of the database itself. A
+process must not read or copy the file itself while it has it open: on POSIX, closing
+any descriptor of it drops the locks.
+
+**Identity.** On POSIX a file can be moved, deleted or replaced while it is open, and
+SQLite would go on confirming commits to the old one. Every transaction and
+checkpoint therefore compares device and inode of the path with those at opening.
+Windows refuses to move or delete a database that SQLite has open.
 
 | Setting | Why |
 | --- | --- |
@@ -815,30 +824,37 @@ itself while it has it open: on POSIX, closing any descriptor of it drops the lo
 | `busy_timeout=0` | SQLite would block the event loop while it waits. |
 
 **Transactions.** `transact` runs a synchronous function between `BEGIN IMMEDIATE`
-and `COMMIT`; `read` gives one consistent state, also on a read-only connection.
+and `COMMIT`; `read` gives one consistent state, also on a read-only connection. The
+statements a function gets work only until its transaction ends.
 Busy steps are repeated at every turn of the event loop for 10 ms, then after
 random pauses of 1 to 10 ms, each followed by 2 ms of such turns. The wait takes the
 options of the file lock and ends with its errors: `LockTimeoutError`, `ABORTED`,
-`TIMEOUT`. A disk sync during a checkpoint still blocks the event loop for as long
-as the disk takes: with eight constant writers on Windows, more than 100 ms in some runs. `checkpoint` returns true only when the log is empty, so that
-deleted content is gone; it returns false while another connection still reads.
+`TIMEOUT`; a call has one deadline for all its waits. A disk sync during a checkpoint
+still blocks the event loop for as long as the disk takes: with eight constant writers
+on Windows, more than 100 ms in some runs. `checkpoint` returns true only when the log
+is empty, so that deleted content is gone; it returns false while another connection
+still reads.
 
-**Versions.** SQLite 3.51.3 is the minimum, because earlier releases can corrupt a
-database that several connections write (https://www.sqlite.org/wal.html).
+**Versions.** The module accepts only SQLite 3.51.3 or newer, because earlier releases
+can corrupt a database that several connections write
+(https://www.sqlite.org/wal.html). 3.44.6 and 3.50.7 contain the fix too, but are
+refused, to keep one minimum.
 `application_id` marks the file; `user_version` is major x 1000 + minor, and -1 means
 retired by an export. A minor step only adds. Each step is one transaction, and
 every transaction checks the version again, so an open connection notices a change.
 
 **Failures.** `DatabaseError.failure` names the reason, the message what to do. The
 file is left as it is, and a lost one is not replaced. Content that cannot be
-interpreted is `PROTOCOL_ERROR`, everything else `PROCESS_ERROR`.
+interpreted is `PROTOCOL_ERROR`, everything else `PROCESS_ERROR`. SQLite reports a used
+up quota, and a full disk while it extends `-shm`, as a general I/O error; writing a
+small temporary file then tells whether space is missing.
 
 | Failure | Cause |
 | --- | --- |
 | `corrupt`, `foreign` | Damaged or empty file; database of another program |
 | `newer`, `older`, `retired` | Higher major version; schema a read-only connection cannot update; version -1 |
-| `missing` | No database where none may be created, or a log without its database |
-| `read-only`, `full`, `unavailable` | No write permission; no space; any other I/O error |
+| `missing` | No database where none may be created, a log without its database, or a file moved, deleted or replaced while open |
+| `read-only`, `full`, `unavailable` | No write permission; full disk or used up quota; any other I/O error |
 | `network` | UNC path or mapped drive (Windows), NFS, SMB, 9p (also `/mnt/c` in WSL), AFS, Ceph, Coda or NCP (Linux), a mount without the flag `local` (macOS). FUSE mounts such as sshfs are not recognized on Linux. |
 | `unsupported-node` | The SQLite of this Node.js is older than 3.51.3 |
 

@@ -12,6 +12,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import type { StorageWait } from './lock.js';
 
 /**
  * Linux file system types (`include/uapi/linux/magic.h`, v6.12). 9p is how WSL mounts Windows drives.
@@ -50,20 +51,45 @@ export function macNetworkType(mounts: string, directory: string): string | null
   return best && !best.flags.includes('local') ? best.flags[0] : null;
 }
 
+/** Longest wait for `mount`, which only prints what the kernel already knows. */
+const MOUNT_TIMEOUT_MS = 5000;
+
+/** The mounted file systems could not be listed, so it is unknown whether the directory is local. */
+export class MountListError extends Error {}
+
+/**
+ * Lists the mounted file systems of macOS.
+ * @param wait - Bounds of the call that needs the list.
+ * @param command - The program to run and its arguments.
+ * @returns The output of the program.
+ * @throws The errors of `wait` when it ended first, otherwise {@link MountListError}.
+ */
+export async function listMounts(wait: StorageWait, [file, ...args]: readonly string[] = ['/sbin/mount']): Promise<string> {
+  // A timeout of 0 refuses to wait for other processes, not to do the work of the first attempt.
+  const timeout = wait.timeoutMs === 0 ? MOUNT_TIMEOUT_MS : Math.max(1, Math.min(MOUNT_TIMEOUT_MS, Math.ceil(wait.remainingMs())));
+  try {
+    return (await promisify(execFile)(file, args, { timeout, signal: wait.signal ?? undefined, windowsHide: true })).stdout;
+  } catch (cause) {
+    wait.throwIfCancelled();
+    if (wait.remainingMs() <= 0) throw wait.expired();
+    throw new MountListError(`${file} did not list the mounted file systems`, { cause });
+  }
+}
+
 /**
  * Names the network file system a directory is on.
  * @param directory - An existing directory.
+ * @param wait - Bounds of the call that needs the answer.
  * @returns A short name for an error text, or null when no network file system was recognized.
- * @throws The file system error when the directory cannot be read.
+ * @throws The file system error when the directory cannot be read, or the errors of {@link listMounts}.
  */
-export async function networkFilesystem(directory: string): Promise<string | null> {
+export async function networkFilesystem(directory: string, wait: StorageWait): Promise<string | null> {
   // On Windows the canonical path of a mapped network drive is its UNC path.
   const canonical = await fs.realpath(directory);
   if (process.platform === 'win32') return path.parse(canonical).root.startsWith('\\\\') ? 'UNC path' : null;
   if (process.platform === 'darwin') {
     // The type numbers of macOS are assigned at run time, and Node.js does not expose the names.
-    const { stdout } = await promisify(execFile)('/sbin/mount', { timeout: 5000, windowsHide: true });
-    return macNetworkType(stdout, canonical);
+    return macNetworkType(await listMounts(wait), canonical);
   }
   return LINUX_NETWORK_TYPES.get((await fs.statfs(canonical)).type >>> 0) ?? null;
 }
