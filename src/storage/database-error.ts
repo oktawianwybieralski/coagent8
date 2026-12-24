@@ -1,0 +1,187 @@
+/**
+ * Failures of the SQLite database, each with a text that says what the user can do.
+ *
+ * @remarks
+ * The texts name the full path. Whoever shows an error to a user redacts it, as for every
+ * other error.
+ *
+ * @packageDocumentation
+ */
+
+import { ToolError, type ErrorCode } from '../contracts/error.js';
+
+/** Why the database cannot be used. */
+export type DatabaseFailure =
+  'corrupt' | 'foreign' | 'newer' | 'older' | 'retired' | 'missing' | 'read-only' | 'full' | 'network' | 'unsupported-node' | 'unavailable';
+
+/** Content that cannot be interpreted is `PROTOCOL_ERROR`, like a damaged record file. */
+const UNREADABLE_CONTENT: ReadonlySet<DatabaseFailure> = new Set(['corrupt', 'foreign', 'newer', 'older', 'retired']);
+
+/** The database cannot be used; `failure` names the reason for code, the message for the user. */
+export class DatabaseError extends ToolError {
+  constructor(
+    readonly failure: DatabaseFailure,
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    const code: ErrorCode = UNREADABLE_CONTENT.has(failure) ? 'PROTOCOL_ERROR' : 'PROCESS_ERROR';
+    super(code, message, options);
+    this.name = 'DatabaseError';
+  }
+}
+
+const MOVE_AWAY = 'move the file away together with its -wal and -shm files to start with empty data';
+
+/** The file is damaged; nothing was changed in it. */
+export function corruptDatabase(file: string, cause?: unknown): DatabaseError {
+  return new DatabaseError(
+    'corrupt',
+    `The CoAgent8 database "${file}" is damaged. It was left as it is. Close every MCP client that runs CoAgent8, then restore the file from a backup, or ${MOVE_AWAY}.`,
+    { cause },
+  );
+}
+
+/** The file is a SQLite database of another program. */
+export function foreignDatabase(file: string): DatabaseError {
+  return new DatabaseError(
+    'foreign',
+    `"${file}" is not a CoAgent8 database. It was left as it is. Move it to another place, or set coagent8_DIR to another data directory.`,
+  );
+}
+
+/** A newer CoAgent8 changed the schema in a way this version cannot read. */
+export function newerDatabase(file: string, version: number): DatabaseError {
+  return new DatabaseError(
+    'newer',
+    `The CoAgent8 database "${file}" was written by a newer version of CoAgent8 (schema ${version}). Update CoAgent8 and restart the MCP client.`,
+  );
+}
+
+/** The schema lacks steps that a read-only connection cannot apply. */
+export function olderDatabase(file: string, version: number): DatabaseError {
+  return new DatabaseError(
+    'older',
+    `The CoAgent8 database "${file}" still has the schema of an older version (${version}), and a read-only command cannot update it. Restart the MCP client so that its CoAgent8 server updates the database, then try again.`,
+  );
+}
+
+/** The data was exported for an older version, which owns it now. */
+export function retiredDatabase(file: string): DatabaseError {
+  return new DatabaseError(
+    'retired',
+    `The data in "${file}" was exported to an older version of CoAgent8, so this database is no longer used. Continue with that older version, or ${MOVE_AWAY}.`,
+  );
+}
+
+/** There is no database, and this call must not create one. */
+export function missingDatabase(file: string, cause?: unknown): DatabaseError {
+  return new DatabaseError(
+    'missing',
+    `The CoAgent8 database "${file}" does not exist. Check that coagent8_DIR names the right data directory; if the file was deleted or moved, restore it.`,
+    { cause },
+  );
+}
+
+/** The write-ahead log is there without its database, so the database was removed. */
+export function lostDatabase(file: string): DatabaseError {
+  return new DatabaseError(
+    'missing',
+    `The CoAgent8 database "${file}" is missing, but its log "${file}-wal" is still there. No new database was created. Restore the file next to its log, or move the -wal and -shm files away to start with empty data.`,
+  );
+}
+
+/** The user may not write the file or its directory. */
+export function readOnlyDatabase(file: string, cause?: unknown): DatabaseError {
+  return new DatabaseError(
+    'read-only',
+    `The CoAgent8 database "${file}" cannot be written. Give your user write permission for the file and its directory, or set coagent8_DIR to a directory you can write.`,
+    { cause },
+  );
+}
+
+/** The disk, the quota or the page limit is used up; the transaction was rolled back. */
+export function fullDatabase(file: string, cause?: unknown): DatabaseError {
+  return new DatabaseError(
+    'full',
+    `There is no space left to write the CoAgent8 database "${file}". The last change was not saved. Free some disk space, then try again.`,
+    { cause },
+  );
+}
+
+/** The directory is shared over a network, where SQLite's shared memory does not work. */
+export function networkDatabase(file: string, filesystem: string): DatabaseError {
+  return new DatabaseError(
+    'network',
+    `The CoAgent8 database "${file}" would be in a network directory (${filesystem}), where several servers can damage it. Set coagent8_DIR to a directory on a local disk.`,
+  );
+}
+
+/** The SQLite of this Node.js can corrupt a database that several processes write. */
+export function unsupportedNode(sqliteVersion: string | undefined): DatabaseError {
+  return new DatabaseError(
+    'unsupported-node',
+    `CoAgent8 needs SQLite 3.51.3 or newer to store its data safely, and Node.js ${process.versions.node} has ${sqliteVersion ?? 'none'}. Install Node.js 24.15.0 or newer, or 26, and restart the MCP client.`,
+  );
+}
+
+/** The operating system refused access for another reason. */
+export function unavailableDatabase(file: string, detail: string, cause?: unknown): DatabaseError {
+  return new DatabaseError(
+    'unavailable',
+    `The CoAgent8 database "${file}" cannot be opened, read or written (${detail}). Check the disk and that the directory exists and is accessible, then try again.`,
+    { cause },
+  );
+}
+
+/** An error `node:sqlite` raises for a SQLite result code. */
+interface SqliteError extends Error {
+  /** The extended result code; its low byte is the primary one (https://www.sqlite.org/rescode.html). */
+  errcode: number;
+}
+
+function isSqliteError(err: unknown): err is SqliteError {
+  return err instanceof Error && (err as NodeJS.ErrnoException).code === 'ERR_SQLITE_ERROR' && 'errcode' in err;
+}
+
+/**
+ * Whether another connection was in the way, so that the same step can succeed later.
+ * @remarks `SQLITE_PROTOCOL` (15) is a lost race for the locks of the write-ahead log.
+ */
+export function isBusy(err: unknown): boolean {
+  return isSqliteError(err) && [5, 15].includes(err.errcode & 0xff);
+}
+
+/**
+ * Gives an error of SQLite or the file system its defined form.
+ * @param err - The thrown value.
+ * @param file - The database file.
+ * @returns A {@link DatabaseError}, or `err` itself when it is no failure of the database: an
+ * error of the caller, or a statement that SQLite refuses.
+ */
+export function toDatabaseError(err: unknown, file: string): unknown {
+  if (isSqliteError(err)) {
+    switch (err.errcode & 0xff) {
+      case 8: // SQLITE_READONLY
+        // SQLITE_READONLY_DBMOVED: the file was moved or deleted under the open connection.
+        return err.errcode === 1032 ? missingDatabase(file, err) : readOnlyDatabase(file, err);
+      case 11: // SQLITE_CORRUPT
+      case 26: // SQLITE_NOTADB
+        return corruptDatabase(file, err);
+      case 13: // SQLITE_FULL
+        return fullDatabase(file, err);
+      case 3: // SQLITE_PERM
+      case 10: // SQLITE_IOERR
+      case 14: // SQLITE_CANTOPEN
+        return unavailableDatabase(file, `SQLite error ${err.errcode}: ${err.message}`, err);
+      default:
+        return err;
+    }
+  }
+  if (err instanceof Error && 'syscall' in err) {
+    const code = (err as NodeJS.ErrnoException).code ?? 'unknown error';
+    if (['EACCES', 'EPERM', 'EROFS'].includes(code)) return readOnlyDatabase(file, err);
+    if (['ENOSPC', 'EDQUOT'].includes(code)) return fullDatabase(file, err);
+    return unavailableDatabase(file, code, err);
+  }
+  return err;
+}

@@ -52,7 +52,7 @@ flowchart LR
 | src/sessions/ | Workspace/provider identity, continuation, leases, archive retention/pagination |
 | src/config.ts, src/config-overrides.ts, src/paths.ts | File/editor configuration, effective overrides and canonical paths |
 | src/security/, src/contracts/ | Answer/diagnostic redaction and shared event/error/result contracts |
-| src/storage/ | File locking, atomic writes and bounded file reads |
+| src/storage/ | File locking, atomic writes, bounded file reads and the SQLite database (not used yet) |
 | src/diagnostics/ | Doctor and sanitized issue reports |
 | src/integrations/, extensions/vscode/ | Optional registration, backups/rollback, owned runtime and editor UI |
 
@@ -83,7 +83,7 @@ and is enforced by automated verification (`tooling/scripts/check-dependencies.c
 | review/ | Review input completeness, snapshot identity and verdict evaluation. Uses workspace/contracts; neither depends on MCP nor formats its envelope. |
 | config/ | Validated file/editor overrides and data/config locations. Uses contracts (including shared syntax validators), storage and security; no models/backends implementation, session service or policy execution. |
 | workspace/ | Workspace choice, canonical paths and bounded Git evidence collection. Uses contracts and runtime primitives; no sessions or MCP imports. MCP roots arrive as neutral data. |
-| storage/ | File locking, atomic writes and bounded file reads. No configuration, models, sessions, transports or application policy. |
+| storage/ | File locking, atomic writes, bounded file reads, and opening, schema and transactions of the SQLite database. No configuration, models, sessions, transports or application policy. |
 | security/ | Credential/diagnostic redaction, including safe stream boundaries. No history store, provider selection or transport dependencies. |
 | contracts/ | Shared provider identity, errors, events and execution/catalog/policy contracts. No implementation or SDK imports; domain-local types stay with their owner. |
 | diagnostics/ | Readiness and sanitized issue evidence composed from domain services/adapters. No MCP envelopes or dependency back from execution to diagnostic presentation. |
@@ -790,6 +790,61 @@ fragments and revision-bound cursors (HISTORY_CHANGED on intervening writes).
 Evict oldest inactive whole archives, protect active turns. Every write reserves
 capacity first; atomic replacement temporarily holds both old and temporary files,
 so accounted capacity is not an instantaneous physical disk ceiling.
+
+## SQLite database
+
+**Not used yet by any state** (#381): sessions, tasks, roots and history are still
+files. `src/storage/database.ts` opens the database, `schema.ts` holds its tables.
+`storage/index.ts` does not export them, and `node:sqlite` is loaded when a
+database is opened, never at server start or in the VS Code extension.
+
+**Location.** `<data directory>/coagent8.db` with `-wal` and `-shm` next to it. A new
+database is built completely under a temporary name, with mode 0600, which SQLite
+passes on to the side files, and is published with `link`: no process sees half of
+it, and one of several creators wins. A process must not read or copy the file
+itself while it has it open: on POSIX, closing any descriptor of it drops the locks.
+
+| Setting | Why |
+| --- | --- |
+| `journal_mode=WAL` (at creation) | Readers and the writer do not block each other. |
+| `auto_vacuum=INCREMENTAL` (at creation) | Freed space can be returned in steps; it cannot be switched on later without `VACUUM`. |
+| `synchronous=NORMAL` | No disk sync at most commits. A killed process loses nothing; a power loss can lose the last commits but does not corrupt. |
+| `secure_delete=ON` | Deleted content is overwritten. |
+| `trusted_schema=OFF` | A changed file cannot make the schema call unsafe functions. |
+| `wal_autocheckpoint=0`, `journal_size_limit` 8 MiB | A commit that finds 1000 pages in the log empties it with `RESTART`. SQLite's own checkpoint rarely finishes under constant writes from several processes. |
+| `busy_timeout=0` | SQLite would block the event loop while it waits. |
+
+**Transactions.** `transact` runs a synchronous function between `BEGIN IMMEDIATE`
+and `COMMIT`; `read` gives one consistent state, also on a read-only connection.
+Busy steps are repeated at every turn of the event loop for 10 ms, then after
+random pauses of 1 to 10 ms, each followed by 2 ms of such turns. The wait takes the
+options of the file lock and ends with its errors: `LockTimeoutError`, `ABORTED`,
+`TIMEOUT`. A disk sync during a checkpoint still blocks the event loop for as long
+as the disk takes: with eight constant writers on Windows, more than 100 ms in some runs. `checkpoint` returns true only when the log is empty, so that
+deleted content is gone; it returns false while another connection still reads.
+
+**Versions.** SQLite 3.51.3 is the minimum, because earlier releases can corrupt a
+database that several connections write (https://www.sqlite.org/wal.html).
+`application_id` marks the file; `user_version` is major x 1000 + minor, and -1 means
+retired by an export. A minor step only adds. Each step is one transaction, and
+every transaction checks the version again, so an open connection notices a change.
+
+**Failures.** `DatabaseError.failure` names the reason, the message what to do. The
+file is left as it is, and a lost one is not replaced. Content that cannot be
+interpreted is `PROTOCOL_ERROR`, everything else `PROCESS_ERROR`.
+
+| Failure | Cause |
+| --- | --- |
+| `corrupt`, `foreign` | Damaged or empty file; database of another program |
+| `newer`, `older`, `retired` | Higher major version; schema a read-only connection cannot update; version -1 |
+| `missing` | No database where none may be created, or a log without its database |
+| `read-only`, `full`, `unavailable` | No write permission; no space; any other I/O error |
+| `network` | UNC path or mapped drive (Windows), NFS, SMB, 9p (also `/mnt/c` in WSL), AFS, Ceph, Coda or NCP (Linux), a mount without the flag `local` (macOS). FUSE mounts such as sshfs are not recognized on Linux. |
+| `unsupported-node` | The SQLite of this Node.js is older than 3.51.3 |
+
+Damage behind the header shows only when the page is read: opening does not check
+the whole file. A directory that OneDrive or iCloud synchronizes is not refused (owner
+decision); the module does not detect it, so a warning is up to its callers.
 
 ## Processes and backend profiles
 
