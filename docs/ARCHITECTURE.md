@@ -120,7 +120,7 @@ The retired src/constants.ts forwarding module has no compatibility exemption.
 | issue | Fills in the GitHub bug report form link with a sanitized report (`include_doctor` default `true`, CLI versions only) and returns it for review; opens the browser only with `open_browser: true` (the CLI asks first on a terminal, or takes `--open`); does not submit it |
 
 Deprecated analyze/debug/implement and legacy run remain callable, unadvertised.
-Implement still means advice without edits. Unknown arguments are rejected; there is
+Implement still means advice without edits, an instruction to the agent that is not enforced. Unknown arguments are rejected; there is
 no per-call history or session_mode argument today; delegation task records are read through `session`. Execution tools
 accept output_price_below ([price limit](#price-limit)).
 Client-independent discovery requires no installer or recognized client name.
@@ -1613,8 +1613,9 @@ a writer holds the whole tree and any other `delegate` there is refused while it
 the work tree's Git directory (`coagent8-writer.json` and `coagent8-writers/`, `sessions/writer.ts`), so
 every client's server process sees them whatever its data directory; each linked
 worktree has its own, which permits parallel writers in separate worktrees.
-`consult` and `review` are not blocked. The nested-turn refusal stays: a worker
-cannot start another model turn in CoAgent8.
+`consult` and `review` are not blocked. The nested-turn refusal stays: while the
+`COAGENT8_NESTED_TURN` marker is set, CoAgent8 refuses to start another
+model turn; it is no boundary against a turn that changes its environment.
 
 **Execution (#211).** A delegate turn runs like every other turn: on the host, without a sandbox
 or path limit, with the tools of the [turn execution table](#processes-and-backend-profiles).
@@ -1954,7 +1955,7 @@ temporary directory, which readers check, so a waiter learns the end (#121). Rec
 time elsewhere), so a reused PID does not look like the server; when the system does not tell it, the
 PID alone decides, which can only make a record look busy (#122). Codex itself adds a trust entry for the directory to the user's
 `~/.codex/config.toml` on every `workspace-write` thread, also an ephemeral one; no thread
-parameter prevents it, and read-only threads add none (#124). Accepted by owner decision 2026-11-02:
+parameter prevents it (#124). Accepted by owner decision 2026-11-02:
 CoAgent8 leaves the entry, because removing it would edit another tool's configuration while it may
 be in use; the `coagent8-delegate` skill tells the caller. Three things
 differ from the draft below: completed, notified and fetched are not separate states, because

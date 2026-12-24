@@ -282,8 +282,8 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   bound to its commit ids; uncommitted and staged changes are still collected to bind them
   (4 MiB per Git command, 3 MiB in all, above which the input counts as incomplete). A merge
   commit is compared with its first parent. A commit, branch or range review without
-  `checks` reads only its snapshot, so another agent editing the same work tree does not
-  stop it (#281).
+  `checks` does not depend on the work tree: it uses its own snapshot, so another agent
+  editing the same work tree does not stop it (#281).
 - From 0.8.0 the reviewing agent works in a temporary copy of exactly the reviewed state and
   is told to leave your work tree alone; nothing enforces that until containers come (#215).
   Each review runs in its own temporary copy under the snapshot root: a new directory that is
@@ -996,7 +996,7 @@ Complete example `config.json`:
   On macOS and Linux agy still gives the other agent your agy MCP servers and
   plugins, which CoAgent8 cannot turn off; `doctor` lists them. A turn
   that starts another model turn in CoAgent8 (`consult`, `review`, `delegate` or
-  `session` with `send`) is refused; its other tools can still be called.
+  `session` with `send`) has that nested call refused; its other tools can still be called.
 - **Antigravity readiness.** `agy` may report not ready in a cached check and
   still run a turn; `doctor` with `scope: "health"` rechecks readiness.
 - **Leftover agy processes on Windows.** Cancelling or timing out an agy turn
@@ -1029,8 +1029,8 @@ Complete example `config.json`:
   PowerShell 7 is installed another way (for example `scoop install pwsh` or the MSI).
 - **Reviews of another tree.** A staged review, or a commit or range review with
   server `checks`, whose files do not match the current workspace is refused
-  rather than reviewed; a commit or range review without `checks` reads only its
-  own copy.
+  rather than reviewed; a commit or range review without `checks` does not depend on the
+  work tree and uses its own copy.
 - **Follow-up reviews on Claude Code and agy.** Each review runs in a new
   temporary copy, and these CLIs bind a session to its directory, so a review
   continued with `session_handle` in a later call starts a fresh native session
