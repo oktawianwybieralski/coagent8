@@ -3,7 +3,11 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
-const { planProjectInstructions, sessionInstructionHashUpdate } = require('../../src/execution/project-instructions.ts');
+const {
+  planProjectInstructions,
+  sessionInstructionHashUpdate,
+  UNKNOWN_INSTRUCTIONS_HASH,
+} = require('../../src/execution/project-instructions.ts');
 
 const sha256 = text => createHash('sha256').update(text, 'utf8').digest('hex');
 const CLEARED_LINE = '[PROJECT INSTRUCTIONS] The earlier project instructions of this session no longer apply.';
@@ -49,6 +53,8 @@ test('planProjectInstructions and sessionInstructionHashUpdate enforce the held/
     }
   }
 
+  const unknown = { projectInstructionsHash: UNKNOWN_INSTRUCTIONS_HASH };
+
   // 2. Resumed native thread across all (stored, wanted, delivery) combinations:
   for (const delivery of ['native', 'prompt']) {
     const noneToNone = planProjectInstructions({
@@ -69,7 +75,7 @@ test('planProjectInstructions and sessionInstructionHashUpdate enforce the held/
     });
     assert.match(noneToA.promptPrefix, /Rule A/);
     assert.deepEqual(sessionInstructionHashUpdate(noneToA, false, true), { projectInstructionsHash: hashA });
-    assert.deepEqual(sessionInstructionHashUpdate(noneToA, false, false), {});
+    assert.deepEqual(sessionInstructionHashUpdate(noneToA, false, false), unknown);
 
     const aToA = planProjectInstructions({
       isFreshNativeThread: false,
@@ -89,7 +95,7 @@ test('planProjectInstructions and sessionInstructionHashUpdate enforce the held/
     });
     assert.match(aToB.promptPrefix, /replace any earlier project instructions[\s\S]*Rule B/);
     assert.deepEqual(sessionInstructionHashUpdate(aToB, false, true), { projectInstructionsHash: hashB });
-    assert.deepEqual(sessionInstructionHashUpdate(aToB, false, false), {});
+    assert.deepEqual(sessionInstructionHashUpdate(aToB, false, false), unknown);
 
     const aToNone = planProjectInstructions({
       isFreshNativeThread: false,
@@ -100,6 +106,21 @@ test('planProjectInstructions and sessionInstructionHashUpdate enforce the held/
     assert.equal(aToNone.wantedHash, undefined);
     assert.equal(aToNone.promptPrefix, CLEARED_LINE);
     assert.deepEqual(sessionInstructionHashUpdate(aToNone, false, true), { projectInstructionsHash: undefined });
-    assert.deepEqual(sessionInstructionHashUpdate(aToNone, false, false), {});
+    assert.deepEqual(sessionInstructionHashUpdate(aToNone, false, false), unknown);
+
+    for (const [instructionsText, prefix, hash] of [
+      [textA, /Rule A/, hashA],
+      ['', /no longer apply/, undefined],
+    ]) {
+      const fromUnknown = planProjectInstructions({
+        isFreshNativeThread: false,
+        storedInstructionsHash: UNKNOWN_INSTRUCTIONS_HASH,
+        instructionsText,
+        delivery,
+      });
+      assert.match(fromUnknown.promptPrefix, prefix);
+      assert.deepEqual(sessionInstructionHashUpdate(fromUnknown, false, true), { projectInstructionsHash: hash });
+      assert.deepEqual(sessionInstructionHashUpdate(fromUnknown, false, false), unknown);
+    }
   }
 });

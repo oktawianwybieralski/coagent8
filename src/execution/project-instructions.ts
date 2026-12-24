@@ -10,8 +10,8 @@ const PROJECT_INSTRUCTIONS_CLEARED_LINE = '[PROJECT INSTRUCTIONS] The earlier pr
 
 /**
  * Stands for instructions the native thread may hold but nothing tells which (#363). No text has
- * this hash, so {@link planProjectInstructions} sends the current instructions or says that earlier
- * ones no longer apply.
+ * this hash, so {@link planProjectInstructions} gives a resumed thread the current instructions or
+ * says that earlier ones no longer apply.
  */
 export const UNKNOWN_INSTRUCTIONS_HASH = '0'.repeat(64);
 
@@ -33,7 +33,7 @@ export function carriedInstructionsHash(recorded: readonly (string | null | unde
 export interface ProjectInstructionPlanInput {
   /** Whether the launch starts a fresh native thread (`!session.threadId` or `freshNativeSession`). */
   isFreshNativeThread: boolean;
-  /** SHA-256 hex digest recorded on the session for the previous native turn (`undefined` when none). */
+  /** `projectInstructionsHash` of the session: a SHA-256 hex digest or {@link UNKNOWN_INSTRUCTIONS_HASH}; `undefined` = none. */
   storedInstructionsHash: string | undefined;
   /** Current commit's project instructions text (`undefined` or empty when empty or no project applies). */
   instructionsText: string | undefined;
@@ -54,9 +54,9 @@ function hashProjectInstructions(instructionsText: string | undefined): string |
 }
 
 /**
- * Decides how project instructions are delivered for one turn under the invariant that
- * `projectInstructionsHash` on the session matches the hash held by the session's native thread
- * (`undefined` = none).
+ * Decides how project instructions are delivered for one turn, taking the stored
+ * `projectInstructionsHash` as what the session's native thread holds (`undefined` = none,
+ * {@link UNKNOWN_INSTRUCTIONS_HASH} = not known).
  *
  * @param input - Thread freshness, stored session hash, current instructions, and backend delivery mode.
  * @returns The wanted hash and optional prompt prefix.
@@ -83,10 +83,12 @@ export function planProjectInstructions(input: ProjectInstructionPlanInput): Pro
 }
 
 /**
- * Computes the `projectInstructionsHash` patch to apply when persisting a turn's session record:
+ * Computes the `projectInstructionsHash` patch for the session record of a turn whose CLI may have run:
  * - On success: stores `plan.wantedHash` (or clears the field when `undefined`).
  * - On a failed fresh native turn: clears any previously stored hash because the new thread's state is unconfirmed.
- * - On a failed resumed turn: returns `{}` so the stored hash stays untouched.
+ * - On a failed resumed turn with a prompt prefix: stores {@link UNKNOWN_INSTRUCTIONS_HASH}, since
+ *   the thread may or may not have heard it (#396).
+ * - On a failed resumed turn without one: returns `{}` so the stored hash stays untouched.
  *
  * @param plan - The pre-turn plan from {@link planProjectInstructions}.
  * @param isFreshNativeThread - Whether this launch started a fresh native thread.
@@ -100,5 +102,5 @@ export function sessionInstructionHashUpdate(
 ): { projectInstructionsHash?: string } {
   if (turnSucceeded) return { projectInstructionsHash: plan.wantedHash };
   if (isFreshNativeThread) return { projectInstructionsHash: undefined };
-  return {};
+  return plan.promptPrefix === undefined ? {} : { projectInstructionsHash: UNKNOWN_INSTRUCTIONS_HASH };
 }

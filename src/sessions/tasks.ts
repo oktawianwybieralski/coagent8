@@ -82,7 +82,8 @@ export interface DelegationTask {
   nativeSessionId?: string;
   /**
    * What the CLI's session held when a `delegate` task ended, stored with `nativeSessionId` (#363):
-   * the hash of the project instructions, or null for none. Absent means not known.
+   * the hash of the project instructions, or null for none. Absent, or a hash that no text has, means
+   * not known.
    */
   projectInstructionsHash?: string | null;
   /** Explicit `timeout_ms` passed to the task, kept for continuations (#330). */

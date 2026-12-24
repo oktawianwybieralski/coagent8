@@ -736,21 +736,27 @@ no sweep counts in between. The sweep of a close with delete_history leaves the
 history of that session to this removal, so the answer says that it was removed. A
 failed history removal does not keep the stored task texts, and the answer reports
 both. A sweep or a removal never creates a missing history directory.
-When a project profile applies, `projectInstructionsHash` on the session record
-keeps the SHA-256 of the project instructions the session's native thread holds
-(absent = none; #335). With `wanted` (hash of current non-empty instructions,
-else none) and `held` (none on a fresh native thread, else the stored hash),
-nothing is added when `wanted` equals `held`; when they differ, a fresh `native`
-turn (Claude Code `--append-system-prompt-file`) delivers them natively, while a
-fresh `prompt` turn (Codex, agy) or any resumed turn places the instructions
-before the task text (or one line saying earlier instructions no longer apply
-when `wanted` is none). A resumed Claude Code turn also passes non-empty current
-instructions in `--append-system-prompt-file`, changed or not: the CLI keeps the
-system prompt it recorded until a compaction and then takes the current launch's
-(#363). `wanted` (or clearing the field) is stored only when the
-turn succeeds; a failed resumed turn keeps the stored value, and a failed fresh
-turn whose thread id is saved clears it. Claude Code hooks come from the commit
-resolved for each turn.
+`projectInstructionsHash` on the session record keeps the SHA-256 of the project
+instructions the session's native thread holds (absent = none, a value that no text
+has = not known; #335). With `wanted` (hash of current non-empty instructions, else
+none) and `held` (none on a fresh native thread, else the stored hash), nothing is
+added when `wanted` equals `held`; when they differ, a fresh `native` turn (Claude
+Code `--append-system-prompt-file`) delivers them natively, while a fresh `prompt`
+turn (Codex, agy) or any resumed turn places the instructions before the task text (or
+one line saying earlier instructions no longer apply when `wanted` is none). A resumed
+Claude Code turn also passes non-empty current instructions in
+`--append-system-prompt-file`, changed or not: the CLI keeps the system prompt it
+recorded until a compaction and then takes the current launch's (#363). `wanted` (or
+clearing the field) is stored only when the turn succeeds, and a failed fresh turn
+whose thread id is saved clears it. A failed resumed turn that put the block or the
+line before the task text stores the value for not known, since the thread may or may
+not have heard it, so the next turn sends the current instructions or the line again
+(#396); otherwise it keeps the stored value. A turn stopped before its adapter is
+called, or whose result says `notLaunched` (#409), keeps it too; in any other failed
+turn a refusal before the prompt is sent cannot be told apart and counts as sent. A
+normal shutdown records the stopped turn like any other; a server that crashes or is
+killed writes nothing, so the stored value stays. Claude Code hooks come from the
+commit resolved for each turn.
 
 Archive writes are best-effort. Initial/periodic/final failures warn and preserve
 execution/answer; coagent8_HISTORY=off suppresses new archives only. Session acquisition
