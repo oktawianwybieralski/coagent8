@@ -20,7 +20,7 @@ export interface TaskMessage {
   readonly requestKey?: string;
   /** The CLI accepted it for the running turn; until `delivered` it may still need its own. */
   steered: boolean;
-  /** The worker got it: the running turn took it, or its own turn started. */
+  /** The worker got it, or may have: the running turn took it, or its own turn started and may have launched the CLI. */
   delivered: boolean;
 }
 

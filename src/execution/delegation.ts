@@ -159,7 +159,7 @@ export async function executeDelegation(
     messages?: TaskMessages;
     /** Builds the prompt of a turn from the waiting messages. */
     messagePrompt?: (messages: readonly string[]) => string;
-    /** Told when the turn of these messages starts. */
+    /** Told when messages are marked delivered or the mark is taken back. */
     onMessagesDelivered?: () => Promise<void>;
   } = {},
 ): Promise<TaskExecutionResult> {
@@ -264,6 +264,7 @@ export async function executeDelegation(
           const batch = messages.waiting();
           const texts = batch.map(message => message.text);
           let started = false;
+          let ran = false;
           let refused: Pick<ExecutionError, 'code' | 'message'> | undefined;
           try {
             const next = await inBudget(Number.POSITIVE_INFINITY, round =>
@@ -284,14 +285,20 @@ export async function executeDelegation(
                 texts.join('\n\n'),
               ),
             );
-            if (started) last = afterFurtherTurn(last, next);
+            ran = started && !next.result.notLaunched;
+            if (ran) last = afterFurtherTurn(last, next);
             else refused = next.result.error;
           } catch (err) {
             if (started) throw err;
             refused = { code: errorCodeOf(err), message: (err as Error).message };
           }
-          if (started) continue;
-          // Refused before it started: the earlier result stands, and the messages are named as not delivered.
+          if (ran) continue;
+          // Marked before the adapter, so a server that dies in the turn leaves them as possibly heard (#330).
+          if (started) {
+            for (const message of batch) message.delivered = false;
+            await onMessagesDelivered?.();
+          }
+          // Refused before the CLI started: the earlier result stands, and the messages are named as not delivered (#439).
           messages.refusal = refused?.message ?? 'its turn could not start';
           const status = refused ? terminalStatusOf(refused.code) : 'failed';
           if (status !== 'failed') {
@@ -354,7 +361,7 @@ export async function executeDelegation(
         }
         const waiting = messages!.waiting();
         const after = await runMessages(supervised);
-        // Refused before its turn: the work and its evidence are what they were.
+        // Refused before its CLI started: the work and its evidence are what they were.
         if (!waiting[0]!.delivered) {
           messages!.close();
           return after;
@@ -1179,7 +1186,8 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     const store = (update: Partial<DelegationTask> = {}, write: (record: DelegationTask) => Promise<unknown> = writeTask) => {
       if (!task) return Promise.resolve(undefined);
       const texts = (delivered: boolean) => (messages?.all() ?? []).filter(m => m.delivered === delivered).map(m => m.text);
-      const { queuedMessages: _queued, ...rest } = task;
+      // Both lists are rebuilt, so one that became empty does not keep its stored entries.
+      const { messages: _delivered, queuedMessages: _queued, ...rest } = task;
       const delivered = [...(start.taskMetadata?.messages ?? []), ...texts(true)];
       const queued = texts(false);
       const requests = (messages?.all() ?? []).flatMap(m => m.requestKey ?? []);
