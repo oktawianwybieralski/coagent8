@@ -6,6 +6,7 @@ const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { connect } = require('../helpers/stdio.cjs');
+const { until } = require('../helpers/wait.cjs');
 const { runCommand } = require('../../src/execution/process.ts');
 const { guardedCommand, guardedStartFailure } = require('../../src/execution/runtime/server-death-guard.ts');
 const { isProcessAlive, isProcessGroupAlive } = require('../../src/sessions/activity.ts');
@@ -23,16 +24,6 @@ const BACKENDS = {
   claude: { variable: 'CLAUDE_PATH', cli: 'claude-cli/claude.cjs', env: { CLAUDE_FIXTURE_SCENARIO: 'interruptible' } },
   agy: { variable: 'AGY_PATH', cli: 'agy-cli/agy.cjs', model: 'gemini-3.8-flash-high', env: { coagent8_FIXTURE_MODE: 'hang' } },
 };
-
-async function until(condition, timeoutMs, what) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const value = condition();
-    if (value) return value;
-    if (Date.now() > deadline) throw new Error(`Not within ${timeoutMs} ms: ${what()}`);
-    await delay(50);
-  }
-}
 
 const beatOf = turn => Number(fs.readFileSync(turn.beat, 'utf8')) || 0;
 

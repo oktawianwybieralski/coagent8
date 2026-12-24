@@ -1,5 +1,7 @@
 'use strict';
 
+const { setTimeout: delay } = require('node:timers/promises');
+
 /**
  * Extracts a human-readable summary from a call settlement value or rejection error
  * so a test that expected a fixture or callback to run fails with the call's error text (#305).
@@ -51,4 +53,21 @@ async function awaitBeforeCallSettles(ready, call, label = 'fixture entry') {
   );
 }
 
-module.exports = { awaitBeforeCallSettles, describeSettlement };
+/**
+ * Waits for a state that no event reports.
+ * @param condition - Synchronous test of the state; a truthy value ends the wait.
+ * @param timeoutMs - Limit of the wait.
+ * @param what - Describes the awaited state for the failure message.
+ * @returns The truthy value.
+ */
+async function until(condition, timeoutMs, what) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = condition();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`Not within ${timeoutMs} ms: ${what()}`);
+    await delay(50);
+  }
+}
+
+module.exports = { awaitBeforeCallSettles, describeSettlement, until };

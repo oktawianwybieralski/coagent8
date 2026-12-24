@@ -2015,8 +2015,13 @@ descriptor of its own until the `exec`.
 **Why 50 seconds.** `codex app-server` (source of 0.164.0 and 0.180.0) reacts to the end of its input
 with up to 30 seconds of request draining and then ends its threads, all inside a deadline of 45
 seconds. Killed earlier it could not end the commands it runs in their own sessions, and those would
-stay for good. A CLI that ends sooner is not waited for, so only one that hangs lives longer, and its
-writer slot stays taken until then.
+stay for good. A CLI that ends sooner shortens the wait, so only one that hangs lives that long.
+
+**Writer slot.** The guard is a member of the group and ends last, up to about a second after the CLI
+because it looks once per second. Until then the work tree's writer slot stays taken: a client that
+restarts its server and continues the task within that time gets `SESSION_BUSY` and can send again
+shortly after. The `kill -- -<group>` that the refusal names does not shorten this, since the guard
+ignores SIGTERM and has already sent it to the group.
 
 **Environment.** dash and busybox drop variables whose names are not identifiers (`a-b`,
 `npm_config_//registry...`, exported bash functions), so the script runs in `/bin/bash -p` where that
@@ -2034,6 +2039,8 @@ System Integrity Protection Guide, "Runtime Protections"), so a CLI there does n
   killed; on Linux Codex also asks the kernel to send such a command SIGTERM when it dies, on macOS
   there is no such request.
 - A guard killed on its own ends nothing.
+- When the system refuses the fork that starts the guard (process limit) after it allowed the one
+  before it, the CLI runs without a guard, and nothing reports it.
 - Without `/bin/bash`, an environment with such names starts the CLI unguarded, so that it keeps them.
   A server that is process 1 starts every CLI unguarded, as it would never reap the guards.
 - Under another process 1 that does not reap, each ended guard stays as a zombie in its group: every

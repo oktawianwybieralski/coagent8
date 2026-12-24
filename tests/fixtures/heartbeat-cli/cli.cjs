@@ -1,7 +1,8 @@
 // A backend fixture whose turn starts a descendant, as a build or an MCP server of a real CLI is.
 // HEARTBEAT_CLI names the backend fixture that answers; HEARTBEAT_DIR receives the evidence of each
 // launch whose prompt contains HEARTBEAT, so probes and catalog reads start no descendant:
-//   turn-<pid>.json  what the CLI sees of its launch, written once the descendant beats
+//   turn-<pid>.json  the process IDs of the CLI and its descendant and the path of the beat file,
+//                    written once the descendant beats
 //   beat-<pid>       a counter of the descendant, which ignores SIGTERM and ends by itself after 60 s
 // HEARTBEAT_OWN_SESSION=1 starts the descendant in its own session. HEARTBEAT_CLEANUP_MS keeps the
 // CLI alive that long after SIGTERM; it then writes cleanup-<pid>.
