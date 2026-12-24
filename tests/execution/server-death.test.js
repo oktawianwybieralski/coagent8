@@ -309,6 +309,41 @@ test('the setup check leaves no CLI behind when its process is killed (#186)', {
   );
 });
 
+test('a CLI that ignores SIGTERM lives until the limit of the guard and is killed then (#186)', { skip }, async t => {
+  const limitSeconds = 3;
+  const cli = "process.on('SIGTERM', () => console.log('SIGTERM')); setInterval(() => {}, 1000); console.log('ready')";
+  const guarded = guardedCommand(process.execPath, ['-e', cli], process.env, limitSeconds);
+  const proc = spawn(guarded.command, guarded.args, { stdio: ['ignore', 'pipe', 'ignore', 'pipe', 'pipe'], detached: true });
+  t.after(() => {
+    if (isProcessGroupAlive(proc.pid)) process.kill(-proc.pid, 'SIGKILL');
+  });
+  let endedAt;
+  proc.once('exit', () => (endedAt = performance.now()));
+  let output = '';
+  proc.stdout.on('data', chunk => (output += chunk));
+  await until(
+    () => output.includes('ready'),
+    30_000,
+    () => 'the CLI starts',
+  );
+  // What the system does with the pipe of a dead server.
+  const closedAt = performance.now();
+  proc.stdio[3].destroy();
+  await until(
+    () => output.includes('SIGTERM'),
+    GONE_WITHIN_MS,
+    () => 'the CLI gets SIGTERM',
+  );
+  assert.ok(isProcessGroupAlive(proc.pid), 'the group outlives SIGTERM');
+  await until(
+    () => endedAt !== undefined && !isProcessGroupAlive(proc.pid),
+    limitSeconds * 1000 + GONE_WITHIN_MS,
+    () => 'the group is killed after the limit',
+  );
+  assert.equal(proc.signalCode, 'SIGKILL');
+  assert.ok(endedAt - closedAt >= limitSeconds * 1000, `killed after ${endedAt - closedAt} ms, before the limit`);
+});
+
 test('a normal end leaves no guard and does not wait for one (#186)', { skip }, async () => {
   const times = [];
   for (let i = 0; i < 9; i++) {
