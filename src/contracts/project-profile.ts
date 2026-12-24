@@ -59,9 +59,8 @@ export interface DoctorProjectStatus {
 
 /**
  * What a `projects[].ref` may look like: at most 256 code points between surrounding whitespace, no
- * whitespace inside, no leading dash, no range (`..`) and no shell characters. The `..` check stands
- * first so that it runs once, not at every step back over leading whitespace. `config.schema.json`
- * repeats this string, which a test compares (#363).
+ * whitespace inside, no leading dash, no range (`..`) and no shell characters (#363). The `..`
+ * check stands first so that it runs once, not at every step back over leading whitespace.
  */
 export const PROJECT_REF_PATTERN = '^(?![\\s\\S]*\\.\\.)\\s*(?!-)[^\\s;`$|<>&"\'\\u0000]{1,256}\\s*$';
 
