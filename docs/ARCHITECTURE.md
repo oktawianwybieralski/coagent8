@@ -1993,26 +1993,40 @@ helpers natively.
 ## POSIX server death (#186)
 
 A server that dies without its teardown (SIGKILL, a crash, the OOM killer) can signal nothing, and a
-process ID kept elsewhere may name a foreign process by then. So `runCommand` starts every CLI
-through a small shell script (`src/execution/runtime/server-death-guard.ts`): the shell leads the new
+process ID kept elsewhere may name a foreign process by then. So `launch` in `process.ts`, which
+`runCommand` and the setup checks (`src/integrations/rpc.ts`) use, starts every CLI through a small
+shell script (`src/execution/runtime/server-death-guard.ts`): the shell leads the new
 process group, leaves a guard in it and becomes the CLI with `exec`. The guard waits on a pipe the
 server holds, and the system closes that pipe however the server ends.
 
 **Guaranteed.** After the server's death every process still in the CLI's group gets SIGTERM. SIGKILL
-follows once the CLI has ended, checked every second, or after 10 seconds. A stopped and continued
+follows once the CLI has ended, checked every second, or after 50 seconds. A stopped and continued
 server changes nothing. The CLI keeps its process ID, arguments, directory, standard streams, exit
 code and signal, and inherits no extra descriptor. After a normal end the server releases the guard.
-A program the shell cannot start is `CLI_NOT_FOUND` or `PROCESS_ERROR` with the shell's reason.
+A program the shell cannot start is `CLI_NOT_FOUND` or `PROCESS_ERROR`, told by the exit code, the
+shell's name and the script's interpreter, not by the shell's words, which follow the user's
+language. What the shell itself reports while it starts, such as a locale that is not installed,
+never reaches the CLI's standard error, which travels on a descriptor of its own until the `exec`.
+
+**Why 50 seconds.** `codex app-server` (source of 0.164.0 and 0.180.0) reacts to the end of its input
+with up to 30 seconds of request draining and then ends its threads, all inside a deadline of 45
+seconds. Killed earlier it could not end the commands it runs in their own sessions, and those would
+stay for good. A CLI that ends sooner is not waited for, so only one that hangs lives longer, and its
+writer slot stays taken until then.
 
 **Environment.** dash and busybox drop variables whose names are not identifiers (`a-b`,
 `npm_config_//registry...`, exported bash functions), so the script runs in `/bin/bash -p` where that
 exists; `-p` neither runs `BASH_ENV` nor imports functions. Otherwise `/bin/sh` runs it. Shells still
-maintain their own variables, such as `PWD` and an exported `SHELLOPTS`.
+maintain their own variables, such as `PWD` and an exported `SHELLOPTS`. macOS purges `DYLD_*`
+variables when a protected program such as `/bin/bash` starts (Apple, System Integrity Protection
+Guide, "Runtime Protections"), so a CLI there does not get them.
 
 **Not guaranteed.**
 
 - A descendant in its own session or process group is outside the guard's reach. Codex starts its
-  commands that way and ends them itself when it shuts down.
+  shell commands that way. They stay when Codex does not end them before its own deadline or is
+  killed; on Linux Codex also asks the kernel to send such a command SIGTERM when it dies, on macOS
+  there is no such request.
 - A guard killed on its own ends nothing.
 - Without `/bin/bash`, an environment with such names starts the CLI unguarded, so that it keeps them.
   A server that is process 1 starts every CLI unguarded, as it would never reap the guards.
@@ -2021,8 +2035,8 @@ maintain their own variables, such as `PWD` and an exported `SHELLOPTS`.
 
 **Measured** on 2026-12-24 on Ubuntu 24.04 (WSL 2) with Node 24.19.0 and 26.15.1, with fixture CLIs of
 all three backends: a killed server's delegate and review turns, with a descendant that ignores
-SIGTERM, ended within 3 seconds, and a CLI with three seconds of cleanup finished it. A launch costs
-about 1.6 ms more (median 3.2 instead of 1.6 ms). dash and busybox ash were run as the script's
+SIGTERM, ended within 3 seconds, a CLI with three seconds of cleanup finished it, and one that ignores
+SIGTERM was killed after 50 seconds. A launch costs about 1.6 ms more (median 3.2 instead of 1.6 ms). dash and busybox ash were run as the script's
 shell too. bash 3.2, the `/bin/bash` of macOS, was only read in source (3.2.57). NOT_RUN: macOS and
 native CLI turns.
 

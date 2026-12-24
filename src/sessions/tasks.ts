@@ -741,8 +741,8 @@ export function finishedTaskText(task: DelegationTask): string {
       : '';
   const warning =
     kind === 'delegation'
-      ? `The server ended before this delegation finished. On Linux and macOS its processes end within about 10 seconds, but one that started its own session may still be running: check them, then inspect the work tree with git status before you edit or continue with session (action "send", task_handle=${task.taskHandle}).${queuedNote}`
-      : `The server ended before this ${kind} finished. On Linux and macOS its processes end within about 10 seconds, but one that started its own session may still be running: check them before you retry.`;
+      ? `The server ended before this delegation finished. On Linux and macOS its processes end within a minute, but one that started its own session may still be running: check them, then inspect the work tree with git status before you edit or continue with session (action "send", task_handle=${task.taskHandle}).${queuedNote}`
+      : `The server ended before this ${kind} finished. On Linux and macOS its processes end within a minute, but one that started its own session may still be running: check them before you retry.`;
   return task.result ? `${warning}\n\nStored before the server ended, not final:\n\n${task.result.text}` : warning;
 }
 

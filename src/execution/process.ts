@@ -42,7 +42,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { resolveCliCommand } from './cli-resolver.js';
 import { jobHelperPath, jobTreeEnded, parseJobStatus } from './job-helper.js';
 import { createLineDecoder, truncateToByteLength } from './runtime/stream.js';
-import { GUARD_DESCRIPTOR, guardedCommand, guardedStartFailure } from './runtime/server-death-guard.js';
+import { GUARD_DESCRIPTOR, PROGRAM_STDERR_DESCRIPTOR, guardedCommand, guardedStartFailure } from './runtime/server-death-guard.js';
 import {
   DEFAULT_EXECUTION_TIMEOUT_MS,
   DEFAULT_MAX_EVENT_LINE_MIB,
@@ -152,7 +152,16 @@ export function withWorkerGroups<T>(run: () => Promise<T>, observer: WorkerStart
   return workerStartObserver.run(observer, run);
 }
 
-function launch(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, helper: string | undefined) {
+/**
+ * Starts a program this server owns; {@link terminateProcessTree} ends it.
+ * @param command - Absolute path of the program.
+ * @param args - Its arguments.
+ * @param cwd - Its directory.
+ * @param env - Its environment.
+ * @param helper - The Windows job helper to start it through.
+ * @returns The process, whose three standard streams are pipes.
+ */
+export function launch(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, helper?: string): ChildProcess {
   return process.platform !== 'win32' ? launchPosix(command, args, cwd, env) : launchWindows(command, args, cwd, env, helper);
 }
 
@@ -162,10 +171,11 @@ function launchPosix(command: string, args: string[], cwd: string, env: NodeJS.P
   const proc = spawn(guarded.command, guarded.args, {
     cwd,
     env,
-    stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+    stdio: ['pipe', 'pipe', 'ignore', 'pipe', 'pipe'],
     shell: false,
     detached: true,
   });
+  proc.stderr = proc.stdio[PROGRAM_STDERR_DESCRIPTOR] as Duplex;
   // A guard that ended with its group makes the release fail, which is then no error.
   proc.stdio[GUARD_DESCRIPTOR]?.on('error', () => {});
   return proc;
@@ -204,17 +214,17 @@ function hasExited(proc: ChildProcess): boolean {
 /**
  * Signals the owned POSIX process group, whose ID is the detached root's PID; signal 0 only asks.
  * @returns Whether the group may still have members. `ESRCH` means every member has
- * exited, the usual outcome after a normal exit; any other failure is reported.
+ * exited, the usual outcome after a normal exit; any other failure is reported unless `quiet`.
  * @remarks No fallback to the root alone: a group without members has no root either.
  */
-function signalOwnedGroup(groupId: number, signal: NodeJS.Signals | 0): boolean {
+function signalOwnedGroup(groupId: number, signal: NodeJS.Signals | 0, quiet = signal === 0): boolean {
   try {
     process.kill(-groupId, signal);
     return true;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ESRCH') return false;
-    if (signal === 0) return true;
+    if (quiet) return true;
     process.stderr.write(`Warning: could not send ${signal} to owned process group ${groupId}: ${code ?? (err as Error).message}\n`);
     return true;
   }
@@ -267,12 +277,11 @@ export function terminateProcessTree(proc: ChildProcess, graceMs = SIGNAL_GRACE_
       }
       await exited;
     } else {
-      if (hasExited(proc)) {
-        await releaseGuard(proc);
-        // The ended guard stays a member until the system reaps it.
-        if (signalOwnedGroup(proc.pid, 0)) await delay(GROUP_CHECK_MS);
-      }
-      if (!signalOwnedGroup(proc.pid, 'SIGTERM')) return;
+      const exited = hasExited(proc);
+      if (exited) await releaseGuard(proc);
+      // The ended guard stays a member until the system reaps it. macOS answers EPERM for a group of
+      // only such members (XNU `killpg1`), so a refusal counts only if it lasts until SIGKILL.
+      if (!signalOwnedGroup(proc.pid, 'SIGTERM', exited)) return;
       const deadline = performance.now() + graceMs;
       for (let left = graceMs; left > 0; left = deadline - performance.now()) {
         await delay(Math.min(left, GROUP_CHECK_MS));
@@ -589,9 +598,9 @@ export function runCommand(command: string, args: string[], options: RunCommandO
       }
     }
     const status = process.platform === 'win32' ? jobPipe(child, JOB_STATUS_DESCRIPTOR) : undefined;
-    jobPipe(child, JOB_STOP_DESCRIPTOR)?.on('error', () => {});
     let statusText = '';
     if (status) {
+      jobPipe(child, JOB_STOP_DESCRIPTOR)?.on('error', () => {});
       status.on('error', () => {});
       status.on('data', (chunk: Buffer) => {
         if (statusText.length >= MAX_JOB_STATUS_BYTES) return;
@@ -630,7 +639,7 @@ export function runCommand(command: string, args: string[], options: RunCommandO
       if (!errTruncated) stderr = truncateToByteLength(stderr + errDecoder.end(), limit);
       else errDecoder.end();
       if (!stopped && process.platform !== 'win32') {
-        const failed = guardedStartFailure(exitCode, stderr);
+        const failed = guardedStartFailure(program, exitCode, stderr);
         if (failed) stopped = failure(failed.code, failed.message);
       }
       try {

@@ -15,6 +15,9 @@ import type { ExecutionError } from '../../contracts/index.js';
 /** Descriptor of the pipe the server holds open while the guard is on duty. */
 export const GUARD_DESCRIPTOR = 3;
 
+/** Descriptor that carries the program's standard error past the shell's start. */
+export const PROGRAM_STDERR_DESCRIPTOR = 4;
+
 /** Name of the shell in its own messages, which tells a failed start from output of the program. */
 const LAUNCH_NAME = 'coagent8-launch';
 
@@ -22,18 +25,21 @@ const LAUNCH_NAME = 'coagent8-launch';
 // normal end. The second fork leaves the program no child it did not start. The guard gives up the
 // program's streams and directory, or their users would wait for it. It ignores the SIGTERM it sends
 // to its own group, and SIGKILL then ends it with what is left. PATH may lack the system's `sleep`.
+// Codex exits by itself at most 45 s after its input closed; killed earlier, it would leave commands
+// it started in their own sessions, so the wait is longer than that. bash warns on descriptor 2 while
+// it starts, for example about a locale that is not installed, and that is not the program's output.
 const GUARD_SCRIPT = `( (
 trap '' TERM HUP INT
 cd /
-exec 0<&3 3<&- >/dev/null 2>&1
+exec 0<&3 3<&- 4>&- >/dev/null 2>&1
 read -r line && exit 0
 PATH="$PATH:/usr/bin:/bin"
 kill -s TERM 0
 i=0
-while [ $i -lt 10 ] && sleep 1 && kill -s 0 $$; do i=$((i+1)); done
+while [ $i -lt 50 ] && sleep 1 && kill -s 0 $$; do i=$((i+1)); done
 kill -s KILL 0
 ) & )
-exec 3<&-
+exec 3<&- 2>&4 4>&-
 exec "$@"`;
 
 /**
@@ -57,15 +63,39 @@ export function guardedCommand(command: string, args: string[], env: NodeJS.Proc
 }
 
 /**
+ * Whether the interpreter a script names is missing.
+ * @remarks bash 3.2, the one of macOS, exits with 126 for it, as for a file it may not run.
+ */
+function interpreterMissing(program: string): boolean {
+  let descriptor: number | undefined;
+  try {
+    descriptor = fs.openSync(program, 'r');
+    const start = Buffer.alloc(512);
+    const interpreter = /^#![ \t]*(\/[^\s]*)/.exec(start.toString('latin1', 0, fs.readSync(descriptor, start)))?.[1];
+    return interpreter !== undefined && !fs.existsSync(Buffer.from(interpreter, 'latin1'));
+  } catch {
+    // An unreadable program is no missing one: the caller reports it as not executable.
+    return false;
+  } finally {
+    if (descriptor !== undefined) fs.closeSync(descriptor);
+  }
+}
+
+/**
  * Recognizes that the shell could not become the program.
+ * @param program - Path of the program.
  * @param exitCode - Exit code of the run.
  * @param stderr - Its standard error.
  * @returns The error, or undefined when the program itself ran.
+ * @remarks The shell's words after its name are in the user's language, so only the name counts.
  */
-export function guardedStartFailure(exitCode: number | null, stderr: string): Pick<ExecutionError, 'code' | 'message'> | undefined {
-  if (exitCode !== 126 && exitCode !== 127) return undefined;
-  const reason = new RegExp(`^${LAUNCH_NAME}: (?:exec: )?(?:(?:line )?\\d+: )?(?:exec: )?(.+)`).exec(stderr)?.[1];
-  if (!reason) return undefined;
-  const missing = exitCode === 127 || /No such file/.test(reason);
-  return { code: missing ? 'CLI_NOT_FOUND' : 'PROCESS_ERROR', message: `The CLI could not be started: ${reason}` };
+export function guardedStartFailure(
+  program: string,
+  exitCode: number | null,
+  stderr: string,
+): Pick<ExecutionError, 'code' | 'message'> | undefined {
+  if ((exitCode !== 126 && exitCode !== 127) || !stderr.startsWith(`${LAUNCH_NAME}: `)) return undefined;
+  return exitCode === 127 || interpreterMissing(program)
+    ? { code: 'CLI_NOT_FOUND', message: `The CLI could not be started: ${program} or its interpreter was not found.` }
+    : { code: 'PROCESS_ERROR', message: `The CLI could not be started: the system cannot execute ${program}.` };
 }
