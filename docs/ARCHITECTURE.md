@@ -290,11 +290,14 @@ such a name is resolved through system/init of the local /usage run.
 A usable catalog rejects unknown models (except Claude's) and unsupported/missing
 required effort. Without a usable catalog the CLI decides.
 
-Probes cache for five minutes. Catalogs/resolved models cache in memory for five
+Probes cache for five minutes; a cached probe is dropped when the configuration
+names another executable. Catalogs/resolved models cache in memory for five
 minutes and models.json for a day, keyed by hashed executable/config stamps and
-provider environment. Concurrent ordinary misses coalesce; fresh doctor reads
-are separate. Not every provider/project setting is represented in the key.
-Failures are not cached as successes; optional store failures are reported.
+provider environment. Concurrent ordinary misses coalesce, for probes only those
+for the same executable, and only the latest started probe updates the probe
+cache; fresh doctor reads are separate. Not every provider/project setting is
+represented in the key. Failures are not cached as successes; optional store
+failures are reported.
 
 Doctor records an observed/first-listed default in config when one is absent,
 so later account/catalog ordering does not silently change it. This diagnostic

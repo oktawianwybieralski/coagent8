@@ -911,7 +911,7 @@ test('EXEC-001-T11b: model view stays cheap: cached probes, catalogs, and prices
 
 test('AX-005b: a completed agy turn turns an unverified sign-in into ready, with its model and time', async () => {
   const { adapterRegistry } = require('../../src/backends/registry.ts');
-  const { recordTurnSuccess } = require('../../src/backends/probe-cache.ts');
+  const { probeBackend, recordTurnSuccess } = require('../../src/backends/probe-cache.ts');
   const { formatDoctorSummary } = require('../../src/diagnostics/doctor.ts');
   const original = { ...adapterRegistry };
   try {
@@ -931,7 +931,8 @@ test('AX-005b: a completed agy turn turns an unverified sign-in into ready, with
     const before = await runDoctor({ backend: 'agy' });
     assert.equal(before.readiness.agy.state, 'sign_in_unverified');
     assert.deepEqual(before.ready_backends, []);
-    await recordTurnSuccess('agy', 'gemini-3.8-flash');
+    const probe = await probeBackend('agy');
+    await recordTurnSuccess('agy', 'gemini-3.8-flash', probe);
     const after = await runDoctor({ backend: 'agy' });
     assert.equal(after.readiness.agy.state, 'ready');
     assert.deepEqual(after.ready_backends, ['agy']);
@@ -954,7 +955,7 @@ test('AX-005b: a completed agy turn turns an unverified sign-in into ready, with
       ),
     );
     // An invalid model name is not recorded as evidence.
-    await recordTurnSuccess('agy', '');
+    await recordTurnSuccess('agy', '', probe);
     assert.equal((await runDoctor({ backend: 'agy' })).readiness.agy.lastSuccess.model, 'gemini-3.8-flash');
   } finally {
     Object.assign(adapterRegistry, original);

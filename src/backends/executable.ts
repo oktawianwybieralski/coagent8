@@ -9,8 +9,8 @@
  */
 import os from 'node:os';
 import path from 'node:path';
-import type { ProviderId } from '../contracts/index.js';
-import { loadConfigForDiagnostics } from '../config.js';
+import { ToolError, type ProviderId } from '../contracts/index.js';
+import { loadConfigForDiagnostics, readBackendExecutable } from '../config.js';
 import { CliResolutionError, resolveBundledClaude, resolveBundledCodex, resolveManagedAgy } from '../execution/cli-resolver.js';
 import type { AdapterProbeResult } from './types.js';
 
@@ -56,6 +56,21 @@ export function backendCommand(
 /** The command for this runtime, from its configuration file and VS Code settings. */
 export function configuredBackendCommand(id: ProviderId): string {
   return backendCommand(id, loadConfigForDiagnostics().config.backends[id]?.executable);
+}
+
+/**
+ * The command the configuration names now, to compare with the one a cached probe ran.
+ * @remarks Reads the file alone: no editor setting names an executable, and this check must not
+ * load another configuration snapshot within a request.
+ * @returns The command, or the error code that says why the configuration names none.
+ */
+export function currentBackendCommand(id: ProviderId): { command: string } | { error: ToolError['code'] } {
+  try {
+    return { command: backendCommand(id, readBackendExecutable(id)) };
+  } catch (error) {
+    if (!(error instanceof ToolError)) throw error;
+    return { error: error.code };
+  }
 }
 
 /**

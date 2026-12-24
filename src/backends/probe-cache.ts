@@ -8,13 +8,14 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { adapterRegistry } from './registry.js';
 import { resolveCliCommand } from '../execution/cli-resolver.js';
+import { currentBackendCommand } from './executable.js';
 import { ToolError, isValidModelIdentifier, type ProviderId } from '../contracts/index.js';
 import { readObservedModels, recordObservedModels } from '../models/store.js';
 import type { AdapterProbeResult, CliAdapter, ModelCatalog, BackendReadContext } from './types.js';
 
-/** Upper bound for reusing a probe; doctor always probes afresh. */
+/** Upper bound for reusing a probe; a `fresh` read ignores it. */
 const PROBE_TTL_MS = 5 * 60 * 1000;
-/** Upper bound for reusing a catalog or an observed model from `models.json`; doctor reads afresh. */
+/** Upper bound for reusing a catalog or an observed model from `models.json`; a `fresh` read ignores it. */
 const STORED_TTL_MS = 24 * 60 * 60 * 1000;
 /** Environment that locates an executable or its home. */
 const PROBE_ENVIRONMENT = ['PATH', 'Path', 'PATHEXT', 'HOME', 'USERPROFILE'] as const;
@@ -28,10 +29,14 @@ interface CachedProbe {
   adapter: CliAdapter;
   probeFn: CliAdapter['probe'];
   probe: AdapterProbeResult;
+  /** What the configuration named when the probe started; the key only stamps what was probed. */
+  configured: string;
   key: string;
   at: number;
 }
 const cache = new Map<ProviderId, CachedProbe>();
+/** What the configuration named for the latest started probe; a probe in progress is joined only for the same. */
+const startedConfigured = new Map<ProviderId, string>();
 
 interface InflightWaiter<T> {
   resolve: (value: T) => void;
@@ -98,7 +103,7 @@ function isCurrentInflight(key: string, readContext?: BackendReadContext): boole
  * Enforces per-waiter cancellation/timeout isolation, last-waiter owned abort, and safe inflight removal.
  * @param key - Cache coalescence key.
  * @param owner - Function identity to detect replaced adapters.
- * @param join - False for a `fresh` read, which starts its own and is shared from then on.
+ * @param join - False to start a new read, which replaces one in progress and is shared from then on.
  * @param start - Invokes the underlying observation task with a shared cancellation context.
  * @param context - Optional neutral read and cancellation context for the waiter.
  */
@@ -325,9 +330,11 @@ export interface ProbeBackendOptions {
 }
 
 /**
- * Returns the backend's probe, reusing a cached result while its CLI, configuration and
- * selected environment stamps are unchanged and it is younger than the five-minute TTL.
- * Concurrent misses share one probe; a failed probe, a transient probe error, and an
+ * Returns the backend's probe, reusing a cached result while the configuration names the same
+ * executable, its CLI, configuration and selected environment stamps are unchanged and it is
+ * younger than the five-minute TTL.
+ * Concurrent misses for the same executable share one probe, and only the latest started
+ * probe updates the cache; a failed probe, a transient probe error, and an
  * uninstalled probe without a command (a configured executable that does not exist yet),
  * are not cached.
  * @param id - Backend to probe.
@@ -336,29 +343,34 @@ export interface ProbeBackendOptions {
 export async function probeBackend(id: ProviderId, options: ProbeBackendOptions = {}): Promise<AdapterProbeResult> {
   const adapter = adapterRegistry[id];
   const cached = cache.get(id);
+  // Serialized, so a command and the reason for having none never compare equal.
+  const configured = JSON.stringify(currentBackendCommand(id));
   if (
     !options.fresh &&
     cached &&
     cached.adapter === adapter &&
     cached.probeFn === adapter.probe &&
     Date.now() - cached.at < PROBE_TTL_MS &&
+    cached.configured === configured &&
     cached.key === probeKey(cached.probe)
   ) {
     return cached.probe;
   }
   const probeFn = adapter.probe;
+  // One key per backend, so a new start also stops an older probe from updating the cache.
   const inflightKey = `probe:${id}`;
   return coalesce(
     inflightKey,
     probeFn,
-    !options.fresh,
+    !options.fresh && startedConfigured.get(id) === configured,
     async readContext => {
+      startedConfigured.set(id, configured);
       const probe = await probeFn.call(adapter, readContext);
       // Transient probe errors and uninstalled probes without a command (for example a configured
       // executable that does not exist yet) are never reused, so the next call probes again.
       if (!readContext?.abortSignal?.aborted && isCurrentInflight(inflightKey, readContext)) {
         if (!probe.probeError && (probe.installed || probe.command)) {
-          cache.set(id, { adapter, probeFn, probe, key: probeKey(probe), at: Date.now() });
+          cache.set(id, { adapter, probeFn, probe, configured, key: probeKey(probe), at: Date.now() });
         } else {
           cache.delete(id);
         }
@@ -551,14 +563,15 @@ export async function readObservedModel(
 
 /**
  * Records that a turn completed on this backend with `model` (`AX-005b`).
- * @remarks Bound to the current CLI installation's key, so an update of the CLI, its
- * configuration or its environment starts without the evidence. Reuses the cached probe
- * (no process starts when it is fresh). Best-effort: a store failure is not thrown.
+ * @param probe - The probe the turn was prepared with: a configuration that changed during
+ * the turn names a program the turn is no evidence for.
+ * @remarks Bound to the key of `probe`, so a later update of the CLI, its configuration or
+ * its environment starts without the evidence. The key stamps files as they are at this
+ * call. Starts no process. Best-effort: a store failure is not thrown.
  */
-export async function recordTurnSuccess(id: ProviderId, model: string, context?: BackendReadContext): Promise<void> {
+export async function recordTurnSuccess(id: ProviderId, model: string, probe: AdapterProbeResult): Promise<void> {
   // Without a valid model name there is nothing to attribute the evidence to.
   if (!isValidModelIdentifier(model)) return;
-  const probe = await probeBackend(id, { context });
   if (!probe.installed) return;
   await recordObservedModels(id, probeKey(probe), { success: model });
 }
