@@ -18,11 +18,11 @@ import { randomUUID } from 'node:crypto';
 import { withFileLock, atomicWrite, type FileLockOptions } from '../../storage/lock.js';
 import { canonicalPath } from '../../workspace/identity.js';
 import { truncateToByteLength } from '../../execution/runtime/stream.js';
-import { computeSafeCommitPoint, redactCredentialFormats } from '../../security/index.js';
+import { computeSafeCommitPoint, redactCredentialFormats, redactDiagnostic } from '../../security/index.js';
 import type { AdapterEvent, ConversationEvent, ProviderId, BackendReadContext, ExecutionBudget } from '../../contracts/index.js';
 import { SESSION_LIMIT, getHistoryDir, fileFor, logFileFor, sizeIfExists, validateEvent, sanitize } from './types.js';
 import { load, invalidateHistoryCache } from './reader.js';
-import { reserveCapacity, releaseCapacity, adjustCapacityMeta, pruneHistoryDirectoryInternal } from './retention.js';
+import { reserveCapacity, releaseCapacity, adjustCapacityMeta, pruneHistoryDirectory, pruneHistoryDirectoryInternal } from './retention.js';
 import { ownProcessIdentity } from '../activity.js';
 
 /** Bytes read per step while scanning a log backward for its last record. */
@@ -148,8 +148,21 @@ export function createHistoryWriter(
     }
   }
 
+  /** Removes expired archives once per writer, as the first write does while archiving is on (#422). */
+  async function sweepWhileDisabled() {
+    if (hasPruned) return;
+    hasPruned = true;
+    try {
+      await pruneHistoryDirectory(0, options?.context ?? { abortSignal: options?.abortSignal, budget: options?.budget }, handle);
+    } catch (err) {
+      // Nothing was to be saved, so a failed sweep is no history error of the turn.
+      process.stderr.write(`Warning: history pruning failed: ${redactDiagnostic((err as Error).message)}\n`);
+    }
+  }
+
   async function flush() {
-    if (disabled || writerDisabled) return;
+    if (disabled) return sweepWhileDisabled();
+    if (writerDisabled) return;
 
     // Coalesce assistant_delta events in place to preserve chronological ordering
     const isTurnFinished = pending.some(e => e.type === 'turn_finished');

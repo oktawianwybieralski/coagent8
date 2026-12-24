@@ -645,6 +645,32 @@ test('history reports byte-limit failures, expires old local files and supports 
   assert.equal((await sessionHistory(fresh.sessionHandle, tempDir)).events.length, 1);
 });
 
+test('a turn with coagent8_HISTORY=off removes expired histories, not that of its own session (#422)', async () => {
+  const archived = async () => {
+    const { sessionHandle } = createSession('agy', tempDir);
+    const writer = createHistoryWriter(sessionHandle, tempDir, 'agy', randomUUID());
+    writer.accept({ type: 'user_message', text: 'stored before' });
+    await writer.flush();
+    const files = ['.jsonl', '.json'].map(extension => path.join(getHistoryDir(), sessionHandle + extension));
+    const nineDaysAgo = new Date(Date.now() - 9 * 24 * 3600 * 1000);
+    return { sessionHandle, files, expire: () => files.forEach(file => fs.utimesSync(file, nineDaysAgo, nineDaysAgo)) };
+  };
+  const expired = await archived();
+  const resumed = await archived();
+  expired.expire();
+  resumed.expire();
+  process.env.coagent8_HISTORY = 'off';
+  try {
+    const writer = createHistoryWriter(resumed.sessionHandle, tempDir, 'agy', randomUUID());
+    writer.accept({ type: 'turn_started' });
+    await writer.flush();
+  } finally {
+    delete process.env.coagent8_HISTORY;
+  }
+  assert.deepEqual(expired.files.map(fs.existsSync), [false, false]);
+  assert.deepEqual(resumed.files.map(fs.existsSync), [true, true]);
+});
+
 test('history survives a fresh process and failed turns; duplicate native snapshots are canonical', async () => {
   const s = createSession('agy', tempDir),
     turn = randomUUID();

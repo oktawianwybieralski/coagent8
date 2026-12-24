@@ -19,6 +19,9 @@ const {
 } = require('../../../src/sessions/session.ts');
 const { handleSession, handleCancelSession, sessionToolDefinition } = require('../../../src/mcp/tools/session.tool.ts');
 const { createHistoryWriter } = require('../../../src/sessions/history/index.ts');
+const { createTaskHandle, readTask, writeTask } = require('../../../src/sessions/tasks.ts');
+const { canonicalPath } = require('../../../src/workspace/identity.ts');
+const { redactDiagnostic } = require('../../../src/security/redaction.ts');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
@@ -761,7 +764,6 @@ test('backward fragment rendering labels older and newer adjacent pages accurate
 });
 
 // #264: the task action shows what a delegate is doing without disturbing it.
-const { writeTask } = require('../../../src/sessions/tasks.ts');
 const { ownProcessIdentity } = require('../../../src/sessions/activity.ts');
 const { execFileSync } = require('node:child_process');
 
@@ -1002,3 +1004,217 @@ test('the root report leaves out the host clock reading of the record', async ()
   assert.equal(structuredContent.rootHandle, rootHandle);
   assert.equal('hostClock' in structuredContent, false);
 });
+
+/** Runs `fn` with a data directory of its own and `coagent8_HISTORY` as given, and restores both. */
+async function withDataDir(historyMode, fn) {
+  const saved = { dir: process.env.coagent8_DIR, history: process.env.coagent8_HISTORY };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-history-removal-'));
+  const setHistory = mode => {
+    if (mode === undefined) delete process.env.coagent8_HISTORY;
+    else process.env.coagent8_HISTORY = mode;
+  };
+  process.env.coagent8_DIR = dir;
+  setHistory(historyMode);
+  try {
+    await fn(dir);
+  } finally {
+    process.env.coagent8_DIR = saved.dir;
+    setHistory(saved.history);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Stores a session with a finished one-turn history, whatever `coagent8_HISTORY` says. */
+async function storedHistory(workspace) {
+  const { sessionHandle: handle } = createSession('agy', workspace);
+  const mode = process.env.coagent8_HISTORY;
+  delete process.env.coagent8_HISTORY;
+  try {
+    const writer = createHistoryWriter(handle, workspace, 'agy', randomUUID());
+    writer.accept({ type: 'turn_started' });
+    writer.accept({ type: 'user_message', text: 'PRIVATE_HISTORY_TEXT' });
+    writer.accept({ type: 'turn_finished', status: 'completed' });
+    await writer.flush();
+  } finally {
+    if (mode !== undefined) process.env.coagent8_HISTORY = mode;
+  }
+  const log = path.join(process.env.coagent8_DIR, 'history', `${handle}.jsonl`);
+  return { handle, log, snapshot: log.slice(0, -1) };
+}
+
+// Damage keeps the size, so the recorded directory total stays the one of the files on disk.
+const damageLine = (file, index) => {
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  lines[index] = lines[index].slice(0, 20).padEnd(lines[index].length, 'x');
+  fs.writeFileSync(file, lines.join('\n'));
+};
+const damageSnapshot = file => fs.writeFileSync(file, fs.readFileSync(file, 'utf8').slice(0, -10) + 'x'.repeat(10));
+const nameWorkspace = (file, workspace) => {
+  const [first, ...rest] = fs.readFileSync(file, 'utf8').split('\n');
+  fs.writeFileSync(file, [JSON.stringify({ ...JSON.parse(first), workspace }), ...rest].join('\n'));
+};
+const age = (file, days) => {
+  const at = new Date(Date.now() - days * 24 * 3600 * 1000);
+  fs.utimesSync(file, at, at);
+};
+const closeAndDelete = (handle, workspace) => handleSession({ action: 'close', session_handle: handle, delete_history: true }, workspace);
+
+/** The recorded directory total equals the bytes of the archives on disk. */
+function assertTotalMatchesDisk() {
+  const dir = path.join(process.env.coagent8_DIR, 'history');
+  const onDisk = fs
+    .readdirSync(dir)
+    .filter(name => /^syn_sess_.*\.jsonl?$/.test(name))
+    .reduce((sum, name) => sum + fs.statSync(path.join(dir, name)).size, 0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.capacity.meta'), 'utf8')).totalBytes, onDisk);
+}
+
+for (const [name, damage] of [
+  ['an event line, with the header left', h => (damageLine(h.log, 1), damageSnapshot(h.snapshot), dropRecord(h))],
+  ['the header line, with the snapshot left', h => (damageLine(h.log, 0), dropRecord(h))],
+  ['every file, with the session record left', h => (damageLine(h.log, 0), damageSnapshot(h.snapshot))],
+]) {
+  test(`close with delete_history removes a history damaged in ${name} (#421)`, () =>
+    withDataDir(undefined, async dir => {
+      await storedHistory(dir);
+      const damaged = await storedHistory(dir);
+      damage(damaged);
+      const answer = await closeAndDelete(damaged.handle, dir);
+      assert.equal(fs.existsSync(damaged.log), false);
+      assert.equal(fs.existsSync(damaged.snapshot), false);
+      assert.notEqual(answer.isError, true, answer.content[0].text);
+      assert.match(answer.content[0].text, /history was removed/);
+      assertTotalMatchesDisk();
+    }));
+}
+
+function dropRecord({ handle }) {
+  fs.rmSync(getSessionFilePath(handle));
+}
+
+test('a damaged history nobody can be named for stays, is named with its folder, and keeps no task text (#421)', () =>
+  withDataDir(undefined, async dir => {
+    const damaged = await storedHistory(dir);
+    damageLine(damaged.log, 0);
+    damageSnapshot(damaged.snapshot);
+    dropRecord(damaged);
+    const taskHandle = createTaskHandle();
+    await writeTask({
+      schemaVersion: 1,
+      taskHandle,
+      state: 'completed',
+      role: 'delegate',
+      workspace: dir,
+      sessionHandle: damaged.handle,
+      backend: 'agy',
+      model: 'fixture',
+      serverPid: process.pid,
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      originalTask: 'Stored task text',
+    });
+    const answer = await closeAndDelete(damaged.handle, dir);
+    const { text } = answer.content[0];
+    assert.equal(answer.isError, true);
+    assert.ok(fs.existsSync(damaged.log) && fs.existsSync(damaged.snapshot), 'nothing is removed without an owner');
+    for (const file of [damaged.log, damaged.snapshot]) assert.ok(text.includes(path.basename(file)), text);
+    assert.ok(text.includes(redactDiagnostic(path.dirname(damaged.log))), text);
+    assert.doesNotMatch(text, /history was removed|PRIVATE_HISTORY_TEXT/);
+    assert.equal(readTask(taskHandle).originalTask, undefined);
+    assert.match(text, /task text was removed from 1/);
+  }));
+
+test('a damaged history that any readable source assigns to another workspace is refused (#421)', () =>
+  withDataDir(undefined, async dir => {
+    const other = path.join(dir, 'other');
+    fs.mkdirSync(other);
+    const sources = {
+      log: h => (nameWorkspace(h.log, canonicalPath(other)), damageLine(h.log, 1), damageSnapshot(h.snapshot)),
+      snapshot: h => (nameWorkspace(h.snapshot, canonicalPath(other)), damageLine(h.log, 0)),
+      'snapshot against the log': h => (nameWorkspace(h.snapshot, canonicalPath(other)), damageLine(h.log, 1)),
+    };
+    for (const [source, prepare] of Object.entries(sources)) {
+      for (const withRecord of [true, false]) {
+        const foreign = await storedHistory(dir);
+        prepare(foreign);
+        if (!withRecord) dropRecord(foreign);
+        const answer = await closeAndDelete(foreign.handle, dir);
+        assert.equal(answer.isError, true, source);
+        assert.match(answer.content[0].text, /workspace mismatch/, source);
+        assert.ok(fs.existsSync(foreign.log) && fs.existsSync(foreign.snapshot), source);
+      }
+    }
+    const recorded = await storedHistory(dir);
+    damageLine(recorded.log, 0);
+    damageSnapshot(recorded.snapshot);
+    await assert.rejects(closeAndDelete(recorded.handle, other), /workspace mismatch/);
+    assert.ok(fs.existsSync(recorded.log) && fs.existsSync(recorded.snapshot));
+  }));
+
+test('a history file that cannot be removed is reported with what was removed (#421)', () =>
+  withDataDir(undefined, async dir => {
+    const stored = await storedHistory(dir);
+    const fsp = require('node:fs/promises');
+    const { rm } = fsp;
+    fsp.rm = async (file, ...rest) => {
+      if (file === stored.snapshot) throw Object.assign(new Error('held open'), { code: 'EPERM' });
+      return rm.call(fsp, file, ...rest);
+    };
+    let answer;
+    try {
+      answer = await closeAndDelete(stored.handle, dir);
+    } finally {
+      fsp.rm = rm;
+    }
+    assert.equal(answer.isError, true);
+    assert.equal(fs.existsSync(stored.snapshot), true);
+    assert.equal(fs.existsSync(stored.log), false);
+    assert.match(answer.content[0].text, new RegExp(`${path.basename(stored.snapshot)} \\(EPERM\\)`));
+    assert.match(answer.content[0].text, new RegExp(`Removed: ${path.basename(stored.log)}\\.`));
+    assertTotalMatchesDisk();
+  }));
+
+test('with coagent8_HISTORY=off, delete_history removes the stored files (#422)', () =>
+  withDataDir('off', async dir => {
+    await storedHistory(dir);
+    const stored = await storedHistory(dir);
+    const answer = await closeAndDelete(stored.handle, dir);
+    assert.equal(fs.existsSync(stored.log), false);
+    assert.equal(fs.existsSync(stored.snapshot), false);
+    assert.match(answer.content[0].text, /closed successfully.*history was removed/);
+    assertTotalMatchesDisk();
+  }));
+
+for (const mode of [undefined, 'off']) {
+  test(`a close removes expired histories, damaged ones too, and keeps recent ones (history ${mode ?? 'on'}, #422)`, () =>
+    withDataDir(mode, async dir => {
+      const [expired, damaged, recent, closing] = [
+        await storedHistory(dir),
+        await storedHistory(dir),
+        await storedHistory(dir),
+        await storedHistory(dir),
+      ];
+      damageLine(damaged.log, 0);
+      damageSnapshot(damaged.snapshot);
+      for (const { log, snapshot } of [expired, damaged]) for (const file of [log, snapshot]) age(file, 9);
+      for (const file of [recent.log, recent.snapshot]) age(file, 6);
+      await handleSession({ action: 'close', session_handle: closing.handle }, dir);
+      for (const { log, snapshot } of [expired, damaged]) {
+        assert.equal(fs.existsSync(log), false);
+        assert.equal(fs.existsSync(snapshot), false);
+      }
+      for (const { log, snapshot } of [recent, closing]) assert.ok(fs.existsSync(log) && fs.existsSync(snapshot));
+      assertTotalMatchesDisk();
+    }));
+}
+
+test('closing with delete_history creates no history directory when nothing was archived (#422)', () =>
+  withDataDir('off', async dir => {
+    const { sessionHandle } = createSession('agy', dir);
+    const writer = createHistoryWriter(sessionHandle, dir, 'agy', randomUUID());
+    writer.accept({ type: 'turn_started' });
+    await writer.flush();
+    const answer = await closeAndDelete(sessionHandle, dir);
+    assert.match(answer.content[0].text, /No stored history was found/);
+    assert.equal(fs.existsSync(path.join(dir, 'history')), false);
+  }));

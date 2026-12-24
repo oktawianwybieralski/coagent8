@@ -341,7 +341,9 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   hours); a closed session reports that it is closed on a follow-up or `cancel`,
   while its history stays readable until deleted. The history archive is best
   effort: up to 10 MiB per session and 100 MiB in total, old archives removed
-  after seven days. `coagent8_HISTORY=off` turns archive files off. Private
+  after seven days. `coagent8_HISTORY=off` stops new archive files only: stored
+  ones are still removed by `delete_history`, and once seven days old by the next
+  turn or session close. Private
   reasoning and raw tool output are never archived or returned.
 - Asynchronous `delegate` task records live in `<data>/delegations/` and store
   the original task text (up to 256 KiB), delivered and queued follow-up `send`
@@ -674,7 +676,7 @@ profile are read and refuse when wrong only for the matching project. See the
 | --- | --- |
 | `coagent8_CONFIG` | Configuration file path |
 | `coagent8_DIR` | Storage root for sessions, history and caches (default `~/.coagent8`) |
-| `coagent8_HISTORY` | `off` turns archive files off |
+| `coagent8_HISTORY` | `off` stops new archive files; stored ones still expire after seven days |
 | `coagent8_PRICES_URL` | Price list URL or local file instead of OpenRouter |
 | `coagent8_QUOTA_CACHE` | Quota cache file |
 | `CODEX_PATH`, `CLAUDE_PATH`, `AGY_PATH` | Backend executables; they override `backends.<id>.executable` |
@@ -800,7 +802,7 @@ List sessions, page session history, close sessions, inspect an async task or ro
 - `cursor` (string, optional): Opaque pagination cursor (`nextCursor`) for `"history"` or `"messages"`.
 - `limit` (integer `1..100`, default `50`): Page size for `"history"` or `"messages"`.
 - `from` (`"start" | "end"`, default `"start"`): Paging direction for `"history"` or `"messages"`; `"end"` starts at the latest page and moves to older pages, while events within each page stay ordered oldest to newest.
-- `delete_history` (boolean, default `false`): Used with `action: "close"`; when `true`, permanently deletes the session's history files and strips stored task text and delivered or queued follow-up messages from that session's finished task records (also when `coagent8_HISTORY=off`, so later `send` calls cannot seed from them).
+- `delete_history` (boolean, default `false`): Used with `action: "close"`; when `true`, permanently deletes the session's history files and strips stored task text and delivered or queued follow-up messages from that session's finished task records (also when `coagent8_HISTORY=off`, so later `send` calls cannot seed from them). A damaged history is deleted too. When nothing readable in it or in the session's record says which workspace it belongs to, its files stay; the answer is then an error that names them and their folder, and the task text is stripped all the same.
 - `message` (string, optional): Required non-empty follow-up message for `action: "send"` (bounded in size across delivered and queued messages; refused instead of truncated when the message or task chain exceeds the limit).
 - `request_id` (string, optional): Caller-supplied idempotency key for `action: "send"` per workspace; repeating the same `request_id`, `task_handle` and `message` returns the existing task without delivering the message twice or starting a second continuation, even after the task ends or across a switch to seeding.
 - `workspace_path` (string, optional): Repository path for `"list"`, `"history"`, `"messages"`, `"close"` and `"send"` (`"send"` refuses a deleted workspace).

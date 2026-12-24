@@ -618,6 +618,26 @@ export function setExecutionCanceller(fn: ExecutionCanceller): void {
 }
 
 /**
+ * Workspace named by a session's stored record, whatever the state of the session.
+ * @returns Null when the handle is invalid or has no readable record.
+ */
+export function sessionWorkspace(handle: string): string | null {
+  const file = getSessionFilePath(handle);
+  return (file && readRecord(file, handle)?.workspace) || null;
+}
+
+/**
+ * Refuses a session of another workspace, before anything acts on it.
+ * @throws When the handle is invalid or the session belongs to another workspace; a missing session passes.
+ */
+export function assertSessionWorkspace(handle: string, workspace: string): void {
+  const sanitized = sanitizeHandle(handle);
+  if (!sanitized) throw new Error(`Invalid session handle: '${handle}'.`);
+  const stored = sessionWorkspace(sanitized);
+  if (stored && canonicalPath(stored) !== canonicalPath(workspace)) throw new Error('Session workspace mismatch.');
+}
+
+/**
  * Cancels the active turn of a session owned by this CoAgent8 server process, or
  * recovers a stale turn lease left by a dead owner process.
  *
@@ -627,18 +647,6 @@ export function setExecutionCanceller(fn: ExecutionCanceller): void {
  * to another live CoAgent8 server process, cancellation is refused rather than
  * signalling a foreign process.
  */
-/**
- * Refuses a session of another workspace, before anything acts on it.
- * @throws When the handle is invalid or the session belongs to another workspace; a missing session passes.
- */
-export function assertSessionWorkspace(handle: string, workspace: string): void {
-  const sanitized = sanitizeHandle(handle);
-  const file = sanitized ? getSessionFilePath(sanitized) : null;
-  if (!sanitized || !file) throw new Error(`Invalid session handle: '${handle}'.`);
-  const stored = readRecord(file, sanitized);
-  if (stored && canonicalPath(stored.workspace) !== canonicalPath(workspace)) throw new Error('Session workspace mismatch.');
-}
-
 export async function cancelSession(handle: string, workspace?: string): Promise<{ cancelled: boolean; message: string }> {
   const sanitized = sanitizeHandle(handle);
   if (!sanitized) throw new Error(`Invalid session handle: '${handle}'.`);

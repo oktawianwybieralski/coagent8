@@ -243,19 +243,25 @@ export async function pruneHistoryDirectoryInternal(dir: string, extraBytes = 0,
  * Sweeps the history directory, removing sessions older than 7 days and checking
  * the total byte limit under an exclusive directory file lock.
  *
+ * @remarks
+ * Runs also while `coagent8_HISTORY=off`, which stops new archives only (#422). A missing history
+ * directory stays missing.
+ *
  * @param extraBytes - Expected additional bytes to allocate in the current write.
+ * @param options - Bounds of the wait for the directory lock.
+ * @param activeHandle - Session whose files stay whatever their age.
  * @returns Total storage bytes currently occupied after pruning.
  */
 export async function pruneHistoryDirectory(
   extraBytes = 0,
   options?: number | AbortSignal | FileLockOptions | BackendReadContext,
+  activeHandle = '',
 ): Promise<number> {
-  if (process.env.coagent8_HISTORY === 'off') return 0;
   const dir = getHistoryDir();
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  if (!(await statIfExists(dir))) return 0;
   // The sweep asks which sessions are active while it holds the lock (#417).
   ownProcessIdentity();
-  return withFileLock(path.join(dir, '.capacity.lock'), () => pruneHistoryDirectoryInternal(dir, extraBytes), options);
+  return withFileLock(path.join(dir, '.capacity.lock'), () => pruneHistoryDirectoryInternal(dir, extraBytes, activeHandle), options);
 }
 
 /**
@@ -289,12 +295,12 @@ export async function reserveCapacity(
   );
 }
 
-/** Returns bytes reserved for a write that failed. */
+/** Takes bytes that are not on disk, of a failed write or a removed file, off the directory total. Never rejects. */
 export async function releaseCapacity(dir: string, bytes: number): Promise<void> {
   try {
     await withFileLock(path.join(dir, '.capacity.lock'), () => adjustCapacityMeta(path.join(dir, '.capacity.meta'), -bytes));
   } catch {
-    // The write error is reported; a cache left high only makes the next eviction earlier,
-    // and the next directory scan recomputes it.
+    // A cache left high only makes the next eviction earlier, and the next directory scan
+    // recomputes it, so this does not hide the outcome of the write or the removal.
   }
 }
