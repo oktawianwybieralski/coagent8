@@ -2,9 +2,9 @@
  * Durable records of asynchronous delegations (`DELEGATE-001c`, `e`).
  *
  * @remarks
- * A record is written before a waiter can see the worker finish, so a wake-up always finds the
- * complete result. It outlives the MCP request, not the server: a running record whose server
- * process is gone reads as `interrupted`.
+ * A record is written before a waiter can see the worker finish, so a wake-up finds the
+ * complete result, or the note that it could not be stored. It outlives the MCP request, not the
+ * server: a running record whose server process is gone reads as `interrupted`.
  *
  * @packageDocumentation
  */
@@ -678,7 +678,7 @@ function removeEndNote(handle: string): void {
 function pruneEndNotes(now: number): void {
   const dir = endNotesDir(false);
   if (!dir) return;
-  // A waiter can name any directory: only what this code wrote there is ever removed.
+  // A waiter can name any directory: only files named like a note are removed.
   const notes = fs.readdirSync(dir).filter(name => END_NOTE_FILE.test(name));
   sweepRecords(notes, name => {
     const file = path.join(dir, name);

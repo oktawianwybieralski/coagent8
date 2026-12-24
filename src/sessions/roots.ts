@@ -94,7 +94,7 @@ export const ROOT_WATCH_MS = 1000;
 export const ROOT_SEEN_TICKS = 60;
 /** The longest a running task goes unnoted while its server lives (a minute). */
 const ROOT_SEEN_INTERVAL_MS = ROOT_WATCH_MS * ROOT_SEEN_TICKS;
-/** Roots without a running task older than this are removed when a new root is created. */
+/** Roots without a running task older than this are removed when a task starts. */
 const ROOT_RETENTION_MS = 7 * 24 * 3600 * 1000;
 
 function rootsDir(): string {
@@ -632,8 +632,8 @@ function findRoot(sought: string, holds: (task: RootTask) => boolean): RootRecor
     if (root?.tasks.some(holds)) found = root;
   });
   if (found || !unread.length) return found;
-  // Severe on purpose: one damaged root refuses each session or task without a readable root until the
-  // user acts. Taking it for no root would start work outside the limits of the damaged one.
+  // Severe on purpose: one damaged root refuses this lookup of each session or task without a readable root until
+  // the user acts. Taking it for no root would start work outside the limits of the damaged one.
   throw new ToolError(
     'PROTOCOL_ERROR',
     `${unread.map(({ error }) => error.message).join(' ')} The root of ${sought} could be a damaged one, and its limits would then be passed. Start a new task without session_handle and parent_task, restating the work. If the damaged work is no longer needed, delete its file in ${redactDiagnostic(rootsDir())} and try again.`,

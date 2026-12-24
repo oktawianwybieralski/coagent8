@@ -722,7 +722,7 @@ Every current execution needs a workspace/provider-bound disk session and lease;
 `activePid` records the CoAgent8 server process owning the active turn, not the
 backend CLI child PID. Explicit invalid/busy handles fail closed. Continuations retain
 model and effort; changing model does not inherit effort. Idle records expire after
-two hours, rate-limited ones two hours after their reset time; archive retention is
+two hours, rate-limited ones two hours after their reset time, counted up to 8 days ahead; archive retention is
 seven days. No implicit auto-resume or ephemeral mode exists. Close retains history
 unless delete_history is requested. Expired archives are removed by the first history
 flush of a turn and by the close of an open session, with coagent8_HISTORY=off too
@@ -1739,8 +1739,8 @@ null for none); `action: task` omits `originalTask`, `messages`, `queuedMessages
 `messageRequests`, `checks`, `nativeSessionId`, `projectInstructionsHash`, and internal continuation
 claimer PID fields. Async task records keep `originalTask`, `messages` and `queuedMessages` even
 when `coagent8_HISTORY=off`, so seeding and looped reviews work; finished records are pruned after 7
-days when a task starts, except `rate_limited` records with `resumeAfter`, which are kept until
-bounded `resumeAfter` (capped at 8 days) plus the 2-hour session idle lifetime. The sweeps of old
+days when a task starts, `rate_limited` records with `resumeAfter` not before the bounded
+`resumeAfter` (capped at 8 days) plus the 2-hour session idle lifetime. The sweeps of old
 tasks and of old roots do not depend on each other, and each takes one record at a time: one that is
 damaged or cannot be removed is named in a warning on stderr and stays (#412). Calling `session`
 with `action: "close"` and `delete_history: true` strips `originalTask`, `messages` and
@@ -1858,15 +1858,15 @@ writer of a claim is left, so one still running can name it; a writer that ended
 started is not its peer. The comparison covers the task's own workspace, so a worker in a subfolder
 does not see changes outside it. A check a worker runs sees the half-finished work of the others.
 
-**Root.** `delegate` without `root_handle` starts a root, in `<data>/delegations/roots/`. The limits
-are `rootLimits` of the user's configuration when the root is created: `maxCalls` 64 (first
-turns, every later backend turn of a loop and agy's recovery turn), `maxConcurrent` 8 (owner decision
-2026-11-06, with `maxCalls`), `maxChildren` 16, `maxDepth` 3, `maxMinutes` 240 and
-`graceMinutes` 60. A calling agent cannot raise them. Every reservation runs under the record's
-lock, also across server processes; a task's budget is its `timeout_ms` or the async default
-(60 minutes, configurable via `limits`), cut to what is left of the root's running time (and
-continuation grace when continuing a session of the root), and both the task handle response and
-the execution footer state which bound applied.
+**Root.** `delegate` starts a root, unless `root_handle` names one or a root holds its `parent_task` or
+`session_handle`, in `<data>/delegations/roots/`. The limits are `rootLimits` of the user's
+configuration when the root is created: `maxCalls` 64 (first turns, every later backend turn of a loop
+and agy's recovery turn), `maxConcurrent` 8 (owner decision 2026-11-06, with `maxCalls`), `maxChildren`
+16, `maxDepth` 3, `maxMinutes` 240 and `graceMinutes` 60. A calling agent cannot raise them. Every
+reservation runs under the record's lock, also across server processes; a task's budget is its
+`timeout_ms` or the async default (60 minutes, configurable via `limits`), cut to what is left of the
+root's running time (and continuation grace when continuing a session of the root), and both the task
+handle response and the execution footer state which bound applied.
 
 `maxMinutes` counts running time (#228): the union of the tasks' intervals, from a reservation to its
 end, so idle time between calls does not count and tasks running side by side count once; the call limit
@@ -1913,11 +1913,11 @@ root refuses such a lookup with `PROTOCOL_ERROR`, because it could be the one an
 passed (#412); a match is used whatever the other roots are. Naming a root does not lift this refusal
 for a session or parent that no readable root holds, since a conflict with the damaged one cannot be
 ruled out. It is lifted where the answer is known: a session created for the start is in no root, and
-`send` to a task that its named root holds stays in that root, unless a readable root holds the session.
-The `root` report shows a task whose record cannot be read as `unreadable`. Root records are kept for 7
-days without a running task, past any root's time; a session continued later starts a new root under the
-user's limits. Consult and review calls of the calling agent are not charged, and no monetary limit is
-claimed. A root has no succeeded state: a worker finishing never accepts the work. A root belongs to its
+`send` to a task that its named root holds stays in that root, unless another readable root holds the session.
+The `root` report shows a task whose record cannot be read as `unreadable`. A root record is
+removed at the start of a task when it is 7 days old and none of its tasks runs, unless that task joins
+it; a session continued after the removal starts a new root under the user's limits. An asynchronous
+consult or review is charged to a root like a delegation, a synchronous one is not, and no monetary limit is claimed. A root has no succeeded state: a worker finishing never accepts the work. A root belongs to its
 data directory; one from another is refused as unknown, so clients with different data directories share
 writer exclusion but not a budget.
 

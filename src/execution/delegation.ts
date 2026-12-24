@@ -878,7 +878,7 @@ export interface BackgroundTaskStart {
   /** Caller's pre-launch budget from server setup, so elapsed setup time is deducted cleanly. */
   callerBudget?: ExecutionBudget;
   /**
-   * The root to join and the parent to name; without either a new root starts with `limits`.
+   * The root to join and the parent to name; a new root, for a request that belongs to none, starts with `limits`.
    * `freshSession` says that the session was created for this start, so no root can hold it yet.
    */
   root?: { handle?: string; parentTask?: string; continuesTask?: string; freshSession?: boolean; limits?: Partial<RootLimits> };
@@ -920,7 +920,7 @@ export interface DelegationStart {
   /** Holds the whole work tree whatever the scope. */
   exclusive?: boolean;
   /**
-   * The root to join and the parent to name; without either a new root starts with `limits`.
+   * The root to join and the parent to name; a new root, for a request that belongs to none, starts with `limits`.
    * `freshSession` says that the session was created for this start, so no root can hold it yet.
    */
   root?: { handle?: string; parentTask?: string; continuesTask?: string; freshSession?: boolean; limits?: Partial<RootLimits> };
