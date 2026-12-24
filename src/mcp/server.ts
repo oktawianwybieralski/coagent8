@@ -250,7 +250,7 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
             },
           },
         },
-        // A task's budget keeps less for its teardown, so its execution time can end after the call's.
+        // A short task's budget keeps less for its teardown, so its execution time can end after the call's.
         { name: `approval request for model '${model}'`, signals: [signal, reqSignal, taskBudget?.executionSignal], budget },
       );
 

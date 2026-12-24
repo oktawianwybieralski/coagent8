@@ -353,7 +353,8 @@ reached the user, it names the user's own ways out (a client that shows MCP
 forms, or models.allow) and forbids the caller to change that setting. Before a
 call, the model parameter description and the client skills tell the caller to
 ask the user about a model doctor tags ask, so the form is expected, and not to
-call one tagged deny.
+call one tagged deny. When the client fails the request for the form, the refusal
+carries only the client's error.
 
 The absence of an approval prompt does not prove that a model meets a user's price
 limit. models.allow, thresholds, default-model ratios and price staleness make those

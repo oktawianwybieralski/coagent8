@@ -73,7 +73,7 @@ const forms = {
 
 /**
  * Calls the form's tool once and returns the error of the result.
- * @param form - One of `forms`.
+ * @param form - An entry of `forms`, or an object of the same shape.
  * @param options - `answer` plays the client's part once the form is shown; `spentMs` is taken from
  * the budget before the form, so the request's own timer ends before the budget's does; with
  * `hostFormMs` the user first approves the host execution form after that time.

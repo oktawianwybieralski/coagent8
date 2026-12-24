@@ -1,9 +1,9 @@
 /**
- * Commands the server runs after a delegated change (`DELEGATE-001f2`).
+ * Commands the server runs after a delegated change (`DELEGATE-001f2`) or before a review.
  *
  * @remarks
  * Owner decision 2026-11-02: a check runs with the user's account and outside any sandbox, and it
- * executes code the worker may have changed. So it runs only when the user allowed it: by an exact
+ * executes code the worker may have changed or that is under review. So it runs only when the user allowed it: by an exact
  * entry in `allowedChecks`, or through a form that says so. A calling agent cannot approve one.
  * A check is an argument list without a shell, which limits its syntax, not what it can do.
  *
@@ -84,7 +84,8 @@ export function parseCheckCommand(command: string): string[] {
  * @param checks - The checks as written.
  * @param allowed - The exact entries of `allowedChecks`.
  * @param ask - The form; absent when the client has none.
- * @throws `POLICY_DENIED` when a check is neither allowed nor approved, worded by the client's answer.
+ * @throws `POLICY_DENIED` when a check is neither allowed nor approved, worded by the client's answer;
+ * what `ask` throws passes through.
  */
 export async function approveChecks(
   checks: readonly string[],

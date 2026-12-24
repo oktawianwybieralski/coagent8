@@ -28,7 +28,7 @@ export function hostExecutionAccepted(env: NodeJS.ProcessEnv = process.env): boo
  * Passes when the user accepted host execution, otherwise asks once and records the answer.
  * @param ask - The form, or undefined where none can be shown.
  * @param signal - Ends the wait for the form.
- * @throws `POLICY_DENIED` without consent; no turn starts.
+ * @throws `POLICY_DENIED` without consent; what `ask` throws passes through. No turn starts then.
  */
 export async function ensureHostConsent(ask?: HostConsentPrompt, signal?: AbortSignal | null): Promise<void> {
   if (hostExecutionAccepted()) return;
