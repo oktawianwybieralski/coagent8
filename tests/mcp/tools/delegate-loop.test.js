@@ -20,6 +20,8 @@ const { executeTask } = require('../../../src/execution/controller.ts');
 const { createHistoryWriter } = require('../../../src/sessions/history/index.ts');
 const { createExecutionBudget } = require('../../../src/execution/runtime/budget.ts');
 const { ToolError } = require('../../../src/contracts/error.ts');
+const { adapterRegistry } = require('../../../src/backends/registry.ts');
+const { createTaskMessages } = require('../../../src/execution/message-queue.ts');
 
 const node = JSON.stringify(process.execPath);
 const PASS = `${node} -e "process.exit(0)"`;
@@ -423,6 +425,7 @@ function fixtureRepo() {
 }
 const approve = { askConsent: async () => ({ approved: true, remember: false }) };
 const MODEL = 'gpt-6.1-sol';
+const AGY_MODEL = 'gemini-3.8-flash-high';
 
 test('the tool refuses a check before any turn when the user cannot approve it', async () => {
   const repo = fixtureRepo();
@@ -483,7 +486,7 @@ test('a later turn has its own time limit, also without a limit on the task', as
       loopTurnMs: 4000,
       supervise: async (first, turn) => {
         process.env.CODEX_FIXTURE_MODE = 'interruptible';
-        stopped = await turn.fix('Now hang');
+        stopped = await turn.fix('Now hang', first);
         return stopped;
       },
     });
@@ -560,6 +563,135 @@ test('a fix turn whose time limit ends before its CLI starts ends the loop as ti
 
 test('the tool definition offers the loop', () => {
   assert.equal(getCanonicalDelegateToolDefinition().inputSchema.properties.loop.type, 'boolean');
+});
+
+/** A CLI that answers each turn with the next list of warnings. */
+async function withWarningTurns(turns, run) {
+  const original = adapterRegistry.agy;
+  let turn = 0;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: AGY_MODEL } }),
+    execute: async (_prompt, options) => {
+      for (const message of turns[turn++]) options.onEvent({ type: 'warning', message });
+      return {
+        status: 'completed',
+        isError: false,
+        truncated: false,
+        continuationAvailable: true,
+        nativeSessionId: '11111111-2222-3333-4444-555555555555',
+        model: AGY_MODEL,
+        output: `Report ${turn}.`,
+      };
+    },
+  };
+  try {
+    return await run();
+  } finally {
+    adapterRegistry.agy = original;
+  }
+}
+const delegateOnAgy = (options, repo = fixtureRepo()) =>
+  executeDelegation('Change it', 'Change it', { backend: 'agy', model: AGY_MODEL }, repo, [], null, null, {
+    ...approve,
+    requireEnvelope: false,
+    ...options,
+  });
+const failingLoop = (first, turn) =>
+  superviseChange(first, { checks: [FAIL], cwd: tempDir, signal: null, remainingMs: () => 60000, fix: turn.fix, review: async () => null });
+
+test('the loop keeps the denied actions of its first turn, marked as earlier (#407)', async () => {
+  const repo = fixtureRepo();
+  const marker = path.join(repo, '.git', 'fixed');
+  const check = `${node} -e "process.exit(require('fs').existsSync(${JSON.stringify(marker).replaceAll('"', "'")})?0:3)"`;
+  const saved = { path: process.env.AGY_PATH, mode: process.env.coagent8_FIXTURE_MODE };
+  process.env.AGY_PATH = path.resolve(__dirname, '../../fixtures/agy-cli/agy.cjs');
+  process.env.coagent8_FIXTURE_MODE = 'step-rule';
+  try {
+    const result = await delegateOnAgy(
+      {
+        supervise: (first, turn) =>
+          superviseChange(first, {
+            checks: [check],
+            cwd: repo,
+            signal: null,
+            remainingMs: () => 60000,
+            fix: (prompt, last) => {
+              process.env.coagent8_FIXTURE_MODE = 'ok';
+              fs.writeFileSync(marker, '');
+              return turn.fix(prompt, last);
+            },
+            review: async () => reviewResult('READY'),
+          }),
+      },
+      repo,
+    );
+    assert.equal(result.loop.outcome, 'passed');
+    assert.equal(result.loop.fixRounds, 1);
+    const denied = result.warnings.filter(warning => warning.includes('run_command, write_file'));
+    assert.equal(denied.length, 1, JSON.stringify(result.warnings));
+    assert.match(denied[0], /^Earlier turn: agy denied actions/);
+  } finally {
+    for (const [name, value] of [
+      ['AGY_PATH', saved.path],
+      ['coagent8_FIXTURE_MODE', saved.mode],
+    ]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test('over two fix rounds earlier warnings are marked once, not repeated, and capped (#407)', async () => {
+  const turns = [
+    ['A1', 'A2', 'A3', 'Same', 'Last'],
+    ['B1', 'Same', 'B2'],
+    ['Last', 'C1'],
+  ];
+  const result = await withWarningTurns(turns, () => delegateOnAgy({ supervise: failingLoop }));
+  assert.equal(result.loop.fixRounds, 2);
+  assert.deepEqual(result.warnings, [
+    'Last',
+    'C1',
+    // The joint cap of five takes the oldest.
+    'Earlier turn: B1',
+    'Earlier turn: Same',
+    'Earlier turn: B2',
+    'Earlier turn: A1',
+    'Earlier turn: A2',
+  ]);
+});
+
+test('a fix turn refused before it starts leaves the warnings unmarked (#407)', async () => {
+  const result = await withWarningTurns([['Still current']], () =>
+    delegateOnAgy({
+      supervise: failingLoop,
+      beforeRound: async () => {
+        throw new ToolError('ROOT_LIMIT', 'no calls left');
+      },
+    }),
+  );
+  assert.equal(result.loop.outcome, 'needs_input');
+  assert.deepEqual(result.warnings, ['Still current']);
+});
+
+test('the turn of a delivered message keeps the earlier warning, marked (#407)', async () => {
+  const messages = createTaskMessages();
+  messages.push('One more thing');
+  // The turn of a message runs within the task's budget.
+  const budget = createExecutionBudget({ totalBudgetMs: 120000 });
+  const context = { abortSignal: budget.executionSignal, budget, timeoutMs: budget.remainingExecutionMs() };
+  let result;
+  try {
+    result = await withWarningTurns([['From the first turn'], ['From the message turn']], () =>
+      delegateOnAgy({ budget, context, messages, messagePrompt: texts => texts.join('\n') }),
+    );
+  } finally {
+    budget.dispose();
+  }
+  assert.equal(result.result.output, 'Report 2.');
+  assert.deepEqual(result.warnings, ['From the message turn', 'Earlier turn: From the first turn']);
 });
 
 test(

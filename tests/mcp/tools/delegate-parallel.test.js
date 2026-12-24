@@ -1033,7 +1033,7 @@ test('a later turn of a loop is charged just before it starts, and a refusal sta
     beforeRound: refuse,
     supervise: async (first, turn) => {
       assert.equal(charged, 0, 'the first turn was charged at its reservation');
-      const fixed = await turn.fix('Again');
+      const fixed = await turn.fix('Again', first);
       assert.equal(fixed.result.error.code, 'ROOT_LIMIT');
       assert.equal(charged, 1);
       const reviewed = await turn.inRound(round =>

@@ -88,20 +88,27 @@ import { runGit } from '../workspace/git.js';
 import { canonicalPath } from '../workspace/identity.js';
 import { setTaskCanceller, type ExecutionRequest, type TaskOptions } from './controller.js';
 import { createTaskMessages, type TaskMessages } from './message-queue.js';
+import { withEarlierWarnings } from './earlier-turns.js';
 import { runTask } from './task.js';
 
 /** Longest text of earlier answers in one result, so a task of many turns stays within its record's read limit. */
 const MAX_EARLIER_OUTPUT_BYTES = 1024 * 1024;
 
+/**
+ * A later turn's result with the earlier warnings and denials. Denials are kept because what was
+ * refused stays refused access of this task, whatever a later turn did.
+ */
+function afterReplacedTurn(earlier: TaskExecutionResult, next: TaskExecutionResult): TaskExecutionResult {
+  const denials = [...(earlier.result.denials ?? []), ...(next.result.denials ?? [])];
+  return withEarlierWarnings(earlier.warnings, { ...next, result: { ...next.result, ...(denials.length ? { denials } : {}) } });
+}
+
 /** The result after one more turn: its own, with the earlier answers, warnings and denials kept. */
 function afterFurtherTurn(earlier: TaskExecutionResult, next: TaskExecutionResult): TaskExecutionResult {
   const earlierOutput = [earlier.earlierOutput, earlier.result.output].filter(text => text?.trim()).join('\n\n');
-  const denials = [...(earlier.result.denials ?? []), ...(next.result.denials ?? [])];
   return {
-    ...next,
+    ...afterReplacedTurn(earlier, next),
     ...(earlierOutput ? { earlierOutput: truncateToByteLength(earlierOutput, MAX_EARLIER_OUTPUT_BYTES) } : {}),
-    warnings: [...new Set([...earlier.warnings, ...next.warnings])],
-    result: { ...next.result, ...(denials.length ? { denials } : {}) },
   };
 }
 
@@ -324,7 +331,7 @@ export async function executeDelegation(
           fix: async (text, last) => {
             const next = await inRound(round => turn(text, laterArgs, { ...taskOptions, ...round, askConsent: undefined }));
             // A fix round's report replaces the one before it, but never the answer to a message.
-            return messages?.all().some(message => message.delivered) ? afterFurtherTurn(last, next) : next;
+            return messages?.all().some(message => message.delivered) ? afterFurtherTurn(last, next) : afterReplacedTurn(last, next);
           },
         });
         fixRounds += report.loop?.fixRounds ?? 0;

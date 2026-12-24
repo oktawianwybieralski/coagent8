@@ -2,6 +2,7 @@ import type { ToolArguments, ToolProgress } from '../arguments.js';
 import { EXECUTION_PARAMETERS } from '../schema.js';
 import type { TaskOptions } from '../../execution/controller.js';
 import { openCallScope, runTask, type CallScopeOptions } from '../../execution/task.js';
+import { withEarlierWarnings } from '../../execution/earlier-turns.js';
 import { collectReviewInput } from '../../review/index.js';
 import { assertReviewWorkspace, countChangedLines, countSnapshotLines, countStagedDrift, type GitScopeInfo } from '../../workspace/git.js';
 import { CANONICAL_TOOL_NAMES, HOST_TOOL_GUIDANCE, READ_ONLY_REVIEW_TOOL_GUIDANCE } from '../constants.js';
@@ -460,7 +461,7 @@ export async function executeReview(
             error: { code: 'PROTOCOL_ERROR', message: 'the continuation gave no usable review envelope', retryable: true },
           };
         } else {
-          outcome = next;
+          outcome = withEarlierWarnings(outcome.warnings, next);
         }
       } catch (err) {
         const code = errorCodeOf(err);

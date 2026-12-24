@@ -642,6 +642,68 @@ test('Issue #20: handleReview on agy recovers automatically from an initial sand
   }
 });
 
+test('a continued review keeps the warning of its first turn, marked as earlier (#407)', async () => {
+  const repo = path.join(tempDir, 'repo-continued-warning');
+  fs.mkdirSync(repo);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 1;\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 2;\n');
+  const original = adapterRegistry.agy;
+  let turn = 0;
+  let continuationFails = false;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async (_prompt, options) => {
+      const first = ++turn === 1;
+      if (first) options.onEvent({ type: 'warning', message: 'A tool of the first turn failed.' });
+      else if (continuationFails) throw new ToolError('PROCESS_ERROR', 'the CLI ended');
+      return {
+        status: 'completed',
+        isError: false,
+        truncated: false,
+        continuationAvailable: true,
+        nativeSessionId: '11111111-2222-3333-4444-555555555555',
+        model: 'gemini-test',
+        output: [
+          `REVIEW: ${turn}`,
+          `COVERAGE: ${first ? 'PARTIAL' : 'COMPLETE'}`,
+          'VERDICT: READY',
+          'Reviewed: a.ts',
+          'CHECKS: not run by the reviewer',
+          'END_REVIEW',
+        ].join('\n'),
+      };
+    },
+  };
+  try {
+    // The continuation keeps the model the first turn reported, which has no known price.
+    await saveConfig({
+      defaultBackend: 'agy',
+      routing: { strategy: 'fixed', allowedBackends: ['agy'] },
+      governance: { models: { allow: ['gemini-test'] } },
+    });
+    const continued = await handleReview('review', {}, repo);
+    assert.equal(turn, 2);
+    assert.match(continued.content[0].text, /^Warning: Earlier turn: A tool of the first turn failed\.$/m);
+
+    turn = 0;
+    continuationFails = true;
+    fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 3;\n');
+    const kept = await handleReview('review', {}, repo);
+    assert.equal(turn, 2);
+    assert.match(kept.content[0].text, /^Warning: A tool of the first turn failed\.$/m, 'the earlier answer stays current');
+  } finally {
+    adapterRegistry.agy = original;
+  }
+});
+
 test('review mode: async returns a task handle, runs checks/snapshot/gate identically, and exposes verdict via task/wait (#246)', async () => {
   const { handleSession, handleCancelSession } = require('../../../src/mcp/tools/session.tool.ts');
   const { stopActiveDelegations } = require('../../../src/execution/delegation.ts');
