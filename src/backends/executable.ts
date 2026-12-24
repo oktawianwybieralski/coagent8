@@ -62,14 +62,14 @@ export function configuredBackendCommand(id: ProviderId): string {
  * The command the configuration names now, to compare with the one a cached probe ran.
  * @remarks Reads the file alone: no editor setting names an executable, and this check must not
  * load another configuration snapshot within a request.
- * @returns The command, or undefined when the file is unusable or the configured copy is missing.
+ * @returns The command, or the error code that says why the configuration names none.
  */
-export function currentBackendCommand(id: ProviderId): string | undefined {
+export function currentBackendCommand(id: ProviderId): { command: string } | { error: ToolError['code'] } {
   try {
-    return backendCommand(id, readBackendExecutable(id));
+    return { command: backendCommand(id, readBackendExecutable(id)) };
   } catch (error) {
     if (!(error instanceof ToolError)) throw error;
-    return undefined;
+    return { error: error.code };
   }
 }
 

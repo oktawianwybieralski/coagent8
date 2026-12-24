@@ -30,13 +30,13 @@ interface CachedProbe {
   probeFn: CliAdapter['probe'];
   probe: AdapterProbeResult;
   /** What the configuration named when the probe started; the key only stamps what was probed. */
-  command: string | undefined;
+  configured: string;
   key: string;
   at: number;
 }
 const cache = new Map<ProviderId, CachedProbe>();
-/** The command of the latest started probe; a probe in progress is joined only for the same one. */
-const startedCommands = new Map<ProviderId, string | undefined>();
+/** What the configuration named for the latest started probe; a probe in progress is joined only for the same. */
+const startedConfigured = new Map<ProviderId, string>();
 
 interface InflightWaiter<T> {
   resolve: (value: T) => void;
@@ -343,14 +343,15 @@ export interface ProbeBackendOptions {
 export async function probeBackend(id: ProviderId, options: ProbeBackendOptions = {}): Promise<AdapterProbeResult> {
   const adapter = adapterRegistry[id];
   const cached = cache.get(id);
-  const command = currentBackendCommand(id);
+  // Serialized, so a command and the reason for having none never compare equal.
+  const configured = JSON.stringify(currentBackendCommand(id));
   if (
     !options.fresh &&
     cached &&
     cached.adapter === adapter &&
     cached.probeFn === adapter.probe &&
     Date.now() - cached.at < PROBE_TTL_MS &&
-    cached.command === command &&
+    cached.configured === configured &&
     cached.key === probeKey(cached.probe)
   ) {
     return cached.probe;
@@ -361,15 +362,15 @@ export async function probeBackend(id: ProviderId, options: ProbeBackendOptions 
   return coalesce(
     inflightKey,
     probeFn,
-    !options.fresh && startedCommands.get(id) === command,
+    !options.fresh && startedConfigured.get(id) === configured,
     async readContext => {
-      startedCommands.set(id, command);
+      startedConfigured.set(id, configured);
       const probe = await probeFn.call(adapter, readContext);
       // Transient probe errors and uninstalled probes without a command (for example a configured
       // executable that does not exist yet) are never reused, so the next call probes again.
       if (!readContext?.abortSignal?.aborted && isCurrentInflight(inflightKey, readContext)) {
         if (!probe.probeError && (probe.installed || probe.command)) {
-          cache.set(id, { adapter, probeFn, probe, command, key: probeKey(probe), at: Date.now() });
+          cache.set(id, { adapter, probeFn, probe, configured, key: probeKey(probe), at: Date.now() });
         } else {
           cache.delete(id);
         }
