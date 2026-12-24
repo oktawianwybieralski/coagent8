@@ -6,7 +6,8 @@
  * - Appends coalesced assistant deltas to `.jsonl` log without rewriting snapshots per chunk.
  * - Under `${handle}.lock`, checks for torn tails from unexpected crashes and truncates
  *   in-place to the last valid byte offset, adjusting capacity accounting.
- * - Materializes `.json` snapshot atomically upon message completion or `turn_finished`.
+ * - Materializes `.json` snapshot atomically upon `turn_finished`, or upon a complete
+ *   message while no answer streams.
  * - Holds back incomplete credentials using `computeSafeCommitPoint` from security.
  *
  * @packageDocumentation

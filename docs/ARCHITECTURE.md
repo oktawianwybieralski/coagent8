@@ -694,20 +694,21 @@ created; full other-tree review is pending.
 
 Every current execution needs a workspace/provider-bound disk session and lease;
 `activePid` records the CoAgent8 server process owning the active turn, not the
-backend CLI child PID. Explicit invalid/busy handles fail closed. Continuations
-retain model and effort; changing model does not inherit effort. Idle records
-expire after two hours; archive retention is seven days. No implicit auto-resume
-or ephemeral mode exists. Close retains history unless delete_history is requested.
-Expired archives are removed by the first history flush of a turn and by a close,
-with coagent8_HISTORY=off too (#422). delete_history needs no loadable history (#421):
-the owner is read from the log's header line, the snapshot and the session record.
-Any of them naming another workspace refuses; when none is readable, nothing is
-removed and the error names the files that stay. A file that names the owner goes last,
-and stays while the other cannot be removed, so a retry still finds the owner. Files are
-removed and taken off the total under the capacity lock, inside the session's history
-lock, so no sweep counts in between. A failed history removal does not
-keep the stored task texts, and the answer reports both. A sweep or a removal never
-creates a missing history directory.
+backend CLI child PID. Explicit invalid/busy handles fail closed. Continuations retain
+model and effort; changing model does not inherit effort. Idle records expire after
+two hours, rate-limited ones two hours after their reset time; archive retention is
+seven days. No implicit auto-resume or ephemeral mode exists. Close retains history
+unless delete_history is requested. Expired archives are removed by the first history
+flush of a turn and by the close of an open session, with coagent8_HISTORY=off too
+(#422). delete_history needs no loadable history (#421): the owner is read from the
+log's header line, the snapshot and the session record. Any of them naming another
+workspace refuses; when none is readable, nothing is removed and the error names the
+files that stay. A file that names the owner goes last, and stays while the other
+cannot be removed, so a retry still finds the owner. Files are removed and taken off
+the total under the capacity lock, inside the session's history lock, so no sweep
+counts in between. A failed history removal does not keep the stored task texts, and
+the answer reports both. A sweep or a removal never creates a missing history
+directory.
 When a project profile applies, `projectInstructionsHash` on the session record
 keeps the SHA-256 of the project instructions the session's native thread holds
 (absent = none; #335). With `wanted` (hash of current non-empty instructions,

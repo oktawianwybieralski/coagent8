@@ -578,7 +578,8 @@ export async function handleCancelSession(args: {
  * @throws When the handle is missing or invalid, the session is busy, its record names another
  * workspace, or its lock stays held: the session is then not closed. Also when the CLI's session id
  * cannot be removed from the task records: the session is then already closed, and closing it again
- * retries. `delete_history` has removed nothing in any of these cases.
+ * tries once more, as long as a task record of the session still holds that id. `delete_history` has
+ * removed nothing in any of these cases.
  */
 export async function handleCloseSession(args: ToolArguments, workspace = resolveWorkspacePath(args.workspace_path)) {
   if (typeof args.session_handle !== 'string' || !args.session_handle)

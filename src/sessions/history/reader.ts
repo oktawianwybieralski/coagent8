@@ -61,7 +61,7 @@ export function invalidateHistoryCache(handle: string): void {
  *
  * @param handle - Valid session handle.
  * @param forceLog - If true, bypasses the JSON snapshot and replays the JSONL log directly.
- * @returns History snapshot or null if no record exists.
+ * @returns History snapshot, or null when there is no history, with `forceLog` also when there is no log.
  * @throws When the stored history is damaged beyond a torn last line, or cannot be read.
  */
 export async function load(handle: string, forceLog = false): Promise<History | null> {
@@ -280,7 +280,7 @@ export async function load(handle: string, forceLog = false): Promise<History | 
 
 /**
  * Loads the complete conversation history for a given session handle.
- * Reads the latest valid `.jsonl` or `.json` event snapshot.
+ * Reads the `.jsonl` log, or the `.json` snapshot when it is as new as the log or there is no log.
  *
  * @param handle - Validated session handle string (e.g. `syn_sess_abc123`).
  * @returns History snapshot, or null if no history exists.
