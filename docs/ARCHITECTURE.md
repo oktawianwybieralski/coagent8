@@ -1992,8 +1992,8 @@ stay for good. A CLI that ends sooner shortens the wait, so only one that hangs 
 **Writer slot.** The guard is a member of the group and ends last, up to about a second after the CLI
 because it looks once per second. Until then the work tree's writer slot stays taken: a client that
 restarts its server and continues the task within that time gets `SESSION_BUSY` and can send again
-shortly after. The `kill -- -<group>` that the refusal names does not shorten this, since the guard
-ignores SIGTERM and has already sent it to the group.
+shortly after. The refusal names `kill -KILL` for a group that stays, since the guard ignores SIGTERM
+and has already sent it to the group.
 
 **Environment.** dash and busybox drop variables whose names are not identifiers (`a-b`,
 `npm_config_//registry...`, exported bash functions), so the script runs in `/bin/bash -p` where that

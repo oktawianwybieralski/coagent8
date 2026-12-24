@@ -389,7 +389,7 @@ test('the writer slot of an ended server stays taken while a worker group lives,
     err => {
       assert.equal(err.code, 'SESSION_BUSY');
       assert.match(err.message, /process group 4242/);
-      assert.match(err.message, /kill -- -4242/);
+      assert.match(err.message, /normally within a minute.*kill -KILL -- -4242/);
       return true;
     },
   );
