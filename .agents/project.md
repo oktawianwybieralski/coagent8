@@ -91,7 +91,8 @@ coordinator does not wait idle for a delegate, a review or CI.
 The [coordinator checklist](coordinator-checklist.md) gives the order of work and
 the [pr-workflow](skills/pr-workflow/SKILL.md) skill its steps. The task spec
 starts from a template in [`task-specs/`](task-specs/) and is self-contained: the issue, its `Acceptance criteria` and dated
-decisions quoted; the branch and base commit; the allowed paths (`scope`) and
+decisions quoted; the research findings with source and version; the branch and
+base commit; the allowed paths (`scope`) and
 what is out of scope, with "stop and report" when the task needs more; the
 pattern to follow and the rules that apply; the exact check commands
 (`checks`); and what to return: changed paths, assumptions, the search behind each

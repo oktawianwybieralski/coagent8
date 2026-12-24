@@ -55,7 +55,7 @@ operation. Historical plans and RFCs do not override this direction.
 | [13 Review](./.agents/rules/13-review.md) | P1 | What the reviewer checks, review and fix decisions, the CoAgent8 review envelope, release candidate binding |
 | [14 Quality gate](./.agents/rules/14-quality-gate.md) | P1 | Additional check scopes, CI, worktrees and local files, the test runner, provenance of bundles and artifacts, the full release gate |
 | [15 Cross-platform](./.agents/rules/15-cross-platform.md) | P2 | CI matrix, hidden Windows launches, process teardown, buffer bounds, Node 24 build |
-| [16 Repository and pull requests](./.agents/rules/16-repository-and-pull-requests.md) | P0 | Issue first, before a fix, red `develop`, findings, `develop` and `X.Y.x` lines, commits, pull requests and merge |
+| [16 Repository and pull requests](./.agents/rules/16-repository-and-pull-requests.md) | P0 | Issue first, research before a plan, before a fix, red `develop`, findings, `develop` and `X.Y.x` lines, commits, pull requests and merge |
 | [17 Repository settings](./.agents/rules/17-repository-settings.md) | P0 | Rulesets, required checks, trusted publishing, history recovery |
 
 A rule file stays under 24,000 bytes: Antigravity cuts a longer one. Its

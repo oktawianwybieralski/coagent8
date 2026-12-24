@@ -54,7 +54,9 @@ is proposed to the owner in an issue of its own. Held on purpose:
 1. A worktree on `chore/deps-<what>` ([rule 14](../../rules/14-quality-gate.md#worktrees-and-local-files)).
    The coordinator does updates itself (`project.md` "Agent roles").
 2. Read the release notes of every package that moves. Search the code, the issues
-   and ARCHITECTURE for a workaround the new release makes obsolete.
+   and ARCHITECTURE for a workaround the new release makes obsolete. Record what
+   you found on the issue as `Research:`
+   ([rule 16](../../rules/16-repository-and-pull-requests.md#research-before-a-plan)).
 3. Change the versions with npm (or `cargo update -p <crate>`), never by editing a
    lockfile. Keep unrelated packages where they are.
 4. Run the checks of the scope "Dependencies, build, package contents or entry
