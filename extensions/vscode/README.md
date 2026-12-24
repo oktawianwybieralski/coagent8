@@ -265,6 +265,10 @@ check the generated report for private data before submitting it.
   continued; start a new one). On macOS and Linux `agy` still gives the other
   agent your agy MCP servers and plugins, which CoAgent8 cannot turn off;
   `doctor` lists them. A turn that starts another model turn in CoAgent8 has that nested call refused.
+- **Antigravity's subagents.** An `agy` turn can start subagents and scheduled
+  work of its own. They can write files, also in a `consult` or `review`, do not
+  count against `rootLimits.maxCalls`, are not shown unless one fails to start, and
+  are missing from the reported token usage.
 - **Antigravity readiness.** `agy` may report not ready in a cached check and
   still run a turn; `doctor` with `scope: "health"` rechecks readiness.
 - **Leftover agy processes on Windows.** Cancelling an agy turn stops agy, but a

@@ -198,8 +198,9 @@ supports stdio MCP in Agent mode through the same definition, following
   behind the same seven tools, for any stdio MCP host.
 - **Your consent, your computer.** From 0.8.0 agents run on the host with
   commands, file edits and the network, only after you agree once; containers
-  or microVMs are planned (#215). CoAgent8 still verifies each CLI's tools and
-  refuses a turn it cannot confirm.
+  or microVMs are planned (#215). CoAgent8 still checks which tools a CLI loads
+  and refuses a turn it cannot confirm, except for agy on macOS and Linux (see
+  [known limitations](#known-limitations)).
 - **Second opinion and independent review.** `consult` answers a question;
   `review` checks Git changes and derives a `READY`, `BLOCKED` or `NOT_RUN` verdict
   itself instead of trusting the model's word.
@@ -889,7 +890,7 @@ All keys of `~/.coagent8/config.json` (schema in `extensions/vscode/schemas/conf
 | `projects[].root` | string (`1..1024`, absolute or `~/...`) | required | Repository or worktree path matched by `git rev-parse --git-common-dir` (worktrees match, separate clones do not). |
 | `projects[].ref` | string (`1..256`, Git ref) | required | Git ref (for example `origin/develop`) whose commit supplies `.agents/coagent8.json`, `instructions`, optional `claude.settings` (`hooks` and `attribution` only) and optional `files`. |
 | `rootLimits` | object | defaults below | Shared budget for all delegated tasks under one `root_handle`; a calling agent cannot raise these. |
-| `rootLimits.maxCalls` | integer `1..1000` | `64` | Total backend turns (first turns, fix rounds and loop reviews) in one root. |
+| `rootLimits.maxCalls` | integer `1..1000` | `64` | Total backend turns (first turns, fix rounds and loop reviews) in one root; subagents of agy are not counted. |
 | `rootLimits.maxConcurrent` | integer `1..64` | `8` | Tasks running simultaneously in one root. |
 | `rootLimits.maxChildren` | integer `1..256` | `16` | Tasks that may name one task as `parent_task`. |
 | `rootLimits.maxDepth` | integer `1..16` | `3` | Maximum parent-child chain depth in a root. |
@@ -1012,6 +1013,11 @@ Complete example `config.json`:
   plugins, which CoAgent8 cannot turn off; `doctor` lists them. A turn
   that starts another model turn in CoAgent8 (`consult`, `review`, `delegate` or
   `session` with `send`) has that nested call refused; its other tools can still be called.
+- **Antigravity's subagents.** An agy turn can start subagents and scheduled
+  work of its own, and CoAgent8 has no setting that turns them off. They can
+  write files, also in a `consult` or `review`, where only the prompt asks agy
+  not to. They do not count against `rootLimits.maxCalls`, CoAgent8 reports only
+  one that failed to start, and the reported token usage leaves them out.
 - **Antigravity readiness.** `agy` may report not ready in a cached check and
   still run a turn; `doctor` with `scope: "health"` rechecks readiness.
 - **Leftover agy processes on Windows.** Cancelling or timing out an agy turn
