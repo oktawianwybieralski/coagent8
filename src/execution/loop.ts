@@ -27,8 +27,11 @@ export interface LoopSteps {
   remainingMs: () => number;
   /** Runs the messages sent to the worker meanwhile, so the checks and the review see their work (#330). */
   runMessages?: (last: TaskExecutionResult) => Promise<TaskExecutionResult>;
-  /** One more turn in the worker's session after `last`. */
-  fix: (prompt: string, last: TaskExecutionResult) => Promise<TaskExecutionResult>;
+  /**
+   * One more turn in the worker's session after `last`. It calls `onStart` just before its backend
+   * runs: from then on the change may differ from what was checked and reviewed.
+   */
+  fix: (prompt: string, last: TaskExecutionResult, onStart: () => void) => Promise<TaskExecutionResult>;
   /** One review of the current change in a session of its own. */
   review: () => Promise<TaskExecutionResult>;
 }
@@ -104,6 +107,17 @@ function interrupted(last: TaskExecutionResult, report: LoopReport, status: 'can
 }
 
 /**
+ * A turn that failed before its backend ran has no answer: the earlier result stays, and takes how
+ * that turn ended and why.
+ */
+function notStarted(last: TaskExecutionResult, report: LoopReport, turn: TaskExecutionResult): TaskExecutionResult {
+  const { error } = turn.result;
+  const status = error ? terminalStatusOf(error.code) : 'failed';
+  const stopped = ended(last, report, status === 'failed' ? 'worker_failed' : status);
+  return { ...stopped, isError: true, result: { ...stopped.result, status, isError: true, error } as TaskExecutionResult['result'] };
+}
+
+/**
  * Runs the loop after the worker's first turn.
  * @param first - The result of that turn.
  * @returns The last worker result, with what the server observed in `loop`.
@@ -163,21 +177,19 @@ export async function superviseChange(first: TaskExecutionResult, steps: LoopSte
 
     if (round >= LOOP_FIX_ROUNDS) return ended(last, report, failed.length ? 'checks_failed' : 'review_blocked');
     const prompt = fixPrompt(round + 1, failed, findings);
-    // A later change invalidates earlier evidence, also when the turn making it fails.
-    const evidence = { checks: report.checks, review: report.review };
-    report.checks = [];
-    delete report.review;
+    let started = false;
     try {
-      const fixed = await steps.fix(prompt, last);
-      // Refused before its turn: the change is what it was, and the caller decides.
-      if (fixed.result.error?.code === 'ROOT_LIMIT' || fixed.result.error?.code === 'ABORTED') {
-        const unchanged: LoopReport = { ...report, checks: evidence.checks, ...(evidence.review ? { review: evidence.review } : {}) };
-        return fixed.result.error.code === 'ABORTED'
-          ? interrupted(last, unchanged, 'cancelled')
-          : ended(last, unchanged, 'needs_input', fixed.result.error.message);
-      }
+      const fixed = await steps.fix(prompt, last, () => {
+        started = true;
+        report.fixRounds = round + 1;
+        // A later change invalidates earlier evidence, also when the turn making it fails.
+        report.checks = [];
+        delete report.review;
+      });
+      // A limit refuses a turn, the first or a recovery one of its adapter: the caller decides.
+      if (fixed.result.error?.code === 'ROOT_LIMIT') return ended(last, report, 'needs_input', fixed.result.error.message);
+      if (!started) return notStarted(last, report, fixed);
       last = fixed;
-      report.fixRounds = round + 1;
     } catch (err) {
       const code = errorCodeOf(err);
       const status = terminalStatusOf(code);

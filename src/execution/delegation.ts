@@ -329,8 +329,18 @@ export async function executeDelegation(
           inRound,
           runMessages,
           messages: () => (messages?.all() ?? []).map(message => message.text),
-          fix: async (text, last) => {
-            const next = await inRound(round => turn(text, laterArgs, { ...taskOptions, ...round, askConsent: undefined }));
+          fix: async (text, last, onStart) => {
+            const next = await inRound(round =>
+              turn(text, laterArgs, {
+                ...taskOptions,
+                ...round,
+                askConsent: undefined,
+                onTurnStart: async () => {
+                  await round.onTurnStart?.();
+                  onStart();
+                },
+              }),
+            );
             // A fix round's report replaces the one before it, but never the answer to a message.
             return messages?.all().some(message => message.delivered) ? afterFurtherTurn(last, next) : afterReplacedTurn(last, next);
           },
@@ -803,8 +813,8 @@ export interface Supervision {
   runMessages: (last: TaskExecutionResult) => Promise<TaskExecutionResult>;
   /** Every message accepted so far, for the reviewer. */
   messages: () => readonly string[];
-  /** One more turn of the worker's session after `last`. */
-  fix: (prompt: string, last: TaskExecutionResult) => Promise<TaskExecutionResult>;
+  /** One more turn of the worker's session after `last`; calls `onStart` just before its backend runs. */
+  fix: (prompt: string, last: TaskExecutionResult, onStart: () => void) => Promise<TaskExecutionResult>;
 }
 
 /** Supervises a change after the worker's first turn, with the writer held; returns the last result. */
