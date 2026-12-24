@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execSync } = require('node:child_process');
+const { replaceFileSync } = require('../replace-file.cjs');
 const argv = process.argv.slice(2);
 const env = process.env;
 if (argv.includes('--version')) {
@@ -43,7 +44,7 @@ if (argv.at(-1) === '/usage') {
     setInterval(() => {}, 1000);
     return;
   }
-  if (env.CLAUDE_FIXTURE_CAPTURE) fs.writeFileSync(env.CLAUDE_FIXTURE_CAPTURE, JSON.stringify({ argv, stdin: '' }));
+  if (env.CLAUDE_FIXTURE_CAPTURE) replaceFileSync(env.CLAUDE_FIXTURE_CAPTURE, JSON.stringify({ argv, stdin: '' }));
   const usage = JSON.parse(fs.readFileSync(path.join(__dirname, 'recordings', 'usage-subscription.json'), 'utf8'));
   if (env.CLAUDE_FIXTURE_USAGE === 'api-key') usage.result = 'You are currently using API billing.';
   if (env.CLAUDE_FIXTURE_USAGE === 'model-turn') {
@@ -133,7 +134,7 @@ function readOptionalArgFile(flag) {
 function capture() {
   if (!env.CLAUDE_FIXTURE_CAPTURE) return;
   const user = records.find(record => record.type === 'user');
-  fs.writeFileSync(
+  replaceFileSync(
     env.CLAUDE_FIXTURE_CAPTURE,
     JSON.stringify({
       argv,
@@ -431,9 +432,7 @@ function answer() {
     // The turn keeps running until an interrupt arrives (2.1.289 output shapes, recorded live).
     interruptible = setInterval(() => {}, 1000);
     if (env.CLAUDE_FIXTURE_READY) {
-      const tmp = `${env.CLAUDE_FIXTURE_READY}.tmp.${process.pid}`;
-      fs.writeFileSync(tmp, JSON.stringify({ pid: process.pid, sessionId, scenario, state: 'running' }));
-      fs.renameSync(tmp, env.CLAUDE_FIXTURE_READY);
+      replaceFileSync(env.CLAUDE_FIXTURE_READY, JSON.stringify({ pid: process.pid, sessionId, scenario, state: 'running' }));
     }
   }
 }
