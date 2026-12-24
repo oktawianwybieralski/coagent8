@@ -135,7 +135,7 @@ export async function handleSendTaskMessage(
     const existing = readTask(idempotentHandle);
     if (existing) {
       if (existing.requestFingerprint !== fingerprint) {
-        throw new ToolError('INPUT_LIMIT', `request_id '${requestId!.slice(0, 80)}' was already used for a different delegation.`);
+        throw new ToolError('INPUT_LIMIT', `request_id '${requestId!.slice(0, 80)}' was already used for a different request.`);
       }
       return formatTaskStarted(existing, { role: 'delegate', clientName: options.clientName, delivery: 'continued' });
     }

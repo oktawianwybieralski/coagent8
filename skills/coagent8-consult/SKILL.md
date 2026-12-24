@@ -35,7 +35,8 @@ the conversation.
    turn starts. With `wakeup: background_wait`, start `wait_argv` verbatim as a
    background command (with `wait_env` when present) to wake when it exits;
    otherwise read the result later with `session` (`action: "task"`) or run
-   `wait_argv`.
+   `wait_argv`. With `mode: "async"`, a `request_id` makes a retry of the same call
+   return the existing task instead of starting another turn.
 6. Before calling a model that `coagent8-doctor` tags `ask` (expensive,
    unpriced or on the user's ask list), tell the user its price and that the
    server will show an approval form, and let them choose it or a cheaper model.

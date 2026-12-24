@@ -34,7 +34,9 @@ Text the user typed with this command names the scope or the review focus.
    (with `wait_env` when present) to wake when it exits; otherwise read the result
    later with `session` (`action: "task"`) or run `wait_argv`. Do not edit the work
    tree while the review runs. The finished task result includes the review and the
-   server verdict.
+   server verdict. With `mode: "async"`, a `request_id` makes a retry of the same call
+   return the existing task instead of starting another turn, also after the work tree
+   changed: use a new id to review the new state.
 5. Read the result. The reviewer's `VERDICT:` in the body is its judgement; the
    server's `Verdict: READY`, `Verdict: BLOCKED (reason)` or `Verdict: NOT_RUN (reason)`
    in the footer is the gate decision. `NOT_RUN` means no judgement was reached

@@ -896,7 +896,7 @@ test('two identical starts at once run one worker', async () => {
   assert.equal(readRoot(rootHandle).calls, 1);
   await assert.rejects(
     handleDelegate({ ...args, root_handle: rootHandle }, repo, null, null, approve),
-    /already used for a different delegation/,
+    /already used for a different request/,
   );
   await handleCancelSession({ root_handle: rootHandle });
 });

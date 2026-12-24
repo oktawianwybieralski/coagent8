@@ -111,8 +111,8 @@ The retired src/constants.ts forwarding module has no compatibility exemption.
 
 | Tool | Contract |
 | --- | --- |
-| consult | Plain second opinion; proposal required, optional `task_type` (`architecture`, `debug`, `implementation`), `context_files` (alias `file_paths`) and `specific_questions` |
-| review | Git review the reviewer reads itself in one turn (REVIEW-002, #282), `scope` (alias `target`), State Envelope and server-derived READY/BLOCKED/NOT_RUN (#284); approved `checks` run by the server first (REVIEW-003); `reviewer_checks` (`none` \| `run`, #296) |
+| consult | Plain second opinion; proposal required, optional `task_type` (`architecture`, `debug`, `implementation`), `context_files` (alias `file_paths`), `specific_questions` and `request_id` (async idempotency per workspace) |
+| review | Git review the reviewer reads itself in one turn (REVIEW-002, #282), `scope` (alias `target`), State Envelope and server-derived READY/BLOCKED/NOT_RUN (#284); approved `checks` run by the server first (REVIEW-003); `reviewer_checks` (`none` \| `run`, #296) and `request_id` (async idempotency per workspace) |
 | delegate | Host turn (after consent) that edits the work tree, with `task`, `scope`, `checks`, `request_id` (async idempotency per workspace), `root_handle` and `parent_task`; disjoint writers per work tree under a root budget; observed Git changes reported apart from the answer ([DELEGATE-001w](#write-delegation-delegate-001w)); returns a task handle at once, `wait` and caller wake-up, optional server-owned `loop` ([DELEGATE-001c](#asynchronous-delegation-and-caller-wake-up-delegate-001c)) |
 | doctor | Default model view (cached): per backend its models, efforts, output prices, default and approval need; scope health: installation/auth/profile evidence, server version and runtime build (`version (short digest)`), runtime path, defaults, quotas |
 | session | Workspace-scoped list (`mine`), history or messages only (`from: start|end`, `cursor`, `limit`), a delegation's task record with a progress view (elapsed time against the budget; from a backward history scan of at most 4 pages of 50 events, redacted like diagnostics: the running tool matched by tool id, the latest 10 events and the last assistant text, redacted whole before its end is taken and omitted when only a fragment was read; for a running delegate the files changed so far, by Git status entries compared both ways with the status at its start plus committed paths, no file content read, every Git read lock-free under one 5 s deadline; a part that cannot be read or established is `unavailable`), a root's limits and tasks, close (with optional `delete_history`); continuation uses session_handle |
@@ -1855,8 +1855,10 @@ succeeded state: a worker finishing never accepts the work. A root belongs to it
 one from another is refused as unknown, so clients with different data directories share
 writer exclusion but not a budget.
 
-**Start, in order.** A repeated `request_id` returns its task. Otherwise the id is claimed with an
-exclusive file while its task has no record, so two identical starts run one worker: the other gets
+**Start, in order.** A repeated `request_id` returns its task; `delegate`, `consult` and `review` take it for
+`mode: "async"` and ignore it for `sync`. It stands for the role, the call's arguments and a review's effective
+`reviewer_checks`, not for the work tree, so a repeated review returns its earlier task after the tree changed
+(#387). Otherwise the id is claimed with an exclusive file while its task has no record, so two identical starts run one worker: the other gets
 `SESSION_BUSY`, or the task once it exists. Then the root is reserved, the writer acquired, the checks
 approved, consent obtained, the root checked and bound to the session once more, and the task record
 written, in that order, just before the turn. The time of a form counts against the task's budget, and the

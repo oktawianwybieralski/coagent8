@@ -11,8 +11,7 @@ import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode } from './as
 export function getCanonicalConsultToolDefinition() {
   return {
     name: CANONICAL_TOOL_NAMES.CONSULT,
-    description:
-      'Second opinion on a question, design, bug or plan. Sync by default; mode async returns a task_handle (read via wait_argv or session task).',
+    description: 'Second opinion on a question, design, bug or plan. Sync by default; see mode for async.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -30,6 +29,7 @@ export function getCanonicalConsultToolDefinition() {
         // Accepted alias of context_files.
         file_paths: { type: 'array', items: { type: 'string' } },
         specific_questions: { type: 'string', description: 'Extra questions or criteria.' },
+        request_id: { type: 'string' },
         ...EXECUTION_PARAMETERS,
       },
       required: ['proposal'],
