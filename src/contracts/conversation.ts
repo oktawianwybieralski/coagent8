@@ -5,7 +5,7 @@
  */
 
 import type { ProviderId } from './provider.js';
-import type { ExecutionError } from './error.js';
+import type { ErrorCode, ExecutionError } from './error.js';
 
 /**
  * Tokens one turn used, as the backend reported them (`AX-001a`).
@@ -29,6 +29,16 @@ export interface TokenUsage {
 }
 
 export type TerminalStatus = 'completed' | 'failed' | 'cancelled' | 'timed_out';
+
+/**
+ * The terminal status of work that an error stopped. A cancellation and an ended time limit are
+ * not failures of the work (#199): `ABORTED` is `cancelled`, `TIMEOUT` is `timed_out`, and any
+ * other code is `failed`.
+ */
+export function terminalStatusOf(code: ErrorCode): Exclude<TerminalStatus, 'completed'> {
+  if (code === 'ABORTED') return 'cancelled';
+  return code === 'TIMEOUT' ? 'timed_out' : 'failed';
+}
 
 export type ConversationPayload =
   | { type: 'turn_started' }

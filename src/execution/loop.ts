@@ -10,7 +10,7 @@
  *
  * @packageDocumentation
  */
-import { ToolError } from '../contracts/error.js';
+import { errorCodeOf, terminalStatusOf } from '../contracts/index.js';
 import type { CheckResult, LoopReport, TaskExecutionResult } from '../contracts/execution.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { runCheck } from './checks.js';
@@ -57,7 +57,7 @@ export async function reviewOnAnotherBackend(
     try {
       backend = await pick(excluded);
     } catch (err) {
-      const stopped = err instanceof ToolError && (err.code === 'ABORTED' || err.code === 'TIMEOUT');
+      const stopped = terminalStatusOf(errorCodeOf(err)) !== 'failed';
       if (!stopped && !pickCaller) {
         pickCaller = true;
         excluded.delete(caller!);
@@ -131,9 +131,9 @@ export async function superviseChange(first: TaskExecutionResult, steps: LoopSte
       try {
         reviewed = await steps.review();
       } catch (err) {
-        const code = err instanceof ToolError ? err.code : undefined;
-        if (code === 'ABORTED') return interrupted(last, report, 'cancelled');
-        if (code === 'TIMEOUT') return interrupted(last, report, 'timed_out');
+        const code = errorCodeOf(err);
+        const status = terminalStatusOf(code);
+        if (status !== 'failed') return interrupted(last, report, status);
         const needsUser = code === 'POLICY_DENIED' || code === 'PRICE_LIMIT' || code === 'ROOT_LIMIT';
         return ended(last, report, needsUser ? 'needs_input' : 'review_failed', (err as Error).message);
       }
@@ -179,9 +179,9 @@ export async function superviseChange(first: TaskExecutionResult, steps: LoopSte
       last = fixed;
       report.fixRounds = round + 1;
     } catch (err) {
-      const code = err instanceof ToolError ? err.code : undefined;
-      if (code === 'ABORTED') return interrupted(last, report, 'cancelled');
-      if (code === 'TIMEOUT') return interrupted(last, report, 'timed_out');
+      const code = errorCodeOf(err);
+      const status = terminalStatusOf(code);
+      if (status !== 'failed') return interrupted(last, report, status);
       const needsUser = code === 'POLICY_DENIED' || code === 'PRICE_LIMIT' || code === 'ROOT_LIMIT';
       return ended(last, report, needsUser ? 'needs_input' : 'worker_failed', (err as Error).message);
     }

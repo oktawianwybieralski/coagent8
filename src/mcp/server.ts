@@ -32,7 +32,14 @@ import { handleLegacyAlias, legacyAliasToolDefinitions } from './tools/legacy.js
 import { runToolDefinition, handleRun } from './tools/run.tool.js';
 import { issueToolDefinition, handleIssue } from './tools/issue.tool.js';
 import { formatExecutionResult, setResultStyle, withWorkspace } from './result.js';
-import { ToolError, errorCodeOf, type ExecutionBudget, type BackendReadContext, type MonotonicClock } from '../contracts/index.js';
+import {
+  ToolError,
+  errorCodeOf,
+  terminalStatusOf,
+  type ExecutionBudget,
+  type BackendReadContext,
+  type MonotonicClock,
+} from '../contracts/index.js';
 import { createExecutionBudget } from '../execution/runtime/budget.js';
 import { listSessions, isBudgetExpired } from '../sessions/session.js';
 import { combineSignals } from '../storage/lock.js';
@@ -587,7 +594,7 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
         return formatExecutionResult(
           provider,
           {
-            status: code === 'ABORTED' ? 'cancelled' : code === 'TIMEOUT' ? 'timed_out' : 'failed',
+            status: terminalStatusOf(code),
             isError: true,
             output: '',
             ...(requestedModel ? { model: requestedModel } : {}),

@@ -46,7 +46,7 @@ import {
   type ExecutionError,
   type TerminalStatus,
 } from '../contracts/index.js';
-import { errorCodeOf } from '../contracts/index.js';
+import { errorCodeOf, terminalStatusOf } from '../contracts/index.js';
 import { redactDiagnostic } from '../security/redaction.js';
 
 /** Default buffer ceiling per output channel (stdout/stderr) in bytes (512 KiB). */
@@ -335,7 +335,7 @@ function failure(code: ExecutionError['code'], message: string): RunCommandResul
     stderr: '',
     exitCode: null,
     signal: null,
-    status: code === 'ABORTED' ? 'cancelled' : code === 'TIMEOUT' ? 'timed_out' : 'failed',
+    status: terminalStatusOf(code),
     error: { code, message: redactDiagnostic(message), retryable: code === 'TIMEOUT' },
     isTruncated: false,
   };
@@ -346,7 +346,7 @@ function failure(code: ExecutionError['code'], message: string): RunCommandResul
  * with its `TIMEOUT` error as the reason, which stays a timeout; any other reason is a
  * cancellation.
  */
-function abortOutcome(signal: AbortSignal | null | undefined, cancelled: string): [ExecutionError['code'], string] {
+export function abortOutcome(signal: AbortSignal | null | undefined, cancelled: string): [ExecutionError['code'], string] {
   const reason: unknown = signal?.aborted ? signal.reason : undefined;
   return errorCodeOf(reason, 'ABORTED') === 'TIMEOUT' ? ['TIMEOUT', (reason as Error).message] : ['ABORTED', cancelled];
 }

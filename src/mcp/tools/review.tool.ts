@@ -8,7 +8,8 @@ import { CANONICAL_TOOL_NAMES, HOST_TOOL_GUIDANCE, READ_ONLY_REVIEW_TOOL_GUIDANC
 import { formatExecutionResult } from '../result.js';
 import type { BackendReadContext } from '../../contracts/execution.js';
 import { combineSignals } from '../../storage/lock.js';
-import { ToolError } from '../../contracts/error.js';
+import { errorCodeOf, ToolError, type ErrorCode, type ExecutionError } from '../../contracts/error.js';
+import { terminalStatusOf } from '../../contracts/conversation.js';
 import { approveChecks, parseCheckCommand, runCheck, type CheckApprovalPrompt } from '../../execution/checks.js';
 import type { CheckResult } from '../../contracts/execution.js';
 import {
@@ -444,7 +445,7 @@ export async function executeReview(
       !abortSignal?.aborted
     ) {
       continued++;
-      let failed: { status: string; error: { code: string; message: string; retryable: boolean } } | undefined;
+      let failed: { status: string; error: ExecutionError } | undefined;
       try {
         const next = await turn(outcome);
         if (next.isError) {
@@ -462,7 +463,7 @@ export async function executeReview(
           outcome = next;
         }
       } catch (err) {
-        const code = err instanceof ToolError ? err.code : 'PROCESS_ERROR';
+        const code = errorCodeOf(err);
         failed = {
           status: 'failed',
           error: { code, message: err instanceof Error ? err.message : String(err), retryable: false },
@@ -529,10 +530,10 @@ function unfinished(outcome: TaskExecutionResult): boolean {
 }
 
 /** The terminal state of a stopped continuation, by its status or its error code; undefined when it simply failed. */
-function stoppedStatus(status: string, code: string): 'cancelled' | 'timed_out' | undefined {
-  if (status === 'cancelled' || code === 'ABORTED') return 'cancelled';
-  if (status === 'timed_out' || code === 'TIMEOUT') return 'timed_out';
-  return undefined;
+function stoppedStatus(status: string, code: ErrorCode): 'cancelled' | 'timed_out' | undefined {
+  if (status === 'cancelled' || status === 'timed_out') return status;
+  const byCode = terminalStatusOf(code);
+  return byCode === 'failed' ? undefined : byCode;
 }
 
 /** The earlier outcome, its findings kept as the partial answer, ending as the call did. */
