@@ -10,8 +10,8 @@ const { runCommand } = require('../../src/execution/process.ts');
 const { guardedCommand, guardedStartFailure } = require('../../src/execution/runtime/server-death-guard.ts');
 const { isProcessAlive, isProcessGroupAlive } = require('../../src/sessions/activity.ts');
 
-// #186: a server that dies without its teardown leaves no process of a turn behind. The real server
-// runs over stdio with fixture CLIs; only process groups and descendants the fixtures report are read.
+// #186: a server that dies without its teardown leaves no process of a turn's group behind. The real server
+// runs over stdio with fixture CLIs; the processes checked are the ones the fixtures report.
 
 const skip = process.platform === 'win32' ? 'POSIX process groups; on Windows the job helper ends the tree' : false;
 const FIXTURES = path.resolve(__dirname, '../fixtures');

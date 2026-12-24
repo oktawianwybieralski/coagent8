@@ -75,7 +75,7 @@ const MAX_PROMPT_BYTES = 4 * 1024 * 1024;
 export const INTERRUPT_GRACE_MS = DEFAULT_TEARDOWN_GRACE_MS;
 /** Default POSIX time between `SIGTERM` and `SIGKILL` for an owned process group. */
 export const SIGNAL_GRACE_MS = 250;
-/** Upper bound for a released guard to leave its process group; closing its pipe then ends the group. */
+/** Upper bound for a released guard to leave its process group; after it the signals of the teardown reach the guard too. */
 const GUARD_RELEASE_MS = 250;
 /** Interval of the checks whether an owned process group has ended. */
 const GROUP_CHECK_MS = 10;
@@ -233,8 +233,9 @@ function signalOwnedGroup(groupId: number, signal: NodeJS.Signals | 0, quiet = s
 /**
  * Stops a process this supervisor spawned (layer 2) without selecting anything by PID.
  *
- * - On Windows: `proc.kill()` terminates the owned root through its handle, then waits
- *   (bounded) for its exit. Node descendants in the root's libuv job exit with it.
+ * - On Windows: closing the stop pipe ends the job of the helper; without the helper `proc.kill()`
+ *   terminates the owned root through its handle. Then waits (bounded) for its exit. Node
+ *   descendants in the root's libuv job exit with it.
  * - On POSIX: Signals the detached process group (`-proc.pid`) with `SIGTERM`, waits
  *   for the grace period, and escalates to `SIGKILL`. A group that has ended ends the
  *   teardown, without the rest of the grace period.

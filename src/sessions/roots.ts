@@ -134,7 +134,7 @@ export function isRootTaskServerAlive(task: RootTask): boolean {
 
 /**
  * Whether a task may still be using its root: not ended, and its server lives or, on POSIX, a worker
- * of its dead server does, for the seconds until it is stopped (#186).
+ * of its dead server does, normally for the seconds until its guard ends it (#186).
  */
 export function isRootTaskActive(task: RootTask): boolean {
   if (task.endedAt) return false;

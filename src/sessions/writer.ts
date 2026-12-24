@@ -3,16 +3,17 @@
  *
  * @remarks
  * Every client runs its own server process, and clients may use different CoAgent8 data
- * directories, so the writer record lives in the work tree's own Git directory, which every
- * process working there shares; each linked worktree has its own. A writer of the whole tree has
+ * directories, so the writer record lives in the work tree's own Git directory, which every process
+ * working there shares; each linked worktree has its own. A writer of the whole tree has
  * `coagent8-writer.json`; each writer of a path claim has its own file in `coagent8-writers/`, so its
  * synchronous updates need no lock. The storage lock guards only the short acquire and release
- * transactions; an overlapping writer is refused at once rather than queued. A claim is a
- * scheduling agreement and not a sandbox: a worker can still reach another worker's paths.
- * An ended writer of a claim stays as a tombstone until no writer of a claim is left, so that one
- * still running can name the paths others held during its run. A record whose server process is gone is taken over, unless a POSIX process group
- * of its worker still lives: that group ends some seconds after its server (#186), and until then it
- * could still write. A random token names the owning call, so a release never removes another call's record.
+ * transactions; an overlapping writer is refused at once rather than queued. A claim is a scheduling
+ * agreement and not a sandbox: a worker can still reach another worker's paths. An ended writer of a
+ * claim stays as a tombstone until no writer of a claim is left, so that one still running can name the
+ * paths others held during its run. A record whose server process is gone is taken over, unless a
+ * worker start was not finished or a POSIX process group of its worker still lives: that group normally
+ * ends some seconds after its server (#186), and until then it could still write. A random token names
+ * the owning call, so a release never removes another call's record.
  *
  * @packageDocumentation
  */
