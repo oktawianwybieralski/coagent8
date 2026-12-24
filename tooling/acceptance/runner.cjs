@@ -6,8 +6,8 @@
  * N2-N4 through the installed runtime and the real backend CLIs, and produces
  * verifiable evidence JSON bound to artifact digests, host versions, and the
  * runtime version actually started. Processes run through the runtime's
- * supervisor (`runCommand`): shell-free, bounded output, owned teardown.
- * Persisted diagnostics go through the runtime's diagnostic redaction.
+ * supervisor (`runCommand`): no command text parsed by a shell, bounded output, owned
+ * teardown. Persisted diagnostics go through the runtime's diagnostic redaction.
  */
 require('tsx/cjs');
 const fs = require('node:fs');

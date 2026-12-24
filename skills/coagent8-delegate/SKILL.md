@@ -65,8 +65,8 @@ the user's authority; the delegated agent never does.
 **Server loop.** With `loop: true` the server itself runs `checks`, then an independent
 review on another backend, returns failures to the agent for up to two fix rounds,
 and reports all of it once, in the block "Loop by CoAgent8". Use it when you would
-otherwise supervise those rounds. Each check is one command with arguments, without
-a shell, and runs with the user's rights, outside any sandbox, on code the agent may
+otherwise supervise those rounds. Each check is one command with arguments that no
+shell parses, and runs with the user's rights, outside any sandbox, on code the agent may
 have changed: tell the user, because the server asks them on a form unless the exact
 command is in `allowedChecks` of their configuration. You cannot approve it. Some
 clients answer the form without showing it, so when the refusal says the client

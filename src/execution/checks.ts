@@ -5,7 +5,7 @@
  * Owner decision 2026-11-02: a check runs with the user's account and outside any sandbox, and it
  * executes code the worker may have changed or that is under review. So it runs only when the user allowed it: by an exact
  * entry in `allowedChecks`, or through a form that says so. A calling agent cannot approve one.
- * A check is an argument list without a shell, which limits its syntax, not what it can do.
+ * A check is an argument list that no shell parses, which limits its syntax, not what it can do.
  *
  * @packageDocumentation
  */
@@ -68,7 +68,7 @@ export function parseCheckCommand(command: string): string[] {
       if (word !== null) words.push(word);
       word = null;
     } else if ('|&;<>`$()\n'.includes(char)) {
-      throw refuse(`uses '${char}': it runs without a shell, so name one command and its arguments.`);
+      throw refuse(`uses '${char}': no shell parses it, so name one command and its arguments.`);
     } else {
       word = (word ?? '') + char;
     }
