@@ -655,6 +655,73 @@ test('an agy fix turn stopped before agy launches leaves the round, the evidence
   }
 });
 
+test('a message whose agy turn stops before agy launches is not delivered, and the answer stays (#439)', async t => {
+  const cases = [
+    { name: 'cancelled', status: 'cancelled', reason: /Cancelled before launch/, stop: controller => controller.abort() },
+    {
+      // The profile check of agy turns runs on Windows only (#224).
+      name: 'profile with an MCP server',
+      skip: process.platform !== 'win32',
+      status: 'completed',
+      reason: /so the turn did not start/,
+      stop: () => {
+        process.env.coagent8_FIXTURE_AGY_MCP = JSON.stringify([['added', 'enabled']]);
+      },
+    },
+  ];
+  const saved = process.env.AGY_PATH;
+  process.env.AGY_PATH = path.resolve(__dirname, '../../fixtures/agy-cli/agy.cjs');
+  try {
+    for (const { name, skip, status, reason, stop } of cases) {
+      await t.test(name, { skip }, async () => {
+        const controller = new AbortController();
+        const messages = createTaskMessages();
+        const message = messages.push('One more thing');
+        const marks = [];
+        const budget = createExecutionBudget({ totalBudgetMs: 120000 });
+        const context = { abortSignal: budget.executionSignal, budget, timeoutMs: budget.remainingExecutionMs() };
+        try {
+          const result = await executeDelegation(
+            'Change it',
+            'Change it',
+            { backend: 'agy', model: AGY_MODEL },
+            fixtureRepo(),
+            [],
+            controller.signal,
+            null,
+            {
+              ...approve,
+              requireEnvelope: false,
+              budget,
+              context,
+              messages,
+              messagePrompt: texts => texts.join('\n'),
+              onMessagesDelivered: async () => {
+                marks.push(message.delivered);
+              },
+              // Runs after the message is taken for its turn and before the adapter.
+              beforeRound: async () => stop(controller),
+            },
+          );
+          assert.deepEqual(marks, [true, false], 'the mark is stored, then taken back');
+          assert.deepEqual(messages.waiting(), [message]);
+          assert.match(messages.refusal, reason);
+          assert.equal(result.result.status, status);
+          assert.equal(result.result.error, undefined);
+          assert.match(result.result.output, /Final \*\*Markdown\*\*/);
+          assert.equal(result.earlierOutput, undefined);
+        } finally {
+          budget.dispose();
+        }
+      });
+    }
+  } finally {
+    delete process.env.coagent8_FIXTURE_AGY_MCP;
+    if (saved === undefined) delete process.env.AGY_PATH;
+    else process.env.AGY_PATH = saved;
+  }
+});
+
 test('a started fix turn that is cancelled counts and leaves no earlier evidence (#409)', async () => {
   const repo = fixtureRepo();
   const script = path.join(repo, '.git', 'turns.json');

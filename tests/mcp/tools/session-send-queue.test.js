@@ -511,6 +511,77 @@ test('when root call limit is reached before the queued turn starts, the first c
   assert.match(done.result.text, /Message not delivered \(Root root_\w+ used its 1 calls\.\): "Blocked by root maxCalls"/);
 });
 
+test('a message whose turn never launched its CLI is stored as not delivered and is not repeated by a later send (#439)', async () => {
+  const repo = fixtureRepo();
+  const originalAgy = adapterRegistry.agy;
+  const prompts = [];
+  let release;
+  const held = new Promise(resolve => {
+    release = resolve;
+  });
+  let taskHandle = '';
+  let during;
+  const answer = output => ({
+    status: 'completed',
+    isError: false,
+    output,
+    nativeSessionId: '11111111-2222-3333-4444-555555555555',
+    model: 'gemini-worker',
+    truncated: false,
+    continuationAvailable: true,
+  });
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, version: 'fixture', config: { defaultModel: 'gemini-worker' } }),
+    execute: async prompt => {
+      prompts.push(prompt);
+      if (prompts.length === 1) {
+        await held;
+        return answer('ANSWER_BEFORE_REFUSAL');
+      }
+      if (prompts.length === 2) {
+        during = readTask(taskHandle);
+        const error = { code: 'POLICY_DENIED', message: 'fixture refusal, so the turn did not start', retryable: false };
+        return { status: 'failed', isError: true, output: '', error, truncated: false, continuationAvailable: false, notLaunched: true };
+      }
+      return answer('ANSWER_OF_CONTINUATION');
+    },
+  };
+  try {
+    await saveConfig({
+      defaultBackend: 'codex',
+      rootLimits: {},
+      routing: { strategy: 'fixed', allowedBackends: ['codex', 'agy'] },
+      governance: { models: { allow: ['gemini-worker'], ask: [], deny: [] } },
+    });
+    const started = await handleDelegate({ task: 'Change a.ts', backend: 'agy', model: 'gemini-worker' }, repo, null, null, approve);
+    taskHandle = started.structuredContent.taskHandle;
+    await waitFor(() => prompts.length === 1, 'the first turn to start');
+    await handleSession({ action: 'send', task_handle: taskHandle, message: 'REFUSED_MESSAGE' }, repo, approve);
+    release();
+
+    const done = await finished(taskHandle);
+    assert.deepEqual(during.messages, ['REFUSED_MESSAGE'], 'stored as possibly heard while its turn runs');
+    assert.equal(done.state, 'completed', done.result.text);
+    assert.equal(done.messages, undefined);
+    assert.deepEqual(done.queuedMessages, ['REFUSED_MESSAGE']);
+    assert.match(done.result.text, /ANSWER_BEFORE_REFUSAL/);
+    assert.match(done.result.text, /Message not delivered \(fixture refusal, so the turn did not start\): "REFUSED_MESSAGE"/);
+
+    const sent = await handleSession({ action: 'send', task_handle: taskHandle, message: 'LATER_MESSAGE' }, repo, approve);
+    const continued = await finished(sent.structuredContent.taskHandle);
+    assert.equal(continued.state, 'completed', continued.result.text);
+    assert.deepEqual(continued.messages, ['LATER_MESSAGE']);
+    assert.equal(prompts.length, 3);
+    assert.match(prompts[2], /LATER_MESSAGE/);
+    assert.doesNotMatch(prompts[2], /REFUSED_MESSAGE/);
+  } finally {
+    release();
+    adapterRegistry.agy = originalAgy;
+  }
+});
+
 test('close race: a push after the queue closes waits for the task to settle, fails with SESSION_BUSY, and starts nothing', async () => {
   const repo = fixtureRepo();
   const log = setupTurnScript([{ reply: 'ONLY_TURN_ANSWER' }]);

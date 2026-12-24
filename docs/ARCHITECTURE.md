@@ -1783,15 +1783,18 @@ completed: charged to the root like a fix round, within the rest of the task's b
 consent form. From then on the task's result keeps the answers of all turns in order, fix rounds
 included; its `RESULT` section is the last turn's. In a loop, messages run before the checks of a
 round; one that arrives later, up to the end of the loop, gets its turn afterwards whatever the
-checks and the review said, unless the worker itself failed. That changes the reviewed work, so the
-loop starts again with fresh checks and review (`fixRounds` adds up). The review instructions name
-every accepted message; the reviewer's session gets none. When the turn of a message is refused
-before it starts, for whatever reason, the finished work stays the task's result and a warning
-names the message with the reason; so does the end of a task that failed, was cancelled or ran out
-of time with messages waiting. The task closes the list in the same tick in which it sees nothing
-waiting: a message that comes later waits for the task to end and is answered with `SESSION_BUSY`,
-starting nothing, so it cannot undo a `cancel`. A task of another live server process is refused
-with `SESSION_BUSY`.
+checks and the review said, unless the worker itself failed. That changes the reviewed work, so
+the loop starts again with fresh checks and review (`fixRounds` adds up). The review instructions
+name every accepted message; the reviewer's session gets none. A message with a turn of its own is
+stored as delivered just before the adapter runs, so the record of a server that dies in the turn
+says it may have been heard. When that turn is refused before it starts, or ends with a result
+marked `notLaunched` (#439), for whatever reason, the mark is taken back, the message stays in
+`queuedMessages`, the finished work stays the task's result and a warning names the message with
+the reason; so does the end of a task that failed, was cancelled or ran out of time with messages
+waiting. The task closes the list in the same tick in which it sees nothing waiting: a message
+that comes later waits for the task to end and is answered with `SESSION_BUSY`, starting nothing,
+so it cannot undo a `cancel`. A task of another live server process is refused with
+`SESSION_BUSY`.
 
 For an ended `delegate` task, `send` (`delivery: "continued"`) runs through the same server
 execution setup, consent, price limit, writer claim, nested-turn refusal, job helper requirement
