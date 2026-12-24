@@ -345,7 +345,8 @@ The calling agent cannot approve. A decline or cancel the client returns without
 showing the form (Claude Code 2.1.317 declines, Codex 0.164 cancels; #135, #140)
 is reported as the client's answer, not a user's refusal. Consent is request/model-bound and precedes session acquisition/model
 execution; metadata probes may precede it. The form wait is bounded by the remaining
-time of the call and follows cancellation. Real UI display still needs client-specific acceptance.
+time of the call and of its task, whichever ends first, and follows
+cancellation. Real UI display still needs client-specific acceptance.
 A refusal tells the caller to inform the user and to switch models only if the
 user asks; it never advises another model by itself (AX-003). When no form
 reached the user, it names the user's own ways out (a client that shows MCP
