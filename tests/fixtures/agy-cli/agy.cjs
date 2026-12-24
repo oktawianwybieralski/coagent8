@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { replaceFileSync } = require('../replace-file.cjs');
 const args = process.argv.slice(2);
 if (process.env.coagent8_FIXTURE_LAUNCH_LOG) {
   fs.appendFileSync(
@@ -165,7 +166,7 @@ function run() {
       return;
     }
     if (process.env.coagent8_FIXTURE_CAPTURE)
-      fs.writeFileSync(
+      replaceFileSync(
         process.env.coagent8_FIXTURE_CAPTURE,
         JSON.stringify({ args, prompt, nested: process.env.COAGENT8_NESTED_TURN ?? null }),
       );
@@ -208,7 +209,7 @@ function run() {
     return;
   }
   if (process.env.coagent8_FIXTURE_CAPTURE) {
-    fs.writeFileSync(
+    replaceFileSync(
       process.env.coagent8_FIXTURE_CAPTURE,
       JSON.stringify({
         args,
@@ -617,10 +618,10 @@ function run() {
   // starts it detached (no console, no job), as a child of a native, non-libuv CLI would be.
   if (mode === 'native-descendant') {
     const marker = process.env.coagent8_FIXTURE_MARKER;
-    const descendant = `const fs=require('node:fs');const m=process.argv[1];let n=0;const end=Date.now()+20000;
-      const timer=setInterval(()=>{if(fs.existsSync(m+'.stop')||Date.now()>end){clearInterval(timer);fs.writeFileSync(m+'.exited','1');return;}fs.writeFileSync(m,String(++n));},50);`;
+    const descendant = `const fs=require('node:fs');const {replaceFileSync}=require(process.argv[2]);const m=process.argv[1];let n=0;const end=Date.now()+20000;
+      const timer=setInterval(()=>{if(fs.existsSync(m+'.stop')||Date.now()>end){clearInterval(timer);fs.writeFileSync(m+'.exited','1');return;}replaceFileSync(m,String(++n));},50);`;
     require('node:child_process')
-      .spawn(process.execPath, ['-e', descendant, marker], {
+      .spawn(process.execPath, ['-e', descendant, marker, require.resolve('../replace-file.cjs')], {
         stdio: 'ignore',
         windowsHide: true,
         detached: process.env.coagent8_FIXTURE_DESCENDANT === 'outside-job',

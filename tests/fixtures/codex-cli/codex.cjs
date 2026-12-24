@@ -8,6 +8,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { replaceFileSync } = require('../replace-file.cjs');
 const args = process.argv.slice(2);
 const mode = process.env.CODEX_FIXTURE_MODE || 'success';
 if (args.includes('--version')) {
@@ -127,7 +128,7 @@ const notify = (method, params) => send({ method, params });
 function capture() {
   if (!process.env.CODEX_FIXTURE_CAPTURE) return;
   const turn = records.find(record => record.method === 'turn/start');
-  fs.writeFileSync(
+  replaceFileSync(
     process.env.CODEX_FIXTURE_CAPTURE,
     JSON.stringify({
       args,
