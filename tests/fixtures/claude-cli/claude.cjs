@@ -103,6 +103,9 @@ const recordings = {
   'large-tool-result': ['success-partial', 0],
   'oversized-record': ['success-partial', 0],
   'run-hooks': ['success-partial', 0],
+  'usage-interruptible': ['success-partial', 0],
+  'usage-error': ['success-partial', 1],
+  'usage-error-silent': ['success-partial', 1],
 };
 const [file, exitCode] = recordings[scenario] || [];
 if (!file) {
@@ -229,6 +232,39 @@ function notificationTurn(task, text, index) {
     },
   ];
 }
+// `usage-*` (#397): after the recorded call, a call of a subagent and a main-loop call whose
+// `message_delta` never arrives, so its output count is the placeholder of `message_start`.
+function unfinishedCalls() {
+  const start = (id, parent, usage) => ({
+    type: 'stream_event',
+    session_id: sessionId,
+    parent_tool_use_id: parent,
+    event: { type: 'message_start', message: { id, usage } },
+  });
+  return [
+    start('msg_subagent', 'toolu_agent_1', { input_tokens: 900, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }),
+    start('msg_unfinished', null, {
+      input_tokens: 2,
+      cache_creation_input_tokens: 100,
+      cache_read_input_tokens: 6580,
+      cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 100 },
+      output_tokens: 1,
+    }),
+    // The last line: its warning tells a test that all the lines before it were read.
+    { type: 'usage_calls_sent' },
+  ];
+}
+// An `error_during_execution` result can carry zeroed usage (Agent SDK documentation "Track cost and usage").
+const zeroedError = () => ({
+  type: 'result',
+  subtype: 'error_during_execution',
+  is_error: true,
+  session_id: sessionId,
+  errors: [],
+  total_cost_usd: 0,
+  usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 },
+  modelUsage: {},
+});
 function runFixtureHooks() {
   if (scenario !== 'run-hooks') return [];
   const raw = readOptionalArgFile('--settings') || valueOf('--settings');
@@ -318,6 +354,29 @@ function answer() {
       event.type === 'result'
     )
       continue;
+    if (scenario === 'usage-interruptible' && event.type === 'result') {
+      out.push(...unfinishedCalls());
+      continue;
+    }
+    // A resumed turn first gets the notification turn of an earlier task, with a call of its own.
+    if (scenario === 'usage-interruptible' && valueOf('--resume') && event.subtype === 'init') {
+      const earlier = notificationTurn({ ...TASK, run_id: 'run-0' }, 'The earlier command finished.', 0).slice(3);
+      earlier.splice(1, 0, unfinishedCalls()[1]);
+      earlier[1] = { ...earlier[1], event: { ...earlier[1].event, message: { ...earlier[1].event.message, id: 'msg_earlier' } } };
+      out.push(...earlier);
+    }
+    if (scenario === 'usage-error' && event.type === 'result') {
+      out.push(...unfinishedCalls(), zeroedError());
+      continue;
+    }
+    // `usage-error-silent`: the failed turn reported no call of its own.
+    if (scenario === 'usage-error-silent') {
+      if (event.type === 'stream_event') continue;
+      if (event.type === 'result') {
+        out.push(zeroedError());
+        continue;
+      }
+    }
     if (scenario === 'streaming-interruptible') {
       if (event.subtype !== 'init') continue;
       out.push(
@@ -405,7 +464,10 @@ function answer() {
     // CLAUDE_FIXTURE_TASK_MS sets how long the task runs.
     setTimeout(
       () => {
-        for (const event of notificationTurn(TASK, 'Final report: sleep 25 completed.', 1)) send(event);
+        const events = notificationTurn(TASK, 'Final report: sleep 25 completed.', 1);
+        // CLAUDE_FIXTURE_NOTIFICATION_FAILED: the notification turn fails before it reports a call.
+        if (env.CLAUDE_FIXTURE_NOTIFICATION_FAILED) events.splice(-1, 1, { ...zeroedError(), origin: events.at(-1).origin });
+        for (const event of events) send(event);
       },
       Number(env.CLAUDE_FIXTURE_TASK_MS || 500),
     );
@@ -414,6 +476,8 @@ function answer() {
     setTimeout(
       () => {
         const events = notificationTurn(TASK, 'Notification turn running...', 1);
+        // CLAUDE_FIXTURE_NOTIFICATION_CALL: the notification turn's model call, cut off by the interrupt.
+        if (env.CLAUDE_FIXTURE_NOTIFICATION_CALL) send(unfinishedCalls()[1]);
         for (const event of events.slice(0, -1)) send(event);
         activeNotificationOrigin = events.at(-1).origin;
         interruptible = setInterval(() => {}, 1000);
@@ -427,7 +491,8 @@ function answer() {
     scenario === 'interruptible' ||
     scenario === 'ignore-interrupt' ||
     scenario === 'streaming-interruptible' ||
-    scenario === 'resume-notification-interruptible'
+    scenario === 'resume-notification-interruptible' ||
+    scenario === 'usage-interruptible'
   ) {
     // The turn keeps running until an interrupt arrives (2.1.289 output shapes, recorded live).
     interruptible = setInterval(() => {}, 1000);

@@ -12,6 +12,7 @@ const {
   executeClaude,
   probe,
 } = require('../../../src/backends/claude/adapter.ts');
+const { ToolError } = require('../../../src/contracts/index.ts');
 const MODEL = 'claude-sonnet-4-6';
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
@@ -992,4 +993,141 @@ test('#341: Claude honors maxEventLineBytes (default, lower, higher, null), cont
       if (prevDir === undefined) delete process.env.coagent8_DIR;
       else process.env.coagent8_DIR = prevDir;
     }
+  }));
+
+// The recorded call (6,590 input, 48 output) and a call of 6,682 input without its `message_delta`.
+const EARLY_USAGE = {
+  source: 'provider',
+  inputTokens: 13272,
+  cachedInputTokens: 11150,
+  cacheWriteInputTokens: 2110,
+  cacheWriteLongInputTokens: 2110,
+  outputTokens: 48,
+  reasoningTokens: 41,
+  totalTokens: 13320,
+  incomplete: true,
+};
+
+/** Runs a fixture turn that is stopped, with `reason`, once it shows that it is waiting. */
+function stoppedTurn(dir, reason, options = {}) {
+  const controller = new AbortController();
+  return executeClaude('x', {
+    cwd: dir,
+    model: MODEL,
+    abortSignal: controller.signal,
+    ...options,
+    onEvent: e => {
+      if (e.type === 'warning' && e.message.includes('usage_calls_sent')) controller.abort(reason);
+    },
+  });
+}
+
+test('#397: a Claude turn that is cancelled or times out reports the usage of its model calls as incomplete', () =>
+  withFixture(async ({ dir }) => {
+    process.env.CLAUDE_FIXTURE_SCENARIO = 'usage-interruptible';
+    const cancelled = await stoppedTurn(dir);
+    assert.equal(cancelled.status, 'cancelled');
+    assert.deepEqual(cancelled.usage, EARLY_USAGE);
+    const timedOut = await stoppedTurn(dir, new ToolError('TIMEOUT', 'Time limit reached.'));
+    assert.equal(timedOut.status, 'timed_out');
+    assert.deepEqual(timedOut.usage, EARLY_USAGE);
+  }));
+
+test('#397: the call of a skipped earlier notification turn is not counted', () =>
+  withFixture(async ({ dir }) => {
+    process.env.CLAUDE_FIXTURE_SCENARIO = 'usage-interruptible';
+    const resumed = await stoppedTurn(dir, undefined, { nativeSessionId: '859bbd7d-81ae-440c-b76a-a80e596d0fa5' });
+    assert.equal(resumed.status, 'cancelled');
+    assert.deepEqual(resumed.usage, EARLY_USAGE, 'the calls of the resumed turn itself');
+  }));
+
+test('#397: an error_during_execution result with zeroed usage does not replace the usage of the model calls', () =>
+  withFixture(async ({ dir }) => {
+    process.env.CLAUDE_FIXTURE_SCENARIO = 'usage-error';
+    const result = await executeClaude('x', { cwd: dir, model: MODEL });
+    assert.equal(result.status, 'failed');
+    assert.deepEqual(result.usage, EARLY_USAGE);
+  }));
+
+test('#397: a cancelled notification turn adds its call to the usage of the prompt result', () =>
+  withFixture(async ({ dir }) => {
+    process.env.CLAUDE_FIXTURE_SCENARIO = 'notification-interruptible';
+    process.env.CLAUDE_FIXTURE_TASK_MS = '50';
+    process.env.CLAUDE_FIXTURE_NOTIFICATION_CALL = '1';
+    const controller = new AbortController();
+    const cancelled = await executeClaude('x', {
+      cwd: dir,
+      model: MODEL,
+      abortSignal: controller.signal,
+      onEvent: e => {
+        if (e.type === 'assistant_message' && e.text === 'Notification turn running...') controller.abort();
+      },
+    });
+    assert.equal(cancelled.status, 'cancelled');
+    assert.deepEqual(cancelled.usage, EARLY_USAGE);
+  }));
+
+test('#397: a Claude turn that runs to its end reports the usage of its result alone', () =>
+  withFixture(async ({ dir }) => {
+    const result = await executeClaude('x', { cwd: dir, model: MODEL });
+    assert.deepEqual(result.usage, {
+      source: 'provider',
+      inputTokens: 6590,
+      cachedInputTokens: 4570,
+      cacheWriteInputTokens: 2010,
+      cacheWriteLongInputTokens: 2010,
+      outputTokens: 48,
+      reasoningTokens: 41,
+      totalTokens: 6638,
+    });
+  }));
+
+test('#397: a notification turn cancelled before its model call keeps the usage of the prompt result, marked incomplete', () =>
+  withFixture(async ({ dir }) => {
+    process.env.CLAUDE_FIXTURE_SCENARIO = 'notification-interruptible';
+    process.env.CLAUDE_FIXTURE_TASK_MS = '50';
+    const controller = new AbortController();
+    const cancelled = await executeClaude('x', {
+      cwd: dir,
+      model: MODEL,
+      abortSignal: controller.signal,
+      onEvent: e => {
+        if (e.type === 'assistant_message' && e.text === 'Notification turn running...') controller.abort();
+      },
+    });
+    assert.equal(cancelled.status, 'cancelled');
+    assert.equal(cancelled.usage?.incomplete, true);
+    assert.equal(cancelled.usage.inputTokens, 6590);
+    assert.equal(cancelled.usage.outputTokens, 48);
+
+    // An interrupted turn that reported no count has no usage at all.
+    process.env.CLAUDE_FIXTURE_SCENARIO = 'streaming-interruptible';
+    const stopping = new AbortController();
+    const silent = await executeClaude('x', {
+      cwd: dir,
+      model: MODEL,
+      abortSignal: stopping.signal,
+      onEvent: e => {
+        if (e.type === 'assistant_delta') stopping.abort();
+      },
+    });
+    assert.equal(silent.status, 'cancelled');
+    assert.equal(silent.usage, undefined);
+  }));
+
+test('#397: a failed Claude result with zeroed usage and no calls states no usage and keeps earlier counts', () =>
+  withFixture(async ({ dir }) => {
+    process.env.CLAUDE_FIXTURE_SCENARIO = 'usage-error-silent';
+    const first = await executeClaude('x', { cwd: dir, model: MODEL });
+    assert.equal(first.status, 'failed');
+    assert.equal(first.usage, undefined);
+
+    process.env.CLAUDE_FIXTURE_SCENARIO = 'background-task';
+    process.env.CLAUDE_FIXTURE_TASK_MS = '50';
+    process.env.CLAUDE_FIXTURE_NOTIFICATION_FAILED = '1';
+    const notified = await executeClaude('x', { cwd: dir, model: MODEL });
+    assert.equal(notified.status, 'completed', notified.error?.message);
+    assert.equal(notified.usage.incomplete, true);
+    assert.equal(notified.usage.inputTokens, 6590);
+    assert.equal(notified.usage.outputTokens, 48);
   }));

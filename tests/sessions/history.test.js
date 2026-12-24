@@ -808,7 +808,11 @@ test('AX-001f: a turn keeps its token usage in history, and turns without usage 
   second.accept({ type: 'user_message', text: 'second' });
   second.accept({ type: 'turn_finished', status: 'completed' });
   await second.flush();
-  // Invalid usage (a negative or an unknown field) is refused like any invalid event.
+  const stopped = createHistoryWriter(sess.sessionHandle, tempDir, 'agy', randomUUID());
+  stopped.accept({ type: 'turn_started' });
+  stopped.accept({ type: 'turn_finished', status: 'cancelled', usage: { ...usage, incomplete: true } });
+  await stopped.flush();
+  // Invalid usage (a negative, a false flag or an unknown field) is refused like any invalid event.
   const third = createHistoryWriter(sess.sessionHandle, tempDir, 'agy', randomUUID());
   assert.throws(
     () => third.accept({ type: 'turn_finished', status: 'completed', usage: { source: 'provider', inputTokens: -1 } }),
@@ -818,11 +822,16 @@ test('AX-001f: a turn keeps its token usage in history, and turns without usage 
     () => third.accept({ type: 'turn_finished', status: 'completed', usage: { source: 'provider', bogus: 3 } }),
     /Invalid token usage/,
   );
+  assert.throws(
+    () => third.accept({ type: 'turn_finished', status: 'completed', usage: { source: 'provider', incomplete: false } }),
+    /Invalid token usage/,
+  );
   const page = await readHistory(sess.sessionHandle, tempDir, undefined, 100);
   const finished = page.events.filter(e => e.type === 'turn_finished');
-  assert.equal(finished.length, 2);
+  assert.equal(finished.length, 3);
   assert.deepEqual(finished[0].usage, usage);
   assert.equal(finished[1].usage, undefined, 'a turn without usage loads unchanged');
+  assert.deepEqual(finished[2].usage, { ...usage, incomplete: true });
 });
 
 test('latest-page and backward pagination traverse a 1000-event consolidated history without gaps or duplicates', async () => {

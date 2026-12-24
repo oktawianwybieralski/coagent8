@@ -7,6 +7,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { abortOutcome, DEFAULT_TIMEOUT_MS, EVENT_LINE_LIMIT_HINT, MAX_EVENT_LINE_BYTES, runCommand } from '../../execution/process.js';
 import { summarizeQuotaWindows } from '../quota.js';
+import { reportedUsage, sumUsage } from '../token-usage.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 import { resolveCliCommand } from '../../execution/cli-resolver.js';
@@ -106,21 +107,6 @@ export function createRetryIdMapper(initialIds?: Iterable<string>): (id: string)
     used.add(fallback);
     return fallback;
   };
-}
-
-function mergeUsage(first: TerminalExecutionResult['usage'], second: TerminalExecutionResult['usage']): TerminalExecutionResult['usage'] {
-  if (!first || !second) return undefined;
-  const merged: NonNullable<TerminalExecutionResult['usage']> = { source: 'provider' };
-  if (typeof first.inputTokens === 'number' && typeof second.inputTokens === 'number') {
-    merged.inputTokens = first.inputTokens + second.inputTokens;
-  }
-  if (typeof first.outputTokens === 'number' && typeof second.outputTokens === 'number') {
-    merged.outputTokens = first.outputTokens + second.outputTokens;
-  }
-  if (typeof first.totalTokens === 'number' && typeof second.totalTokens === 'number') {
-    merged.totalTokens = first.totalTokens + second.totalTokens;
-  }
-  return merged;
 }
 
 /** Caps caller timeout to the operation's default bound (`EXEC-001-T08e`). */
@@ -735,7 +721,7 @@ export async function execute(
           nativeSessionId: sessionId,
           threadId: sessionId,
           continuationAvailable: Boolean(sessionId),
-          usage: s.usage,
+          usage: reportedUsage(s.usage),
           model: s.model ?? targetModel,
         };
       }
@@ -758,7 +744,7 @@ export async function execute(
           actionDenied: s.actionDenied || s2.actionDenied,
           deniedActions: [...new Set([...s.deniedActions, ...s2.deniedActions])].slice(0, MAX_DENIED_ACTIONS),
           truncated: s.truncated || s2.truncated,
-          usage: mergeUsage(s.usage, s2.usage),
+          usage: sumUsage([s.usage, s2.usage]),
         };
       }
     }
@@ -878,6 +864,7 @@ export async function execute(
           : 'completed';
   return {
     ...s,
+    usage: reportedUsage(s.usage),
     nativeSessionId: effectiveSessionId,
     // agy may omit the model from `init`; then the requested model is the best known.
     model: s.model ?? targetModel,

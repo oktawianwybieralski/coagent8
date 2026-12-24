@@ -397,6 +397,53 @@ function run() {
     return;
   }
 
+  // Usage of agy 1.6.4 (Windows, native turn of 2026-12-24, #397): each `agent_response` step sends
+  // it once, when `DONE`, and the result's is their sum. `usage-steps` hangs before a result;
+  // `usage-error` ends with a failed result that carries zeroed usage.
+  if (mode === 'usage-steps' || mode === 'usage-complete' || mode === 'usage-error') {
+    const usage = (input_tokens, output_tokens, thinking_tokens, cache_read_tokens, total_tokens) => ({
+      input_tokens,
+      output_tokens,
+      thinking_tokens,
+      cache_read_tokens,
+      total_tokens,
+    });
+    const step = (step_index, state, extra) =>
+      send({ event: 'step_update', step_update: { conversation_id: sid, step_index, step_type: 'agent_response', state, ...extra } });
+    // An earlier value of step 1, which the later one replaces.
+    step(1, 'DONE', { usage: usage(1, 1, 1, 0, 2) });
+    const steps = [
+      [1, usage(12338, 280, 183, 0, 12618)],
+      [3, usage(2542, 107, 10, 10107, 2649)],
+      [5, usage(2187, 107, 10, 10600, 2294)],
+      [7, usage(2187, 27, 23, 10738, 2214)],
+    ];
+    for (const [index, counts] of steps) {
+      step(index, 'ACTIVE', {});
+      step(index, 'DONE', { usage: counts });
+    }
+    step(9, 'ACTIVE', { text_delta: 'waiting' });
+    if (mode === 'usage-steps') {
+      setInterval(() => {}, 1000);
+      return;
+    }
+    send({
+      event: 'result',
+      result:
+        mode === 'usage-error'
+          ? { conversation_id: sid, status: 'ERROR', error: 'internal backend crash', usage: usage(0, 0, 0, 0, 0) }
+          : { conversation_id: sid, status: 'SUCCESS', response: 'waiting', usage: usage(19254, 521, 226, 31445, 19775) },
+    });
+    return;
+  }
+
+  // `usage-error-silent`: a failed result with zeroed usage and no step before it.
+  if (mode === 'usage-error-silent') {
+    const usage = { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 };
+    send({ event: 'result', result: { conversation_id: sid, status: 'ERROR', error: 'internal backend crash', usage } });
+    return;
+  }
+
   // Tool steps of agy 1.6.3 (Windows, native turns of 2026-12-23, #327) with synthetic paths and ids.
   // `step-<kind>` answers, `step-<kind>-empty` ends without an answer and answers on the recovery turn.
   if (mode.startsWith('step-')) {
@@ -470,7 +517,16 @@ function run() {
   if (mode.startsWith('sandbox-denied')) {
     if (mode === 'sandbox-denied-recover' && isRecoveryTurn) {
       if (process.env.coagent8_FIXTURE_RETRY_HANG === '1') {
+        // Its warning tells a test that the recovery turn is running.
+        send({ event: 'recovery_waiting' });
         setInterval(() => {}, 1000);
+        return;
+      }
+      // coagent8_FIXTURE_RETRY_ERROR: the recovery fails, with `zero` also with zeroed usage.
+      const retryError = process.env.coagent8_FIXTURE_RETRY_ERROR;
+      if (retryError) {
+        const zeroed = retryError === 'zero' ? { usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } } : {};
+        send({ event: 'result', result: { conversation_id: sid, status: 'ERROR', error: 'internal backend crash', ...zeroed } });
         return;
       }
       const rawRecovered = process.env.coagent8_FIXTURE_RECOVER_RESPONSE || 'Recovered answer from read_file without shell commands.';
@@ -500,7 +556,9 @@ function run() {
           response: recoveredText,
           duration_seconds: 0.5,
           num_turns: 1,
-          usage: { input_tokens: 15, output_tokens: 25, total_tokens: 40 },
+          ...(process.env.coagent8_FIXTURE_RETRY_NO_USAGE === '1'
+            ? {}
+            : { usage: { input_tokens: 15, output_tokens: 25, total_tokens: 40 } }),
         },
       });
       return;

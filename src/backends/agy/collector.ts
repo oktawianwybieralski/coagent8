@@ -2,8 +2,8 @@
 import { BufferLimitError } from '../../execution/runtime/stream.js';
 import { StreamReducer } from '../../execution/stream-reducer.js';
 import { redactDiagnostic } from '../../security/redaction.js';
-import { validEventIdentifier, type AdapterEvent, type ExecutionError } from '../../contracts/index.js';
-import type { TerminalExecutionResult } from '../types.js';
+import { validEventIdentifier, type AdapterEvent, type ExecutionError, type TokenUsage } from '../../contracts/index.js';
+import { ENDED_EARLY, failedResultUsage, sumUsage } from '../token-usage.js';
 import { extractStructuredGeminiError } from './errors.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 /** Distinct unknown event types reported per turn; later ones are ignored silently. */
@@ -19,6 +19,8 @@ const PERMISSION_MODE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
  * `jetski: ... a tool required the "read_file" permission ... auto-denied`.
  */
 const STDERR_DENIED_PERMISSION = /required the "([A-Za-z][A-Za-z0-9_]{0,39})" permission/;
+/** Upper bound of the steps whose usage is kept, so a runaway stream cannot grow memory. */
+const MAX_USAGE_STEPS = 10_000;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
 /**
@@ -34,6 +36,33 @@ function stepDenial(message: unknown): 'rule-or-hook' | 'headless' | undefined {
   if (!message.startsWith('permission check failed for ')) return undefined;
   if (message.endsWith('Matches user-configured deny rule.')) return 'rule-or-hook';
   return message.includes(': user denied permission to run command:') ? 'headless' : undefined;
+}
+
+/**
+ * Reads one agy usage object.
+ * @returns The counts, or undefined when it holds none.
+ * @remarks `input_tokens` and `total_tokens` leave out `cache_read_tokens`, and `thinking_tokens`
+ * is part of `output_tokens` (agy 1.6.4 on Windows, 2026-12-24). Here input and total count
+ * the cached part, when the object states it.
+ */
+function readUsage(raw: unknown): TokenUsage | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const u = raw as Record<string, unknown>;
+  const count = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined);
+  const read = count(u.cache_read_tokens),
+    input = count(u.input_tokens),
+    output = count(u.output_tokens),
+    total = count(u.total_tokens),
+    thinking = count(u.thinking_tokens);
+  const usage: TokenUsage = {
+    source: 'provider',
+    ...(input !== undefined ? { inputTokens: input + (read ?? 0) } : {}),
+    ...(read !== undefined ? { cachedInputTokens: read } : {}),
+    ...(output !== undefined ? { outputTokens: output } : {}),
+    ...(thinking !== undefined ? { reasoningTokens: thinking } : {}),
+    ...(total !== undefined ? { totalTokens: total + (read ?? 0) } : {}),
+  };
+  return Object.keys(usage).length > 1 ? usage : undefined;
 }
 
 /**
@@ -66,7 +95,10 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
   const ignoredTypes = new Set<string>();
   let messageId = 'assistant-1';
   let messageNumber = 1;
-  let usage: TerminalExecutionResult['usage'];
+  let resultUsage: TokenUsage | undefined;
+  let resultFailed = false;
+  // Keyed by `step_index`: a later value of a step replaces the earlier one.
+  const stepUsage = new Map<unknown, TokenUsage>();
 
   function recordDeniedAction(name: unknown, names = deniedActions): boolean {
     if (typeof name !== 'string' || !DENIED_ACTION_NAME.test(name)) return false;
@@ -139,13 +171,8 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
         reducer.setFinalAnswer(e.response);
         onEvent?.({ type: 'assistant_message', messageId: 'final', text: e.response });
       }
-      if (e.usage && typeof e.usage === 'object') {
-        const u = e.usage as Record<string, unknown>;
-        usage = { source: 'provider' };
-        if (typeof u.input_tokens === 'number') usage.inputTokens = u.input_tokens;
-        if (typeof u.output_tokens === 'number') usage.outputTokens = u.output_tokens;
-        if (typeof u.total_tokens === 'number') usage.totalTokens = u.total_tokens;
-      }
+      resultUsage = readUsage(e.usage);
+      resultFailed = statusStr === 'error';
       return;
     }
 
@@ -184,12 +211,11 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
           if (reducer.getTotalBytes() > reducer.maxTotalBytes) throw new BufferLimitError('Public answer exceeds budget.');
           onEvent?.({ type: 'assistant_delta', messageId: key, text: u.text_delta });
         }
-        if (u.usage && typeof u.usage === 'object') {
-          const rawU = u.usage as Record<string, unknown>;
-          usage = { source: 'provider' };
-          if (typeof rawU.input_tokens === 'number') usage.inputTokens = rawU.input_tokens;
-          if (typeof rawU.output_tokens === 'number') usage.outputTokens = rawU.output_tokens;
-          if (typeof rawU.total_tokens === 'number') usage.totalTokens = rawU.total_tokens;
+        const counts = readUsage(u.usage);
+        const step = u.step_index ?? Symbol();
+        if (counts && (stepUsage.has(step) || stepUsage.size < MAX_USAGE_STEPS)) {
+          // A step's counts are only a part of the turn's.
+          stepUsage.set(step, { ...counts, incomplete: true });
         }
         return;
       }
@@ -316,13 +342,8 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
         }
       }
 
-      const rawStats = (resObj.usage || resObj.stats) as Record<string, unknown> | undefined;
-      if (rawStats && typeof rawStats === 'object') {
-        usage = { source: 'provider' };
-        if (typeof rawStats.input_tokens === 'number') usage.inputTokens = rawStats.input_tokens;
-        if (typeof rawStats.output_tokens === 'number') usage.outputTokens = rawStats.output_tokens;
-        if (typeof rawStats.total_tokens === 'number') usage.totalTokens = rawStats.total_tokens;
-      }
+      resultUsage = readUsage(resObj.usage || resObj.stats);
+      resultFailed = statusStr === 'error';
       return;
     }
 
@@ -333,6 +354,16 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
       ignoredTypes.add(unknownType);
       onEvent?.({ type: 'warning', message: redactDiagnostic(`Ignored unknown Gemini event type: ${unknownType}`) });
     }
+  }
+
+  /**
+   * A successful `result` states the whole turn; without its usage the steps' incomplete sum
+   * stands. A turn without a `result` and without steps is {@link ENDED_EARLY}.
+   */
+  function turnUsage(): TokenUsage | undefined {
+    const steps = sumUsage([...stepUsage.values()]);
+    if (resultFailed) return failedResultUsage(resultUsage, steps);
+    return resultUsage ?? steps ?? (terminal ? undefined : ENDED_EARLY);
   }
 
   function snapshot() {
@@ -349,7 +380,7 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
         : [...new Set([...deniedActions, ...headlessStepTools])].slice(0, MAX_DENIED_ACTIONS),
       lengthLimited,
       answeredLast,
-      usage,
+      usage: turnUsage(),
       truncated: reducer.isTruncated(),
     };
   }

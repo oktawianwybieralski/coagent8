@@ -159,7 +159,7 @@ const USAGE_COUNTS = [
   'totalTokens',
 ] as const;
 
-/** Whether a value is a {@link TokenUsage} with only known non-negative integer counts. */
+/** Whether a value is a {@link TokenUsage} with only known non-negative integer counts and flags. */
 function validUsage(value: unknown): value is TokenUsage {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const usage = value as Record<string, unknown>;
@@ -167,6 +167,7 @@ function validUsage(value: unknown): value is TokenUsage {
   return Object.keys(usage).every(
     key =>
       key === 'source' ||
+      (key === 'incomplete' && usage[key] === true) ||
       ((USAGE_COUNTS as readonly string[]).includes(key) && Number.isSafeInteger(usage[key]) && (usage[key] as number) >= 0),
   );
 }

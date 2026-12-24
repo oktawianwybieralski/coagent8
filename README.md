@@ -478,10 +478,13 @@ Every result also shows the tokens the turn used, as the backend reported them,
 and what they cost at list price when every count and the model's exact price
 are known: `Usage: 12,400 input (9,600 cached) - 900 output (300 reasoning) tokens - list price ~0.014 USD (openrouter 2026-10-19)`.
 Unknown counts are left out, never shown as zero. Cache writes are priced by how
-long they are kept; agy reports no cache counts, and a turn whose input reached a
-size the list prices differently (such as 272,000 tokens for some OpenAI models)
+long they are kept; agy reports no cache-write counts, and a turn whose input reached
+a size the list prices differently (such as 272,000 tokens for some OpenAI models)
 shows counts only. A list price is not your bill: a subscription CLI may charge
-nothing per token.
+nothing per token. When Claude or agy has not reported all of a turn's counts, as
+when a turn is stopped during a model call, the line reads
+`Usage (incomplete, the CLI did not report all of it): ...`: it adds up what was
+reported, so the real use may be higher, and no price is shown.
 
 To choose yourself, call `doctor`: it lists each backend's models with their
 accepted efforts, output price (`~` approximate, `?` unknown), default and

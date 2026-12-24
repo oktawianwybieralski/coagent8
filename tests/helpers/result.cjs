@@ -90,7 +90,7 @@ function readResult(result) {
     else if ((match = /^Price: (.+)$/.exec(line))) parsed.price = match[1];
     else if ((match = /^Project: (.+)$/.exec(line))) parsed.projectProfile = match[1];
     else if ((match = /^Budget: (.+)$/.exec(line))) parsed.budget = match[1];
-    else if ((match = /^Usage: (.+)$/.exec(line))) parsed.usage = match[1];
+    else if ((match = /^Usage(?: \(incomplete, the CLI did not report all of it\))?: (.+)$/.exec(line))) parsed.usage = match[1];
     else if ((match = /^Warning: (.*)$/.exec(line))) parsed.warnings.push(match[1]);
     else if ((match = /^Report this issue: (https:\/\/\S+) \(the issue tool fills in the form\)$/.exec(line))) parsed.issueUrl = match[1];
     else if ((match = /^Workspace: (.+) \(server directory\)$/.exec(line))) parsed.workspace = match[1];

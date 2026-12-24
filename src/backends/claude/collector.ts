@@ -5,6 +5,7 @@ import { redactDiagnostic } from '../../security/redaction.js';
 import { ToolError, validEventIdentifier, type AdapterEvent, type ExecutionError, type TokenUsage } from '../../contracts/index.js';
 import type { TerminalExecutionResult } from '../types.js';
 import { classifyClaudeFailure } from './errors.js';
+import { failedResultUsage, reportedUsage, sumUsage } from '../token-usage.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 
 /**
@@ -43,6 +44,8 @@ const KNOWN_SYSTEM_SUBTYPES = new Set([
 const MAX_TASK_TEXT = 160;
 /** Upper bound of the background tasks tracked at once, so a runaway list cannot grow memory. */
 const MAX_TASKS = 64;
+/** Upper bound of the model calls whose usage is kept between results, so a runaway stream cannot grow memory. */
+const MAX_CALLS = 1000;
 /** Marks the latest assistant text returned when a turn ended without its answer (#231). */
 export const PARTIAL_PROGRESS_NOTICE = '[Partial progress: the turn ended before its final answer; this is the latest assistant message.]';
 /** Marks unclassified pre-result text on `--resume` that may belong to an earlier task's notification. */
@@ -76,16 +79,6 @@ function count(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }
 const known = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const USAGE_FIELDS = [
-  'inputTokens',
-  'cachedInputTokens',
-  'cacheWriteInputTokens',
-  'cacheWriteLongInputTokens',
-  'outputTokens',
-  'reasoningTokens',
-  'totalTokens',
-] as const;
-
 function parseResultUsage(raw: unknown): TokenUsage | undefined {
   const data = record(raw);
   if (!data) return undefined;
@@ -116,20 +109,28 @@ function parseResultUsage(raw: unknown): TokenUsage | undefined {
   return Object.keys(counts).length > 1 ? counts : undefined;
 }
 
+/** The usage one model call reported in `message_start` and, once it ended, `message_delta`. */
+interface CallUsage {
+  start: Record<string, unknown>;
+  delta?: Record<string, unknown>;
+}
+
 /**
- * Tracks per-result usage across every counted result of the turn. Once any counted result
- * omits `usage` (or a field), that missing field cannot be restored by later results (AX-001c).
+ * The usage of one model call, always marked incomplete, since it is only a part of a turn.
+ * @remarks `message_delta` repeats the input and cache counts and has the real output count,
+ * without the `cache_creation` split of `message_start` (recording `success-partial`, Claude
+ * Code 2.1.289). Without it the output count is the placeholder of `message_start` (Agent SDK
+ * documentation "Track cost and usage", read 2026-12-24) and is left out.
  */
-function mergeUsage(countedResults: number, current: TokenUsage | undefined, next: TokenUsage | undefined): TokenUsage | undefined {
-  if (countedResults === 0) return next;
-  if (!current || !next) return undefined;
-  const merged: TokenUsage = { source: 'provider' };
-  for (const field of USAGE_FIELDS) {
-    const a = current[field],
-      b = next[field];
-    if (a !== undefined && b !== undefined) merged[field] = a + b;
-  }
-  return Object.keys(merged).length > 1 ? merged : undefined;
+function parseCallUsage({ start, delta }: CallUsage): TokenUsage | undefined {
+  const usage = parseResultUsage(
+    delta
+      ? { ...start, ...Object.fromEntries(Object.entries(delta).filter(([, value]) => value !== null)) }
+      : { ...start, output_tokens: undefined, output_tokens_details: undefined },
+  );
+  if (!usage) return undefined;
+  const total = usage.totalTokens ?? usage.inputTokens;
+  return { ...usage, ...(total !== undefined ? { totalTokens: total } : {}), incomplete: true };
 }
 
 /**
@@ -147,11 +148,16 @@ function mergeUsage(countedResults: number, current: TokenUsage | undefined, nex
  * The prompt turn's `result` (no `origin`) and every following successful `result` with
  * `origin` (such as task-notification turns run by Claude Code 2.1.332 when a background
  * task ends) compose the delegated turn's answer in order, separated by blank lines (#245),
- * and per-result `usage` sums every counted result. A notification `result` with `is_error`
- * keeps the delivered answer and warns with the task and error; an unexpected `origin.kind`
- * warns once and behaves like a notification. A notification `result` that arrives before the
- * prompt turn's own result belongs to an earlier turn (#233), so it is skipped and named in
- * a warning; a second `result` without `origin` fails with `PROTOCOL_ERROR`.
+ * and per-result `usage` sums every counted result. The `usage` of the main loop's model calls
+ * since the last counted result (#397) is added when the turn ends without their result, and
+ * replaces an error result's `usage` that reports less; the sum is then marked incomplete, as
+ * it is when an error result has no count above zero.
+ * `modelUsage` is not read: it is a running total of the session, subagents included.
+ * A notification `result` with `is_error` keeps the delivered answer and warns with the task
+ * and error; an unexpected `origin.kind` warns once and behaves like a notification. A
+ * notification `result` that arrives before the prompt turn's own result belongs to an earlier
+ * turn (#233), so it is skipped and named in a warning; a second `result` without `origin`
+ * fails with `PROTOCOL_ERROR`.
  */
 export function createClaudeStreamCollector(options: ClaudeStreamCollectorOptions) {
   const reducer = new StreamReducer({
@@ -218,6 +224,10 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
   let stopReason: string | null = null;
   let countedResults = 0;
   let usage: TerminalExecutionResult['usage'];
+  // Main loop's model calls since the last counted result, by message ID.
+  const calls = new Map<string, CallUsage>();
+  let currentCallId: string | null = null;
+  const callUsage = () => sumUsage([...calls.values()].map(parseCallUsage));
   const emit = (event: AdapterEvent) => options.onEvent?.(event);
   const warnOnce = (key: string, message: string) => {
     if (warned.has(key)) return;
@@ -398,10 +408,26 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
       if (name) emit({ type: 'tool_finished', toolId: block.tool_use_id, name, success: block.is_error !== true });
     }
   }
+  /** Keeps the usage of the main loop's calls; a subagent's call names its tool use in `parent_tool_use_id`. */
+  function acceptCallUsage(event: Record<string, unknown>, inner: Record<string, unknown>) {
+    if (typeof event.parent_tool_use_id === 'string') return;
+    if (inner.type === 'message_start') {
+      const message = record(inner.message);
+      const start = record(message?.usage);
+      const id = message && validEventIdentifier(message.id) ? (message.id as string) : null;
+      currentCallId = id;
+      if (id && start && (calls.has(id) || calls.size < MAX_CALLS)) calls.set(id, { start });
+    } else if (inner.type === 'message_delta' && currentCallId) {
+      const call = calls.get(currentCallId);
+      const delta = record(inner.usage);
+      if (call && delta) call.delta = delta;
+    }
+  }
   function acceptStream(event: Record<string, unknown>) {
     ensureInitialized();
     const inner = record(event.event);
     if (!inner) fail('PROTOCOL_ERROR', 'Invalid Claude Code stream event.');
+    acceptCallUsage(event, inner);
     if (inner.type === 'message_start') {
       const message = record(inner.message);
       if (message && validEventIdentifier(message.id)) {
@@ -471,6 +497,7 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
       // Before the prompt turn's answer it belongs to a task of an earlier turn (#233): drop all
       // buffered assistant progress and error state from that skipped turn.
       clearPendingBuffer();
+      calls.clear();
       streamedBytes = 0;
       category = null;
       rateLimitResetsAt = null;
@@ -515,8 +542,11 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
     const errors = Array.isArray(event.errors) ? event.errors.filter((entry): entry is string => typeof entry === 'string') : [];
     const subtype = typeof event.subtype === 'string' ? event.subtype : null;
     const apiErrorStatus = typeof event.api_error_status === 'number' ? event.api_error_status : null;
-    usage = mergeUsage(countedResults, usage, parseResultUsage(event.usage));
+    const reported = parseResultUsage(event.usage);
+    const counted = isError ? failedResultUsage(reported, callUsage()) : reported;
+    usage = countedResults === 0 ? counted : sumUsage([usage, counted]);
     countedResults += 1;
+    calls.clear();
     if (origin) {
       const taskId = runId ? runTaskIds.get(runId) : undefined;
       if (runId) runTaskIds.delete(runId);
@@ -599,12 +629,13 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
         : undefined;
     const hasPendingText =
       [...pendingStreamed.values()].some(text => text.trim().length > 0) || (pendingReducer?.getMessageMap().size ?? 0) > 0;
+    const unreported = callUsage();
     return {
       sessionId,
       initialized: sessionId !== null,
       model,
       terminal,
-      usage,
+      usage: reportedUsage(unreported ? (countedResults === 0 ? unreported : sumUsage([usage, unreported])) : usage),
       truncated,
       lengthLimited: stopReason === null ? undefined : stopReason === 'max_tokens',
       error,

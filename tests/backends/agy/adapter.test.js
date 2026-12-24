@@ -2312,3 +2312,125 @@ test('#327: agy warns once on unexpected permission_mode, also across recovery, 
     clearFixtureEnv();
   }
 });
+
+// The `result` usage of the fixture's native turn, with the cached tokens counted as input.
+const TURN_USAGE = {
+  source: 'provider',
+  inputTokens: 50699,
+  cachedInputTokens: 31445,
+  outputTokens: 521,
+  reasoningTokens: 226,
+  totalTokens: 51220,
+};
+
+test('#397: an agy turn that is cancelled or times out reports the sum of its steps as incomplete', async () => {
+  process.env.coagent8_FIXTURE_MODE = 'usage-steps';
+  try {
+    for (const [reason, status] of [
+      [undefined, 'cancelled'],
+      [new ToolError('TIMEOUT', 'Time limit reached.'), 'timed_out'],
+    ]) {
+      const controller = new AbortController();
+      const result = await execute('x', {
+        model: MODEL,
+        cwd: tempDir,
+        abortSignal: controller.signal,
+        onEvent: e => {
+          if (e.type === 'assistant_delta' && e.text === 'waiting') controller.abort(reason);
+        },
+      });
+      assert.equal(result.status, status, JSON.stringify(result.error));
+      assert.deepEqual(result.usage, { ...TURN_USAGE, incomplete: true });
+    }
+  } finally {
+    delete process.env.coagent8_FIXTURE_MODE;
+  }
+});
+
+test('#397: a complete agy turn reports the usage of its result, cached tokens included', async () => {
+  process.env.coagent8_FIXTURE_MODE = 'usage-complete';
+  try {
+    const result = await execute('x', { model: MODEL, cwd: tempDir });
+    assert.equal(result.status, 'completed', JSON.stringify(result.error));
+    assert.deepEqual(result.usage, TURN_USAGE);
+  } finally {
+    delete process.env.coagent8_FIXTURE_MODE;
+  }
+});
+
+test('#397: a failed agy result with zeroed usage does not hide the usage of the steps', async () => {
+  process.env.coagent8_FIXTURE_MODE = 'usage-error';
+  try {
+    const result = await execute('x', { model: MODEL, cwd: tempDir });
+    assert.equal(result.status, 'failed', JSON.stringify(result));
+    assert.deepEqual(result.usage, { ...TURN_USAGE, incomplete: true });
+  } finally {
+    delete process.env.coagent8_FIXTURE_MODE;
+  }
+});
+
+test('#397: a stopped agy recovery turn keeps the usage of the first turn, marked incomplete', async () => {
+  process.env.coagent8_FIXTURE_MODE = 'sandbox-denied-recover';
+  try {
+    process.env.coagent8_FIXTURE_RETRY_HANG = '1';
+    const controller = new AbortController();
+    const cancelled = await execute('x', {
+      model: MODEL,
+      cwd: tempDir,
+      abortSignal: controller.signal,
+      onEvent: e => {
+        if (e.type === 'warning' && e.message.includes('recovery_waiting')) controller.abort();
+      },
+    });
+    assert.equal(cancelled.status, 'cancelled', JSON.stringify(cancelled.error));
+    assert.deepEqual(cancelled.usage, { source: 'provider', inputTokens: 10, outputTokens: 0, totalTokens: 10, incomplete: true });
+
+    // A recovery that reached its result without usage says nothing about an early end.
+    delete process.env.coagent8_FIXTURE_RETRY_HANG;
+    process.env.coagent8_FIXTURE_RETRY_NO_USAGE = '1';
+    const unreported = await execute('x', { model: MODEL, cwd: tempDir });
+    assert.equal(unreported.status, 'completed', JSON.stringify(unreported.error));
+    assert.equal(unreported.usage, undefined);
+  } finally {
+    delete process.env.coagent8_FIXTURE_MODE;
+    delete process.env.coagent8_FIXTURE_RETRY_HANG;
+    delete process.env.coagent8_FIXTURE_RETRY_NO_USAGE;
+  }
+});
+
+test('#397: a failed agy recovery turn without usage keeps the usage of the first turn, marked incomplete', async () => {
+  process.env.coagent8_FIXTURE_MODE = 'sandbox-denied-recover';
+  process.env.coagent8_FIXTURE_RETRY_ERROR = '1';
+  try {
+    const failed = await execute('x', { model: MODEL, cwd: tempDir });
+    assert.equal(failed.status, 'failed', JSON.stringify(failed));
+    assert.deepEqual(failed.usage, { source: 'provider', inputTokens: 10, outputTokens: 0, totalTokens: 10, incomplete: true });
+
+    // A turn that ended early with nothing reported has no usage at all.
+    process.env.coagent8_FIXTURE_MODE = 'no-terminal';
+    const silent = await execute('x', { model: MODEL, cwd: tempDir });
+    assert.equal(silent.status, 'failed', JSON.stringify(silent));
+    assert.equal(silent.usage, undefined);
+  } finally {
+    delete process.env.coagent8_FIXTURE_MODE;
+    delete process.env.coagent8_FIXTURE_RETRY_ERROR;
+  }
+});
+
+test('#397: a failed agy result with zeroed usage and no steps states no usage and keeps earlier counts', async () => {
+  try {
+    process.env.coagent8_FIXTURE_MODE = 'usage-error-silent';
+    const first = await execute('x', { model: MODEL, cwd: tempDir });
+    assert.equal(first.status, 'failed', JSON.stringify(first));
+    assert.equal(first.usage, undefined);
+
+    process.env.coagent8_FIXTURE_MODE = 'sandbox-denied-recover';
+    process.env.coagent8_FIXTURE_RETRY_ERROR = 'zero';
+    const recovery = await execute('x', { model: MODEL, cwd: tempDir });
+    assert.equal(recovery.status, 'failed', JSON.stringify(recovery));
+    assert.deepEqual(recovery.usage, { source: 'provider', inputTokens: 10, outputTokens: 0, totalTokens: 10, incomplete: true });
+  } finally {
+    delete process.env.coagent8_FIXTURE_MODE;
+    delete process.env.coagent8_FIXTURE_RETRY_ERROR;
+  }
+});
