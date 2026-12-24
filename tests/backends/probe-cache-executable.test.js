@@ -9,7 +9,16 @@ const launchLog = path.join(tempDir, 'launches.log');
 // An environment override outranks the configured executable, so these tests remove it; HOME
 // holds the vendor extension's copies of the last test.
 const saved = {};
-for (const name of ['CODEX_PATH', 'CLAUDE_PATH', 'AGY_PATH', 'coagent8_CONFIG', 'coagent8_DIR', 'HOME', 'USERPROFILE']) {
+for (const name of [
+  'CODEX_PATH',
+  'CLAUDE_PATH',
+  'AGY_PATH',
+  'coagent8_CONFIG',
+  'coagent8_DIR',
+  'coagent8_EXTENSION_PATHS',
+  'HOME',
+  'USERPROFILE',
+]) {
   saved[name] = process.env[name];
   delete process.env[name];
 }
@@ -94,6 +103,41 @@ test('#406: a call made after the executable changed does not join the probe of 
   const launched = launches(next);
   assert.equal((await probeBackend('agy')).version, '1.6.3');
   assert.equal(launches(next), launched, 'the slower old probe does not replace the new one');
+});
+
+test('#406: a switch to the VS Code extension without a copy does not reuse the cached probe', async () => {
+  const cli = fakeCli(path.join(tempDir, 'missing', 'cli.cjs'), VERSIONS.codex[0]);
+  await saveConfig({ backends: { codex: { executable: cli } } });
+  assert.equal((await probeBackend('codex')).installed, true);
+
+  await saveConfig({ backends: { codex: { executable: 'vscode-extension' } } });
+  assert.equal((await probeBackend('codex')).installed, false);
+});
+
+test('#406: a probe cached under an unusable configuration is not reused once the configured copy is missing', async () => {
+  const bin = path.join(tempDir, 'unusable', 'bin');
+  const cli = path.join(bin, 'claude.cjs');
+  fakeCli(cli, VERSIONS.claude[0]);
+  // The defaults of an unusable file name the CLI on PATH: a script behind an npm shim on Windows.
+  if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'claude.cmd'), '@node "%~dp0\\claude.cjs" %*\r\n');
+  else fs.symlinkSync(cli, path.join(bin, 'claude'));
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${originalPath}`;
+  try {
+    fs.writeFileSync(process.env.coagent8_CONFIG, '{ malformed');
+    const first = await probeBackend('claude');
+    assert.equal(first.version, VERSIONS.claude[0]);
+    const launched = launches(cli);
+    assert.ok(launched > 0, 'the CLI on PATH ran');
+    assert.equal(await probeBackend('claude'), first);
+    assert.equal(launches(cli), launched, 'an unchanged unusable file starts no program');
+
+    fs.writeFileSync(process.env.coagent8_CONFIG, JSON.stringify({ backends: { claude: { executable: 'vscode-extension' } } }));
+    assert.equal((await probeBackend('claude')).installed, false);
+  } finally {
+    process.env.PATH = originalPath;
+    fs.rmSync(process.env.coagent8_CONFIG, { force: true });
+  }
 });
 
 // A script cannot stand in for the `.exe` the extension ships on Windows.
