@@ -515,6 +515,10 @@ function run() {
         setInterval(() => {}, 1000);
         return;
       }
+      if (process.env.coagent8_FIXTURE_RETRY_ERROR === '1') {
+        send({ event: 'result', result: { conversation_id: sid, status: 'ERROR', error: 'internal backend crash' } });
+        return;
+      }
       const rawRecovered = process.env.coagent8_FIXTURE_RECOVER_RESPONSE || 'Recovered answer from read_file without shell commands.';
       const recoveredText = rawRecovered;
       send({

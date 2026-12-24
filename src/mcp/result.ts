@@ -188,7 +188,7 @@ export function formatUsage(usage: TokenUsage | undefined, price: ListPrice | un
     parts.push(`${n(usage.inputTokens)} input${usage.cachedInputTokens ? ` (${n(usage.cachedInputTokens)} cached)` : ''}`);
   if (usage.outputTokens !== undefined)
     parts.push(`${n(usage.outputTokens)} output${usage.reasoningTokens ? ` (${n(usage.reasoningTokens)} reasoning)` : ''}`);
-  let line = `Usage${usage.incomplete ? ' (incomplete, the turn ended early)' : ''}: ${parts.join(' - ')} tokens`;
+  let line = `Usage${usage.incomplete ? ' (incomplete, the CLI did not report all of it)' : ''}: ${parts.join(' - ')} tokens`;
   const cost = listPriceEquivalent(usage, price);
   if (cost !== undefined && price) line += ` - list price ~${formatUsd(cost)} USD (${price.source})`;
   return line;

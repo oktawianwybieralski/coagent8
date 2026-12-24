@@ -3,7 +3,7 @@ import { BufferLimitError } from '../../execution/runtime/stream.js';
 import { StreamReducer } from '../../execution/stream-reducer.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { validEventIdentifier, type AdapterEvent, type ExecutionError, type TokenUsage } from '../../contracts/index.js';
-import { reportsLess, sumUsage } from '../token-usage.js';
+import { ENDED_EARLY, reportsLess, sumUsage } from '../token-usage.js';
 import { extractStructuredGeminiError } from './errors.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 /** Distinct unknown event types reported per turn; later ones are ignored silently. */
@@ -42,8 +42,8 @@ function stepDenial(message: unknown): 'rule-or-hook' | 'headless' | undefined {
  * Reads one agy usage object.
  * @returns The counts, or undefined when it holds none.
  * @remarks `input_tokens` and `total_tokens` leave out `cache_read_tokens`, and `thinking_tokens`
- * is part of `output_tokens` (agy 1.6.4 on Windows, 2026-12-24). Here input counts the cached
- * part; an object without `cache_read_tokens` is taken as it is.
+ * is part of `output_tokens` (agy 1.6.4 on Windows, 2026-12-24). Here input and total count
+ * the cached part, when the object states it.
  */
 function readUsage(raw: unknown): TokenUsage | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
@@ -53,7 +53,7 @@ function readUsage(raw: unknown): TokenUsage | undefined {
     input = count(u.input_tokens),
     output = count(u.output_tokens),
     total = count(u.total_tokens),
-    thinking = read === undefined ? undefined : count(u.thinking_tokens);
+    thinking = count(u.thinking_tokens);
   const usage: TokenUsage = {
     source: 'provider',
     ...(input !== undefined ? { inputTokens: input + (read ?? 0) } : {}),
@@ -356,10 +356,14 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
     }
   }
 
-  /** The `result` states the whole turn, unless it failed and reports less than the steps did. */
+  /**
+   * The `result` states the whole turn, unless it failed and reports less than the steps did.
+   * Without its usage the steps' incomplete sum stands; with neither, a turn that did not
+   * succeed is {@link ENDED_EARLY}.
+   */
   function turnUsage(): TokenUsage | undefined {
     const steps = sumUsage([...stepUsage.values()]);
-    if (!resultUsage) return steps;
+    if (!resultUsage) return steps ?? (terminal && !resultFailed ? undefined : ENDED_EARLY);
     return resultFailed && steps && reportsLess(resultUsage, steps) ? steps : resultUsage;
   }
 

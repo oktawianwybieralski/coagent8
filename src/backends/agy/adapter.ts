@@ -7,7 +7,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { abortOutcome, DEFAULT_TIMEOUT_MS, EVENT_LINE_LIMIT_HINT, MAX_EVENT_LINE_BYTES, runCommand } from '../../execution/process.js';
 import { summarizeQuotaWindows } from '../quota.js';
-import { sumUsage } from '../token-usage.js';
+import { reportedUsage, sumUsage } from '../token-usage.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 import { resolveCliCommand } from '../../execution/cli-resolver.js';
@@ -721,7 +721,7 @@ export async function execute(
           nativeSessionId: sessionId,
           threadId: sessionId,
           continuationAvailable: Boolean(sessionId),
-          usage: s.usage,
+          usage: reportedUsage(s.usage),
           model: s.model ?? targetModel,
         };
       }
@@ -744,9 +744,7 @@ export async function execute(
           actionDenied: s.actionDenied || s2.actionDenied,
           deniedActions: [...new Set([...s.deniedActions, ...s2.deniedActions])].slice(0, MAX_DENIED_ACTIONS),
           truncated: s.truncated || s2.truncated,
-          // A recovery that stopped before its `result` leaves the first turn's counts as a
-          // part of the whole (#397).
-          usage: sumUsage([s.usage, s2.usage ?? (s2.terminal ? undefined : { source: 'provider', incomplete: true })]),
+          usage: sumUsage([s.usage, s2.usage]),
         };
       }
     }
@@ -866,6 +864,7 @@ export async function execute(
           : 'completed';
   return {
     ...s,
+    usage: reportedUsage(s.usage),
     nativeSessionId: effectiveSessionId,
     // agy may omit the model from `init`; then the requested model is the best known.
     model: s.model ?? targetModel,

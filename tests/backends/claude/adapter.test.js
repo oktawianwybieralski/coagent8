@@ -1081,3 +1081,36 @@ test('#397: a Claude turn that runs to its end reports the usage of its result a
       totalTokens: 6638,
     });
   }));
+
+test('#397: a notification turn cancelled before its model call keeps the usage of the prompt result, marked incomplete', () =>
+  withFixture(async ({ dir }) => {
+    process.env.CLAUDE_FIXTURE_SCENARIO = 'notification-interruptible';
+    process.env.CLAUDE_FIXTURE_TASK_MS = '50';
+    const controller = new AbortController();
+    const cancelled = await executeClaude('x', {
+      cwd: dir,
+      model: MODEL,
+      abortSignal: controller.signal,
+      onEvent: e => {
+        if (e.type === 'assistant_message' && e.text === 'Notification turn running...') controller.abort();
+      },
+    });
+    assert.equal(cancelled.status, 'cancelled');
+    assert.equal(cancelled.usage?.incomplete, true);
+    assert.equal(cancelled.usage.inputTokens, 6590);
+    assert.equal(cancelled.usage.outputTokens, 48);
+
+    // An interrupted turn that reported no count has no usage at all.
+    process.env.CLAUDE_FIXTURE_SCENARIO = 'streaming-interruptible';
+    const stopping = new AbortController();
+    const silent = await executeClaude('x', {
+      cwd: dir,
+      model: MODEL,
+      abortSignal: stopping.signal,
+      onEvent: e => {
+        if (e.type === 'assistant_delta') stopping.abort();
+      },
+    });
+    assert.equal(silent.status, 'cancelled');
+    assert.equal(silent.usage, undefined);
+  }));

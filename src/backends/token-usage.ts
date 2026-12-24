@@ -12,12 +12,25 @@ const COUNTS = [
 ] as const;
 
 /**
+ * The usage of a part that ended early and reported no counts. It tells {@link sumUsage} to
+ * keep the other parts' counts, unlike a part that succeeded without counts.
+ */
+export const ENDED_EARLY: Readonly<TokenUsage> = Object.freeze({ source: 'provider', incomplete: true });
+
+/** The usage as a result states it: none when it holds no count. */
+export function reportedUsage(usage: TokenUsage | undefined): TokenUsage | undefined {
+  return usage && COUNTS.some(field => usage[field] !== undefined) ? usage : undefined;
+}
+
+/**
  * The sum of the usage of a turn's parts.
- * @param parts - One entry per part; undefined for a part that reported nothing.
+ * @param parts - One entry per part: {@link ENDED_EARLY} for one that ended early without
+ * counts, undefined for one that succeeded without them.
  * @returns A sum of complete parts has only the counts all of them report, and none when a
  * part reported nothing: a partial count would pass for the whole (AX-001c). When a part is
  * marked incomplete the sum is marked too and keeps every reported count, since it then
- * claims no more than a lower bound (#397). Undefined when no count is left.
+ * claims no more than a lower bound (#397). An incomplete sum without counts is returned as
+ * {@link ENDED_EARLY} is, so a later sum still knows; {@link reportedUsage} drops it.
  */
 export function sumUsage(parts: readonly (TokenUsage | undefined)[]): TokenUsage | undefined {
   const reported = parts.filter((part): part is TokenUsage => part !== undefined);
@@ -29,8 +42,7 @@ export function sumUsage(parts: readonly (TokenUsage | undefined)[]): TokenUsage
     if (values.length === 0 || (!incomplete && values.length < reported.length)) continue;
     sum[field] = values.reduce((total, value) => total + value, 0);
   }
-  if (Object.keys(sum).length === 1) return undefined;
-  return incomplete ? { ...sum, incomplete } : sum;
+  return incomplete ? { ...sum, incomplete } : reportedUsage(sum);
 }
 
 /**

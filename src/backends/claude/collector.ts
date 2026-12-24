@@ -5,7 +5,7 @@ import { redactDiagnostic } from '../../security/redaction.js';
 import { ToolError, validEventIdentifier, type AdapterEvent, type ExecutionError, type TokenUsage } from '../../contracts/index.js';
 import type { TerminalExecutionResult } from '../types.js';
 import { classifyClaudeFailure } from './errors.js';
-import { reportsLess, sumUsage } from '../token-usage.js';
+import { ENDED_EARLY, reportedUsage, reportsLess, sumUsage } from '../token-usage.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 
 /**
@@ -150,7 +150,8 @@ function parseCallUsage({ start, delta }: CallUsage): TokenUsage | undefined {
  * task ends) compose the delegated turn's answer in order, separated by blank lines (#245),
  * and per-result `usage` sums every counted result. The `usage` of the main loop's model calls
  * since the last counted result (#397) is added when the turn ends without their result, and
- * replaces an error result's `usage` that reports less; the sum is then marked incomplete.
+ * replaces an error result's `usage` that reports less; the sum is then marked incomplete, as
+ * it is when an error result has no `usage` at all.
  * `modelUsage` is not read: it is a running total of the session, subagents included.
  * A notification `result` with `is_error` keeps the delivered answer and warns with the task
  * and error; an unexpected `origin.kind` warns once and behaves like a notification. A
@@ -543,7 +544,8 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
     const apiErrorStatus = typeof event.api_error_status === 'number' ? event.api_error_status : null;
     const reported = parseResultUsage(event.usage),
       ofCalls = callUsage();
-    const counted = isError && ofCalls && reportsLess(reported, ofCalls) ? ofCalls : reported;
+    // An error result ended early: without any count it leaves the earlier ones a lower bound.
+    const counted = !isError ? reported : ofCalls && reportsLess(reported, ofCalls) ? ofCalls : (reported ?? ENDED_EARLY);
     usage = countedResults === 0 ? counted : sumUsage([usage, counted]);
     countedResults += 1;
     calls.clear();
@@ -635,7 +637,7 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
       initialized: sessionId !== null,
       model,
       terminal,
-      usage: unreported ? (countedResults === 0 ? unreported : sumUsage([usage, unreported])) : usage,
+      usage: reportedUsage(unreported ? (countedResults === 0 ? unreported : sumUsage([usage, unreported])) : usage),
       truncated,
       lengthLimited: stopReason === null ? undefined : stopReason === 'max_tokens',
       error,

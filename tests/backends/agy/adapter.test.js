@@ -2397,3 +2397,22 @@ test('#397: a stopped agy recovery turn keeps the usage of the first turn, marke
     delete process.env.coagent8_FIXTURE_RETRY_NO_USAGE;
   }
 });
+
+test('#397: a failed agy recovery turn without usage keeps the usage of the first turn, marked incomplete', async () => {
+  process.env.coagent8_FIXTURE_MODE = 'sandbox-denied-recover';
+  process.env.coagent8_FIXTURE_RETRY_ERROR = '1';
+  try {
+    const failed = await execute('x', { model: MODEL, cwd: tempDir });
+    assert.equal(failed.status, 'failed', JSON.stringify(failed));
+    assert.deepEqual(failed.usage, { source: 'provider', inputTokens: 10, outputTokens: 0, totalTokens: 10, incomplete: true });
+
+    // A turn that ended early with nothing reported has no usage at all.
+    process.env.coagent8_FIXTURE_MODE = 'no-terminal';
+    const silent = await execute('x', { model: MODEL, cwd: tempDir });
+    assert.equal(silent.status, 'failed', JSON.stringify(silent));
+    assert.equal(silent.usage, undefined);
+  } finally {
+    delete process.env.coagent8_FIXTURE_MODE;
+    delete process.env.coagent8_FIXTURE_RETRY_ERROR;
+  }
+});
