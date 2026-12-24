@@ -687,6 +687,13 @@ function pruneEndNotes(now: number): void {
   });
 }
 
+/** The system's code when it refused to read a record; undefined when the content is what is wrong. */
+export function refusedReadCode(err: unknown): string | undefined {
+  // Our own byte limit: a file over it is no valid record, however often it is read.
+  if (err instanceof ToolError) return undefined;
+  return (err as NodeJS.ErrnoException | undefined)?.code;
+}
+
 /** Whether a parsed record has what tells its state and whose it is. */
 function isTaskShaped(value: unknown): value is DelegationTask {
   const task = value as Partial<DelegationTask> | null;
@@ -698,7 +705,8 @@ function isTaskShaped(value: unknown): value is DelegationTask {
  * @param handle - The task handle.
  * @returns The record, or null when there is none. A running record of a dead server reads as
  * `interrupted`: the worker ended with its server, and partial changes stay for inspection.
- * @throws `PROTOCOL_ERROR` for a damaged record without an end note, `INPUT_LIMIT` for a malformed handle.
+ * @throws `PROTOCOL_ERROR` for a record without an end note that is damaged or that the system refuses to
+ * read, `INPUT_LIMIT` for a malformed handle.
  */
 export function readTask(handle: string): DelegationTask | null {
   const file = taskFile(handle);
@@ -713,7 +721,10 @@ export function readTask(handle: string): DelegationTask | null {
     const note = readEndNote(handle);
     if (note) return note;
     if (code === 'ENOENT' || code === 'ENOTDIR') return null;
-    throw new ToolError('PROTOCOL_ERROR', `The task record ${handle} cannot be read.`);
+    const refused = refusedReadCode(err);
+    throw new ToolError('PROTOCOL_ERROR', `The task record ${handle} ${refused ? `cannot be read (${refused})` : 'is not valid'}.`, {
+      cause: err,
+    });
   }
   if (task.state !== 'running') return task;
   const ended = readEndNote(handle, task.startedAt);
@@ -731,8 +742,8 @@ export function readTask(handle: string): DelegationTask | null {
 }
 
 /**
- * The state of one task among several, whose report a damaged record must not prevent.
- * @returns `unreadable` for a record that cannot be read, undefined when there is none.
+ * The state of one task among several, whose report an unreadable record must not prevent.
+ * @returns `unreadable` for a record that is damaged or cannot be read, undefined when there is none.
  * @throws `INPUT_LIMIT` for a malformed handle.
  */
 export function readTaskState(handle: string): TaskState | 'unreadable' | undefined {

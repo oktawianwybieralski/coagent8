@@ -1742,7 +1742,7 @@ when `coagent8_HISTORY=off`, so seeding and looped reviews work; finished record
 days when a task starts, `rate_limited` records with `resumeAfter` not before the bounded
 `resumeAfter` (capped at 8 days) plus the 2-hour session idle lifetime. The sweeps of old
 tasks and of old roots do not depend on each other, and each takes one record at a time: one that is
-damaged or cannot be removed is named in a warning on stderr and stays (#412). Calling `session`
+damaged, cannot be read or cannot be removed is named in a warning on stderr and stays (#412). Calling `session`
 with `action: "close"` and `delete_history: true` strips `originalTask`, `messages` and
 `queuedMessages` from finished task records of that session, with the message texts in their "not
 delivered" warnings (also when `coagent8_HISTORY=off`), after which a later `send` cannot seed from
@@ -1910,7 +1910,9 @@ start fails with `ROOT_LIMIT` and a loop ends with `needs_input`. A continued se
 depth even without naming it, by reading the root records; a parent names its root; conflicting names
 are refused, as is another parent for a continued session. Without a match in a readable root, a damaged
 root refuses such a lookup with `PROTOCOL_ERROR`, because it could be the one and its limits would be
-passed (#412); a match is used whatever the other roots are. Naming a root does not lift this refusal
+passed (#412); a match is used whatever the other roots are. A root the system refuses to read refuses it
+too, with the system's error code and the advice to try again; deleting the file is advised only for
+damaged content. Naming a root does not lift this refusal
 for a session or parent that no readable root holds, since a conflict with the damaged one cannot be
 ruled out. It is lifted where the answer is known: a session created for the start is in no root, and
 `send` to a task that its named root holds stays in that root, unless another readable root holds the session.

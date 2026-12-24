@@ -40,6 +40,7 @@ import { readBoundedFileSync } from '../storage/read.js';
 import { isRecordedProcessAlive, ownProcessIdentity } from './activity.js';
 import { hostClockElapsedMs, readHostClock, type HostClockReading } from './host-clock.js';
 import { eachRecord, sweepRecords } from './record-sweep.js';
+import { refusedReadCode } from './tasks.js';
 import { writerMayStillRun } from './writer.js';
 
 /** One task of a root. */
@@ -112,7 +113,12 @@ function parseRoot(file: string): RootRecord | null {
     record = JSON.parse(readBoundedFileSync(file, MAX_ROOT_BYTES)) as Partial<RootRecord> | null;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw new ToolError('PROTOCOL_ERROR', `The root record ${path.basename(file)} cannot be read.`);
+    const refused = refusedReadCode(err);
+    throw new ToolError(
+      'PROTOCOL_ERROR',
+      `The root record ${path.basename(file)} ${refused ? `cannot be read (${refused})` : 'is not valid'}.`,
+      { cause: err },
+    );
   }
   if (
     !record ||
@@ -133,7 +139,8 @@ function parseRoot(file: string): RootRecord | null {
 /**
  * Reads a root.
  * @returns The record, or null when this data directory has none.
- * @throws `INPUT_LIMIT` for a malformed handle, `PROTOCOL_ERROR` for a damaged record.
+ * @throws `INPUT_LIMIT` for a malformed handle, `PROTOCOL_ERROR` for a record that is damaged
+ * or that the system refuses to read.
  */
 export function readRoot(handle: string): RootRecord | null {
   return parseRoot(rootFile(handle));
@@ -622,7 +629,7 @@ function rootNames(): string[] {
 /**
  * The root with a task that `holds`, or null when no root has one.
  * @param sought - Names what is looked for in the error.
- * @throws `PROTOCOL_ERROR` without a match while a root cannot be read.
+ * @throws `PROTOCOL_ERROR` without a match while a root is damaged or cannot be read.
  */
 function findRoot(sought: string, holds: (task: RootTask) => boolean): RootRecord | null {
   let found: RootRecord | null = null;
@@ -632,11 +639,23 @@ function findRoot(sought: string, holds: (task: RootTask) => boolean): RootRecor
     if (root?.tasks.some(holds)) found = root;
   });
   if (found || !unread.length) return found;
-  // Severe on purpose: one damaged root refuses this lookup of each session or task without a readable root until
-  // the user acts. Taking it for no root would start work outside the limits of the damaged one.
+  // Severe on purpose: one unread root refuses this lookup of each session or task without a readable root until
+  // it can be read or the user acts. Taking it for no root would start work outside its limits.
+  const refused = unread.filter(({ error }) => refusedReadCode(error.cause)).map(({ name }) => name);
+  const damaged = unread.filter(({ name }) => !refused.includes(name)).map(({ name }) => name);
+  const advice = [
+    // The file of a refused read can be healthy, so only the damaged ones are named for deletion.
+    ...(refused.length ? [`The system refused to read ${refused.join(', ')}: try again shortly.`] : []),
+    ...(damaged.length
+      ? [
+          `If the work of a damaged root is no longer needed, delete its file (${damaged.join(', ')}) in ${redactDiagnostic(rootsDir())} and try again.`,
+        ]
+      : []),
+    'Or start a new task without session_handle and parent_task, restating the work.',
+  ];
   throw new ToolError(
     'PROTOCOL_ERROR',
-    `${unread.map(({ error }) => error.message).join(' ')} The root of ${sought} could be a damaged one, and its limits would then be passed. Start a new task without session_handle and parent_task, restating the work. If the damaged work is no longer needed, delete its file in ${redactDiagnostic(rootsDir())} and try again.`,
+    `${unread.map(({ error }) => error.message).join(' ')} The root of ${sought} could be ${unread.length > 1 ? 'one of these' : 'this one'}, and its limits would then be passed. ${advice.join(' ')}`,
   );
 }
 
