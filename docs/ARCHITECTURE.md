@@ -741,9 +741,10 @@ so accounted capacity is not an instantaneous physical disk ceiling.
 
 ## Processes and backend profiles
 
-No command text is parsed by a shell: processes use shell: false, and on Linux and macOS a fixed
-[launch script](#posix-server-death-186) gets the program and its arguments as separate parameters and
-replaces itself with the program. Prompts go through stdin, and Windows launches are hidden.
+No shell parses the command of a backend CLI or a check: processes use shell: false, and on Linux
+and macOS a fixed [launch script](#posix-server-death-186) gets the program and its arguments as
+separate parameters and replaces itself with the program. Prompts go through stdin, and Windows
+launches are hidden.
 Interrupt Codex/Claude through their protocol, then force-stop owned processes
 after bounded grace; agy has no supported headless interrupt. Windows targets only
 the owned root handle; native descendants depend on backend cleanup. POSIX owns
@@ -1992,10 +1993,10 @@ writer slot stays taken until then.
 `npm_config_//registry...`, exported bash functions), so the script runs in `/bin/bash -p` where that
 exists; `-p` neither runs `BASH_ENV` nor imports functions. Otherwise `/bin/sh` runs it. Shells still
 maintain their own variables, such as `PWD` and an exported `SHELLOPTS`. The guard alone drops
-`TMOUT`, which would end its wait in bash, and looks for `sleep` in the system's directories first, so a
-replacement on the user's `PATH` cannot cut the 50 seconds short; the CLI gets both variables unchanged. macOS purges `DYLD_*`
-variables when a protected program such as `/bin/bash` starts (Apple, System Integrity Protection
-Guide, "Runtime Protections"), so a CLI there does not get them.
+`TMOUT`, which would end its wait in bash, and looks for `sleep` in the system's directories first, so
+a replacement on the user's `PATH` counts only where these have none; the CLI gets both variables
+unchanged. macOS purges `DYLD_*` variables when a protected program such as `/bin/bash` starts (Apple,
+System Integrity Protection Guide, "Runtime Protections"), so a CLI there does not get them.
 
 **Not guaranteed.**
 
