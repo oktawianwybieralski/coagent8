@@ -6,6 +6,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { deadPid } = require('../helpers/dead-pid.cjs');
 
 const {
   NESTED_TURN_ENV,
@@ -116,12 +117,11 @@ test('turnEnvironment removes its disposable directory on process exit and prune
     stdio: 'ignore',
     windowsHide: true,
   });
-  const exitedChild = spawnSync(process.execPath, ['-e', ''], { windowsHide: true });
-  const deadPid = exitedChild.pid;
-  assert.ok(deadPid && liveChild.pid, 'expected valid child PIDs');
+  const stalePid = deadPid();
+  assert.ok(liveChild.pid, 'expected a valid child PID');
 
-  const deadStaleDir = path.join(scratchTmp, `coagent8-turn-${deadPid}-stale`);
-  const deadFreshDir = path.join(scratchTmp, `coagent8-turn-${deadPid}-fresh`);
+  const deadStaleDir = path.join(scratchTmp, `coagent8-turn-${stalePid}-stale`);
+  const deadFreshDir = path.join(scratchTmp, `coagent8-turn-${stalePid}-fresh`);
   const liveStaleDir = path.join(scratchTmp, `coagent8-turn-${liveChild.pid}-live`);
   fs.mkdirSync(deadStaleDir, { recursive: true });
   fs.mkdirSync(deadFreshDir, { recursive: true });

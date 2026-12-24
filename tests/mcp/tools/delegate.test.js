@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync, spawn, spawnSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 
 // DELEGATE-001w: a workspace-write turn with one writer per workspace and the Git changes the
 // server observed, reported apart from the worker's answer.
@@ -20,6 +20,7 @@ const { handleConsult } = require('../../../src/mcp/tools/consult.tool.ts');
 const { saveConfig } = require('../../../src/config.ts');
 const { acquireWriterLease, WRITER_RECORD_FILE } = require('../../../src/sessions/writer.ts');
 const { isProcessGroupAlive, isRecordedProcessAlive, processIdentity } = require('../../../src/sessions/activity.ts');
+const { deadPid } = require('../../helpers/dead-pid.cjs');
 const {
   normalizeScopeEntry,
   inScope,
@@ -130,8 +131,8 @@ test('one writer per work tree: a second delegate is refused at once, a dead own
     /SESSION_BUSY|Another delegate call/,
   );
   await held.release();
-  // A record left by a process that has exited.
-  const dead = spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
+  // A record of a PID that no process has.
+  const dead = deadPid();
   const lease = await acquireWriterLease(gitDir);
   fs.writeFileSync(recordPath, JSON.stringify({ ...JSON.parse(fs.readFileSync(recordPath, 'utf8')), pid: dead, token: 'someone-else' }));
   await lease.release();
@@ -380,13 +381,9 @@ function gitDirFixture() {
   return { gitDir, record: path.join(gitDir, WRITER_RECORD_FILE) };
 }
 
-function endedPid() {
-  return spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
-}
-
 test('the writer slot of an ended server stays taken while a worker group lives, and is free after it', async () => {
   const { gitDir, record } = gitDirFixture();
-  fs.writeFileSync(record, JSON.stringify({ pid: endedPid(), token: 'old', startedAt: '2026-11-02T00:00:00.000Z', workerGroups: [4242] }));
+  fs.writeFileSync(record, JSON.stringify({ pid: deadPid(), token: 'old', startedAt: '2026-11-02T00:00:00.000Z', workerGroups: [4242] }));
   await assert.rejects(
     acquireWriterLease(gitDir, () => true),
     err => {
@@ -424,7 +421,7 @@ test('a lease records worker groups, drops ended ones and writes none after its 
 
 test('a crash while a worker starts leaves the slot taken, with the way out', async () => {
   const { gitDir, record } = gitDirFixture();
-  fs.writeFileSync(record, JSON.stringify({ pid: endedPid(), token: 'old', startedAt: 'x', starting: true }));
+  fs.writeFileSync(record, JSON.stringify({ pid: deadPid(), token: 'old', startedAt: 'x', starting: true }));
   await assert.rejects(acquireWriterLease(gitDir), err => {
     assert.equal(err.code, 'SESSION_BUSY');
     assert.ok(err.message.includes(record), 'it names the file to delete');
@@ -469,7 +466,7 @@ test('a start mark that cannot be stored stops the worker, and a later failure l
 
 test('a malformed list of worker groups is never overwritten', async () => {
   const { gitDir, record } = gitDirFixture();
-  fs.writeFileSync(record, JSON.stringify({ pid: endedPid(), token: 'old', startedAt: 'x', workerGroups: ['1'] }));
+  fs.writeFileSync(record, JSON.stringify({ pid: deadPid(), token: 'old', startedAt: 'x', workerGroups: ['1'] }));
   await assert.rejects(acquireWriterLease(gitDir), err => err.code === 'SESSION_BUSY' && /cannot be read/.test(err.message));
 });
 
@@ -480,7 +477,7 @@ test(
     const { gitDir, record } = gitDirFixture();
     const worker = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { detached: true, stdio: 'ignore' });
     try {
-      fs.writeFileSync(record, JSON.stringify({ pid: endedPid(), token: 'old', startedAt: 'x', workerGroups: [worker.pid] }));
+      fs.writeFileSync(record, JSON.stringify({ pid: deadPid(), token: 'old', startedAt: 'x', workerGroups: [worker.pid] }));
       await assert.rejects(acquireWriterLease(gitDir), err => err.code === 'SESSION_BUSY');
     } finally {
       process.kill(-worker.pid, 'SIGKILL');

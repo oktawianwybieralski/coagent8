@@ -29,13 +29,14 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync, spawn, spawnSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-snapshot-'));
 process.env.coagent8_DIR = path.join(tempDir, 'data');
 
 const { collectGitScope, REPOSITORY_LOCAL_GIT_ENV_VARS } = require('../../src/workspace/git.ts');
 const { commitLargeIndex } = require('../helpers/large-index.cjs');
+const { deadPid } = require('../helpers/dead-pid.cjs');
 const { canonicalPath } = require('../../src/workspace/identity.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
 const { turnEnvironment } = require('../../src/execution/nested-turn.ts');
@@ -93,13 +94,6 @@ async function inSnapshot(dir, scope, fn, workspace = dir, context) {
 }
 
 const read = (snapshot, file) => fs.readFileSync(path.join(snapshot.cwd, file), 'utf8');
-
-function findDeadPid() {
-  const dead = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { windowsHide: true });
-  const pid = dead.pid;
-  assert.ok(Number.isSafeInteger(pid) && pid > 0);
-  return pid;
-}
 
 function spawnLiveSibling() {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true });
@@ -354,7 +348,7 @@ test('a skipped snapshot still removes what a crashed review left', async () => 
   fs.writeFileSync(
     path.join(allocDir, SNAPSHOT_OWNER_FILE),
     JSON.stringify({
-      pid: findDeadPid(),
+      pid: deadPid(),
       serverId: 'dead-server-1',
       startedAt: new Date().toISOString(),
       workspaceKey: wsKey,
@@ -552,7 +546,7 @@ test('two concurrent reviews of one workspace run in their own snapshots without
 test('stale cleanup removes dead-owner dirs, >24h empty dirs, and orphaned pins while leaving live and unmarked dirs untouched (#290)', async () => {
   const { dir, git } = repo();
   const headSha = git('rev-parse', 'HEAD');
-  const deadPid = findDeadPid();
+  const deadOwnerPid = deadPid();
   const sibling = spawnLiveSibling();
 
   const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
@@ -579,7 +573,7 @@ test('stale cleanup removes dead-owner dirs, >24h empty dirs, and orphaned pins 
         deadName,
         deadDir,
         {
-          pid: deadPid,
+          pid: deadOwnerPid,
           serverId: 'dead-srv',
           startedAt: new Date().toISOString(),
           workspaceKey: key,
@@ -1247,7 +1241,7 @@ test('[P1] pin cleanup deletes only expected SHA and leaves a ref moved by anoth
   git('commit', '-qam', 'second');
   const secondSha = git('rev-parse', 'HEAD');
 
-  const deadPid = findDeadPid();
+  const deadOwnerPid = deadPid();
   const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
   const movedName = `${key}-moved001`;
   const movedDir = path.join(snapshotRoot(), movedName);
@@ -1256,7 +1250,7 @@ test('[P1] pin cleanup deletes only expected SHA and leaves a ref moved by anoth
   fs.writeFileSync(
     path.join(movedDir, SNAPSHOT_OWNER_FILE),
     JSON.stringify({
-      pid: deadPid,
+      pid: deadOwnerPid,
       serverId: 'dead-moved',
       startedAt: new Date().toISOString(),
       workspaceKey: key,
@@ -1765,7 +1759,7 @@ test('[P2] shallow source repository works for uncommitted and commit scopes', a
 test('[P2] stale cleanup starts background removal without awaiting slow fs.promises.rm', async () => {
   const { dir, git } = repo();
   const headSha = git('rev-parse', 'HEAD');
-  const deadPid = findDeadPid();
+  const deadOwnerPid = deadPid();
   const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
   const staleName = `${key}-bgstale1`;
   const staleDir = path.join(snapshotRoot(), staleName);
@@ -1773,7 +1767,7 @@ test('[P2] stale cleanup starts background removal without awaiting slow fs.prom
   fs.writeFileSync(
     path.join(staleDir, SNAPSHOT_OWNER_FILE),
     JSON.stringify({
-      pid: deadPid,
+      pid: deadOwnerPid,
       serverId: 'dead-bg-srv',
       startedAt: new Date().toISOString(),
       workspaceKey: key,
