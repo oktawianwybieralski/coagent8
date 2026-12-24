@@ -538,13 +538,14 @@ test('#327: only a failed step whose error starts and ends as a measured denial 
   assert.deepEqual(unnamed.deniedActions, []);
 });
 
-test('#327: --mode auto is passed from agy 1.5.7, where it is the default, and not below or without a version (fixture)', async () => {
+test('#327: --mode auto is passed from agy 1.6.0 and not below or without a version (fixture)', async () => {
   const capture = path.join(tempDir, 'mode-capture.json');
   process.env.coagent8_FIXTURE_CAPTURE = capture;
   try {
     for (const [cliVersion, mode] of [
-      ['1.5.6', null],
-      ['1.5.7', 'auto'],
+      ['1.5.7', null],
+      ['1.5.32', null],
+      ['1.6.0', 'auto'],
       ['1.6.3', 'auto'],
       ['2.0.0', 'auto'],
       ['unknown', null],

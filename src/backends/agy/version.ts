@@ -2,13 +2,14 @@
 import { meetsVersionFloor } from '../version-floor.js';
 
 /**
- * agy starts in Auto mode by default from 1.5.7 (official changelog), so naming it there keeps
- * that behavior if the default changes. An older agy, where `auto` would be a change of mode or
- * an unknown value, gets no `--mode` (#327, 2026-12-24).
+ * agy starts in Auto mode by default from 1.5.7, so naming the mode keeps that behavior if the
+ * default changes. Before 1.6.0 a named mode could take effect in print mode before feature flags
+ * and admin controls had loaded (both: official changelog), so an older agy gets no `--mode`
+ * (#327, 2026-12-24).
  */
-const AUTO_MODE_DEFAULT_VERSION: readonly [number, number, number] = [1, 5, 7];
+const NAMED_AUTO_MODE_VERSION: readonly [number, number, number] = [1, 6, 0];
 
-/** Returns whether an `agy --version` output meets 1.5.7; an unreadable or missing one does not. */
+/** Returns whether an `agy --version` output meets 1.6.0; an unreadable or missing one does not. */
 export function supportsAgyAutoMode(versionOutput: string | undefined): boolean {
-  return meetsVersionFloor(versionOutput, AUTO_MODE_DEFAULT_VERSION);
+  return meetsVersionFloor(versionOutput, NAMED_AUTO_MODE_VERSION);
 }
