@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { adapterRegistry } from './registry.js';
 import { resolveCliCommand } from '../execution/cli-resolver.js';
+import { currentBackendCommand } from './executable.js';
 import { ToolError, isValidModelIdentifier, type ProviderId } from '../contracts/index.js';
 import { readObservedModels, recordObservedModels } from '../models/store.js';
 import type { AdapterProbeResult, CliAdapter, ModelCatalog, BackendReadContext } from './types.js';
@@ -28,6 +29,8 @@ interface CachedProbe {
   adapter: CliAdapter;
   probeFn: CliAdapter['probe'];
   probe: AdapterProbeResult;
+  /** What the configuration named when the probe started; the key only stamps what was probed. */
+  command: string | undefined;
   key: string;
   at: number;
 }
@@ -325,8 +328,9 @@ export interface ProbeBackendOptions {
 }
 
 /**
- * Returns the backend's probe, reusing a cached result while its CLI, configuration and
- * selected environment stamps are unchanged and it is younger than the five-minute TTL.
+ * Returns the backend's probe, reusing a cached result while the configuration names the same
+ * executable, its CLI, configuration and selected environment stamps are unchanged and it is
+ * younger than the five-minute TTL.
  * Concurrent misses share one probe; a failed probe, a transient probe error, and an
  * uninstalled probe without a command (a configured executable that does not exist yet),
  * are not cached.
@@ -336,18 +340,21 @@ export interface ProbeBackendOptions {
 export async function probeBackend(id: ProviderId, options: ProbeBackendOptions = {}): Promise<AdapterProbeResult> {
   const adapter = adapterRegistry[id];
   const cached = cache.get(id);
+  const command = currentBackendCommand(id);
   if (
     !options.fresh &&
     cached &&
     cached.adapter === adapter &&
     cached.probeFn === adapter.probe &&
     Date.now() - cached.at < PROBE_TTL_MS &&
+    cached.command === command &&
     cached.key === probeKey(cached.probe)
   ) {
     return cached.probe;
   }
   const probeFn = adapter.probe;
-  const inflightKey = `probe:${id}`;
+  // A call made after the executable changed must not join a probe of the old one.
+  const inflightKey = `probe:${id}:${command ?? ''}`;
   return coalesce(
     inflightKey,
     probeFn,
@@ -358,7 +365,7 @@ export async function probeBackend(id: ProviderId, options: ProbeBackendOptions 
       // executable that does not exist yet) are never reused, so the next call probes again.
       if (!readContext?.abortSignal?.aborted && isCurrentInflight(inflightKey, readContext)) {
         if (!probe.probeError && (probe.installed || probe.command)) {
-          cache.set(id, { adapter, probeFn, probe, key: probeKey(probe), at: Date.now() });
+          cache.set(id, { adapter, probeFn, probe, command, key: probeKey(probe), at: Date.now() });
         } else {
           cache.delete(id);
         }
