@@ -213,7 +213,11 @@ test('a process killed while it creates the database leaves no database, and the
   await worker.runUntil('upgradeAndHang', { dataDir, version: 1001 }, isHanging);
   assert.equal(fs.existsSync(path.join(dataDir, DATABASE_FILE)), false);
   await worker.kill();
-  assert.ok(fs.readdirSync(dataDir).some(name => name.includes('.new-')));
+  const leftovers = fs.readdirSync(dataDir).filter(name => name.includes('.new-'));
+  assert.ok(leftovers.length > 0);
+  // Younger files could belong to a living process of another container.
+  const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
+  for (const name of leftovers) fs.utimesSync(path.join(dataDir, name), hourAgo, hourAgo);
 
   const database = await openDatabase(dataDir);
   assert.equal(await count(database, 'meta'), 0);

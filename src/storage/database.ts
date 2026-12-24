@@ -74,12 +74,19 @@ const LOG_LIMIT_BYTES = 8 * 1024 * 1024;
 /** How often the removal of a published database's temporary name is tried, and the pause between. */
 const REMOVE_ATTEMPTS = 4;
 const REMOVE_PAUSE_MS = 25;
+/**
+ * Age from which a temporary file of a process that is not found is removed. A process in another
+ * container is not found either, and a creation takes far less than this.
+ */
+const LEFTOVER_AGE_MS = 10 * 60 * 1000;
+/** What follows the prefix of a temporary name: process number, UUID and the ending of a side file. */
+const TEMPORARY_SUFFIX = /^(\d+)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:-wal|-shm|-journal)?$/;
 /** More than SQLite asks for at once: it extends the index of the log by 32 KiB. */
 const SPACE_PROBE_BYTES = 64 * 1024;
 
 /**
  * Gives a statement that is compiled once per connection. It works only while the transaction
- * runs; later, for example after an `await`, using it throws.
+ * runs; later, for example after an `await`, calling it or asking its iterator for a row throws.
  */
 export type Prepare = (sql: string) => StatementSync;
 
@@ -175,9 +182,30 @@ function runTransaction<C, T>(
   });
 }
 
-/** Moves the whole log into the database and empties it; repeats while another connection uses it. */
-function emptyLog(connection: DatabaseSync, wait: StorageWait): Promise<true> {
-  const attempt = () => (connection.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()?.busy === 0 ? true : BUSY);
+/** Gives the rows of an iterator, and calls `check` before each. */
+function* checkedRows<T>(rows: Iterator<T>, check: () => void): Generator<T> {
+  try {
+    for (;;) {
+      check();
+      const row = rows.next();
+      if (row.done) return;
+      yield row.value;
+    }
+  } finally {
+    // An unfinished query keeps its state of the database in use.
+    rows.return?.();
+  }
+}
+
+/**
+ * Moves the whole log into the database and empties it; repeats while another connection uses it.
+ * @param check - Refuses the database by throwing; runs before each attempt.
+ */
+function emptyLog(connection: DatabaseSync, wait: StorageWait, check: () => void = () => {}): Promise<true> {
+  const attempt = () => {
+    check();
+    return connection.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()?.busy === 0 ? true : BUSY;
+  };
   // No fast repetition: a reader can take long, and each attempt holds back the writers.
   return whenFree(wait, () => unlessBusy<true | typeof BUSY>(attempt), 0);
 }
@@ -214,11 +242,19 @@ export class Database {
     let guarded = this.#guarded.get(sql);
     if (!guarded) {
       const connection = this.#connection;
+      const check = () => {
+        if (!connection.isTransaction) throw new Error('A database statement was used after its transaction had ended.');
+      };
       guarded = new Proxy(this.#prepare(sql), {
         get(statement, name) {
-          if (!connection.isTransaction) throw new Error('A database statement was used after its transaction had ended.');
+          check();
           const value: unknown = Reflect.get(statement, name, statement);
-          return typeof value === 'function' ? value.bind(statement) : value;
+          if (typeof value !== 'function') return value;
+          return (...args: unknown[]) => {
+            check();
+            const result: unknown = Reflect.apply(value, statement, args);
+            return name === 'iterate' ? checkedRows(result as Iterator<unknown>, check) : result;
+          };
         },
       });
       this.#guarded.set(sql, guarded);
@@ -317,8 +353,7 @@ export class Database {
   async checkpoint(options?: FileLockOptions): Promise<boolean> {
     this.#assertOpen();
     try {
-      this.#check.inPlace();
-      return await emptyLog(this.#connection, storageWait(options));
+      return await emptyLog(this.#connection, storageWait(options), this.#check.inPlace);
     } catch (err) {
       if (err instanceof LockTimeoutError) return false;
       this.#assertOpen();
@@ -428,17 +463,21 @@ async function removeTemporary(file: string, attempts: number): Promise<void> {
 }
 
 /**
- * Removes what earlier processes left, as far as that is possible: files of dead ones, and other names of the database itself,
- * which would keep its content after the user deletes it.
+ * Removes what earlier processes left, as far as that is possible: old files of dead ones, and
+ * other names of the database itself, which would keep its content after the user deletes it.
  */
 async function removeLeftovers(file: string, database: BigIntStats): Promise<void> {
   const prefix = path.basename(temporaryPrefix(file));
-  for (const name of await fs.readdir(path.dirname(file))) {
-    if (!name.startsWith(prefix)) continue;
+  // A directory that cannot be listed can still hold a usable database.
+  const names = await fs.readdir(path.dirname(file)).catch(() => []);
+  for (const name of names) {
+    const pid = name.startsWith(prefix) ? TEMPORARY_SUFFIX.exec(name.slice(prefix.length))?.[1] : undefined;
+    if (pid === undefined) continue;
     const leftover = path.join(path.dirname(file), name);
-    const pid = Number.parseInt(name.slice(prefix.length), 10);
-    const isDead = pid > 0 && !alive(pid);
-    if (isDead || isSameFile(database, await lookAt(leftover).catch(() => null))) await fs.rm(leftover, { force: true }).catch(() => {});
+    const stats = await lookAt(leftover).catch(() => null);
+    if (!stats) continue;
+    const isAbandoned = Date.now() - Number(stats.mtimeMs) > LEFTOVER_AGE_MS && !alive(Number(pid));
+    if (isAbandoned || isSameFile(database, stats)) await fs.rm(leftover, { force: true }).catch(() => {});
   }
 }
 

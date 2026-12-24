@@ -71,7 +71,7 @@ export async function listMounts(wait: StorageWait, [file, ...args]: readonly st
     return (await promisify(execFile)(file, args, { timeout, signal: wait.signal ?? undefined, windowsHide: true })).stdout;
   } catch (cause) {
     wait.throwIfCancelled();
-    if (wait.remainingMs() <= 0) throw wait.expired();
+    if (wait.timeoutMs > 0 && wait.remainingMs() <= 0) throw wait.expired();
     throw new MountListError(`${file} did not list the mounted file systems`, { cause });
   }
 }

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const fsp = require('node:fs/promises');
+const { randomUUID } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 
@@ -154,6 +155,18 @@ test('a transaction that throws or returns a promise changes nothing', async () 
     { name: 'TypeError' },
   );
   await assert.rejects(late, /after its transaction had ended/);
+  // Neither can a method or an iterator that was taken out while the transaction ran.
+  const rows = "INSERT INTO meta (key, value) VALUES ('x', ''), ('y', '') RETURNING key";
+  const [run, iterator] = await database.transact(prepare => {
+    assert.deepEqual(
+      [...prepare(rows).iterate()].map(row => row.key),
+      ['x', 'y'],
+    );
+    prepare('DELETE FROM meta').run();
+    return [prepare("INSERT INTO meta (key, value) VALUES ('late', '')").run, prepare('SELECT 1 AS one').iterate()];
+  });
+  assert.throws(() => run(), /after its transaction had ended/);
+  assert.throws(() => iterator.next(), /after its transaction had ended/);
   let nested;
   await database.transact(() => {
     nested = assert.rejects(database.transact(insert), /inside another one/);
@@ -420,7 +433,11 @@ test('a used up quota is reported as missing space', async t => {
 });
 
 test('an open connection refuses a file that was moved, deleted or replaced', { skip: process.platform === 'win32' }, async () => {
-  const moved = isRefusal('missing', 'PROCESS_ERROR', /was moved, deleted or replaced while it was open/);
+  const moved = isRefusal(
+    'missing',
+    'PROCESS_ERROR',
+    /was moved, deleted or replaced while it was open.*-wal and -shm files there belong to the old file: keep them only if you put that same file back, otherwise move them away/,
+  );
   const changes = {
     moved: file => fs.renameSync(file, `${file}.old`),
     deleted: file => fs.rmSync(file),
@@ -462,13 +479,50 @@ test('a temporary name that cannot be removed does not fail the creation, and a 
   database.close();
   rm.mock.restore();
 
-  // Of this process, which lives, but another name of the database; and of a process that ended.
+  // The name above is of this process, which lives, but is another name of the database.
   const { pid } = spawnSync(process.execPath, ['-e', ''], { windowsHide: true });
-  for (const suffix of ['', '-wal']) fs.writeFileSync(`${fileOf(dataDir)}.new-${pid}-x${suffix}`, '');
-  const inUse = `${DATABASE_FILE}.new-${process.pid}-other`;
-  fs.writeFileSync(path.join(dataDir, inUse), '');
+  const file = (name, age) => {
+    fs.writeFileSync(path.join(dataDir, name), '');
+    const time = new Date(Date.now() - age);
+    fs.utimesSync(path.join(dataDir, name), time, time);
+    return name;
+  };
+  const temporary = owner => `${DATABASE_FILE}.new-${owner}-${randomUUID()}`;
+  const hour = 60 * 60 * 1000;
+  for (const suffix of ['', '-wal', '-shm', '-journal']) file(temporary(pid) + suffix, hour);
+  const kept = [
+    file(temporary(process.pid), hour),
+    // The process can live in another container.
+    file(temporary(pid), 0),
+    // Files of the user.
+    file(`${DATABASE_FILE}.new-2026-12-24`, hour),
+    file(`${DATABASE_FILE}.new-${pid}`, hour),
+    file(`${temporary(pid)}.bak`, hour),
+  ];
   assert.deepEqual(await keys(await open(dataDir)), ['a']);
-  assert.deepEqual(leftovers(), [inUse]);
+  assert.deepEqual(leftovers(), kept.sort());
+});
+
+test('a directory that cannot be listed does not prevent the opening', { skip: process.platform === 'win32' }, async t => {
+  if (process.getuid() === 0) return t.skip('root may list everything');
+  const dataDir = dataDirectory();
+  (await open(dataDir)).close();
+  fs.chmodSync(dataDir, 0o300);
+  t.after(() => fs.chmodSync(dataDir, 0o700));
+  await put(await open(dataDir), 'a');
+});
+
+test('a checkpoint notices a file that is moved while it waits', { skip: process.platform === 'win32' }, async t => {
+  const dataDir = dataDirectory();
+  const database = await open(dataDir);
+  await put(database, 'a');
+  const reader = raw(t, dataDir, { readOnly: true });
+  reader.exec('BEGIN; SELECT * FROM meta');
+  await put(database, 'b');
+  const waiting = database.checkpoint({ timeoutMs: 60000 });
+  fs.renameSync(database.file, `${database.file}.old`);
+  reader.exec('COMMIT');
+  await assert.rejects(waiting, isRefusal('missing', 'PROCESS_ERROR', /was moved/));
 });
 
 test('one opening has one deadline for all its waits', async t => {
@@ -611,6 +665,7 @@ test('the list of mounts obeys the caller and names its own failure', async () =
   await assert.rejects(listing, { code: 'ABORTED', message: 'stopped by the user' });
   await assert.rejects(listMounts(storageWait(), [process.execPath, '-e', 'process.exit(3)']), MountListError);
   assert.equal(await listMounts(storageWait({ timeoutMs: 0 }), [process.execPath, '-p', '1']), '1\n');
+  await assert.rejects(listMounts(storageWait({ timeoutMs: 0 }), [process.execPath, '-e', 'process.exit(3)']), MountListError);
 });
 
 test('a Node.js without a safe SQLite is refused', () => {

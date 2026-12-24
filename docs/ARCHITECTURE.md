@@ -804,8 +804,8 @@ passes on to the side files. Its log is moved into the file with a confirmed
 checkpoint, since SQLite ignores a failure of the one at closing, and only then the
 file is published with `link`: no process sees half of it, and one of several
 creators wins. A temporary name that cannot be removed fails nothing; each opening
-for writing removes those of dead processes and other names of the database itself. A
-process must not read or copy the file itself while it has it open: on POSIX, closing
+for writing removes those of dead processes after 10 minutes (a process in another
+container looks dead) and other names of the database itself. A process must not read or copy the file itself while it has it open: on POSIX, closing
 any descriptor of it drops the locks.
 
 **Identity.** On POSIX a file can be moved, deleted or replaced while it is open, and
