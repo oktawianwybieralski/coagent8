@@ -1787,8 +1787,8 @@ checks and the review said, unless the worker itself failed. That changes the re
 the loop starts again with fresh checks and review (`fixRounds` adds up). The review instructions
 name every accepted message; the reviewer's session gets none. A message with a turn of its own is
 stored as delivered just before the adapter runs, so the record of a server that dies in the turn
-says it may have been heard. When that turn is refused before it starts, or ends with a result
-marked `notLaunched` (#439), for whatever reason, the mark is taken back, the message stays in
+says it may have been heard. A result marked `notLaunched` takes the mark back (#439). After such
+a turn, and after one refused before it starts, for whatever reason, the message is in
 `queuedMessages`, the finished work stays the task's result and a warning names the message with
 the reason; so does the end of a task that failed, was cancelled or ran out of time with messages
 waiting. The task closes the list in the same tick in which it sees nothing waiting: a message
