@@ -7,6 +7,9 @@ import { resolveCliCommand } from '../execution/cli-resolver.js';
 import { terminateProcessTree } from '../execution/process.js';
 import { createLineDecoder } from '../execution/runtime/stream.js';
 
+/** How long a stopped probe's exit is waited for before its end counts as unconfirmed. */
+const EXIT_CONFIRM_MS = 2000;
+
 /** Narrows an untrusted protocol/configuration value to an object. */
 export function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected an object.');
@@ -18,7 +21,8 @@ export function object(value: unknown): Record<string, unknown> {
  * @param command - Executable or supported shim; no shell is invoked.
  * @param args - Host/server arguments, without credentials in diagnostics.
  * @param operation - Requests to issue after process startup.
- * @param options - Effective local environment, working directory, and request deadline.
+ * @param options - Effective local environment, working directory, request deadline, and `onEnded`,
+ * which gets the started process's PID after teardown only when its exit was observed; it must not throw.
  * @returns The operation result after owned process cleanup.
  * @throws On malformed output, request deadline, process failure, or protocol errors.
  */
@@ -29,7 +33,7 @@ export async function withStdioRpc<T>(
     request: (method: string, params: unknown) => Promise<unknown>;
     notify: (method: string, params?: unknown) => void;
   }) => Promise<T>,
-  options: { env?: NodeJS.ProcessEnv; cwd?: string; timeoutMs?: number } = {},
+  options: { env?: NodeJS.ProcessEnv; cwd?: string; timeoutMs?: number; onEnded?: (pid: number) => void } = {},
 ): Promise<T> {
   const resolved = resolveCliCommand(command, options);
   const proc = spawn(resolved.command, [...resolved.argsPrefix, ...args], {
@@ -39,6 +43,7 @@ export async function withStdioRpc<T>(
     windowsHide: true,
     detached: process.platform !== 'win32',
   });
+  const exited = new Promise<boolean>(resolve => proc.once('exit', () => resolve(true)));
   const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
   let next = 1;
   let failure: Error | undefined;
@@ -123,6 +128,13 @@ export async function withStdioRpc<T>(
     }
     pending.clear();
     await terminateProcessTree(proc);
+    // A forced stop can return before the process is gone.
+    if (options.onEnded && proc.pid) {
+      let wait: NodeJS.Timeout | undefined;
+      const unconfirmed = new Promise<boolean>(resolve => (wait = setTimeout(resolve, EXIT_CONFIRM_MS, false)));
+      if (await Promise.race([exited, unconfirmed])) options.onEnded(proc.pid);
+      clearTimeout(wait);
+    }
     try {
       decoder.finish();
     } catch {

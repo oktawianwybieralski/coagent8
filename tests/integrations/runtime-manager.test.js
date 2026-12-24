@@ -12,6 +12,7 @@ const {
   coagentRootForHome,
   installAndSelectVerifiedRuntime,
   installAndVerifyRuntimeCopy,
+  probeRuntime,
   readRuntimePointer,
   readRuntimeStatus,
   rollbackOrPinRuntime,
@@ -1455,3 +1456,103 @@ test(
     }
   },
 );
+
+function writeLease(leasesDir, name, fields) {
+  fs.mkdirSync(leasesDir, { recursive: true });
+  const lease = { schemaVersion: 1, token: name, execPath: process.execPath, createdAt: Date.now(), ...fields };
+  fs.writeFileSync(path.join(leasesDir, `${name}.json`), JSON.stringify(lease) + '\n');
+}
+
+for (const [kind, bundle] of [
+  ['the built bundle', tag => `${fs.readFileSync(distBundle, 'utf8')}\n// ${tag}\n`],
+  // Has no shutdown handler, so no platform releases its lease for it.
+  ['a bundle that a stop ends at once', validMcpBundle],
+]) {
+  test(`an installation leaves no lease of its probes of ${kind}, and an unused copy goes right after an update`, async t => {
+    const home = makeHome(t);
+    const root = coagentRootForHome(home);
+    const leasesDir = runtimeLeasesDir(root);
+    writeLease(leasesDir, `${process.pid}-foreign`, { pid: process.pid, digest: 'a'.repeat(64) });
+    writeLease(leasesDir, '2147483647-ended', { pid: 2147483647, digest: 'b'.repeat(64) });
+    const foreign = fs.readdirSync(leasesDir).sort();
+
+    const installed = [];
+    for (const version of ['0.7.0', '0.7.1', '0.7.2', '0.7.2']) {
+      const source = path.join(home, `${version}.cjs`);
+      fs.writeFileSync(source, bundle(version));
+      installed.push(await installAndSelectVerifiedRuntime({ home, runtimeSource: source, version, nodePath: process.execPath }));
+      assert.deepEqual(fs.readdirSync(leasesDir).sort(), foreign, `after ${installed.at(-1).action} ${version}`);
+    }
+    assert.equal(installed.at(-1).action, 'noop', 'the last round probes the incumbent launcher');
+
+    const cleaned = await cleanupUnreferencedRuntimes(root, home, { HOME: home, USERPROFILE: home }, { keepStableNamespaces: true });
+    assert.deepEqual(cleaned.removed.sort(), [installed[0].digest, installed[1].digest].sort(), JSON.stringify(cleaned));
+  });
+}
+
+/** An immutable copy whose process writes the given leases beside its own, as if they had its PID. */
+function leaseWritingCopy(home) {
+  const runtimeRoot = path.join(coagentRootForHome(home), 'runtime');
+  const digest = 'c'.repeat(64);
+  const entry = path.join(runtimeRoot, digest, 'index.cjs');
+  fs.mkdirSync(path.dirname(entry), { recursive: true });
+  fs.writeFileSync(
+    entry,
+    [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      `const leasesDir = ${JSON.stringify(path.join(runtimeRoot, 'leases'))};`,
+      'fs.mkdirSync(leasesDir, { recursive: true });',
+      'const write = (name, digest, createdAt) =>',
+      "  fs.writeFileSync(path.join(leasesDir, process.pid + '-' + name + '.json'), JSON.stringify({",
+      '    schemaVersion: 1, pid: process.pid, token: name, execPath: process.execPath, digest, createdAt }));',
+      `write('own', '${digest}', Date.now());`,
+      `write('earlier', '${digest}', 1);`,
+      `write('othercopy', '${'d'.repeat(64)}', Date.now());`,
+      validMcpBundle('writes leases'),
+    ].join('\n'),
+  );
+  const leases = () =>
+    fs
+      .readdirSync(path.join(runtimeRoot, 'leases'))
+      .map(name => name.replace(/^\d+-|\.json$/g, ''))
+      .sort();
+  return { entry, leases, leasesDir: path.join(runtimeRoot, 'leases'), digest };
+}
+
+test('a stopped probe loses only the lease it wrote itself', async t => {
+  const home = makeHome(t);
+  const copy = leaseWritingCopy(home);
+  writeLease(copy.leasesDir, `${process.pid}-foreign`, { pid: process.pid, digest: copy.digest });
+
+  await probeRuntime({ command: process.execPath, args: [copy.entry, 'mcp'] }, process.env, home);
+
+  assert.deepEqual(copy.leases(), ['earlier', 'foreign', 'othercopy']);
+});
+
+test('a probe whose end is not confirmed keeps its lease', async t => {
+  const home = makeHome(t);
+  const copy = leaseWritingCopy(home);
+  // The stop reaches nothing, so the probe lives on.
+  const survivors = [];
+  const signal = process.kill.bind(process);
+  const stops = [
+    t.mock.method(cp.ChildProcess.prototype, 'kill', function () {
+      // Awaited: Windows does not remove the folder a live process runs in.
+      survivors.push(() => new Promise(resolve => this.once('exit', resolve).kill('SIGKILL')));
+      return true;
+    }),
+    t.mock.method(process, 'kill', (pid, name) => {
+      if (pid >= 0) return signal(pid, name);
+      if (name === 'SIGKILL') survivors.push(() => signal(pid, 'SIGKILL'));
+      return true;
+    }),
+  ];
+  try {
+    await probeRuntime({ command: process.execPath, args: [copy.entry, 'mcp'] }, process.env, home);
+    assert.deepEqual(copy.leases(), ['earlier', 'othercopy', 'own']);
+  } finally {
+    for (const stop of stops) stop.mock.restore();
+    for (const kill of survivors) await kill();
+  }
+});

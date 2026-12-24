@@ -1251,6 +1251,9 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
      the resolved immutable `<sha256>/index.cjs`, and `require()`s the bundle in-process.
    - Direct launches from `<sha256>/index.cjs` (such as `wait` or legacy registrations) also
      register a per-process runtime lease in `<runtimeRoot>/leases/`.
+   - The installer's probes register leases too, and a forced stop runs no exit handler: once a
+     probe's exit is observed, `probeRuntime` removes the lease of its PID and digest created
+     while it ran; without that observation the lease stays for cleanup to judge (#418).
 2. **Pre-switch verification and SemVer precedence**:
    - Before switching `pointer.json`, the installer writes and verifies the full copy in
      `<root>/runtime/<sha256>/`: `index.cjs` SHA-256, `version.json`, Windows
