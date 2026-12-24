@@ -354,7 +354,7 @@ export async function executeDelegation(
         }
         const waiting = messages!.waiting();
         const after = await runMessages(supervised);
-        // Refused before its CLI started: the work and its evidence are what they were.
+        // Refused before its turn: the work and its evidence are what they were.
         if (!waiting[0]!.delivered) {
           messages!.close();
           return after;
