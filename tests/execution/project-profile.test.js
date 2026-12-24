@@ -28,8 +28,11 @@ const { CLAUDE_TOOLS, CLAUDE_TURN_SYSTEM_PROMPT } = require('../../src/backends/
 const { getSession, getSessionFilePath } = require('../../src/sessions/session.ts');
 const { readTask, writeTask, createTaskHandle, nativeSessionTasks } = require('../../src/sessions/tasks.ts');
 const { carriedInstructionsHash, UNKNOWN_INSTRUCTIONS_HASH } = require('../../src/execution/project-instructions.ts');
+const { isProcessGroupAlive } = require('../../src/sessions/activity.ts');
+const { WRITER_RECORD_FILE } = require('../../src/sessions/writer.ts');
 const { connect } = require('../helpers/stdio.cjs');
 const { readResult } = require('../helpers/result.cjs');
+const { until } = require('../helpers/wait.cjs');
 
 test.after(() => {
   fs.rmSync(tempDir, { recursive: true, force: true });
@@ -877,7 +880,7 @@ test('a resumed Claude turn passes the instructions file again, and none once th
   assert.match(removed.stdin, /no longer apply/);
 });
 
-/** Starts a `delegate` turn on the task's session and ends its server while the CLI works. */
+/** Starts a `delegate` turn on the task's session, ends its server while the CLI works and waits for the end of the CLI's process group. */
 async function interruptTurn(t, repoDir, task, message) {
   const { server, call } = await startServer(t, repoDir, { CLAUDE_FIXTURE_SCENARIO: 'interruptible' });
   const started = await call('delegate', { task: message, backend: 'claude', session_handle: task.sessionHandle });
@@ -895,6 +898,14 @@ async function interruptTurn(t, repoDir, task, message) {
   }
   server.proc.kill('SIGKILL');
   await server.cleanup();
+  // The work tree refuses a new writer while a group of the ended one lives (#186).
+  const groups = JSON.parse(fs.readFileSync(path.join(repoDir, '.git', WRITER_RECORD_FILE), 'utf8')).workerGroups ?? [];
+  if (process.platform !== 'win32') assert.ok(groups.length, 'the turn recorded its process group');
+  await until(
+    () => !groups.some(isProcessGroupAlive),
+    15_000,
+    () => `the process groups ${groups.join(', ')} of the ended server end`,
+  );
   readAndRemove(process.env.CLAUDE_FIXTURE_CAPTURE);
   const record = readTask(started.structuredContent.taskHandle);
   assert.equal(record.state, 'interrupted');
