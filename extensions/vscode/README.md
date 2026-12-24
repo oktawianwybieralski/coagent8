@@ -216,11 +216,12 @@ use. If Node.js is not on PATH, set its absolute path, for example
 - Answers are redacted for recognized credential formats, and diagnostics also
   for home paths and sensitive settings. Redaction cannot guarantee that private
   source content is removed.
-- Sessions and their history stay in the extension's storage
-  (`globalStorage/okidev.coagent8-mcp`). A session handle expires after two
+- Sessions of chats in VS Code and their history stay in the extension's storage
+  (`globalStorage/okidev.coagent8-mcp`); command line clients use `~/.coagent8`.
+  A session handle expires after two
   hours without use. The history archive is best effort, up to 10 MiB per
   session and 100 MiB in total, and old archives are removed after seven days;
-  `coagent8_HISTORY=off` turns it off.
+  `coagent8_HISTORY=off` stops new archives, and stored ones still expire.
 - A model with an unknown or approximate price, or priced at or above your
   thresholds (by default 20 USD per million output tokens or twice the
   backend's default), runs only after you approve it in a form. Prices come from

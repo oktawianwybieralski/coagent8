@@ -1,5 +1,5 @@
 import type { ToolArguments, ToolProgress } from '../arguments.js';
-import { closeSession, assertSessionWorkspace, cancelSession, listSessions, getSession } from '../../sessions/session.js';
+import { closeSession, assertSessionWorkspace, cancelSession, listSessions, getSession, sessionWorkspace } from '../../sessions/session.js';
 import {
   cancelRootTasks,
   cancelTaskHandle,
@@ -571,25 +571,48 @@ export async function handleCancelSession(args: {
   };
 }
 
+/**
+ * Closes a session and, with `delete_history`, removes its history files and stored task texts.
+ * @remarks The two removals are independent: a failure of one does not keep what the other removes.
+ * @returns What was and what was not removed; `isError` when a requested removal failed.
+ * @throws When the handle is missing or invalid, the session is busy, its record names another
+ * workspace, or its lock stays held: the session is then not closed. Also when the CLI's session id
+ * cannot be removed from the task records: the session is then already closed, and closing it again
+ * tries once more, as long as a task record of the session still holds that id. `delete_history` has
+ * removed nothing in any of these cases.
+ */
 export async function handleCloseSession(args: ToolArguments, workspace = resolveWorkspacePath(args.workspace_path)) {
   if (typeof args.session_handle !== 'string' || !args.session_handle)
     throw new ToolError('INPUT_LIMIT', 'Validation Error: session_handle is required for action "close".');
   const nativeSessionId = getSession(args.session_handle, { workspace })?.threadId;
   const closed = await closeSession(args.session_handle, workspace);
   await forgetNativeSession(args.session_handle, workspace, nativeSessionId);
-  let skippedRunning: string[] = [];
-  if (args.delete_history) {
-    await deleteHistory(args.session_handle, workspace);
-    ({ skippedRunning } = await stripSessionTaskTexts(args.session_handle, workspace));
-  }
   let text = closed
     ? `Session '${args.session_handle}' closed successfully.`
     : `Session '${args.session_handle}' not found or already closed.`;
-  if (skippedRunning.length) {
-    text += ` Stored task text was not removed for still-running task(s): ${skippedRunning.join(', ')}. Once they finish, or after cancel, close with delete_history again to remove it.`;
+  let failed = false;
+  if (args.delete_history) {
+    try {
+      const removed = await deleteHistory(args.session_handle, workspace, sessionWorkspace(args.session_handle));
+      text += removed.length ? ' Its stored history was removed.' : ' No stored history was found.';
+    } catch (err) {
+      failed = true;
+      text += ` History removal failed: ${redactDiagnostic((err as Error).message)}`;
+    }
+    try {
+      const { stripped, skippedRunning } = await stripSessionTaskTexts(args.session_handle, workspace);
+      if (stripped) text += ` Stored task text was removed from ${stripped} finished task record(s).`;
+      if (skippedRunning.length) {
+        text += ` Stored task text was not removed for still-running task(s): ${skippedRunning.join(', ')}. Once they finish, or after cancel, close with delete_history again to remove it.`;
+      }
+    } catch (err) {
+      failed = true;
+      text += ` Removal of stored task text failed, so some may remain: ${redactDiagnostic((err as Error).message)}`;
+    }
   }
   return {
     content: [{ type: 'text', text }],
+    ...(failed ? { isError: true } : {}),
   };
 }
 
