@@ -1226,9 +1226,9 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     const storeResult = async (result: DelegationTask['result']) => {
       await store({ result }).catch(logUnstored);
     };
-    /** Never rejects: a waiter must learn the end, and nobody awaits this but the shutdown. */
     /** Whether the final state was stored; a reader cannot learn the end when it was not. */
     let finalStored = false;
+    /** Never rejects: a waiter must learn the end, and nobody awaits this but the shutdown. */
     const finish = async (update: Pick<DelegationTask, 'state' | 'result' | 'sessionHandle' | 'review' | 'resumeAfter'>) => {
       if (!task) return;
       const session = start.role === 'delegate' ? getSession(update.sessionHandle) : null;

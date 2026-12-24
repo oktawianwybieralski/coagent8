@@ -420,15 +420,6 @@ function charge(record: RootRecord): void {
   record.calls++;
 }
 
-/**
- * Reserves one task of a root, atomically with every limit it is subject to.
- * @param request - The task, its parent, and the worker session it continues, whose place in the tree it keeps.
- * @returns The task's depth, its parent, named or inherited, and its deadline in epoch milliseconds:
- * now plus the root's running time left to it, which bounds it since its own time counts as running.
- * @throws `ROOT_LIMIT` at a limit, `ABORTED` for a cancelled root, `SESSION_BUSY` while the same task
- * is reserved, `INPUT_LIMIT` for a parent outside the root or another than a continued session has,
- * `SESSION_INVALID` without such a root.
- */
 /** Whether a root task already owns a worker session (initial, or a later turn such as a review). */
 function taskHasSession(task: RootTask, sessionHandle: string): boolean {
   return task.sessionHandle === sessionHandle || Boolean(task.sessionHandles?.includes(sessionHandle));
@@ -645,7 +636,9 @@ function findRoot(sought: string, holds: (task: RootTask) => boolean): RootRecor
   const damaged = unread.filter(({ name }) => !refused.includes(name)).map(({ name }) => name);
   const advice = [
     // The file of a refused read can be healthy, so only the damaged ones are named for deletion.
-    ...(refused.length ? [`The system refused to read ${refused.join(', ')}: try again shortly.`] : []),
+    ...(refused.length
+      ? [`The system refused to read ${refused.join(', ')}: try again shortly, or check the permissions of the file.`]
+      : []),
     ...(damaged.length
       ? [
           `If the work of a damaged root is no longer needed, delete its file (${damaged.join(', ')}) in ${redactDiagnostic(rootsDir())} and try again.`,
