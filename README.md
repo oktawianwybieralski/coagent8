@@ -198,8 +198,10 @@ supports stdio MCP in Agent mode through the same definition, following
   behind the same seven tools, for any stdio MCP host.
 - **Your consent, your computer.** From 0.8.0 agents run on the host with
   commands, file edits and the network, only after you agree once; containers
-  or microVMs are planned (#215). CoAgent8 still verifies each CLI's tools and
-  refuses a turn it cannot confirm.
+  or microVMs are planned (#215). CoAgent8 still checks what a CLI loads (its
+  tools, or for agy its MCP servers and plugins) and refuses a turn it cannot
+  confirm, except for agy on macOS and Linux (see
+  [known limitations](#known-limitations)).
 - **Second opinion and independent review.** `consult` answers a question;
   `review` checks Git changes and derives a `READY`, `BLOCKED` or `NOT_RUN` verdict
   itself instead of trusting the model's word.
@@ -492,7 +494,9 @@ shows counts only. A list price is not your bill: a subscription CLI may charge
 nothing per token. When Claude or agy has not reported all of a turn's counts, as
 when a turn is stopped during a model call, the line reads
 `Usage (incomplete, the CLI did not report all of it): ...`: it adds up what was
-reported, so the real use may be higher, and no price is shown.
+reported, so the real use may be higher, and no price is shown. The tokens of
+agy's subagents are missing without such a mark
+([known limitations](#known-limitations)).
 
 To choose yourself, call `doctor`: it lists each backend's models with their
 accepted efforts, output price (`~` approximate, `?` unknown), default and
@@ -889,7 +893,7 @@ All keys of `~/.coagent8/config.json` (schema in `extensions/vscode/schemas/conf
 | `projects[].root` | string (`1..1024`, absolute or `~/...`) | required | Repository or worktree path matched by `git rev-parse --git-common-dir` (worktrees match, separate clones do not). |
 | `projects[].ref` | string (`1..256`, Git ref) | required | Git ref (for example `origin/develop`) whose commit supplies `.agents/coagent8.json`, `instructions`, optional `claude.settings` (`hooks` and `attribution` only) and optional `files`. |
 | `rootLimits` | object | defaults below | Shared budget for all delegated tasks under one `root_handle`; a calling agent cannot raise these. |
-| `rootLimits.maxCalls` | integer `1..1000` | `64` | Total backend turns (first turns, fix rounds and loop reviews) in one root. |
+| `rootLimits.maxCalls` | integer `1..1000` | `64` | Total backend turns (first turns, fix rounds and loop reviews) in one root; subagents of agy are not counted. |
 | `rootLimits.maxConcurrent` | integer `1..64` | `8` | Tasks running simultaneously in one root. |
 | `rootLimits.maxChildren` | integer `1..256` | `16` | Tasks that may name one task as `parent_task`. |
 | `rootLimits.maxDepth` | integer `1..16` | `3` | Maximum parent-child chain depth in a root. |
@@ -1012,6 +1016,13 @@ Complete example `config.json`:
   plugins, which CoAgent8 cannot turn off; `doctor` lists them. A turn
   that starts another model turn in CoAgent8 (`consult`, `review`, `delegate` or
   `session` with `send`) has that nested call refused; its other tools can still be called.
+- **Antigravity's subagents.** An agy turn can start subagents and scheduled
+  work of its own, and CoAgent8 has no setting that turns them off. A subagent
+  can write files, also in a `consult` or `review`, where only the prompt asks
+  agy not to. Subagents do not count against `rootLimits.maxCalls`, and CoAgent8
+  does not show them; at most it warns that one could not start. The reported
+  token usage leaves them out and does not say so. Checked with agy 1.6.3 on
+  Windows.
 - **Antigravity readiness.** `agy` may report not ready in a cached check and
   still run a turn; `doctor` with `scope: "health"` rechecks readiness.
 - **Leftover agy processes on Windows.** Cancelling or timing out an agy turn

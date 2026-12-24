@@ -136,8 +136,8 @@ criteria. A READY review alone never merges a change.
 
 Owner decision 2026-11-21 (#208, #211): reviewers run on the host without a
 read-only sandbox, like every other role; this replaces the read-only mode of core
-rule 03 for this project. A review stays a separate session that leaves the
-workspace as it found it, and the server checks its snapshot again after the turn.
+rule 03 for this project. A review stays a separate session that is told to
+leave the workspace as it found it, and the server checks its snapshot again after the turn.
 
 The reviewer's model and effort are not named here (core rule 03); they come from the
 review tool's configuration, for CoAgent8 `~/.coagent8/config.json`.
