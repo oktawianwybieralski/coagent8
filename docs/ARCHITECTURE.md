@@ -703,12 +703,12 @@ flush of a turn and by the close of an open session, with coagent8_HISTORY=off t
 (#422). delete_history needs no loadable history (#421): the owner is read from the
 log's header line, the snapshot and the session record. Any of them naming another
 workspace refuses; when none is readable, nothing is removed and the error names the
-files that stay. A file that names the owner goes last, and stays while the other
-cannot be removed, so a retry still finds the owner. Files are removed and taken off
-the total under the capacity lock, inside the session's history lock, so no sweep
-counts in between. A failed history removal does not keep the stored task texts, and
-the answer reports both. A sweep or a removal never creates a missing history
-directory.
+files that stay. A file that names the owner goes after one that does not, and stays
+when that one cannot be removed, so a retry still finds the owner. Files are removed
+and taken off the total under the capacity lock, inside the session's history lock, so
+no sweep counts in between. A failed history removal does not keep the stored task
+texts, and the answer reports both. A sweep or a removal never creates a missing
+history directory.
 When a project profile applies, `projectInstructionsHash` on the session record
 keeps the SHA-256 of the project instructions the session's native thread holds
 (absent = none; #335). With `wanted` (hash of current non-empty instructions,
