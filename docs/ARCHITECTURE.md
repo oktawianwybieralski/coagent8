@@ -2049,9 +2049,9 @@ System Integrity Protection Guide, "Runtime Protections"), so a CLI there does n
 **Measured** on 2026-12-24 on Ubuntu 24.04 (WSL 2) with Node 24.19.0 and 26.15.1, with fixture CLIs of
 all three backends: a killed server's delegate and review turns, with a descendant that ignores
 SIGTERM, ended within 3 seconds, a CLI with three seconds of cleanup finished it, and one that ignores
-SIGTERM was killed after 50 seconds. A launch costs about 1.6 ms more (median 3.2 instead of 1.6 ms). dash and busybox ash were run as the script's
-shell too. bash 3.2, the `/bin/bash` of macOS, was only read in source (3.2.57). NOT_RUN: macOS and
-native CLI turns.
+SIGTERM was killed after 50 seconds. A launch costs about 1.6 ms more (median 3.2 instead of 1.6 ms).
+dash and busybox ash were run as the script's shell too, and so was bash 3.2, the version of the
+`/bin/bash` of macOS (Debian's 3.2.39). NOT_RUN: native CLI turns, and macOS outside CI.
 
 ## Asynchronous delegation and caller wake-up (DELEGATE-001c)
 
