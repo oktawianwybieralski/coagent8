@@ -17,13 +17,13 @@
  * task; a new task or child may not.
  *
  * Times of a root are read on its own timeline: the clock plus `clockOffsetMs`, which a write raises
- * whenever the clock is behind that timeline. Every write also stores the host's monotonic clock
- * (`hostClock`), and on the same boot the timeline advances at least by what that clock measured since,
- * so a clock set back by any amount neither hides time nor adds any (#235). After a detected reboot, or
- * without a usable reading, such as after a write by a server from before #235, the timeline goes on
- * from the latest recorded time. A clock set forward counts the
- * jump as running time, which fails closed. A task's own server passes its running time, measured on a
- * monotonic clock, with every note and its end, so also without a usable reading it loses no time.
+ * whenever the clock is behind that timeline. Every write after the one creating the record also stores the
+ * host's monotonic clock (`hostClock`), and on the same boot the timeline advances at least by what that
+ * clock measured since, so a clock set back by any amount neither hides time nor adds any (#235). After a
+ * detected reboot, or without a usable reading, such as after a write by a server from before #235, the
+ * timeline goes on from the latest recorded time. A clock set forward counts the jump as running time,
+ * which fails closed. A task's own server passes its running time, measured on a monotonic clock, with
+ * every note and its end, so also without a usable reading it loses no time.
  *
  * @packageDocumentation
  */
@@ -76,7 +76,7 @@ export interface RootRecord {
   clockOffsetMs?: number;
   /**
    * The host's monotonic clock at the last write, the timeline's now then and a digest of the rest of
-   * the record as written; absent before #235.
+   * the record as written; absent before #235 and until a new record's first later write.
    */
   hostClock?: HostClockReading & { timelineMs: number; recordDigest?: string };
   calls: number;
