@@ -344,15 +344,17 @@ Missing capability/content, unchecked box, decline, cancel or timeout fails clos
 The calling agent cannot approve. A decline or cancel the client returns without
 showing the form (Claude Code 2.1.317 declines, Codex 0.164 cancels; #135, #140)
 is reported as the client's answer, not a user's refusal. Consent is request/model-bound and precedes session acquisition/model
-execution; metadata probes may precede it. The form wait is bounded to five minutes
-and follows cancellation. Real UI display still needs client-specific acceptance.
+execution; metadata probes may precede it. The form wait is bounded by the remaining
+time of the call and of its task, whichever ends first, and follows
+cancellation. Real UI display still needs client-specific acceptance.
 A refusal tells the caller to inform the user and to switch models only if the
 user asks; it never advises another model by itself (AX-003). When no form
 reached the user, it names the user's own ways out (a client that shows MCP
 forms, or models.allow) and forbids the caller to change that setting. Before a
 call, the model parameter description and the client skills tell the caller to
 ask the user about a model doctor tags ask, so the form is expected, and not to
-call one tagged deny.
+call one tagged deny. When the client fails the request for the form, the refusal
+carries only the client's error.
 
 The absence of an approval prompt does not prove that a model meets a user's price
 limit. models.allow, thresholds, default-model ratios and price staleness make those

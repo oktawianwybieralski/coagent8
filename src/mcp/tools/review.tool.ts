@@ -197,7 +197,7 @@ export async function executeReview(
     try {
       // The work tree is the reviewed state: assertReviewWorkspace refused any scope where it is not.
       checkCommands.forEach(parseCheckCommand);
-      await approveChecks(checkCommands, config.allowedChecks ?? [], options.askChecks, abortSignal);
+      await approveChecks(checkCommands, config.allowedChecks ?? [], options.askChecks, budget.executionSignal);
       serverChecks = [];
       for (const command of checkCommands) {
         const ran = await runCheck(command, workspaceCwd, budget.executionSignal, budget.remainingExecutionMs());
