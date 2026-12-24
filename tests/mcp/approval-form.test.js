@@ -75,15 +75,17 @@ const forms = {
  * Calls the form's tool once and returns the error of the result.
  * @param form - One of `forms`.
  * @param options - `answer` plays the client's part once the form is shown; `spentMs` is taken from
- * the budget before the form, so the request's own timer ends before the budget's does.
+ * the budget before the form, so the request's own timer ends before the budget's does; with
+ * `hostFormMs` the user first approves the host execution form after that time.
  */
-async function call(form, { timeoutMs = 60_000, spentMs = 0, answer = () => new Promise(() => {}) } = {}) {
+async function call(form, { timeoutMs = 60_000, spentMs = 0, hostFormMs, answer = () => new Promise(() => {}) } = {}) {
+  const hostFormFirst = hostFormMs !== undefined;
   fs.rmSync(getConfigFile(), { force: true });
   await saveConfig({
     defaultBackend: 'agy',
     routing: { strategy: 'fixed', allowedBackends: ['agy'] },
     governance: { models: { ask: ['asked-model'] } },
-    ...(form.needsHostConsent ? {} : { hostExecution: 'accepted' }),
+    ...(form.needsHostConsent || hostFormFirst ? {} : { hostExecution: 'accepted' }),
   });
   let now = 10_000;
   const server = createServer({ clock: () => now });
@@ -96,6 +98,10 @@ async function call(form, { timeoutMs = 60_000, spentMs = 0, answer = () => new 
   });
   client.setRequestHandler(ElicitRequestSchema, async () => {
     asked++;
+    if (hostFormFirst && asked === 1) {
+      now += hostFormMs;
+      return approve;
+    }
     return answer({ abort: () => abort.abort(), passTime: ms => (now += ms) });
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -108,7 +114,7 @@ async function call(form, { timeoutMs = 60_000, spentMs = 0, answer = () => new 
       { method: 'tools/call', params: { name: form.name, arguments: { ...form.arguments, timeout_ms: timeoutMs } } },
       { signal: abort.signal },
     );
-    assert.equal(asked, 1, 'the form was shown once');
+    assert.equal(asked, hostFormFirst ? 2 : 1, 'each form was shown once');
     assert.equal(turns, turnsBefore, 'no turn started');
     assert.equal(fs.existsSync(checkRan), false, 'no check ran');
     if (form.needsHostConsent) assert.notEqual(loadConfig().hostExecution, 'accepted', 'no consent was recorded');
@@ -202,3 +208,42 @@ test("checks of an async review: the task's time, cut by its root, ends while th
     clearTimeout(stillOpen);
   }
 });
+
+for (const title of ['model approval', 'checks of a review', 'checks of a delegation']) {
+  test(`${title}, async: an approval between the end of the call's time and of its task's starts nothing`, async () => {
+    const form = forms[title];
+    const error = await call(
+      { ...form, arguments: { ...form.arguments, mode: 'async' } },
+      {
+        // The call may run until 57000 of its 60000 ms. The task starts at 46000 with the 14000 ms left, of
+        // which it keeps 2800 ms for its teardown, so it may run until 57200. Only the clock passes that
+        // time; the task's real timer leaves the Git work before the form 11200 ms.
+        hostFormMs: 46_000,
+        answer: ({ passTime }) => {
+          passTime(11_100);
+          return approve;
+        },
+      },
+    );
+    assert.equal(error.code, 'TIMEOUT', error.message);
+  });
+}
+
+for (const [title, notStarted] of [
+  ['checks of a review', 'No model turn started.'],
+  ['checks of a delegation', 'No worker started.'],
+]) {
+  for (const reason of ['no window to show it in', 'no window to show it in.']) {
+    test(`${title}: the client fails the request with "${reason}"`, async () => {
+      const error = await call(forms[title], {
+        answer: () => {
+          throw new Error(reason);
+        },
+      });
+      assert.equal(error.code, 'POLICY_DENIED', error.message);
+      const remedy = error.message.split('no window to show it in')[1];
+      assert.match(remedy, /^\. Tell the user: .* You cannot approve them\. No [a-z ]+ started\.$/);
+      assert.ok(remedy.endsWith(notStarted), remedy);
+    });
+  }
+}

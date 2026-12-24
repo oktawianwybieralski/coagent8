@@ -16,21 +16,22 @@ export interface FormWait {
   name: string;
   /** End the wait, besides the budget's own execution signal. */
   signals: Array<AbortSignal | null | undefined>;
+  /** Bounds the wait; its clock is read again when the answer arrives, since a timer can fire late. */
   budget: ExecutionBudget;
-  /** Appended to the error of a request the client failed. */
+  /** Sentences that follow the error of a request the client failed. */
   remedy?: string;
 }
 
 /**
- * The client's answer, only while the call still runs: an answer after the deadline or a
- * cancellation is not returned.
- * @throws `TIMEOUT` when the time of the call or of the request ran out, `ABORTED` when the call was
- * cancelled, `POLICY_DENIED` when the client failed the request.
+ * The client's answer, only while the budget runs and no signal ended the wait: a later answer is
+ * not returned.
+ * @throws `TIMEOUT` when the budget or the request ran out of time or a signal ended the wait with
+ * `TIMEOUT`, `ABORTED` when the wait was cancelled, `POLICY_DENIED` when the client failed the request.
  */
 export async function askForm(
   server: Server,
   form: Parameters<Server['elicitInput']>[0],
-  { name, signals, budget, remedy = '' }: FormWait,
+  { name, signals, budget, remedy }: FormWait,
 ): Promise<ElicitResult> {
   const signal = combineSignals(...signals, budget.executionSignal);
   const assertLive = (phase: 'before' | 'while', cause?: unknown) => {
@@ -60,7 +61,9 @@ export async function askForm(
     if (code === ErrorCode.RequestTimeout || /timed? ?out/i.test(message)) {
       throw new ToolError('TIMEOUT', `The ${name} timed out.`, { cause });
     }
-    throw new ToolError('POLICY_DENIED', `The ${name} failed: ${message}${remedy}`, { cause });
+    const failure = `The ${name} failed: ${message}`;
+    const next = remedy ? `${/[.!?]$/.test(failure) ? '' : '.'} ${remedy}` : '';
+    throw new ToolError('POLICY_DENIED', failure + next, { cause });
   }
   assertLive('while');
   return answer;

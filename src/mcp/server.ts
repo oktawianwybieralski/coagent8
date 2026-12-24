@@ -236,7 +236,7 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
   // (AUD-P1-7). Without form elicitation there is no prompt and the controller refuses it.
   function consentPrompt(signal: AbortSignal, budget: ExecutionBudget): ConsentPrompt | undefined {
     if (!server.getClientCapabilities()?.elicitation?.form) return undefined;
-    return async ({ backend, model, reason, offerRemember, budget: reqBudget, abortSignal: reqSignal }) => {
+    return async ({ backend, model, reason, offerRemember, budget: taskBudget, abortSignal: reqSignal }) => {
       const answer = await askForm(
         server,
         {
@@ -250,7 +250,8 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
             },
           },
         },
-        { name: `approval request for model '${model}'`, signals: [signal, reqSignal], budget: reqBudget ?? budget },
+        // A task's budget keeps less for its teardown, so its execution time can end after the call's.
+        { name: `approval request for model '${model}'`, signals: [signal, reqSignal, taskBudget?.executionSignal], budget },
       );
 
       // Only an accepted form with the box checked is consent (CUR-003); a missing field is not.
@@ -309,7 +310,7 @@ export function createServer(options?: { clock?: MonotonicClock }): Server {
           name: 'approval request for these checks',
           signals: [signal],
           budget,
-          remedy: `. ${CHECK_APPROVAL_REMEDY} No worker started.`,
+          remedy: `${CHECK_APPROVAL_REMEDY} ${purpose === 'review' ? 'No model turn started.' : 'No worker started.'}`,
         },
       );
       if (answer.action === 'accept') return answer.content?.approve === true ? 'approved' : 'unchecked';
