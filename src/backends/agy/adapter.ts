@@ -503,7 +503,7 @@ function failed(error: ExecutionError): TerminalExecutionResult {
   return { status: 'failed', isError: true, output: '', error, errorDetail: error.message, truncated: false, continuationAvailable: false };
 }
 
-/** The result of a turn whose abort signal stopped it before agy was launched for it. */
+/** The result of a turn whose abort signal stopped it before the turn's agy run was launched. */
 function stoppedBeforeLaunch(signal: AbortSignal | undefined): TerminalExecutionResult {
   const [code, message] = abortOutcome(signal, 'Cancelled before launch.');
   return { ...failed({ code, message, retryable: code === 'TIMEOUT' }), status: terminalStatusOf(code) };
