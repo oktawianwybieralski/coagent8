@@ -102,7 +102,6 @@ test('generated columns follow the record and their queries use the indexes', as
   assert.deepEqual(await one('SELECT handle, workspace FROM sessions'), { handle: 's1', workspace: '/b' });
   assert.deepEqual(await one('SELECT session_handle, native_session_id FROM tasks'), { session_handle: 's1', native_session_id: null });
   for (const [query, index] of [
-    ["SELECT handle FROM sessions WHERE workspace = '/b'", 'sessions_workspace'],
     ["SELECT handle FROM tasks WHERE session_handle = 's1'", 'tasks_session_handle'],
     ["SELECT handle FROM tasks WHERE native_session_id = 'n'", 'tasks_native_session_id'],
     ["SELECT body FROM history_events WHERE handle = 's1' AND seq > 4 ORDER BY seq", 'history_events_handle_seq'],

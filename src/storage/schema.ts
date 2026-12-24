@@ -45,7 +45,6 @@ CREATE TABLE sessions (
   record TEXT NOT NULL,
   workspace TEXT GENERATED ALWAYS AS (json_extract(record, '$.workspace')) VIRTUAL
 ) STRICT;
-CREATE INDEX sessions_workspace ON sessions (workspace);
 
 -- The result is apart from the record, so a list of tasks does not load it.
 CREATE TABLE tasks (
