@@ -452,7 +452,7 @@ test('SIMPLIFY-001: one alias table maps each deprecated tool and run action to 
 test('server activity registry writes no file at startup, tracks admitted tools/call, and deletes at 0', async () => {
   const { adapterRegistry } = require('../../src/backends/registry.ts');
   const { saveConfig } = require('../../src/config.ts');
-  const { hasRunningTasks } = require('../../src/sessions/tasks.ts');
+  const { hasActiveServerCalls } = require('../../src/sessions/activity.ts');
   const { randomUUID } = require('node:crypto');
 
   const activityDir = path.join(tempDir, 'activity');
@@ -502,7 +502,7 @@ test('server activity registry writes no file at startup, tracks admitted tools/
     const record = JSON.parse(fs.readFileSync(path.join(activityDir, filesDuringCall[0]), 'utf8'));
     assert.equal(record.pid, process.pid);
     assert.equal(record.active, 1);
-    assert.equal(hasRunningTasks(tempDir), true, 'hasRunningTasks detects active server call');
+    assert.equal(hasActiveServerCalls(tempDir), true, 'the running call is seen');
 
     releaseTurn();
     await pending;
@@ -511,8 +511,62 @@ test('server activity registry writes no file at startup, tracks admitted tools/
       0,
       'activity file is deleted when active count returns to 0',
     );
-    assert.equal(hasRunningTasks(tempDir), false);
+    assert.equal(hasActiveServerCalls(tempDir), false);
   } finally {
     adapterRegistry.agy = original;
+  }
+});
+
+test('a turn is not started when its activity file cannot be written (#379)', async () => {
+  const { adapterRegistry } = require('../../src/backends/registry.ts');
+  const { saveConfig } = require('../../src/config.ts');
+
+  const activityDir = path.join(tempDir, 'activity');
+  fs.rmSync(activityDir, { recursive: true, force: true });
+  // A file where the directory belongs: no record can be written.
+  fs.writeFileSync(activityDir, '');
+  const workspace = fs.mkdtempSync(path.join(tempDir, 'blocked-'));
+  const stored = () =>
+    ['sessions', 'delegations', 'roots', 'history'].flatMap(name => {
+      const dir = path.join(tempDir, name);
+      return fs.existsSync(dir) ? fs.readdirSync(dir).map(file => `${name}/${file}`) : [];
+    });
+  const before = stored();
+
+  const original = adapterRegistry.agy;
+  let turns = 0;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, version: 'fixture', config: { defaultModel: 'fixture-model' } }),
+    execute: async () => {
+      turns += 1;
+      throw new Error('no turn may start');
+    },
+  };
+  try {
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, hostConsent: true });
+    const server = createServer();
+    const call = (name, args) =>
+      server._requestHandlers.get('tools/call')(
+        { method: 'tools/call', params: { name, arguments: { workspace_path: workspace, ...args } } },
+        { signal: new AbortController().signal },
+      );
+    for (const [name, args] of [
+      ['consult', { proposal: 'Check activity' }],
+      ['delegate', { task: 'Change a file' }],
+      ['session', { action: 'send', task_handle: `task_${'0'.repeat(32)}`, message: 'continue' }],
+    ]) {
+      const result = await call(name, args);
+      assert.equal(result.isError, true, name);
+      assert.match(result.content[0].text, /PROCESS_ERROR[\s\S]*activity[\s\S]*no turn was started/, name);
+    }
+    assert.equal(turns, 0);
+    assert.deepEqual(stored(), before, 'nothing is left reserved');
+    // A call that starts no turn works as before.
+    assert.notEqual((await call('session', { action: 'list' })).isError, true);
+  } finally {
+    adapterRegistry.agy = original;
+    fs.rmSync(activityDir, { force: true });
   }
 });

@@ -96,7 +96,7 @@ import {
   type RuntimePointer,
 } from '../../../src/integrations/runtime-manager.js';
 import { compareSemver } from '../../../src/integrations/runtime-version.js';
-import { hasRunningTasks } from '../../../src/sessions/tasks.js';
+import { hasActiveServerCalls } from '../../../src/sessions/activity.js';
 
 let customPathAdapter: PathSystemAdapter | undefined;
 
@@ -597,7 +597,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
   }
   function hasActiveCoagentTasks(): boolean {
     for (const root of new Set([storage, coagentRootForHome(os.homedir())])) {
-      if (hasRunningTasks(root)) return true;
+      if (hasActiveServerCalls(root)) return true;
     }
     return false;
   }

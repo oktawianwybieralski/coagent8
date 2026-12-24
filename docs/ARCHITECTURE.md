@@ -1354,8 +1354,8 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
      `provideMcpServerDefinitions` so config refreshes during a wait never restart the server
      early). When `vscode.extensions.onDidChange` sees an on-disk digest differing from the
      window's serving digest (and not previously refused for the current pin state), it polls
-     until all live delegation tasks and active session turns (`activeTurnAt` with live owner
-     process) finish across both data dirs (showing one notice when the wait starts), adopts
+     until no activity file (below) shows work in either data directory (showing one notice when the
+     wait starts), adopts
      the shared pointer if another window already switched or otherwise verifies and selects
      the new runtime, re-checks for tasks right before firing the MCP definition change, and
      notifies the user with the build version and 8-hex digest (`#295`). Unchanged bundles
@@ -1377,6 +1377,15 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
    - Uncertain, unreadable, or malformed references count as in use; unused `<sha256>`
      copies are removed only when no registration, shim, pointer, or live process lease
      references them.
+
+An **activity file**, `<data directory>/activity/<pid>-<identity>.json`, shows that a server works.
+Each server writes its own for every admitted `tools/call` and background task and removes it when
+none is left. Its fields are `pid`, `identity` (null when the system does not tell), `active` (the
+count), `updatedAt` and `storage`, the format the server keeps sessions and tasks in (`files-0.8`; a
+record without it means the same). A call that can start a turn is refused when the file cannot be
+written. Before the VS Code extension switches the runtime it decides from these files alone, in its
+storage and in `~/.coagent8`; a file it cannot read counts as work while the process its name gives
+lives. Servers before 0.8.2 write none, so their running work is not seen.
 
 #### Owned-entry migration semantics
 

@@ -17,6 +17,26 @@ function extensionVersion(manifestVersion, serverVersion) {
 }
 
 /**
+ * The esbuild options of the two bundles the VSIX runs, also used by the test of what they load.
+ * @param root - The repository root.
+ * @param output - The staging directory.
+ */
+function bundleOptions(root, output) {
+  const bundle = (name, extra) => ({
+    entryPoints: [path.join(root, `extensions/vscode/src/${name}.ts`)],
+    outfile: path.join(output, `dist/${name}.cjs`),
+    bundle: true,
+    platform: 'node',
+    target: 'node24',
+    format: 'cjs',
+    mainFields: ['module', 'main'],
+    ...extra,
+  });
+  // `vscode:uninstall` runs without the VS Code API, so the hook is a separate bundle.
+  return [bundle('extension', { external: ['vscode'] }), bundle('uninstall')];
+}
+
+/**
  * Stages the VS Code extension in `.artifacts/vscode`.
  * @param serverRoot - The extracted npm package; the MCP server bundle, its notices,
  * the logo and the license are taken from it, never from the working tree.
@@ -46,28 +66,9 @@ async function buildExtension(serverRoot) {
   fs.copyFileSync(path.join(serverRoot, 'LICENSE'), path.join(output, 'LICENSE'));
   fs.copyFileSync(path.join(root, 'extensions/vscode/README.md'), path.join(output, 'README.md'));
   fs.copyFileSync(path.join(root, 'CHANGELOG.md'), path.join(output, 'CHANGELOG.md'));
-  await esbuild.build({
-    entryPoints: [path.join(root, 'extensions/vscode/src/extension.ts')],
-    outfile: path.join(output, 'dist/extension.cjs'),
-    bundle: true,
-    platform: 'node',
-    target: 'node24',
-    format: 'cjs',
-    external: ['vscode'],
-    mainFields: ['module', 'main'],
-  });
-  // `vscode:uninstall` runs without the VS Code API, so the hook is a separate bundle.
-  await esbuild.build({
-    entryPoints: [path.join(root, 'extensions/vscode/src/uninstall.ts')],
-    outfile: path.join(output, 'dist/uninstall.cjs'),
-    bundle: true,
-    platform: 'node',
-    target: 'node24',
-    format: 'cjs',
-    mainFields: ['module', 'main'],
-  });
+  for (const options of bundleOptions(root, output)) await esbuild.build(options);
   console.log(`VS Code development extension staged for MCP ${server.version}.`);
   return output;
 }
 
-module.exports = { buildExtension, extensionVersion };
+module.exports = { buildExtension, bundleOptions, extensionVersion };

@@ -4,6 +4,7 @@
  * @remarks
  * Implements narrow session activity and lease queries by reading disk records
  * and testing process liveness without importing the session service or history store.
+ * The VS Code extension bundles this module, so nothing imported here may load `node:sqlite` (#379).
  *
  * @packageDocumentation
  */
@@ -15,22 +16,21 @@ import { getDataDir } from '../paths.js';
 import { readBootId } from './host-clock.js';
 import { sanitizeHandle } from './identity.js';
 import { readBoundedFileSync } from '../storage/read.js';
+import { ToolError } from '../contracts/error.js';
 import type { SessionActivityChecker } from '../contracts/session.js';
 
 export type { SessionActivityChecker };
 
 /**
  * Returns the resolved directory path where session metadata files are stored.
- *
- * @param dataDir - CoAgent8 data directory to inspect when no sessions env override is set; defaults to {@link getDataDir}.
  */
-export function getSessionsDir(dataDir = getDataDir()): string {
+export function getSessionsDir(): string {
   const explicit = process.env.coagent8_SESSIONS_DIR || process.env.coagent8_SESSIONS;
   return explicit
     ? explicit.endsWith('.json')
       ? path.join(path.dirname(explicit), 'sessions')
       : explicit
-    : path.join(path.resolve(dataDir), 'sessions');
+    : path.join(path.resolve(getDataDir()), 'sessions');
 }
 
 /**
@@ -118,6 +118,7 @@ export function ownProcessIdentity(): string | undefined {
  * @param pid - The stored process ID.
  * @param identity - Its stored identity; a record without one is judged by the PID.
  * @param read - Reads a process's identity; replaceable by tests.
+ * @param stored - The form `identity` was stored in, applied to a read identity before comparing.
  * @returns False when the PID is free or now names another process. When the identity cannot be
  * told, the answer is the PID alone: a record may then look busy, never free by mistake.
  */
@@ -125,14 +126,16 @@ export function isRecordedProcessAlive(
   pid: number | null | undefined,
   identity: string | null | undefined,
   read: (pid: number, fresh?: boolean) => string | null = processIdentity,
+  stored: (identity: string) => string = current => current,
 ): boolean {
   if (!isProcessAlive(pid)) return false;
   if (typeof identity !== 'string') return true;
-  if (pid === process.pid) return (ownProcessIdentity() ?? identity) === identity;
-  if (read(pid!) === identity) return true;
+  if (pid === process.pid) return stored(ownProcessIdentity() ?? identity) === identity;
+  const matches = (current: string | null) => current !== null && stored(current) === identity;
+  if (matches(read(pid!))) return true;
   // A cached answer may be of the PID's previous process: dead is decided on a fresh read only.
   const current = read(pid!, true);
-  return current === null || current === identity;
+  return current === null || matches(current);
 }
 
 /**
@@ -185,45 +188,18 @@ export function isSessionActive(handle: string): boolean {
 }
 
 /**
- * Checks whether any session record in `dataDir` has an active turn (`activeTurnAt` set)
- * whose owner process is still alive (covering sync `review`/`consult` turns as well as async tasks).
- *
- * @param dataDir - CoAgent8 data directory to inspect; defaults to {@link getDataDir}.
- * @returns True when at least one session has an active turn with a live owner process.
+ * Where the writing server keeps sessions and tasks. A record without it, as 0.8.2 and 0.8.3 write it,
+ * means `files-0.8`: servers of a later format need not wait for each other while the data is migrated
+ * (#379).
  */
-export function hasActiveSessionTurns(dataDir = getDataDir()): boolean {
-  const dir = getSessionsDir(dataDir);
-  let names: string[];
-  try {
-    names = fs.readdirSync(dir);
-  } catch {
-    return false;
-  }
-  for (const name of names) {
-    if (!name.endsWith('.json')) continue;
-    const handle = name.slice(0, -'.json'.length);
-    if (!sanitizeHandle(handle)) continue;
-    try {
-      const raw = readBoundedFileSync(path.join(dir, name));
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-      const s = parsed as { activeTurnAt?: unknown; activePid?: unknown; activePidIdentity?: unknown };
-      if (typeof s.activeTurnAt !== 'number' || !Number.isFinite(s.activeTurnAt)) continue;
-      const pid = typeof s.activePid === 'number' ? s.activePid : null;
-      const identity = typeof s.activePidIdentity === 'string' ? s.activePidIdentity : null;
-      if (pid !== null && isRecordedProcessAlive(pid, identity)) return true;
-    } catch {
-      // Ignore unreadable or vanished session files.
-    }
-  }
-  return false;
-}
+const STORAGE_FORMAT = 'files-0.8';
 
 interface ServerActivityRecord {
   pid: number;
   identity: string | null;
   active: number;
   updatedAt: number;
+  storage: string;
 }
 
 let activeServerCalls = 0;
@@ -234,9 +210,12 @@ function activityDirForDataDir(dataDir = getDataDir()): string {
   return path.join(path.resolve(dataDir), 'activity');
 }
 
+/** An identity as a file name holds it; applying it twice changes nothing. */
+const identityInName = (identity: string) => identity.replace(/[^A-Za-z0-9._-]/g, '_');
+
 function activityFilePath(dataDir = getDataDir()): string {
   const identity = ownProcessIdentity();
-  const safeIdentity = identity ? identity.replace(/[^A-Za-z0-9._-]/g, '_') : 'pid';
+  const safeIdentity = identity ? identityInName(identity) : 'pid';
   return path.join(activityDirForDataDir(dataDir), `${process.pid}-${safeIdentity}.json`);
 }
 
@@ -285,6 +264,7 @@ function syncServerActivityFile(): void {
     identity: ownProcessIdentity() ?? null,
     active: activeServerCalls,
     updatedAt: Date.now(),
+    storage: STORAGE_FORMAT,
   };
   const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 10)}.tmp`;
   try {
@@ -307,17 +287,14 @@ function syncServerActivityFile(): void {
 /**
  * Records an admitted server tool call or background task in `<dataDir>/activity/<pid>-<identity>.json`.
  *
+ * @param options - `required` for a call that can start a turn: work the file does not show could be
+ * cut off by a runtime switch. Otherwise a failed write is ignored.
  * @returns Idempotent completion callback that decrements the active counter and deletes the file at zero.
+ * @throws `PROCESS_ERROR` when `required` and the file cannot be written; nothing stays counted.
  */
-export function beginServerActivity(): () => void {
-  activeServerCalls += 1;
-  try {
-    syncServerActivityFile();
-  } catch {
-    // Best-effort activity tracking must not block tool execution.
-  }
+export function beginServerActivity(options: { required?: boolean } = {}): () => void {
   let finished = false;
-  return () => {
+  const end = () => {
     if (finished) return;
     finished = true;
     activeServerCalls = Math.max(0, activeServerCalls - 1);
@@ -327,6 +304,48 @@ export function beginServerActivity(): () => void {
       // Best-effort cleanup.
     }
   };
+  activeServerCalls += 1;
+  try {
+    syncServerActivityFile();
+  } catch (cause) {
+    if (options.required) {
+      end();
+      throw new ToolError(
+        'PROCESS_ERROR',
+        `The activity file in ${activityDirForDataDir()} cannot be written (${(cause as NodeJS.ErrnoException).code ?? 'unknown error'}), so no turn was started.`,
+        { cause },
+      );
+    }
+  }
+  return end;
+}
+
+/** Waits before an unreadable record is judged by its name, 35 ms in total: a replacement is brief. */
+const READ_BACKOFF_MS = [5, 10, 20];
+
+type ActivityRead = { pid: number; identity: string | null; active: number } | 'gone' | 'unreadable';
+
+function readActivityRecord(file: string): ActivityRead {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const rec = JSON.parse(readBoundedFileSync(file, 4096)) as { pid?: unknown; identity?: unknown; active?: unknown } | null;
+      if (typeof rec?.pid === 'number' && typeof rec.active === 'number' && Number.isFinite(rec.active)) {
+        return { pid: rec.pid, identity: typeof rec.identity === 'string' ? rec.identity : null, active: rec.active };
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 'gone';
+    }
+    if (attempt >= READ_BACKOFF_MS.length) return 'unreadable';
+    Atomics.wait(SLEEP_BUFFER, 0, 0, READ_BACKOFF_MS[attempt]);
+  }
+}
+
+/** Whether the server an activity file is named after still runs; `pid` as the identity means none was read. */
+function isNamedServerAlive(name: string): boolean {
+  const named = /^(\d+)-(.+)\.json$/.exec(name);
+  if (!named) return false;
+  const identity = named[2] === 'pid' ? null : named[2];
+  return isRecordedProcessAlive(Number(named[1]), identity, processIdentity, identityInName);
 }
 
 /**
@@ -334,7 +353,8 @@ export function beginServerActivity(): () => void {
  * recorded in `<dataDir>/activity`.
  *
  * @param dataDir - CoAgent8 data directory to inspect; defaults to {@link getDataDir}.
- * @returns True when at least one activity record reports `active > 0` for a live process.
+ * @returns True when at least one activity record reports `active > 0` for a live process, or cannot
+ * be read while the process its name gives lives: nothing else shows that server's work (#379).
  */
 export function hasActiveServerCalls(dataDir = getDataDir()): boolean {
   const dir = activityDirForDataDir(dataDir);
@@ -344,19 +364,15 @@ export function hasActiveServerCalls(dataDir = getDataDir()): boolean {
   } catch {
     return false;
   }
+  // A writer's `*.tmp` is not a record yet: the file it replaces, if any, still stands.
   for (const name of names) {
     if (!name.endsWith('.json')) continue;
-    try {
-      const raw = readBoundedFileSync(path.join(dir, name), 4096);
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-      const rec = parsed as { pid?: unknown; identity?: unknown; active?: unknown };
-      if (typeof rec.active !== 'number' || !Number.isFinite(rec.active) || rec.active <= 0) continue;
-      const pid = typeof rec.pid === 'number' ? rec.pid : null;
-      const identity = typeof rec.identity === 'string' ? rec.identity : null;
-      if (pid !== null && isRecordedProcessAlive(pid, identity)) return true;
-    } catch {
-      // Ignore unreadable or vanished activity files.
+    const record = readActivityRecord(path.join(dir, name));
+    if (record === 'gone') continue;
+    if (record === 'unreadable') {
+      if (isNamedServerAlive(name)) return true;
+    } else if (record.active > 0 && isRecordedProcessAlive(record.pid, record.identity)) {
+      return true;
     }
   }
   return false;
