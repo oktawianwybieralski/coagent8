@@ -74,7 +74,7 @@ for (const [id, [oldVersion, newVersion]] of Object.entries(VERSIONS)) {
     await saveConfig({ backends: { [id]: { executable: before } } });
     const first = await probeBackend(id);
     assert.equal(first.version, oldVersion);
-    await recordTurnSuccess(id, 'fixture-model');
+    await recordTurnSuccess(id, 'fixture-model', first);
     const launched = launches(before);
     assert.equal(await probeBackend(id), first);
     assert.equal(launches(before), launched, 'an unchanged configuration starts no program');

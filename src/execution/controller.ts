@@ -887,7 +887,7 @@ async function executeTaskInternal(
       // Readiness evidence (AX-005b): this installation completed a turn with this model.
       if (!result.isError && result.status === 'completed') {
         try {
-          await recordTurnSuccess(backend.id, result.model || model || '', executionContext);
+          await recordTurnSuccess(backend.id, result.model || model || '', backend.probe);
         } catch (error) {
           warnings.push(
             `Readiness evidence not recorded: ${redactDiagnostic(error instanceof Error ? error.message : 'Unknown error.', 512)}`,

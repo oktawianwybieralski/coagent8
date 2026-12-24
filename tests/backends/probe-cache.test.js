@@ -779,7 +779,7 @@ test('AX-005b: a stored success with a time no Date can hold is rejected, not fo
   const probe = { id: 'agy', installed: true, executionSupported: true, version: 'ax-005b-store' };
   try {
     adapterRegistry.agy = { ...original, probe: async () => probe };
-    await recordTurnSuccess('agy', 'gemini-3.8-flash');
+    await recordTurnSuccess('agy', 'gemini-3.8-flash', probe);
     assert.equal(readTurnSuccess('agy', probe)?.model, 'gemini-3.8-flash');
     const file = path.join(tempDir, 'models.json');
     const store = JSON.parse(fs.readFileSync(file, 'utf8'));
