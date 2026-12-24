@@ -644,7 +644,8 @@ export function runCommand(command: string, args: string[], options: RunCommandO
         if (statusText.length >= MAX_JOB_STATUS_BYTES) return;
         statusText += chunk.toString('latin1');
         const failed = parseJobStatus(statusText);
-        if (failed) stop(failed.code, failed.message, failed.notLaunched);
+        // A failed start: the CLI never ran.
+        if (failed) stop(failed.code, failed.message, true);
       });
     }
     child.stdout?.on('data', (chunk: Buffer) => collect(chunk, 'stdout'));

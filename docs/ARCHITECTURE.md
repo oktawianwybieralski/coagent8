@@ -2215,8 +2215,10 @@ turns get no form, since the call that could ask has ended: a model that needs a
 with `needs_input`. A fix turn whose CLI may have run counts as a round and drops the checks and
 review before it, however it then ends (#409). One that ends without that, before its adapter or
 with a terminal result marked `notLaunched`, leaves the count and that evidence; the result keeps
-the worker's earlier answer and warnings and takes the turn's status, with its reason in the loop
-report. An adapter marks a result only when its CLI certainly never started. `Loop by CoAgent8` in the result reports `passed`, `checks_failed`,
+the worker's earlier answer and warnings. It takes the turn's status, except after a refusal by the
+root's limits or a thrown error that neither cancelled nor timed out the turn, which keep the earlier
+status. The loop report gives the reason, except for a thrown cancellation or timeout. An adapter
+marks a result only when its CLI certainly never started. `Loop by CoAgent8` in the result reports `passed`, `checks_failed`,
 `review_blocked`, `review_failed`, `worker_failed`, `needs_input`, `cancelled` or `timed_out`, with
 the checks of the last round. The task state stays that of the worker's turn, unless the loop was
 cancelled or timed out. Each later turn has its own limit of 30 minutes within what is left of the task's

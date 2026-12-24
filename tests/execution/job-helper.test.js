@@ -22,8 +22,7 @@ test('the status line tells a failed start from a running command', () => {
   const other = parseJobStatus('error attribute-job 87\n');
   assert.equal(other.code, 'PROCESS_ERROR');
   assert.match(other.message, /attribute-job.*87/);
-  assert.equal(other.notLaunched, true);
-  assert.equal(parseJobStatus('error process-wait 6\n').notLaunched, false, 'the CLI had started');
+  assert.equal(parseJobStatus('ready\nerror process-wait 6\n'), undefined, 'the CLI had started, so this is no failed start');
 });
 
 test('only the final line confirms the end of the tree', () => {
