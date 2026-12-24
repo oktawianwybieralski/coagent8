@@ -50,10 +50,11 @@ and workspace-write profiles of earlier versions (owner decision 2026-11-21).
   file (restricted to validated `command` `hooks` and `attribution`); `--settings
   <file>` then carries those allow rules plus the profile's `hooks` and
   `attribution`, created as a unique turn artifact and removed after the turn.
-  On a fresh thread with non-empty `instructions`, `--append-system-prompt-file`
-  carries `CLAUDE_TURN_SYSTEM_PROMPT` together with them; empty `instructions`
-  keep `--append-system-prompt`, and a resumed thread receives missing, changed
-  or cleared instructions before the task text (`projectInstructionsHash`).
+  On every turn with non-empty `instructions`, a resumed one included (#363),
+  `--append-system-prompt-file` carries `CLAUDE_TURN_SYSTEM_PROMPT` together with
+  them; empty `instructions` keep `--append-system-prompt`. A resumed thread also
+  receives missing, changed or cleared instructions before the task text
+  (`projectInstructionsHash`).
   Without a matching project or without `claude.settings`, hooks stay off. Codex
   and agy receive instructions only, not hooks (Codex `hooks` stays off). Project
   hooks and instructions stop mistakes and are no sandbox: every turn still runs
