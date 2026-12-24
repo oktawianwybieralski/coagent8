@@ -744,14 +744,14 @@ so accounted capacity is not an instantaneous physical disk ceiling.
 
 No shell parses the command of a backend CLI or a check: processes use shell: false, and on Linux
 and macOS a fixed [launch script](#posix-server-death-186) gets the program and its arguments as
-separate parameters and replaces itself with the program. Prompts go through stdin, and Windows
-launches are hidden.
-Interrupt Codex/Claude through their protocol, then force-stop owned processes
-after bounded grace; agy has no supported headless interrupt. Windows targets only
-the owned root handle; native descendants depend on backend cleanup. POSIX owns
-a detached process group, SIGTERM then SIGKILL. Never select by PID/PPID/name or
-poll descendants. A server that dies without its teardown leaves the end of its POSIX groups
-to a [guard inside each group](#posix-server-death-186).
+separate parameters and replaces itself with the program, except where a CLI starts unguarded.
+Prompts go through stdin, and Windows launches are hidden. Interrupt Codex/Claude through their
+protocol, then force-stop owned processes after bounded grace; agy has no supported headless
+interrupt. Windows ends the helper's job with every process in it; without the helper it stops only
+the owned root handle, and native descendants depend on backend cleanup. POSIX owns a detached
+process group, SIGTERM then SIGKILL. Never select by PID/PPID/name or poll descendants. A server
+that dies without its teardown leaves the end of its POSIX groups to a [guard inside each
+group](#posix-server-death-186).
 
 Protocol grace is three seconds; POSIX forced cleanup follows 250 ms (agy two
 seconds); inherited pipes drain for at most two seconds after root exit.
@@ -1879,7 +1879,7 @@ a second, which reaches other server processes and also stops the checks and rev
 another server's turn past its last check can still start, and it stops within that second; five
 failed reads in a row stop the worker too, as a root nobody can read could not cancel it. Nothing
 signals a process by a recorded PID. The answer lists what ended, what is still stopping, and tasks
-whose server died, whose processes end some seconds after it on POSIX ([guard](#posix-server-death-186)).
+whose server died, whose processes normally end some seconds after it on POSIX ([guard](#posix-server-death-186)).
 
 **Native runs (Windows, 2026-11-05, real Codex, Claude Code and agy through the built server over MCP stdio).** On each backend: two workers ran at once on disjoint scopes and wrote their files, an overlapping start was refused, and cancelling the root ended two running workers as `cancelled`. Claude ran below a price limit, as this client shows no form. POSIX is not run.
 
@@ -1975,14 +1975,15 @@ shell script (`src/execution/runtime/server-death-guard.ts`): the shell leads th
 process group, leaves a guard in it and becomes the CLI with `exec`. The guard waits on a pipe the
 server holds, and the system closes that pipe however the server ends.
 
-**Guaranteed.** After the server's death every process still in the CLI's group gets SIGTERM. SIGKILL
-follows once the CLI has ended, checked every second, or after 50 seconds. A stopped and continued
-server changes nothing. The CLI keeps its process ID, arguments, directory, standard streams, exit
-code and signal, and inherits no extra descriptor. After a normal end the server releases the guard.
-A program the shell cannot start is `CLI_NOT_FOUND` or `PROCESS_ERROR`, told by the exit code, the
-shell's name and the script's interpreter, not by the shell's words, which follow the user's
-language. What the shell itself reports while it starts, such as a locale that is not installed,
-never reaches the CLI's standard error, which travels on a descriptor of its own until the `exec`.
+**Guaranteed.** After the server's death every process still in the CLI's group gets SIGTERM.
+SIGKILL follows once the CLI has ended, checked every second, or after 50 seconds. A stopped and
+continued server changes nothing. The CLI keeps its process ID, arguments, directory, standard
+streams, exit code and signal, and inherits no extra descriptor. After a normal end the server
+releases the guard. In a turn or a check, a program the shell cannot start is `CLI_NOT_FOUND` or
+`PROCESS_ERROR`, told by the exit code, the shell's name and the script's interpreter, not by the
+shell's words, which follow the user's language. What the shell itself reports while it starts, such
+as a locale that is not installed, never reaches the CLI's standard error, which travels on a
+descriptor of its own until the `exec`.
 
 **Why 50 seconds.** `codex app-server` (source of 0.164.0 and 0.180.0) reacts to the end of its input
 with up to 30 seconds of request draining and then ends its threads, all inside a deadline of 45
@@ -2036,8 +2037,8 @@ there is no `queued` state on disk, because a task is recorded only when its tur
 task record (`<data>/delegations/`) stores the result before the writer is released and turns
 final after the release, so a woken caller can delegate again at once. A `request_id` reused for
 another request is refused, the root and parent included in what it stands for. A task of a dead server reads `interrupted` with a warning, because
-on POSIX its process group ends some seconds after the server and a process outside that group can stay (#186); the writer record stores those groups
-and is not taken over while one lives, so a second delegation cannot overlap that worker. A Codex scope reaching a folder that does not inherit the workspace's permissions is refused before the
+on POSIX its process group normally ends some seconds after the server and a process outside that group can stay (#186); the writer record stores those groups
+and is not taken over while one lives, so a second delegation cannot overlap a worker still in its group. A Codex scope reaching a folder that does not inherit the workspace's permissions is refused before the
 turn on Windows, because Codex's grant stops above it (#127). A worker
 starts only after that mark is stored, and a crash or a failed later write leaves it, which refuses
 takeover until the user deletes the record (#108). A final state the data directory refuses is left as a short note in a directory of the user's under the

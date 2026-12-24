@@ -361,14 +361,16 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
 ### Safety and bounds
 
 - No shell parses the command of a backend CLI or a check. On Linux and macOS a fixed
-  launch script gets the program and its arguments as separate parameters and replaces
-  itself with the program. Prompts go through stdin, at most 4 MiB.
-- Cancellation and deadlines interrupt Codex and Claude Code through their own
-  protocol, then stop only the process CoAgent8 started (Windows: its handle;
-  POSIX: its process group). Nothing is selected by process ID or name.
-- If the server itself is killed, the processes of its turns end too: at once on
-  Windows, usually within seconds and at most about 50 on Linux and macOS. There,
-  a process that started its own session can stay, and a few setups run without
+  launch script usually gets the program and its arguments as separate parameters and
+  replaces itself with the program; the rest start directly. Prompts go through stdin,
+  at most 4 MiB.
+- Cancellation and deadlines interrupt Codex and Claude Code through their own protocol,
+  then stop only what CoAgent8 started (Windows: the job that holds the process and its
+  children, or the process alone; POSIX: its process group). Nothing is selected by
+  process ID or name.
+- If the server itself is killed, the processes of its turns end too: at once on Windows
+  with the job helper, usually within seconds and at most about 50 on Linux and macOS.
+  There, a process that started its own session can stay, and a few setups run without
   this protection ([limits](docs/ARCHITECTURE.md#posix-server-death-186)).
 - Output is bounded: 512 KiB per collected backend answer (16 MiB per backend turn event-stream line by default, configurable from 1 to 511 MiB or turned off with `null` via `limits.maxEventLineMiB`; non-turn reads keep 512 KiB), 1 MiB per response.
 - `timeout_ms` (minimum 100 ms) covers Git, preparation, approval, the turn and
@@ -1010,8 +1012,9 @@ Complete example `config.json`:
 - **Leftover agy processes on Windows.** Cancelling or timing out an agy turn
   stops agy itself, but a process agy started outside it, such as one of its MCP
   servers, can keep running until it exits or the CoAgent8 server stops.
-- **Parent crash on macOS and Linux.** If the host dies unexpectedly, the
-  processes CoAgent8 started are not cleaned up.
+- **Killed server on macOS and Linux.** A process that started its own session can
+  outlive a killed CoAgent8 server, and in a few setups so can the whole turn
+  ([limits](docs/ARCHITECTURE.md#posix-server-death-186)).
 - **Default model price.** A plain `consult` with no model and no price limit
   runs the backend's default model (still subject to your approval thresholds);
   pass `output_price_below` or a model to bound the price.
