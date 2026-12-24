@@ -267,8 +267,9 @@ check the generated report for private data before submitting it.
   `doctor` lists them. A turn that starts another model turn in CoAgent8 has that nested call refused.
 - **Antigravity's subagents.** An `agy` turn can start subagents and scheduled
   work of its own. A subagent can write files, also in a `consult` or `review`, does
-  not count against `rootLimits.maxCalls`, is not shown unless it fails to start, and
-  is missing from the reported token usage, which does not say so.
+  not count against `rootLimits.maxCalls` and is missing from the reported token usage,
+  which does not say so. CoAgent8 does not show it; at most it warns that one could
+  not start. Checked with agy 1.6.3 on Windows.
 - **Antigravity readiness.** `agy` may report not ready in a cached check and
   still run a turn; `doctor` with `scope: "health"` rechecks readiness.
 - **Leftover agy processes on Windows.** Cancelling an agy turn stops agy, but a

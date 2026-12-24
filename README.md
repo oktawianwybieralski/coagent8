@@ -1020,8 +1020,9 @@ Complete example `config.json`:
   work of its own, and CoAgent8 has no setting that turns them off. A subagent
   can write files, also in a `consult` or `review`, where only the prompt asks
   agy not to. Subagents do not count against `rootLimits.maxCalls`, and CoAgent8
-  reports only one that failed to start. The reported token usage leaves them
-  out and does not say so. Checked with agy 1.6.3 on Windows.
+  does not show them; at most it warns that one could not start. The reported
+  token usage leaves them out and does not say so. Checked with agy 1.6.3 on
+  Windows.
 - **Antigravity readiness.** `agy` may report not ready in a cached check and
   still run a turn; `doctor` with `scope: "health"` rechecks readiness.
 - **Leftover agy processes on Windows.** Cancelling or timing out an agy turn
