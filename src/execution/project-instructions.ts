@@ -10,8 +10,8 @@ const PROJECT_INSTRUCTIONS_CLEARED_LINE = '[PROJECT INSTRUCTIONS] The earlier pr
 
 /**
  * Stands for instructions the native thread may hold but nothing tells which (#363). No text has
- * this hash, so {@link planProjectInstructions} sends the current instructions or says that earlier
- * ones no longer apply.
+ * this hash, so {@link planProjectInstructions} gives a resumed thread the current instructions or
+ * says that earlier ones no longer apply.
  */
 export const UNKNOWN_INSTRUCTIONS_HASH = '0'.repeat(64);
 
@@ -33,7 +33,7 @@ export function carriedInstructionsHash(recorded: readonly (string | null | unde
 export interface ProjectInstructionPlanInput {
   /** Whether the launch starts a fresh native thread (`!session.threadId` or `freshNativeSession`). */
   isFreshNativeThread: boolean;
-  /** SHA-256 hex digest recorded on the session for the previous native turn (`undefined` when none). */
+  /** `projectInstructionsHash` of the session: a SHA-256 hex digest or {@link UNKNOWN_INSTRUCTIONS_HASH}; `undefined` = none. */
   storedInstructionsHash: string | undefined;
   /** Current commit's project instructions text (`undefined` or empty when empty or no project applies). */
   instructionsText: string | undefined;
