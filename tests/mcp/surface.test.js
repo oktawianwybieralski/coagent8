@@ -59,6 +59,19 @@ test('SURFACE-001: consult inputSchema supports optional task_type and context_f
   assert.deepEqual(schema.required, ['proposal']);
 });
 
+test('consult and review accept request_id as delegate declares it (#387)', () => {
+  const { validateToolArguments } = require('../../src/mcp/server.ts');
+  const tools = createToolDefinitions();
+  const schema = name => tools.find(t => t.name === name).inputSchema;
+  for (const [name, args] of [
+    ['consult', { proposal: 'Is this safe?' }],
+    ['review', {}],
+  ]) {
+    assert.deepEqual(schema(name).properties.request_id, schema('delegate').properties.request_id, name);
+    validateToolArguments({ ...args, mode: 'async', request_id: 'r1' }, schema(name));
+  }
+});
+
 test('SURFACE-001: debug inputSchema does not expose phantom context_files property', () => {
   const tools = getAllCallableToolDefinitions();
   const debug = tools.find(t => t.name === 'debug');

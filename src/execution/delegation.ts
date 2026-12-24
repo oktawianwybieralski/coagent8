@@ -945,7 +945,7 @@ export async function startBackgroundTask(start: BackgroundTaskStart): Promise<T
   const existingTask = () => {
     const existing = key ? readTask(taskHandle) : null;
     if (existing && existing.requestFingerprint !== fingerprint) {
-      throw new ToolError('INPUT_LIMIT', `request_id '${start.requestId?.slice(0, 80)}' was already used for a different delegation.`);
+      throw new ToolError('INPUT_LIMIT', `request_id '${start.requestId?.slice(0, 80)}' was already used for a different request.`);
     }
     return existing;
   };
