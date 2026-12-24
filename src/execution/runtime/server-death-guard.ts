@@ -79,19 +79,21 @@ export function guardedCommand(
 }
 
 /**
- * Whether the interpreter a script names is missing.
- * @remarks bash 3.2, the one of macOS, exits with 126 for it, as for a file it may not run.
+ * Whether a program, or the interpreter it names as a script, is missing.
+ * @remarks
+ * The exit code alone does not tell: bash 3.2, the one of macOS, exits with 126 for an absent program
+ * and with 1 for a missing interpreter (`exec_builtin` in its `builtins/exec.def`).
  */
-function interpreterMissing(program: string): boolean {
+function programMissing(program: string): boolean {
   let descriptor: number | undefined;
   try {
     descriptor = fs.openSync(program, 'r');
     const start = Buffer.alloc(512);
     const interpreter = /^#![ \t]*(\/[^\s]*)/.exec(start.toString('latin1', 0, fs.readSync(descriptor, start)))?.[1];
     return interpreter !== undefined && !fs.existsSync(Buffer.from(interpreter, 'latin1'));
-  } catch {
-    // An unreadable program is no missing one: the caller reports it as not executable.
-    return false;
+  } catch (err) {
+    // A program that exists but cannot be read is not missing.
+    return (err as NodeJS.ErrnoException).code === 'ENOENT';
   } finally {
     if (descriptor !== undefined) fs.closeSync(descriptor);
   }
@@ -110,8 +112,8 @@ export function guardedStartFailure(
   exitCode: number | null,
   stderr: string,
 ): Pick<ExecutionError, 'code' | 'message'> | undefined {
-  if ((exitCode !== 126 && exitCode !== 127) || !stderr.startsWith(`${LAUNCH_NAME}: `)) return undefined;
-  return exitCode === 127 || interpreterMissing(program)
+  if ((exitCode !== 1 && exitCode !== 126 && exitCode !== 127) || !stderr.startsWith(`${LAUNCH_NAME}: `)) return undefined;
+  return exitCode === 127 || programMissing(program)
     ? { code: 'CLI_NOT_FOUND', message: `The CLI could not be started: ${program} or its interpreter was not found.` }
     : { code: 'PROCESS_ERROR', message: `The CLI could not be started: the system cannot execute ${program}.` };
 }
