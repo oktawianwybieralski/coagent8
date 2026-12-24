@@ -152,6 +152,40 @@ test('a reading that an older server left behind its own later write is not used
   assert.equal(used(root), 70_000, 'the ten seconds after that write count');
 });
 
+/** A reservation as a server from before #235 writes it: it keeps the reading it does not know. */
+function oldServerReserves(root, taskHandle) {
+  rewrite(root, record => {
+    const clock = Date.now() + (record.clockOffsetMs ?? 0);
+    const times = record.tasks.flatMap(task => [task.startedAt, task.seenAt, task.endedAt]).filter(Boolean);
+    const now = Math.max(clock, ...times.map(time => Date.parse(time)));
+    if (now > clock) record.clockOffsetMs = (record.clockOffsetMs ?? 0) + (now - clock);
+    record.calls++;
+    record.tasks.push({ taskHandle, pid: process.pid, depth: 1, startedAt: new Date(now).toISOString() });
+  });
+}
+
+for (const [effect, lastWrite, step] of [
+  ['raises the offset but leaves no later time', async () => {}, -HOUR],
+  // The last write records no time, so the older server has room below the reading without raising the offset.
+  ['changes neither the offset nor the latest time', root => reserveRootCall(root.rootHandle), -HOUR / 6],
+]) {
+  test(`a reading is not used after an older server's write that ${effect}`, async t => {
+    const clock = clocks(t);
+    const root = await newRoot(120);
+    await reserveRootTask(root.rootHandle, { taskHandle: A });
+    clock.run(1000);
+    await endRootTask(root.rootHandle, A, 1000);
+    clock.run(HOUR / 2);
+    await lastWrite(root);
+    clock.stepWall(step);
+    oldServerReserves(root, B);
+    clock.run(10_000);
+    assert.equal(used(root), 11_000, 'the idle time before the task started does not count');
+    await reserveRootCall(root.rootHandle);
+    assert.equal(used(root), 11_000);
+  });
+}
+
 test('two readings are compared only within one boot', () => {
   const { hostClockElapsedMs } = require('../../src/sessions/host-clock.ts');
   assert.equal(hostClockElapsedMs({ monotonicMs: 5 }, { monotonicMs: 7 }), 2, 'no system named the boot');

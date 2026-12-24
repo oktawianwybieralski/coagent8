@@ -20,7 +20,8 @@
  * whenever the clock is behind that timeline. Every write also stores the host's monotonic clock
  * (`hostClock`), and on the same boot the timeline advances at least by what that clock measured since,
  * so a clock set back by any amount neither hides time nor adds any (#235). After a detected reboot, or
- * without a usable reading, the timeline goes on from the latest recorded time. A clock set forward counts the
+ * without a usable reading, such as after a write by a server from before #235, the timeline goes on
+ * from the latest recorded time. A clock set forward counts the
  * jump as running time, which fails closed. A task's own server passes its running time, measured on a
  * monotonic clock, with every note and its end, so also without a usable reading it loses no time.
  *
@@ -73,8 +74,11 @@ export interface RootRecord {
   refundedMs?: number;
   /** Added to the clock for the root's timeline after a clock was set back; absent before, meaning 0. */
   clockOffsetMs?: number;
-  /** The host's monotonic clock at the last write, and the timeline's now then; absent before #235. */
-  hostClock?: HostClockReading & { timelineMs: number };
+  /**
+   * The host's monotonic clock at the last write, the timeline's now then and a digest of the rest of
+   * the record as written; absent before #235.
+   */
+  hostClock?: HostClockReading & { timelineMs: number; recordDigest?: string };
   calls: number;
   tasks: RootTask[];
 }
@@ -189,7 +193,7 @@ async function updateRoot<T>(handle: string, change: (record: RootRecord, now: n
     const now = advanceRootClock(record, measured);
     noteRunningTasks(record, now);
     // A refused change still records what it counted, so a crash right after cannot give that time back.
-    const noted = JSON.stringify(record);
+    const noted = serializeRoot(record);
     let result: T;
     try {
       result = change(record, now);
@@ -197,7 +201,7 @@ async function updateRoot<T>(handle: string, change: (record: RootRecord, now: n
       await atomicWrite(file, noted);
       throw err;
     }
-    await atomicWrite(file, JSON.stringify(record));
+    await atomicWrite(file, serializeRoot(record));
     return result;
   });
 }
@@ -219,14 +223,27 @@ function clockOffsetMs(record: RootRecord): number {
   return typeof offset === 'number' && Number.isFinite(offset) && offset > 0 ? offset : 0;
 }
 
+/** The digest of a record without its reading. */
+function recordDigest(record: RootRecord): string {
+  const { hostClock: _reading, ...content } = record;
+  return crypto.createHash('sha256').update(JSON.stringify(content)).digest('hex');
+}
+
+/** The record as it is written, its reading bound to this content. */
+function serializeRoot(record: RootRecord): string {
+  if (record.hostClock) record.hostClock.recordDigest = recordDigest(record);
+  return JSON.stringify(record);
+}
+
 /**
  * Now on a root's timeline as the host's monotonic clock measured it since the last write.
- * @returns Epoch milliseconds, or undefined when the stored reading is missing, of another boot, or
- * older than a recorded time: a server from before #235 then wrote the record and kept the reading.
+ * @returns Epoch milliseconds, or undefined when the stored reading is missing, of another boot, or the
+ * record changed since: a server from before #235 keeps the reading whatever it writes, also a time
+ * or a clock offset that the reading does not fit.
  */
 function measuredNow(record: RootRecord, reading: HostClockReading): number | undefined {
   const last = record.hostClock;
-  if (!last || !Number.isFinite(last.timelineMs) || latestRecordedMs(record) > last.timelineMs) return undefined;
+  if (!last || !Number.isFinite(last.timelineMs) || last.recordDigest !== recordDigest(record)) return undefined;
   const elapsed = hostClockElapsedMs(last, reading);
   return elapsed === undefined ? undefined : last.timelineMs + elapsed;
 }

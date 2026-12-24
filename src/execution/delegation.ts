@@ -706,7 +706,8 @@ export async function sendToRunningTask(
 
 /** Reads of a root that may fail in a row before its worker is stopped: a root nobody can read cannot cancel it. */
 const ROOT_WATCH_FAILURES = 5;
-// ROOT_WATCH_MS and ROOT_SEEN_TICKS come from the roots, which charge a clock set back by that note interval.
+// ROOT_WATCH_MS and ROOT_SEEN_TICKS come from the roots: without a usable host-clock reading they charge
+// a clock set back by that note interval.
 const ROOT_SETTLE_POLL_MS = 100;
 /** Attempts to mark a task ended in its root, so a passing failure does not keep its place. */
 const ROOT_END_ATTEMPTS = 3;
