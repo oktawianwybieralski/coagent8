@@ -35,6 +35,8 @@ interface CachedProbe {
   at: number;
 }
 const cache = new Map<ProviderId, CachedProbe>();
+/** The command of the latest started probe; a probe in progress is joined only for the same one. */
+const startedCommands = new Map<ProviderId, string | undefined>();
 
 interface InflightWaiter<T> {
   resolve: (value: T) => void;
@@ -101,7 +103,7 @@ function isCurrentInflight(key: string, readContext?: BackendReadContext): boole
  * Enforces per-waiter cancellation/timeout isolation, last-waiter owned abort, and safe inflight removal.
  * @param key - Cache coalescence key.
  * @param owner - Function identity to detect replaced adapters.
- * @param join - False for a `fresh` read, which starts its own and is shared from then on.
+ * @param join - False to start a new read, which replaces one in progress and is shared from then on.
  * @param start - Invokes the underlying observation task with a shared cancellation context.
  * @param context - Optional neutral read and cancellation context for the waiter.
  */
@@ -331,7 +333,8 @@ export interface ProbeBackendOptions {
  * Returns the backend's probe, reusing a cached result while the configuration names the same
  * executable, its CLI, configuration and selected environment stamps are unchanged and it is
  * younger than the five-minute TTL.
- * Concurrent misses share one probe; a failed probe, a transient probe error, and an
+ * Concurrent misses for the same executable share one probe, and only the latest started
+ * probe updates the cache; a failed probe, a transient probe error, and an
  * uninstalled probe without a command (a configured executable that does not exist yet),
  * are not cached.
  * @param id - Backend to probe.
@@ -353,13 +356,14 @@ export async function probeBackend(id: ProviderId, options: ProbeBackendOptions 
     return cached.probe;
   }
   const probeFn = adapter.probe;
-  // A call made after the executable changed must not join a probe of the old one.
-  const inflightKey = `probe:${id}:${command ?? ''}`;
+  // One key per backend, so a new start also stops an older probe from updating the cache.
+  const inflightKey = `probe:${id}`;
   return coalesce(
     inflightKey,
     probeFn,
-    !options.fresh,
+    !options.fresh && startedCommands.get(id) === command,
     async readContext => {
+      startedCommands.set(id, command);
       const probe = await probeFn.call(adapter, readContext);
       // Transient probe errors and uninstalled probes without a command (for example a configured
       // executable that does not exist yet) are never reused, so the next call probes again.

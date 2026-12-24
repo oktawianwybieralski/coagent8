@@ -91,7 +91,9 @@ test('#406: a call made after the executable changed does not join the probe of 
   const joined = probeBackend('agy');
   assert.equal((await joined).version, '1.6.3');
   assert.equal((await running).version, '1.2.16');
-  assert.equal((await probeBackend('agy')).version, '1.6.3', 'the slower old probe does not replace the new one');
+  const launched = launches(next);
+  assert.equal((await probeBackend('agy')).version, '1.6.3');
+  assert.equal(launches(next), launched, 'the slower old probe does not replace the new one');
 });
 
 // A script cannot stand in for the `.exe` the extension ships on Windows.
