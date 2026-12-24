@@ -58,7 +58,6 @@ function createInstrumentedFixture(id, models = [], options = {}) {
         version: '1.0.0-fixture',
         authStatus: 'authenticated',
         capabilities: {
-          readOnlyVerified: true,
           resume: true,
           streaming: true,
           reasoningEffort: true,

@@ -44,7 +44,7 @@ test('controller records all 5 execution phases on normal run', async () => {
       executionSupported: true,
       version: '1.0.0',
       authStatus: 'authenticated',
-      capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+      capabilities: { resume: true, streaming: true, reasoningEffort: true },
     }),
     listModels: async () => ({
       source: 'agy-fixture',
@@ -99,7 +99,7 @@ test('controller records deliberate consent phase delay', async () => {
       executionSupported: true,
       version: '1.0.0',
       authStatus: 'authenticated',
-      capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+      capabilities: { resume: true, streaming: true, reasoningEffort: true },
     }),
     listModels: async () => ({
       source: 'codex-fixture',
@@ -149,7 +149,7 @@ test('controller onTiming observer captures early failure before session creatio
       executionSupported: true,
       version: '1.0.0',
       authStatus: 'authenticated',
-      capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+      capabilities: { resume: true, streaming: true, reasoningEffort: true },
     }),
     listModels: async () => ({
       source: 'agy-fixture',
@@ -201,7 +201,7 @@ test('controller isolates throwing onTiming observer on successful execution', a
       executionSupported: true,
       version: '1.0.0',
       authStatus: 'authenticated',
-      capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+      capabilities: { resume: true, streaming: true, reasoningEffort: true },
     }),
     listModels: async () => ({
       source: 'agy-fixture',
@@ -239,7 +239,7 @@ test('controller isolates throwing onTiming observer during early failure and pr
       executionSupported: true,
       version: '1.0.0',
       authStatus: 'authenticated',
-      capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+      capabilities: { resume: true, streaming: true, reasoningEffort: true },
     }),
     listModels: async () => ({
       source: 'agy-fixture',
@@ -279,7 +279,7 @@ test('controller isolates unstringifiable thrown values from onTiming observer',
       executionSupported: true,
       version: '1.0.0',
       authStatus: 'authenticated',
-      capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+      capabilities: { resume: true, streaming: true, reasoningEffort: true },
     }),
     listModels: async () => ({
       source: 'agy-fixture',
@@ -338,7 +338,7 @@ test('controller isolates rejected asynchronous onTiming observers without unhan
       executionSupported: true,
       version: '1.0.0',
       authStatus: 'authenticated',
-      capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+      capabilities: { resume: true, streaming: true, reasoningEffort: true },
     }),
     listModels: async () => ({
       source: 'agy-fixture',
@@ -401,7 +401,7 @@ test('controller bounds slow async observer and does not inflate meta.durationMs
       executionSupported: true,
       version: '1.0.0',
       authStatus: 'authenticated',
-      capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+      capabilities: { resume: true, streaming: true, reasoningEffort: true },
     }),
     listModels: async () => ({
       source: 'agy-fixture',
@@ -495,7 +495,7 @@ test('EXEC-001-T11c: teardown and verification time are included in reported tot
       executionSupported: true,
       version: '1.0.0',
       authStatus: 'authenticated',
-      capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+      capabilities: { resume: true, streaming: true, reasoningEffort: true },
     }),
     listModels: async () => ({
       source: 'agy-fixture',

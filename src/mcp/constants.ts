@@ -59,7 +59,7 @@ export const LEAVE_WORKSPACE_GUIDANCE =
   'Leave the workspace as you found it: do not edit, stage, commit, stash, reset or delete anything in it.';
 
 /**
- * Tool guidance for a read-only `review` (`reviewer_checks: "none"`, #296): reading files,
+ * Tool guidance for a `review` with `reviewer_checks: "none"` (#296): reading files,
  * running git or search commands, and using the network (for example to read documentation or
  * sources online) stay allowed; only project checks such as typecheck, tests and builds are
  * excluded.

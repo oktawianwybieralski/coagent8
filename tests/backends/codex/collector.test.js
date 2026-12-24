@@ -27,7 +27,7 @@ test('live Codex collector emits public progress without private tool operands o
   assert.deepEqual(progress, [
     'Initializing Codex session...',
     'Starting task analysis...',
-    'Executing sandbox command...',
+    'Executing shell command...',
     'Executing web search...',
     'Executing MCP tool...',
     'Analyzing context and architecture...',

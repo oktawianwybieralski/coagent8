@@ -25,9 +25,10 @@
  * CoAgent8 evaluates the review verdict programmatically: any P1/P2 blocker, PARTIAL coverage,
  * truncation, changed snapshot or workspace, or an incomplete envelope makes the server verdict
  * `BLOCKED`. Errors, refusals before the turn, timeouts, cancellations and rate limits where no
- * turn was judged report `NOT_RUN` (`#284`). A read-only reviewer cannot run checks, so a
- * required check reported `NOT_RUN` does not block: READY then says which checks did not run,
- * and the author and CI run them (rule 13).
+ * turn was judged report `NOT_RUN` (`#284`). A required check reported `NOT_RUN` does not block
+ * in either `reviewer_checks` mode: READY then says which checks did not run, and the author and
+ * CI run them (rule 13). A reviewer with `reviewer_checks: "none"` is only told not to run
+ * project checks.
  *
  * @packageDocumentation
  */
@@ -437,7 +438,7 @@ const NOT_RUN_REASONS: Readonly<Record<string, string>> = Object.freeze({
   CLI_NOT_FOUND: 'CLI not found',
   CLI_UNSUPPORTED: 'CLI unsupported',
   MODEL_UNAVAILABLE: 'model unavailable',
-  SANDBOX_UNAVAILABLE: 'sandbox unavailable',
+  SANDBOX_UNAVAILABLE: 'turn safety checks failed',
   SESSION_INVALID: 'session invalid',
   SESSION_BUSY: 'session busy',
   PROTOCOL_ERROR: 'protocol error',

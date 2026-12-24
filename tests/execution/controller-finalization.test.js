@@ -74,7 +74,7 @@ function setupMockAdapter(executeImpl) {
       version: '1.0.0',
       authStatus: 'authenticated',
       config: { defaultModel: 'gemini-3.8-flash' },
-      capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+      capabilities: { resume: true, streaming: true, reasoningEffort: true },
     }),
     listModels: async () => ({
       source: 'agy-fixture',

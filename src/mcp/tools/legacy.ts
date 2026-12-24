@@ -62,7 +62,7 @@ export const LEGACY_ALIASES: Readonly<Record<LegacyAliasName, LegacyAlias>> = {
     taskType: 'implementation',
     contextAsQuestions: true,
     description:
-      '[Deprecated: Use consult with task_type="implementation" instead] Implement a well-specified component, complex algorithm, or class without writing to disk.',
+      '[Deprecated: Use consult with task_type="implementation" instead] Implement a well-specified component, complex algorithm, or class as a text proposal (instructed not to edit files).',
     properties: {
       specification: { type: 'string', description: 'Detailed description of what to implement, including interface requirements.' },
       context_files: { ...FILE_LIST, description: 'Optional list of files that provide relevant types, interfaces, or context.' },

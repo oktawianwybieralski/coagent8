@@ -9,7 +9,7 @@
  * | `not_installed` | The CLI was not found. |
  * | `not_responding` | The CLI exists, but its version probe timed out or failed. |
  * | `not_allowed` | Routing does not allow the backend. |
- * | `profile_unverified` | The CLI cannot execute, or the tools of its turns are not verified. |
+ * | `profile_unverified` | CoAgent8 cannot run turns with the CLI (an unsupported version). |
  * | `signed_out` | The CLI reports that it is not signed in. |
  * | `rate_limited` | A cooldown from a rate-limited turn is still running. |
  * | `quota_exhausted` | The measured quota window has no headroom left. |
@@ -51,7 +51,6 @@ export interface ReadinessFacts {
   probeError?: ProbeError;
   allowed: boolean;
   executionSupported: boolean;
-  readOnlyVerified: boolean;
   /** As the CLI reported it: `authenticated`, `unauthenticated` or anything else for unknown. */
   authStatus?: string;
   /** A quota the CLI measured during this diagnosis, which needs a signed-in CLI. */
@@ -83,8 +82,7 @@ export function decideReadiness(facts: ReadinessFacts, now = Date.now()): Backen
     return { state: 'not_installed', evidence: 'The CLI was not found.' };
   }
   if (!facts.allowed) return result('not_allowed', 'Routing does not allow this backend.');
-  if (!facts.executionSupported || !facts.readOnlyVerified)
-    return result('profile_unverified', 'The CLI cannot run turns, or the tools of its turns are not verified.');
+  if (!facts.executionSupported) return result('profile_unverified', 'CoAgent8 cannot run turns with this CLI version.');
   if (facts.authStatus === 'unauthenticated') return result('signed_out', 'The CLI reports that it is not signed in.');
   const cooldown = facts.quota?.cooldownUntil ? Date.parse(facts.quota.cooldownUntil) : NaN;
   // A measured zero quota is also reported as rate limited, without a cooldown: only a
@@ -107,7 +105,7 @@ export const READINESS_LABEL: Record<ReadinessState, string> = {
   not_installed: 'not installed',
   not_responding: 'not responding',
   not_allowed: 'not allowed',
-  profile_unverified: 'turn tools not verified',
+  profile_unverified: 'cannot run turns',
   signed_out: 'signed out',
   rate_limited: 'rate limited',
   quota_exhausted: 'quota exhausted',

@@ -32,7 +32,7 @@ import type { createCodexStreamCollector } from './collector.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 
 /**
- * Codex features that give a turn tools or commands beyond the read-only shell: connectors
+ * Codex features that give a turn tools or commands beyond the shell and file edits: connectors
  * and plugins, browser and computer control, MCP installation for skills, tool suggestions,
  * user hooks and subagents (whose threads this client cannot inspect). Codex 0.162 enables
  * all but `multi_agent_v2` by default and ignores names it does not know.
@@ -82,7 +82,7 @@ export function codexAppServerArgs(): string[] {
  * The environment of a Codex launch on Windows without the user's app execution alias
  * directory (`%LOCALAPPDATA%\Microsoft\WindowsApps`) on `PATH`. Codex runs commands with the
  * first `pwsh.exe` on `PATH`, and a Microsoft Store PowerShell's alias there cannot start under
- * the sandbox's restricted token (`CreateProcessAsUserW` error 5), which denied every command;
+ * Codex's earlier restricted token (`CreateProcessAsUserW` error 5), which denied every command;
  * without it Codex falls back to `powershell.exe`. Other platforms get `env` unchanged.
  */
 export function codexLaunchEnvironment(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
@@ -198,7 +198,7 @@ export function checkCodexMcpStatusPage(result: unknown): string | null {
  * @param options - Collector, thread, model, effort and working directory of the turn.
  * @returns `session` for `runCommand`, `line` for its `onStdoutLine`, `onUserMessage` for the
  * collector and `end`, to be called once the process ended.
- * @throws From `line`: `SANDBOX_UNAVAILABLE` when the server does not confirm the sandbox
+ * @throws From `line`: `SANDBOX_UNAVAILABLE` when the server does not confirm the access mode
  * of {@link CODEX_SANDBOX}, `SESSION_INVALID` for an unknown thread, `PROTOCOL_ERROR` on malformed messages,
  * and typed provider errors for failed requests.
  */

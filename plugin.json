@@ -15,7 +15,7 @@
       "interface": {
         "displayName": "CoAgent8 - MCP bridge to coding CLIs",
         "shortDescription": "Consult local coding agents and run CoAgent8 Review through MCP.",
-        "longDescription": "Connect Codex, Claude Code, and Gemini through a local MCP server with read-only execution, persistent sessions, and public conversation history.",
+        "longDescription": "Connect Codex, Claude Code, and Gemini through a local MCP server with host execution after your consent, persistent sessions, and public conversation history.",
         "developerName": "Oktawian Wybieralski",
         "category": "Productivity",
         "websiteURL": "https://github.com/oktawianwybieralski/coagent8",
@@ -24,7 +24,7 @@
         "logo": "./assets/logo.png",
         "logoDark": "./assets/logo-light.png",
         "defaultPrompt": [
-          "Run CoAgent8 Review on my uncommitted changes using an independent agent in a read-only sandbox",
+          "Run CoAgent8 Review on my uncommitted changes using an independent agent",
           "Consult CoAgent8 on an architectural design or refactoring proposal",
           "Run CoAgent8 doctor to inspect CLI availability, versions, and auth status"
         ]

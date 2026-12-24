@@ -53,7 +53,7 @@
         "reviewerChecks": {
           "enum": ["none", "run"],
           "default": "none",
-          "description": "Whether the reviewer may run project checks (typecheck, tests, builds) in its snapshot when a review call does not set reviewer_checks. none: read Git, files and searches only; run: the reviewer may run project checks."
+          "description": "Whether the reviewer may run project checks (typecheck, tests, builds) in its snapshot when a review call does not set reviewer_checks. none: the reviewer is told to use Git, files and searches only; run: it may run project checks."
         }
       }
     },

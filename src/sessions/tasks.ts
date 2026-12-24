@@ -740,7 +740,7 @@ export function rateLimitedNotice(task: DelegationTask): string {
   const tool = TOOL_OF_ROLE[task.role ?? 'delegate'];
   const kept = isDelegate
     ? 'The work done so far is kept in the workspace: inspect it with git status and git diff.'
-    : `The ${tool} turn does not change the workspace.`;
+    : `The ${tool} turn was told to leave the workspace unchanged, but nothing enforces that: check git status.`;
   const handle = task.sessionHandle ? `session_handle=${task.sessionHandle}` : 'the same session_handle';
   const lines = [
     "The turn stopped at the provider's limit (RATE_LIMITED); it is not resumed automatically.",

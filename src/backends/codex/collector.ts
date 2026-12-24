@@ -46,7 +46,7 @@ function breakdown(value: Record<string, unknown>): UsageCounts {
 }
 /** Thread item types reported as tool activity; their operands and output stay private. */
 const TOOL_ITEMS: Record<string, string> = {
-  commandExecution: 'sandbox command',
+  commandExecution: 'shell command',
   mcpToolCall: 'MCP tool',
   webSearch: 'web search',
   fileChange: 'file change',

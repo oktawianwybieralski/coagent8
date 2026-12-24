@@ -186,7 +186,7 @@ export async function probe(context?: BackendReadContext): Promise<AdapterProbeR
     supportedReasoningEfforts: VALID_REASONING_EFFORTS,
     modelSource: 'models and aliases from stream-json initialize; an unlisted name is resolved from system/init',
     executionSupported,
-    capabilities: { resume: true, streaming: true, readOnlyVerified: executionSupported, reasoningEffort: true },
+    capabilities: { resume: true, streaming: true, reasoningEffort: true },
   };
 }
 

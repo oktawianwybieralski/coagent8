@@ -28,7 +28,7 @@ function fixture(id, catalog, extra = {}) {
       executionSupported: true,
       version: 'fixture',
       authStatus: 'authenticated',
-      capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+      capabilities: { resume: true, streaming: true, reasoningEffort: true },
     }),
     listModels: async () => catalog,
     inspectQuota: async () => undefined,

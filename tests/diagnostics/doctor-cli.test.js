@@ -131,3 +131,29 @@ test('coagent8 doctor redacts home directory paths in text and JSON output', asy
     os.homedir = original;
   }
 });
+
+test('the full doctor report claims no verified read-only execution, as tool output or --json', async () => {
+  const saved = { codex: process.env.CODEX_PATH, agy: process.env.AGY_PATH };
+  // Node answers `--version`, so the real adapters report their capabilities without the CLIs.
+  process.env.CODEX_PATH = process.execPath;
+  process.env.AGY_PATH = process.execPath;
+  try {
+    for (const backend of ['codex', 'agy']) {
+      const json = sink();
+      assert.equal(await runDoctorCli(['--scope=health', `--backend=${backend}`, '--json'], json.stream, sink().stream), 0);
+      const tool = await handleDoctor({ scope: 'health', backend, detail: 'full' });
+      for (const text of [json.text(), tool.content[0].text]) {
+        assert.deepEqual(JSON.parse(text).backends[backend].capabilities, { resume: true, streaming: true, reasoningEffort: true });
+        assert.doesNotMatch(text, /read.?only.?verified/i);
+      }
+    }
+  } finally {
+    for (const [key, value] of [
+      ['CODEX_PATH', saved.codex],
+      ['AGY_PATH', saved.agy],
+    ]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

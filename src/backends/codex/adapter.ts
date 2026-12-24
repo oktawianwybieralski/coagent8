@@ -46,7 +46,6 @@ export interface CodexConfig {
   /** Top-level `model` of `config.toml`; absent when the file names none. */
   defaultModel?: string;
   defaultReasoningEffort: string;
-  sandboxMode: string;
   /** Why the configuration file could not be used; the defaults apply. */
   configError?: string;
 }
@@ -60,7 +59,6 @@ export interface CodexConfig {
 export function readCodexConfig(customPath?: string): CodexConfig {
   const result: CodexConfig = {
     defaultReasoningEffort: 'low',
-    sandboxMode: 'read-only',
   };
 
   const targetPath = customPath || process.env.CODEX_CONFIG_PATH || CODEX_CONFIG_PATH;
@@ -145,7 +143,7 @@ export async function probe(context?: BackendReadContext): Promise<AdapterProbeR
     // Models and their efforts come from the CLI itself (`listModels`), read on demand.
     supportedReasoningEfforts: VALID_REASONING_EFFORTS,
     executionSupported: installed,
-    capabilities: { resume: true, streaming: true, readOnlyVerified: true, reasoningEffort: true },
+    capabilities: { resume: true, streaming: true, reasoningEffort: true },
     loginHint: 'codex',
     modelSource: 'config.toml default; models from codex app-server model/list',
     authStatus,

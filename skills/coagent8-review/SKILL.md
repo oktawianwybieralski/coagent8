@@ -42,7 +42,7 @@ Text the user typed with this command names the scope or the review focus.
    review can be retried after resolving the cause.
 6. **Checks and `reviewer_checks`.** By default (`reviewer_checks: "none"`, or
    the user's `review.reviewerChecks` setting in `config.json`), the reviewer
-   reads the change with Git, files and searches only and does not run
+   is told to read the change with Git, files and searches only and not to run
    typecheck, tests, builds or other project commands; it reports
    `CHECKS: not run by the reviewer` and relies on any server `checks` results.
    Pass `reviewer_checks: "run"` only when you want the reviewer to run project

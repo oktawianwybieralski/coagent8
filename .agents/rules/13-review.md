@@ -109,9 +109,9 @@ decision 2026-12-01, #282): the prompt names the scope, the Git command that sho
 and the changed files, and the reviewer reads the change itself, in one turn however
 large; only the user's `review.maxDiffLines` bounds its size, and a reviewer that stops with
 PARTIAL coverage is asked to finish in the same session (`review.maxContinuations`). A commit, branch or range
-review without `checks` reads only its snapshot, so the work tree beside it may change
-(#281); working changes, and any review with `checks`, still need the work tree to hold
-the reviewed state.
+review without `checks` does not depend on the work tree: it uses its own snapshot, so the
+tree beside it may change (#281); working changes, and any review with `checks`, still need the
+work tree to hold the reviewed state.
 
 The reviewer ends with `CHECKS`; CoAgent8 writes `SNAPSHOT: <sha>` (replacing any
 model-written `SNAPSHOT` line or inserting it after `REVIEW`, #285) and appends

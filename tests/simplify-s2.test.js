@@ -23,7 +23,7 @@ test('S2 neutral controller: executeTask returns neutral object without MCP mark
         version: '1.0.0',
         authStatus: 'authenticated',
         executionSupported: true,
-        capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+        capabilities: { resume: true, streaming: true, reasoningEffort: true },
         config: { defaultModel: 'gemini-3.8-flash' },
       }),
       execute: async (_prompt, _opts) => ({

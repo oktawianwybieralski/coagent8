@@ -18,8 +18,8 @@ investigate a bug, review your Git changes or implement a delegated task, then
 continue the discussion in the same session. Your chat stays in VS Code; the
 other agent runs on your own installed and signed-in CLI, on your computer with
 your account's rights and without a sandbox, once you agree (`hostExecution`).
-A consultation or review leaves the workspace as it found it, and a delegated
-change edits it.
+A consultation or review is instructed to leave the workspace as it found it
+(nothing enforces that), and a delegated change edits it.
 
 The extension bundles the CoAgent8 MCP server, so nothing else needs to be
 installed except the CLIs themselves. It can also add CoAgent8 to the CLIs' own
@@ -28,8 +28,8 @@ chats.
 > **Preview.** Versions below 1.0.0 are previews for testers. From 0.8.0,
 > agents run on your computer through one runner after a one-time consent (no
 > per-backend sandbox profiles), so `delegate` can make code changes while
-> `consult` and `review` leave the workspace as they found it. See
-> [known limitations](#known-limitations).
+> `consult` and `review` are instructed to leave the workspace as they found it
+> (nothing enforces that). See [known limitations](#known-limitations).
 
 ## Requirements
 
@@ -263,7 +263,7 @@ check the generated report for private data before submitting it.
   MCP servers and plugins (an agy session from before this change cannot be
   continued; start a new one). On macOS and Linux `agy` still gives the other
   agent your agy MCP servers and plugins, which CoAgent8 cannot turn off;
-  `doctor` lists them and calls back into CoAgent8 are refused.
+  `doctor` lists them. A turn that starts another model turn in CoAgent8 has that nested call refused.
 - **Antigravity readiness.** `agy` may report not ready in a cached check and
   still run a turn; `doctor` with `scope: "health"` rechecks readiness.
 - **Leftover agy processes on Windows.** Cancelling an agy turn stops agy, but a

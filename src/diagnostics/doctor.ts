@@ -419,7 +419,6 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         ...(b.probeError ? { probeError: b.probeError } : {}),
         allowed: config.routing.allowedBackends.includes(id),
         executionSupported: Boolean(b.executionSupported),
-        readOnlyVerified: Boolean(b.capabilities?.readOnlyVerified),
         authStatus: b.authStatus,
         quotaMeasuredNow: measuredNow.has(id),
         ...(q
@@ -452,7 +451,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         if (probe.authStatus === 'unauthenticated') {
           return [`${id}: unauthenticated; run '${probe.loginHint || id}' to sign in.`];
         }
-        return [`${id}: installation detected; authentication/execution/read-only readiness has not been fully verified.`];
+        return [`${id}: installation detected; authentication or execution readiness has not been fully verified.`];
       }
       return [];
     });

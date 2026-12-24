@@ -74,7 +74,7 @@ export interface AdapterProbeResult {
    * Adapter-specific configuration metadata; `defaultModel` only when the CLI's own
    * configuration names one (Codex `config.toml`).
    */
-  config?: { defaultModel?: string; defaultReasoningEffort?: string; sandboxMode?: string };
+  config?: { defaultModel?: string; defaultReasoningEffort?: string };
   /** Path to local CLI configuration directory or file. */
   configPath?: string;
   /** Probe-known identifiers or aliases; not necessarily a complete native catalog. */
@@ -92,8 +92,8 @@ export interface AdapterProbeResult {
   /** Guidance command for signing in if unauthenticated. */
   loginHint?: string;
   executionSupported?: boolean;
-  /** Profile capability evidence from the probe, distinct from each run's startup verification. */
-  capabilities?: { resume: boolean; streaming: boolean; readOnlyVerified: boolean; reasoningEffort: boolean };
+  /** What the adapter's integration with the CLI supports; fixed by the adapter, not measured by the probe. */
+  capabilities?: { resume: boolean; streaming: boolean; reasoningEffort: boolean };
   modelSource?: string;
   authEvidence?: string[];
   quota?: {
@@ -143,8 +143,8 @@ export interface CliAdapter {
    */
   observeModel?(requested?: string, probe?: AdapterProbeResult, context?: BackendReadContext): Promise<string | undefined>;
   /**
-   * Executes a prompt in a read-only sandboxed CLI process. `options.model` is the model the
-   * controller selected; an adapter refuses a turn without one rather than let the CLI choose.
+   * Executes a prompt in a CLI process on the host without a sandbox (#211). `options.model` is
+   * the model the controller selected; an adapter refuses a turn without one rather than let the CLI choose.
    */
   execute(prompt: string, options?: ExecutionOptions): Promise<TerminalExecutionResult>;
   /**

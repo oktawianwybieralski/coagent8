@@ -31,7 +31,7 @@ function fixture(id, models) {
       executionSupported: true,
       version: 'fixture',
       authStatus: 'authenticated',
-      capabilities: { readOnlyVerified: true, resume: true, streaming: true, reasoningEffort: true },
+      capabilities: { resume: true, streaming: true, reasoningEffort: true },
     }),
     listModels: async () => ({ source: `${id} fixture`, models }),
     inspectQuota: async () => undefined,
