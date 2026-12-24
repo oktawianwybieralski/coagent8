@@ -47,7 +47,7 @@ const {
   MAX_RATE_LIMIT_RESUME_MS,
 } = require('../../../src/sessions/session.ts');
 const { ownProcessIdentity } = require('../../../src/sessions/activity.ts');
-const { readRoot, cancelRoot } = require('../../../src/sessions/roots.ts');
+const { readRoot, cancelRoot, createRoot, reserveRootTask, bindRootTask } = require('../../../src/sessions/roots.ts');
 const { readPrices } = require('../../../src/models/prices.ts');
 
 test.after(async () => {
@@ -482,6 +482,68 @@ test('an expired session record continues the native session with the recorded t
   const seeded = await handleSession({ action: 'send', task_handle: t2.taskHandle, message: 'After the close' }, repo, approve);
   await finished(seeded.structuredContent.taskHandle);
   assert.match(readCapture().prompt, /ORIGINAL TASK:/);
+});
+
+/** A finished task whose session record has expired. */
+async function taskWithExpiredSession(repo) {
+  const started = await handleDelegate(REQUEST, repo, null, null, approve);
+  const task = await finished(started.structuredContent.taskHandle);
+  const file = getSessionFilePath(task.sessionHandle);
+  const lastUsedAt = new Date(Date.now() - DEFAULT_SESSION_TTL_MS - 60_000).toISOString();
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), lastUsedAt }));
+  return task;
+}
+
+const rootFileOf = handle => path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${handle}.json`);
+
+/** Runs `fn` while a damaged root is stored. */
+async function besideDamagedRoot(fn) {
+  const file = rootFileOf(`root_${'0'.repeat(32)}`);
+  fs.writeFileSync(file, '{"schemaVersion":1,"ro');
+  try {
+    await fn();
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
+}
+
+const sendTo = (task, repo) => handleSession({ action: 'send', task_handle: task.taskHandle, message: 'Go on' }, repo, approve);
+
+for (const pruned of [false, true]) {
+  test(`a task with an expired session continues beside a damaged unrelated root${pruned ? ', also after its own root was pruned' : ''} (#412)`, async () => {
+    const repo = fixtureRepo();
+    const task = await taskWithExpiredSession(repo);
+    if (pruned) fs.rmSync(rootFileOf(task.rootHandle));
+    await besideDamagedRoot(async () => {
+      const next = await finished((await sendTo(task, repo)).structuredContent.taskHandle);
+      assert.equal(next.state, 'completed');
+      assert.equal(next.nativeSessionId, task.nativeSessionId);
+      assert.equal(next.rootHandle === task.rootHandle, !pruned);
+    });
+  });
+}
+
+test('a send whose session no readable root holds stays in the root of its task; a known conflict is refused (#412)', async () => {
+  const repo = fixtureRepo();
+  const task = await taskWithExpiredSession(repo);
+  // Another live record of the same CLI session, which the send then continues.
+  const live = createSession(task.backend, repo, task.nativeSessionId, 'workspace-write', 'delegate');
+  await besideDamagedRoot(async () => {
+    // Without a continued task the damaged root could be the one of the session.
+    const named = { ...REQUEST, root_handle: task.rootHandle, session_handle: live.sessionHandle };
+    await assert.rejects(handleDelegate(named, repo, null, null, approve), { code: 'PROTOCOL_ERROR' });
+
+    const other = await createRoot();
+    const taskHandle = createTaskHandle();
+    await reserveRootTask(other.rootHandle, { taskHandle });
+    await bindRootTask(other.rootHandle, taskHandle, live.sessionHandle);
+    await assert.rejects(sendTo(task, repo), { code: 'INPUT_LIMIT', message: /different roots/ });
+    fs.rmSync(rootFileOf(other.rootHandle));
+
+    const next = await finished((await sendTo(task, repo)).structuredContent.taskHandle);
+    assert.equal(next.sessionHandle, live.sessionHandle);
+    assert.equal(next.rootHandle, task.rootHandle);
+  });
 });
 
 test('two tasks of one expired session continue under one record, never in the CLI session at once', async () => {

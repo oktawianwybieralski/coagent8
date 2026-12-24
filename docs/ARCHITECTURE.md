@@ -1868,28 +1868,57 @@ lock, also across server processes; a task's budget is its `timeout_ms` or the a
 continuation grace when continuing a session of the root), and both the task handle response and
 the execution footer state which bound applied.
 
-`maxMinutes` counts running time (#228): the union of the tasks' intervals, from a reservation to
-its end, so idle time between calls does not count and tasks running side by side count once; the
-call limit and `maxConcurrent` bound how much work runs in parallel. Every write of the record notes
-the tasks it sees running (`seenAt`), and a running task's server notes it once a minute, so a task
-whose server died without recording its end counts up to the last time it was seen; what a write counted stays counted, a refused reservation included. Times of a root are read on its own timeline: the clock plus the record's `clockOffsetMs` (absent in older records, meaning 0). Every write after the one creating the record, under the record's lock, raises the offset when the clock is behind that timeline, so after a clock is set back the timeline goes on: a recorded interval is not shortened, a new task starts after the recorded ones, and new work counts at its real length. Each of these writes also stores the host's monotonic clock with the timeline's now (`hostClock`, #235; `src/sessions/host-clock.ts`), and on the same boot the timeline advances by the larger of what that clock and the wall clock measured since, so a clock set back by any amount while tasks run gives a concurrent reservation no time they used and charges none extra. A clock set forward counts the jump as running time, which fails closed. A task's own server measures its running time monotonically and passes it with every note and its end, so a clock set back while it runs loses no time, also by less than the time since the last write; a measured time ahead of the clock raises the offset by as much, so a later write does not read it as a clock set back. Only a task whose server died counts to its last note. The stored reading is not used when it is absent (older records), when it belongs to another boot, or when the rest of the record no longer matches the digest stored with it (a server from before #235, which keeps the field but does not update it, wrote last). Since the task's own time reaches the root only with the next note, a clock found set back while tasks run then moves the timeline a full note interval (a minute) past the latest written time and notes them up to there, at most one interval too many per change, so another task cannot reserve time they may have used; without the reading, a clock set back by less than the time since the last write stays unnoticed until that note. Another boot shows as a lower monotonic value, on Linux also as another `boot_id`. Windows and macOS name no boot without starting a program, so there a reboot followed by a longer uptime passes for the same boot: the timeline still goes on from the last write, and no server noted before the reboot has survived it. Time asleep counts as the wall clock shows it, on Linux too, whose monotonic clock stops meanwhile. A task's deadline is what is left of the running time, measured on its server's clock. A reservation that reached no turn gives its call back and leaves the record, but the time only it covered, such as a form left open, stays in `refundedMs`. A worker that
-has not ended yet after its server on POSIX counts while it is seen and up to its last note after that. Past
-`maxMinutes`, a new task or child is refused; a continuation of a session of the root, its rounds and
-its recovery turn may run until `maxMinutes + graceMinutes` (0 allows none), so a task stopped by the
-limit can be finished. A task running when the limit is reached stops then; finishing it takes a
-continuation. The `ROOT_LIMIT` message names running time, the grace (also a grace of 0), the
-configuration keys and the file, and that a change applies to new roots; it advises continuing a
-session only while the grace is left. Records written before #228 keep a `deadlineAt` that is
-no longer read and get the default grace. At a limit a start fails with `ROOT_LIMIT` and a loop ends with
-`needs_input`. A continued session keeps its root and depth even without naming it, by
-reading the root records; a parent names its root; conflicting names are refused, as is another parent for a
-continued session. Without a match in a readable root, a damaged root refuses such a lookup with
-`PROTOCOL_ERROR`, because it could be the one and its limits would be passed (#412); a match is used
-whatever the other roots are. Root records are kept for 7 days without a running task, past any root's time; a session continued
-later starts a new root under the user's limits. Consult and review
-calls of the calling agent are not charged, and no monetary limit is claimed. A root has no
-succeeded state: a worker finishing never accepts the work. A root belongs to its data directory;
-one from another is refused as unknown, so clients with different data directories share
+`maxMinutes` counts running time (#228): the union of the tasks' intervals, from a reservation to its
+end, so idle time between calls does not count and tasks running side by side count once; the call limit
+and `maxConcurrent` bound how much work runs in parallel. Every write of the record notes the tasks it
+sees running (`seenAt`), and a running task's server notes it once a minute, so a task whose server died
+without recording its end counts up to the last time it was seen; what a write counted stays counted, a
+refused reservation included. Times of a root are read on its own timeline: the clock plus the record's
+`clockOffsetMs` (absent in older records, meaning 0). Every write after the one creating the record,
+under the record's lock, raises the offset when the clock is behind that timeline, so after a clock is
+set back the timeline goes on: a recorded interval is not shortened, a new task starts after the
+recorded ones, and new work counts at its real length. Each of these writes also stores the host's
+monotonic clock with the timeline's now (`hostClock`, #235; `src/sessions/host-clock.ts`), and on the
+same boot the timeline advances by the larger of what that clock and the wall clock measured since, so a
+clock set back by any amount while tasks run gives a concurrent reservation no time they used and
+charges none extra. A clock set forward counts the jump as running time, which fails closed. A task's
+own server measures its running time monotonically and passes it with every note and its end, so a clock
+set back while it runs loses no time, also by less than the time since the last write; a measured time
+ahead of the clock raises the offset by as much, so a later write does not read it as a clock set back.
+Only a task whose server died counts to its last note. The stored reading is not used when it is absent
+(older records), when it belongs to another boot, or when the rest of the record no longer matches the
+digest stored with it (a server from before #235, which keeps the field but does not update it, wrote
+last). Since the task's own time reaches the root only with the next note, a clock found set back while
+tasks run then moves the timeline a full note interval (a minute) past the latest written time and notes
+them up to there, at most one interval too many per change, so another task cannot reserve time they may
+have used; without the reading, a clock set back by less than the time since the last write stays
+unnoticed until that note. Another boot shows as a lower monotonic value, on Linux also as another
+`boot_id`. Windows and macOS name no boot without starting a program, so there a reboot followed by a
+longer uptime passes for the same boot: the timeline still goes on from the last write, and no server
+noted before the reboot has survived it. Time asleep counts as the wall clock shows it, on Linux too,
+whose monotonic clock stops meanwhile. A task's deadline is what is left of the running time, measured
+on its server's clock. A reservation that reached no turn gives its call back and leaves the record, but
+the time only it covered, such as a form left open, stays in `refundedMs`. A worker that has not
+ended yet after its server on POSIX counts while it is seen and up to its last note after that. Past `maxMinutes`, a new
+task or child is refused; a continuation of a session of the root, its rounds and its recovery turn may
+run until `maxMinutes + graceMinutes` (0 allows none), so a task stopped by the limit can be finished. A
+task running when the limit is reached stops then; finishing it takes a continuation. The `ROOT_LIMIT`
+message names running time, the grace (also a grace of 0), the configuration keys and the file, and that
+a change applies to new roots; it advises continuing a session only while the grace is left. Records
+written before #228 keep a `deadlineAt` that is no longer read and get the default grace. At a limit a
+start fails with `ROOT_LIMIT` and a loop ends with `needs_input`. A continued session keeps its root and
+depth even without naming it, by reading the root records; a parent names its root; conflicting names
+are refused, as is another parent for a continued session. Without a match in a readable root, a damaged
+root refuses such a lookup with `PROTOCOL_ERROR`, because it could be the one and its limits would be
+passed (#412); a match is used whatever the other roots are. Naming a root does not lift this refusal
+for a session or parent that no readable root holds, since a conflict with the damaged one cannot be
+ruled out. It is lifted where the answer is known: a session created for the start is in no root, and
+`send` to a task that its named root holds stays in that root, unless a readable root holds the session.
+The `root` report shows a task whose record cannot be read as `unreadable`. Root records are kept for 7
+days without a running task, past any root's time; a session continued later starts a new root under the
+user's limits. Consult and review calls of the calling agent are not charged, and no monetary limit is
+claimed. A root has no succeeded state: a worker finishing never accepts the work. A root belongs to its
+data directory; one from another is refused as unknown, so clients with different data directories share
 writer exclusion but not a budget.
 
 **Start, in order.** A repeated `request_id` returns its task; `delegate`, `consult` and `review` take it for

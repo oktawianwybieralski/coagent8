@@ -118,6 +118,8 @@ function parseRoot(file: string): RootRecord | null {
     !record ||
     record.schemaVersion !== 1 ||
     record.rootHandle !== path.basename(file, '.json') ||
+    typeof record.createdAt !== 'string' ||
+    !Number.isFinite(Date.parse(record.createdAt)) ||
     !Array.isArray(record.tasks) ||
     !record.tasks.every(task => typeof task?.taskHandle === 'string') ||
     typeof record.calls !== 'number' ||

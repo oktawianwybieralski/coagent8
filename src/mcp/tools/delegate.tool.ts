@@ -351,7 +351,8 @@ export interface AsyncDelegateRequest {
   abortSignal?: AbortSignal | null;
   requestId?: string;
   customFingerprint?: string;
-  root?: { handle?: string; parentTask?: string; continuesTask?: string };
+  /** See {@link DelegationStart.root}. */
+  root?: Omit<NonNullable<DelegationStart['root']>, 'limits'>;
   taskMetadata?: DelegationStart['taskMetadata'];
   beforeLaunch?: DelegationStart['beforeLaunch'];
   rollbackLaunch?: DelegationStart['rollbackLaunch'];
@@ -385,6 +386,7 @@ export async function startAsyncDelegate(input: AsyncDelegateRequest) {
       ...(input.root?.handle ? { handle: input.root.handle } : {}),
       ...(input.root?.parentTask ? { parentTask: input.root.parentTask } : {}),
       ...(input.root?.continuesTask ? { continuesTask: input.root.continuesTask } : {}),
+      ...(input.root?.freshSession ? { freshSession: true } : {}),
       limits: config.rootLimits,
     },
     limits,

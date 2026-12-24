@@ -267,7 +267,7 @@ export async function handleSendTaskMessage(
     abortSignal: abortSignal ?? null,
     requestId,
     customFingerprint: fingerprint,
-    root,
+    root: { ...root, freshSession: resumesNative },
     taskMetadata: {
       loop,
       ...(prev.originalTask !== undefined ? { originalTask: prev.originalTask } : {}),

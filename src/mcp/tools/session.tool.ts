@@ -26,6 +26,7 @@ import {
   finishedTaskText,
   presentedTaskRequest,
   readTask,
+  readTaskState,
   forgetNativeSession,
   stripSessionTaskTexts,
   type DelegationTask,
@@ -463,7 +464,7 @@ function rootReport(handle: unknown) {
     ...(task.parentTask ? { parentTask: task.parentTask } : {}),
     depth: task.depth,
     // A reservation has no task record until its turn is about to start.
-    state: readTask(task.taskHandle)?.state ?? (isRootTaskActive(task) ? 'starting' : 'not_started'),
+    state: readTaskState(task.taskHandle) ?? (isRootTaskActive(task) ? 'starting' : 'not_started'),
   }));
   // On the root's timeline, so a clock set back does not shorten the report.
   const runningMinutes = rootRunningMs(root, rootNow(root)) / 60_000;
@@ -476,7 +477,10 @@ function rootReport(handle: unknown) {
     `depth limit: ${root.limits.maxDepth}`,
     `running time: ${Math.floor(runningMinutes)} of ${root.limits.maxMinutes} minutes, ${rootGraceMinutes(root)} more for a continued session (idle time between calls does not count)`,
     '',
-    ...tasks.map(task => `- ${task.taskHandle}: ${task.state}${task.parentTask ? ` (parent ${task.parentTask})` : ''}`),
+    ...tasks.map(
+      task =>
+        `- ${task.taskHandle}: ${task.state === 'unreadable' ? 'unreadable (its record cannot be read)' : task.state}${task.parentTask ? ` (parent ${task.parentTask})` : ''}`,
+    ),
     '',
     'Finished workers do not make the root accepted: check and review the work yourself.',
   ];

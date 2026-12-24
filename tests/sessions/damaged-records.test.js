@@ -71,6 +71,8 @@ const DAMAGED_ROOTS = {
   ...DAMAGED,
   'an empty task': JSON.stringify({ ...rootRecord('b'), tasks: [null] }),
   'the handle of another root': JSON.stringify(rootRecord('e')),
+  'no creation time': JSON.stringify({ ...rootRecord('b'), createdAt: undefined }),
+  'a creation time that is no date': JSON.stringify({ ...rootRecord('b'), createdAt: 'yesterday' }),
 };
 
 /** The lines that `run` writes to stderr. */

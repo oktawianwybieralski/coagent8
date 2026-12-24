@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ToolError, type ReviewVerdict, type TaskRole, type TimeoutBound } from '../contracts/index.js';
+import { ToolError, errorCodeOf, type ReviewVerdict, type TaskRole, type TimeoutBound } from '../contracts/index.js';
 import { getDataDir } from '../paths.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { atomicWrite, withFileLock } from '../storage/lock.js';
@@ -728,6 +728,20 @@ export function readTask(handle: string): DelegationTask | null {
     };
   }
   return isRecordedProcessAlive(task.serverPid, task.serverIdentity) ? task : { ...task, state: 'interrupted' };
+}
+
+/**
+ * The state of one task among several, whose report a damaged record must not prevent.
+ * @returns `unreadable` for a record that cannot be read, undefined when there is none.
+ * @throws `INPUT_LIMIT` for a malformed handle.
+ */
+export function readTaskState(handle: string): TaskState | 'unreadable' | undefined {
+  try {
+    return readTask(handle)?.state;
+  } catch (err) {
+    if (errorCodeOf(err) === 'PROTOCOL_ERROR') return 'unreadable';
+    throw err;
+  }
 }
 
 /**
