@@ -567,7 +567,8 @@ same session, as a person would ask it to finish: the next turn asks it to read 
 read and answer for the whole change. It stops at COMPLETE, when the call's budget ends, or after
 `review.maxContinuations` turns (any whole number, default 3, 0 turns it off); each turn is charged like any other. A
 continuation that fails keeps the earlier turn's findings, and one cancelled or out of time ends the
-call that way with them as its partial answer. For uncommitted changes with staged parts the prompt also
+call that way with them as its partial answer. A continued answer keeps the earlier turns' warnings as
+a [later turn](#earlier-turn-warnings) does. For uncommitted changes with staged parts the prompt also
 names `git --no-replace-objects diff --cached` to run in the workspace, whose path it gives as a JSON string, since the snapshot holds each file's final state and a
 commit records the staged one. The only bound on the
 size of a change is `review.maxDiffLines` in the configuration, unset by default: when the user
@@ -2126,6 +2127,15 @@ the checks of the last round. The task state stays that of the worker's turn, un
 cancelled or timed out. Each later turn has its own limit of 30 minutes within what is left of the task's
 budget, and a check has 15 minutes. A pause that waits for the user is not built: `needs_input` ends the
 task, and the caller continues with the session handle.
+
+<a id="earlier-turn-warnings"></a>**Warnings of earlier turns (#407).** A result that replaces an earlier turn's, after a fix round, the
+turn of a message or a continued review, keeps that turn's warnings after its own, each marked once with
+`Earlier turn: `, so none reads as current. A text the later turn reports itself stands once, unmarked;
+equal earlier ones stand once; together the earlier ones are cut silently at the cap of a turn's adapter
+warnings (five), the oldest first. The warning that a turn's process tree was not confirmed ended is
+still current: it stays unmarked, once, and outside that cap. A turn refused before it starts, or a
+failed continuation, leaves the earlier result as it was. A delegated task also keeps the denied access
+its earlier turns observed, equal denials once.
 
 ## Owner decisions
 

@@ -224,7 +224,7 @@ export function setTaskCanceller(canceller: ((handle: string) => Promise<CancelO
 export const UNCONFIRMED_TREE_WARNING =
   'The Windows job helper did not confirm that every process of this turn ended; one may still be running and change the workspace.';
 /** Distinct adapter warnings carried into one result, such as denials; `priority` ones come first. */
-const MAX_ADAPTER_WARNINGS = 5;
+export const MAX_ADAPTER_WARNINGS = 5;
 
 /**
  * Cancels active CLI execution for a specific session handle, aborting the process tree
