@@ -1490,7 +1490,7 @@ for (const [kind, bundle] of [
   });
 }
 
-/** An immutable copy whose process writes the given leases beside its own, as if they had its PID. */
+/** An immutable copy whose process writes three leases with its PID: its own, an older one and one of another copy. */
 function leaseWritingCopy(home) {
   const runtimeRoot = path.join(coagentRootForHome(home), 'runtime');
   const digest = 'c'.repeat(64);

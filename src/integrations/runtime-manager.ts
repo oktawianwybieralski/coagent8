@@ -1094,7 +1094,7 @@ function probedRuntime(args: string[], cwd: string): { leasesDir: string; digest
       const { digest } = validateRuntimePointer(JSON.parse(readBoundedFileSync(path.join(dir, pointer), POINTER_LIMIT)));
       return { leasesDir, digest };
     } catch {
-      // Without a readable pointer the launcher starts nothing and writes no lease.
+      // Without a valid pointer the lease the probe may write stays for the runtime cleanup.
       return undefined;
     }
   }
@@ -1103,7 +1103,8 @@ function probedRuntime(args: string[], cwd: string): { leasesDir: string; digest
 
 /**
  * Removes the lease an ended probe left: a forced stop runs no exit handler, and until the lease ages
- * a later process with the same PID would keep its copy in use (#418).
+ * a later process with the same PID can keep its copy in use where the system does not tell the two
+ * processes apart (#418).
  * @remarks Only a lease of this PID and digest created while the probe ran is its own.
  */
 function removeProbeLease(runtime: { leasesDir: string; digest: string }, pid: number, startedAt: number, endedAt: number): void {
