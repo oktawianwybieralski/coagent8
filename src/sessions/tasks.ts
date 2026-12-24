@@ -235,6 +235,8 @@ async function confirmTaskContinuation(taskHandle: string, successorHandle: stri
   if (!preview || preview.continuedBy !== successorHandle) return;
   if (preview.continuedByPid === undefined && preview.continuedByIdentity === undefined) return;
   const file = taskFile(taskHandle);
+  // A first read under the lock could outlast other servers' waits for it (#417).
+  ownProcessIdentity();
   try {
     await withFileLock(file, async () => {
       const current = readTask(taskHandle);
@@ -276,6 +278,8 @@ export async function writeTask(task: DelegationTask): Promise<void> {
  */
 export async function claimTaskContinuation(taskHandle: string, successorHandle: string): Promise<DelegationTask> {
   const file = taskFile(taskHandle);
+  // A first read under the lock could outlast other servers' waits for it (#417).
+  ownProcessIdentity();
   return withFileLock(file, async () => {
     const current = readTask(taskHandle);
     if (!current) throw new ToolError('SESSION_INVALID', `No task ${taskHandle.slice(0, 80)}.`);
@@ -309,6 +313,8 @@ export async function releaseTaskContinuation(taskHandle: string, successorHandl
     activeContinuationClaims.delete(taskHandle);
   }
   const file = taskFile(taskHandle);
+  // A first read under the lock could outlast other servers' waits for it (#417).
+  ownProcessIdentity();
   await withFileLock(file, async () => {
     const current = readTask(taskHandle);
     if (!current || current.continuedBy !== successorHandle || hasTaskRecord(successorHandle)) return;
@@ -403,6 +409,8 @@ export async function stripSessionTaskTexts(
       continue;
     }
     const file = taskFile(handle);
+    // The read of a running task inside the lock can need this server's identity (#417).
+    ownProcessIdentity();
     await withFileLock(file, async () => {
       const current = readTask(handle);
       if (!current || current.sessionHandle !== sessionHandle) return;
@@ -495,6 +503,8 @@ export async function claimTaskRequest(handle: string): Promise<() => Promise<vo
       return {};
     }
   };
+  // A first read under the lock could outlast other servers' waits for it (#417).
+  ownProcessIdentity();
   await withFileLock(file, async () => {
     const holder = readHolder();
     if (holder && isClaimHolderAlive(holder.pid, holder.identity)) {

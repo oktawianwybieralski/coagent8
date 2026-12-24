@@ -279,6 +279,8 @@ async function withSessionLock<T>(
 ): Promise<SessionResult<T>> {
   const file = getSessionFilePath(handle);
   if (!file) return { ok: false, error: 'Invalid session handle format' };
+  // A first read under the lock could outlast other servers' waits for it (#417).
+  ownProcessIdentity();
   try {
     return await withFileLock(
       file,

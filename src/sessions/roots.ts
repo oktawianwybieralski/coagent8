@@ -176,6 +176,8 @@ export interface RootTaskElapsed {
  */
 async function updateRoot<T>(handle: string, change: (record: RootRecord, now: number) => T, measured?: RootTaskElapsed): Promise<T> {
   const file = rootFile(handle);
+  // A first read under the lock could outlast other servers' waits for it (#417).
+  ownProcessIdentity();
   return withFileLock(file, async () => {
     const record = parseRoot(file);
     if (!record) throw new ToolError('SESSION_INVALID', `No root ${handle} in this data directory.`);

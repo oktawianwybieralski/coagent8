@@ -199,6 +199,8 @@ export async function acquireWriterLease(
   const file = claim.length ? path.join(dir, `${token}.json`) : wholeTreeFile;
   /** Writers that had ended before this one started: they were never its peers. */
   const earlier = new Set<string>();
+  // A first read under the lock could outlast other servers' waits for it (#417).
+  ownProcessIdentity();
   await withFileLock(wholeTreeFile, async () => {
     const whole = readWriter(wholeTreeFile);
     if (whole) refuseBusy(whole, wholeTreeFile, groupAlive);
