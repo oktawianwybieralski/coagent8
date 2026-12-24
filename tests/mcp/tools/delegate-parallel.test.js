@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { execFileSync, spawn, spawnSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -34,6 +34,7 @@ const { acquireWriterLease, WRITERS_DIRECTORY, WRITER_RECORD_FILE } = require('.
 const { claimsOverlap, resolveWriteClaim, readWorkspaceRepository } = require('../../../src/workspace/changes.ts');
 const { claudeTurnSettings } = require('../../../src/backends/claude/adapter.ts');
 const { awaitBeforeCallSettles } = require('../../helpers/wait.cjs');
+const { deadPid } = require('../../helpers/dead-pid.cjs');
 const { superviseChange } = require('../../../src/execution/loop.ts');
 const { ToolError } = require('../../../src/contracts/error.ts');
 const { atomicWrite } = require('../../../src/storage/lock.ts');
@@ -184,7 +185,7 @@ test('a dead writer of a claim blocks only what it may still change', async () =
   const gitDir = fs.mkdtempSync(path.join(tempDir, 'git-'));
   const dir = path.join(gitDir, WRITERS_DIRECTORY);
   fs.mkdirSync(dir);
-  const dead = spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
+  const dead = deadPid();
   const write = (name, record) =>
     fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({ pid: dead, token: name, startedAt: 'x', ...record }));
   write('crashed', { claim: ['a'], starting: true });
@@ -501,7 +502,7 @@ test('a root counts running time, not idle time, and a continued session may fin
   await endRootTask(root.rootHandle, `task_${'7'.repeat(32)}`);
 
   // A server that died unseen: its task counts up to the last time it was seen, not until the next call.
-  const dead = spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
+  const dead = deadPid();
   const record = readRoot(root.rootHandle);
   record.tasks.push({ taskHandle: `task_${'8'.repeat(32)}`, pid: dead, depth: 1, startedAt: at(100), seenAt: at(99) });
   await atomicWrite(file, JSON.stringify(record));
@@ -713,7 +714,7 @@ test('a reservation that reached no turn is refunded; a task of a dead server st
   const record = readRoot(root.rootHandle);
   // What the last write counted: the running task up to that write.
   const usedWhileRunning = rootRunningMs(record, Date.parse(record.tasks.at(-1).seenAt));
-  record.tasks.at(-1).pid = spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
+  record.tasks.at(-1).pid = deadPid();
   await atomicWrite(file, JSON.stringify(record));
   assert.ok(rootRunningMs(readRoot(root.rootHandle)) >= usedWhileRunning, 'what a write counted stays counted after the server dies');
   await reserveRootTask(root.rootHandle, { taskHandle: `task_${'4'.repeat(32)}` });
@@ -815,7 +816,7 @@ test('a worker that may outlive its dead server still counts as running', async 
   const gitDir = fs.mkdtempSync(path.join(tempDir, 'git-'));
   const writer = path.join(gitDir, WRITER_RECORD_FILE);
   await bindRootTask(root.rootHandle, handle, 'syn_sess_gone', { file: writer, token: 'old' });
-  const dead = spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
+  const dead = deadPid();
   fs.writeFileSync(writer, JSON.stringify({ pid: dead, token: 'old', startedAt: 'x', starting: true }));
   const file = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${root.rootHandle}.json`);
   const record = readRoot(root.rootHandle);
@@ -905,7 +906,7 @@ test('a claim on a request id of a dead process is taken over; a live one holds;
   await release();
   const file = path.join(process.env.coagent8_DIR, 'delegations', `${handle}.json.starting`);
   assert.equal(fs.existsSync(file), false);
-  const dead = spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
+  const dead = deadPid();
   fs.writeFileSync(file, JSON.stringify({ pid: dead, token: 'old' }));
   await (
     await claimTaskRequest(handle)
