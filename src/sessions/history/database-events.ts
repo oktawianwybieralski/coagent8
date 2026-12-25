@@ -12,7 +12,7 @@ import type { ToolStarted } from './store.js';
 import { validateStoredEvent } from './types.js';
 
 /** What the rows of a history are found by, and the session they belong to. */
-interface StoredHistory {
+export interface StoredHistory {
   id: number;
   handle: string;
 }

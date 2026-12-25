@@ -15,7 +15,7 @@ type BackwardCursorPosition = { handle: string; before: number; offset?: number 
 type CursorPosition = ForwardCursorPosition | BackwardCursorPosition;
 type TextPaginatedEvent = Extract<PaginatedHistoryEvent, { type: 'user_message' | 'assistant_message' }>;
 
-type PagePosition =
+export type PagePosition =
   | { direction: 'forward'; after: number; offset: number; revision?: string }
   /** Without `before`, the page begins at the latest event. */
   | { direction: 'backward'; before?: number; offset: number; revision?: string };
