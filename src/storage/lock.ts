@@ -119,7 +119,7 @@ export async function atomicWrite(file: string, text: string): Promise<void> {
   }
 }
 
-/** Others kept a storage resource in use for the whole timeout: a lease of a file, or the database. */
+/** A wait for local storage reached its timeout. */
 export class LockTimeoutError extends Error {
   constructor() {
     super('Timed out waiting for local storage lock.');

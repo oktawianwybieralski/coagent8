@@ -90,7 +90,7 @@ export type Prepare = (sql: string) => StatementSync;
 
 /** How a database is opened; the lock options bound the wait for other processes. */
 export interface OpenDatabaseOptions extends FileLockOptions {
-  /** Open for reading; the database must exist with the current schema. */
+  /** Open for reading; the database must exist and its schema must not lack a step. */
   readOnly?: boolean;
   /** Create a database that does not exist (default: true unless `readOnly`). */
   create?: boolean;
