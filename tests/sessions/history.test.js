@@ -30,7 +30,7 @@ const { createSession, closeSession } = require('../../src/sessions/session.ts')
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
 test('streamed 60 KiB answer in 40-byte deltas persists within a factor of <= 3x (AUD-P0-3 remediation)', async () => {
-  const sess = createSession('agy', tempDir);
+  const sess = await createSession('agy', tempDir);
   const turnId = randomUUID();
   const writer = createHistoryWriter(sess.sessionHandle, tempDir, 'agy', turnId);
 
@@ -74,7 +74,7 @@ test('streamed 60 KiB answer in 40-byte deltas persists within a factor of <= 3x
 });
 
 test('split credentials across multiple streaming deltas and flushes never reach disk unredacted', async () => {
-  const sess = createSession('agy', tempDir);
+  const sess = await createSession('agy', tempDir);
   const turnId = randomUUID();
   const writer = createHistoryWriter(sess.sessionHandle, tempDir, 'agy', turnId);
 
@@ -201,7 +201,7 @@ test('split credentials across multiple streaming deltas and flushes never reach
 });
 
 test('streaming delta ending in potential secret prefix is held back until turn_finished', async () => {
-  const sess = createSession('agy', tempDir);
+  const sess = await createSession('agy', tempDir);
   const turnId = randomUUID();
   const writer = createHistoryWriter(sess.sessionHandle, tempDir, 'agy', turnId);
 
@@ -232,7 +232,7 @@ test('streaming delta ending in potential secret prefix is held back until turn_
 });
 
 test('resuming a session older than 7 days succeeds without lock timeout deadlock', async () => {
-  const sess = createSession('agy', tempDir);
+  const sess = await createSession('agy', tempDir);
   const logFile = path.join(getHistoryDir(), `${sess.sessionHandle}.jsonl`);
   const jsonFile = path.join(getHistoryDir(), `${sess.sessionHandle}.json`);
 
@@ -269,7 +269,7 @@ test('resuming a session older than 7 days succeeds without lock timeout deadloc
 });
 
 test('legacy snapshot-repeating format loads, paginates and resumes cleanly', async () => {
-  const sess = createSession('agy', tempDir);
+  const sess = await createSession('agy', tempDir);
   const logFile = path.join(getHistoryDir(), `${sess.sessionHandle}.jsonl`);
 
   // Write a legacy format log where assistant_message full snapshots are repeated
@@ -368,7 +368,7 @@ test('legacy snapshot-repeating format loads, paginates and resumes cleanly', as
 });
 
 test('capacity limits are strictly enforced during append-only writes', async () => {
-  const sess = createSession('agy', tempDir);
+  const sess = await createSession('agy', tempDir);
   const writer = createHistoryWriter(sess.sessionHandle, tempDir, 'agy', randomUUID());
 
   // Oversized message exceeding 10MB session limit must fail on flush
@@ -382,7 +382,7 @@ test('capacity limits are strictly enforced during append-only writes', async ()
 });
 
 test('pagination is deterministically indexed by event sequence', async () => {
-  const sess = createSession('agy', tempDir);
+  const sess = await createSession('agy', tempDir);
   const writer = createHistoryWriter(sess.sessionHandle, tempDir, 'agy', randomUUID());
 
   writer.accept({ type: 'turn_started' });
@@ -420,7 +420,7 @@ test('pagination is deterministically indexed by event sequence', async () => {
 });
 
 test('streaming deltas do not trigger monolithic .json snapshot rewrite', async () => {
-  const sess = createSession('agy', tempDir);
+  const sess = await createSession('agy', tempDir);
   const jsonFile = path.join(getHistoryDir(), `${sess.sessionHandle}.json`);
   const logFile = path.join(getHistoryDir(), `${sess.sessionHandle}.jsonl`);
 
@@ -522,7 +522,7 @@ test('subsequent append cleanly starts on newline even if previous process crash
 test('sessionHistory uses binary search pagination and in-memory cache', async () => {
   clearHistoryCache();
   const testDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'coagent8-perf-history-'));
-  const session = createSession('codex', testDir);
+  const session = await createSession('codex', testDir);
   const handle = session.sessionHandle;
 
   const writer = createHistoryWriter(handle, testDir, 'codex', 'turn-1');
@@ -561,7 +561,7 @@ test('sessionHistory uses binary search pagination and in-memory cache', async (
 test('getHistory returns defensive copies protecting cached snapshots from mutation', async () => {
   clearHistoryCache();
   const testDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'coagent8-perf-defensive-'));
-  const session = createSession('codex', testDir);
+  const session = await createSession('codex', testDir);
   const handle = session.sessionHandle;
 
   const writer = createHistoryWriter(handle, testDir, 'codex', 'turn-1');
@@ -621,13 +621,13 @@ test('getHistory returns defensive copies protecting cached snapshots from mutat
 });
 
 test('history reports byte-limit failures, expires old local files and supports explicit disable', async () => {
-  const old = createSession('agy', tempDir),
+  const old = await createSession('agy', tempDir),
     writer = createHistoryWriter(old.sessionHandle, tempDir, 'agy', randomUUID());
   writer.accept({ type: 'user_message', text: 'old public' });
   await writer.flush();
   const file = path.join(tempDir, 'history', old.sessionHandle + '.json');
   fs.utimesSync(file, new Date(0), new Date(0));
-  const fresh = createSession('agy', tempDir),
+  const fresh = await createSession('agy', tempDir),
     next = createHistoryWriter(fresh.sessionHandle, tempDir, 'agy', randomUUID());
   next.accept({ type: 'turn_started' });
   await next.flush();
@@ -650,7 +650,7 @@ test('history reports byte-limit failures, expires old local files and supports 
 
 test('a turn with coagent8_HISTORY=off removes expired histories, not that of its own session (#422)', async () => {
   const archived = async () => {
-    const { sessionHandle } = createSession('agy', tempDir);
+    const { sessionHandle } = await createSession('agy', tempDir);
     const writer = createHistoryWriter(sessionHandle, tempDir, 'agy', randomUUID());
     writer.accept({ type: 'user_message', text: 'stored before' });
     await writer.flush();
@@ -675,7 +675,7 @@ test('a turn with coagent8_HISTORY=off removes expired histories, not that of it
 });
 
 test('the sweep keeps the expired history of a session whose turn starts before it holds the lock', async t => {
-  const { sessionHandle } = createSession('agy', tempDir);
+  const { sessionHandle } = await createSession('agy', tempDir);
   const writer = createHistoryWriter(sessionHandle, tempDir, 'agy', randomUUID());
   writer.accept({ type: 'user_message', text: 'stored before' });
   await writer.flush();
@@ -696,7 +696,7 @@ test('the sweep keeps the expired history of a session whose turn starts before 
 });
 
 test('history survives a fresh process and failed turns; duplicate native snapshots are canonical', async () => {
-  const s = createSession('agy', tempDir),
+  const s = await createSession('agy', tempDir),
     turn = randomUUID();
   const writer = createHistoryWriter(s.sessionHandle, tempDir, 'agy', turn);
   writer.accept({ type: 'turn_started' });
@@ -727,7 +727,7 @@ test('history survives a fresh process and failed turns; duplicate native snapsh
 });
 
 test('live pagination rejects a changed snapshot so final assistant text is never silently skipped', async () => {
-  const s = createSession('agy', tempDir),
+  const s = await createSession('agy', tempDir),
     w = createHistoryWriter(s.sessionHandle, tempDir, 'agy', randomUUID());
   w.accept({ type: 'assistant_delta', messageId: 'm', text: 'draft' });
   w.accept({ type: 'status', message: 'running' });
@@ -746,7 +746,7 @@ test('live pagination rejects a changed snapshot so final assistant text is neve
 });
 
 test('history fragment pagination returns the whole large UTF-8 message at limit=1 without skipping an unreturned prefix', async () => {
-  const s = createSession('agy', tempDir),
+  const s = await createSession('agy', tempDir),
     writer = createHistoryWriter(s.sessionHandle, tempDir, 'agy', randomUUID());
   const text = '😀"\n'.repeat(100000);
   writer.accept({ type: 'turn_started' });
@@ -797,7 +797,7 @@ test('history fragments split only at UTF-8 character boundaries, whatever the p
   }
 });
 test('oversized provider metadata cannot hang history pagination', async () => {
-  const s = createSession('agy', tempDir),
+  const s = await createSession('agy', tempDir),
     writer = createHistoryWriter(s.sessionHandle, tempDir, 'agy', randomUUID());
   assert.throws(() => writer.accept({ type: 'assistant_message', messageId: 'x'.repeat(300 * 1024), text: 'short' }), /identifier/);
   const { createGeminiCollector } = require('../../src/backends/agy/collector.ts');
@@ -819,7 +819,7 @@ test('oversized provider metadata cannot hang history pagination', async () => {
 
 test('AX-001f: a turn keeps its token usage in history, and turns without usage still load', async () => {
   const { sessionHistory: readHistory } = require('../../src/sessions/history/index.ts');
-  const sess = createSession('agy', tempDir);
+  const sess = await createSession('agy', tempDir);
   const usage = { source: 'provider', inputTokens: 120, cachedInputTokens: 100, outputTokens: 30, reasoningTokens: 10, totalTokens: 150 };
   const first = createHistoryWriter(sess.sessionHandle, tempDir, 'agy', randomUUID());
   first.accept({ type: 'turn_started' });
@@ -862,7 +862,7 @@ test('latest-page and backward pagination traverse a 1000-event consolidated his
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-hist-latest-'));
   const otherWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-hist-latest-other-'));
   try {
-    const sess = createSession('codex', workspace);
+    const sess = await createSession('codex', workspace);
     const handle = sess.sessionHandle;
     const writer = createHistoryWriter(handle, workspace, 'codex', randomUUID());
     writer.accept({ type: 'turn_started' });
@@ -966,7 +966,7 @@ test('backward pagination splits oversized multibyte messages at UTF-8 boundarie
   const { paginateHistory } = require('../../src/sessions/history/page.ts');
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-hist-bwd-frag-'));
   try {
-    const sess = createSession('agy', workspace);
+    const sess = await createSession('agy', workspace);
     const writer = createHistoryWriter(sess.sessionHandle, workspace, 'agy', randomUUID());
     const text = '😀"\n'.repeat(100000);
     writer.accept({ type: 'turn_started' });
@@ -1042,7 +1042,7 @@ test('messages expanding 6x in JSON (U+0001) and multibyte messages split cleanl
       ['control-chars-100k', '\u0001'.repeat(100000)],
       ['multibyte', '😀\u0001'.repeat(60000)],
     ]) {
-      const sess = createSession('agy', workspace);
+      const sess = await createSession('agy', workspace);
       const writer = createHistoryWriter(sess.sessionHandle, workspace, 'agy', randomUUID());
       writer.accept({ type: 'turn_started' });
       writer.accept({ type: 'user_message', text: `before-${label}` });

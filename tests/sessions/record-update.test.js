@@ -1,0 +1,355 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const childProcess = require('node:child_process');
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+
+// #380: changes of session, task and root records in the shape a synchronous transaction can carry out.
+
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8 record update-'));
+process.env.coagent8_DIR = path.join(tempDir, 'data');
+process.env.coagent8_END_NOTES_DIR = path.join(tempDir, 'notes');
+delete process.env.coagent8_SESSIONS;
+delete process.env.coagent8_SESSIONS_DIR;
+
+const { updateRecord, recordedProcessAlive } = require('../../src/sessions/record-update.ts');
+const { withFileLock } = require('../../src/storage/lock.ts');
+const sessions = require('../../src/sessions/session.ts');
+const tasks = require('../../src/sessions/tasks.ts');
+const roots = require('../../src/sessions/roots.ts');
+const { acquireWriterLease, WRITER_RECORD_FILE, WRITERS_DIRECTORY } = require('../../src/sessions/writer.ts');
+const { sessionRecord, taskRecord, rootRecord, recordFile, storeRecord, storedRecord, editRecord } = require('../helpers/records.cjs');
+
+test.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+
+const DAY = 24 * 3600_000;
+const LONG_AGO = new Date(Date.now() - 30 * DAY);
+const taskHandle = digit => `task_${digit.repeat(32)}`;
+/** A PID above every system's limit, so no process has it. */
+const DEAD = 2 ** 22 + 1;
+/** Another process that lives as long as this test: the runner that started it. */
+const OTHER = process.ppid;
+
+/** The leases that exist now below a directory. */
+function leases(dir) {
+  return fs.readdirSync(dir, { recursive: true }).filter(name => name.endsWith('.lease'));
+}
+
+function gitDirectory() {
+  return fs.mkdtempSync(path.join(tempDir, 'git-'));
+}
+
+test('no process is asked about and none is started while a record is locked', async t => {
+  const asked = [];
+  const locked = [];
+  const note = question => {
+    asked.push(question);
+    if (leases(tempDir).length) locked.push(`${question} ${new Error().stack.split('\n').slice(3, 7).join(' ')}`);
+  };
+  const kill = process.kill;
+  t.mock.method(process, 'kill', (pid, signal) => {
+    note(`kill ${pid}`);
+    return kill.call(process, pid, signal);
+  });
+  const spawnSync = childProcess.spawnSync;
+  t.mock.method(childProcess, 'spawnSync', (...args) => {
+    note(`start ${args[0]}`);
+    return spawnSync(...args);
+  });
+
+  const old = LONG_AGO.toISOString();
+  for (const pid of [DEAD, OTHER]) {
+    // An identity the process does not have: its system is asked for the real one, past the cache too.
+    const owner = { activePid: pid, activePidIdentity: 'another', activeTurnAt: 1, turnToken: null, state: 'running' };
+    const session = sessionRecord(owner);
+    storeRecord(session.sessionHandle, session);
+    const { ok, data } = await sessions.acquireSessionTurn(session.sessionHandle);
+    assert.equal(ok, true, 'the turn of a process that is gone is taken over');
+    await sessions.releaseSessionTurn(session.sessionHandle, data.token);
+    editRecord(session.sessionHandle, record => Object.assign(record, owner));
+    await sessions.updateSession(session.sessionHandle, { model: 'm' });
+    await sessions.cancelSession(session.sessionHandle);
+    editRecord(session.sessionHandle, record => Object.assign(record, owner));
+    await sessions.closeSession(session.sessionHandle);
+    const expired = sessionRecord({ ...owner, lastUsedAt: old });
+    storeRecord(expired.sessionHandle, expired);
+    await sessions.pruneExpiredSessions(true);
+    assert.equal(storedRecord(expired.sessionHandle), null);
+
+    const task = taskRecord({ state: 'running', serverPid: pid, serverIdentity: 'another', originalTask: 'x' });
+    storeRecord(task.taskHandle, { ...task, continuedBy: taskHandle('e'), continuedByPid: pid, continuedByIdentity: 'another' });
+    await tasks.claimTaskContinuation(task.taskHandle, taskHandle('f'));
+    await tasks.releaseTaskContinuation(task.taskHandle, taskHandle('f'));
+    await tasks.stripSessionTaskTexts(task.sessionHandle);
+    storeRecord(task.taskHandle, task);
+    fs.utimesSync(recordFile(task.taskHandle), LONG_AGO, LONG_AGO);
+    await tasks.pruneTasks();
+    assert.equal(storedRecord(task.taskHandle), null);
+    fs.writeFileSync(`${recordFile(task.taskHandle)}.starting`, JSON.stringify({ pid, identity: 'another', token: 'old' }));
+    await (
+      await tasks.claimTaskRequest(task.taskHandle)
+    )();
+
+    const gitDir = gitDirectory();
+    const writer = { file: path.join(gitDir, WRITER_RECORD_FILE), token: 'old' };
+    const gone = { pid, pidIdentity: 'another', token: 'old', startedAt: 'x', workerGroups: [DEAD] };
+    fs.writeFileSync(writer.file, JSON.stringify(gone));
+    const entry = { taskHandle: taskHandle('1'), pid, pidIdentity: 'another', writer, depth: 1, startedAt: old };
+    const root = rootRecord({ createdAt: old, tasks: [entry] });
+    storeRecord(root.rootHandle, root);
+    await roots.reserveRootTask(root.rootHandle, { taskHandle: taskHandle('2') });
+    await roots.bindRootTask(root.rootHandle, taskHandle('2'), 'syn_sess_x', writer);
+    await roots.reserveRootCall(root.rootHandle, taskHandle('2'));
+    await roots.touchRootTask(root.rootHandle);
+    await roots.refundRootTask(root.rootHandle, taskHandle('2'));
+    await roots.reserveRootTask(root.rootHandle, { taskHandle: taskHandle('3') });
+    await roots.endRootTask(root.rootHandle, taskHandle('3'));
+    await roots.cancelRoot(root.rootHandle);
+    await roots.pruneRoots();
+    assert.equal(storedRecord(root.rootHandle), null);
+
+    fs.mkdirSync(path.join(gitDir, WRITERS_DIRECTORY));
+    fs.writeFileSync(path.join(gitDir, WRITERS_DIRECTORY, 'gone.json'), JSON.stringify({ ...gone, claim: ['a'] }));
+    const claim = await acquireWriterLease(gitDir, undefined, ['a']);
+    fs.writeFileSync(path.join(gitDir, WRITERS_DIRECTORY, 'gone.json'), JSON.stringify({ ...gone, claim: ['b'] }));
+    await claim.release();
+    assert.deepEqual(fs.readdirSync(path.join(gitDir, WRITERS_DIRECTORY)), []);
+    await (await acquireWriterLease(gitDir)).release();
+  }
+  assert.ok(asked.length > 20, `the operations asked about processes: ${asked.length}`);
+  assert.deepEqual(locked, []);
+});
+
+/**
+ * Starts `update` while the record is locked, so that it has asked its questions, then changes the
+ * record before the update gets the lock.
+ */
+async function changedBeforeLock(resource, update, change) {
+  let entered;
+  let leave;
+  const inside = new Promise(resolve => (entered = resolve));
+  const left = new Promise(resolve => (leave = resolve));
+  const holder = withFileLock(resource, async () => {
+    entered();
+    await left;
+    change();
+  });
+  await inside;
+  const updating = update();
+  // Observed at once: a refusal must not count as unhandled while the holder ends.
+  const outcome = updating.then(
+    value => ({ value }),
+    error => ({ error }),
+  );
+  leave();
+  await holder;
+  return outcome;
+}
+
+test('an update whose record names another live process by the time it is locked judges that process', async () => {
+  const session = sessionRecord();
+  storeRecord(session.sessionHandle, session);
+  const turn = await changedBeforeLock(
+    recordFile(session.sessionHandle),
+    () => sessions.acquireSessionTurn(session.sessionHandle),
+    () => editRecord(session.sessionHandle, record => Object.assign(record, { state: 'running', activePid: OTHER, turnToken: null })),
+  );
+  assert.match(turn.value.error, /busy/);
+  assert.equal(storedRecord(session.sessionHandle).activePid, OTHER);
+
+  const root = rootRecord();
+  root.limits.maxConcurrent = 1;
+  storeRecord(root.rootHandle, root);
+  const entry = { taskHandle: taskHandle('1'), pid: OTHER, depth: 1, startedAt: new Date().toISOString() };
+  const reservation = await changedBeforeLock(
+    recordFile(root.rootHandle),
+    () => roots.reserveRootTask(root.rootHandle, { taskHandle: taskHandle('2') }),
+    () => editRecord(root.rootHandle, record => record.tasks.push(entry)),
+  );
+  assert.equal(reservation.error?.code, 'ROOT_LIMIT');
+  assert.equal(storedRecord(root.rootHandle).calls, 0);
+
+  const claim = `${recordFile(taskHandle('4'))}.starting`;
+  const start = await changedBeforeLock(
+    claim,
+    () => tasks.claimTaskRequest(taskHandle('4')),
+    () => fs.writeFileSync(claim, JSON.stringify({ pid: OTHER, token: 'theirs' })),
+  );
+  assert.equal(start.error?.code, 'SESSION_BUSY');
+  assert.equal(JSON.parse(fs.readFileSync(claim, 'utf8')).token, 'theirs');
+
+  const gitDir = gitDirectory();
+  const writer = path.join(gitDir, WRITER_RECORD_FILE);
+  const lease = await changedBeforeLock(
+    writer,
+    () => acquireWriterLease(gitDir),
+    () => fs.writeFileSync(writer, JSON.stringify({ pid: OTHER, token: 'theirs', startedAt: 'x' })),
+  );
+  assert.equal(lease.error?.code, 'SESSION_BUSY');
+  assert.equal(JSON.parse(fs.readFileSync(writer, 'utf8')).token, 'theirs');
+});
+
+test('a sweep keeps an old root and an old task that came to life before it locked them', async () => {
+  const root = rootRecord({ createdAt: LONG_AGO.toISOString() });
+  storeRecord(root.rootHandle, root);
+  const entry = { taskHandle: taskHandle('1'), pid: OTHER, depth: 1, startedAt: new Date().toISOString() };
+  await changedBeforeLock(
+    recordFile(root.rootHandle),
+    () => roots.pruneRoots(),
+    () => editRecord(root.rootHandle, record => record.tasks.push(entry)),
+  );
+  assert.equal(storedRecord(root.rootHandle)?.tasks.length, 1);
+
+  const task = taskRecord();
+  storeRecord(task.taskHandle, task);
+  fs.utimesSync(recordFile(task.taskHandle), LONG_AGO, LONG_AGO);
+  await changedBeforeLock(
+    recordFile(task.taskHandle),
+    () => tasks.pruneTasks(),
+    () => editRecord(task.taskHandle, record => (record.continuedBy = taskHandle('9'))),
+  );
+  assert.equal(storedRecord(task.taskHandle)?.continuedBy, taskHandle('9'));
+});
+
+test('an update starts over only so often, and writes nothing when every round finds another process', async () => {
+  const file = path.join(tempDir, 'restless.json');
+  let reads = 0;
+  let changes = 0;
+  await assert.rejects(
+    updateRecord({
+      file,
+      read: () => ({ pid: DEAD + ++reads }),
+      processes: (record, answers) => void recordedProcessAlive(record.pid, undefined, answers),
+      change: () => {
+        changes++;
+        return { write: {}, result: undefined };
+      },
+    }),
+    { code: 'SESSION_BUSY', message: /restless\.json kept changing.*try again/ },
+  );
+  assert.equal(changes, 0);
+  assert.equal(reads, 128, 'two reads in each of 64 rounds');
+  assert.equal(fs.existsSync(file), false);
+});
+
+const NO_ABORT = { abortSignal: new AbortController().signal };
+const SUCCESSOR = taskHandle('8');
+for (const [operation, prepare] of [
+  ['updating a session', () => restlessSession(handle => sessions.updateSession(handle, { model: 'm' }))],
+  ['closing a session', () => restlessSession(handle => sessions.closeSession(handle))],
+  ['cancelling a session', () => restlessSession(handle => sessions.cancelSession(handle))],
+  ['starting a turn', () => restlessSession(handle => sessions.acquireSessionTurn(handle, NO_ABORT))],
+  ['continuing a task', () => restlessTask(handle => tasks.claimTaskContinuation(handle, SUCCESSOR))],
+  [
+    'claiming a request',
+    () => {
+      const handle = taskHandle('7');
+      const file = `${recordFile(handle)}.starting`;
+      const store = pid => fs.writeFileSync(file, JSON.stringify({ pid, token: 'theirs' }));
+      return { file, store, call: () => tasks.claimTaskRequest(handle) };
+    },
+  ],
+  [
+    'taking a work tree',
+    () => {
+      const gitDir = gitDirectory();
+      const file = path.join(gitDir, WRITER_RECORD_FILE);
+      const store = pid => fs.writeFileSync(file, JSON.stringify({ pid, token: 'theirs', startedAt: 'x' }));
+      return { file, store, call: () => acquireWriterLease(gitDir) };
+    },
+  ],
+]) {
+  test(`${operation} gives up with SESSION_BUSY and nothing changed when its record names another process in every round`, async t => {
+    const { file, store, call } = prepare();
+    let newest = DEAD;
+    store(newest);
+    const kill = process.kill;
+    // The question about the newest process is the moment in which the record names the next one.
+    t.mock.method(process, 'kill', (pid, signal) => {
+      if (signal === 0 && pid === newest) store(++newest);
+      return kill.call(process, pid, signal);
+    });
+    await assert.rejects(call(), { code: 'SESSION_BUSY', message: /kept changing.*try again/ });
+    assert.equal(newest - DEAD, 64, 'one other process in each round');
+    const left = fs.readFileSync(file, 'utf8');
+    store(newest);
+    assert.equal(left, fs.readFileSync(file, 'utf8'), 'no round wrote anything');
+  });
+}
+
+/** A session whose record can name any process as the one running its turn. */
+function restlessSession(call) {
+  const session = sessionRecord({ state: 'running' });
+  const { sessionHandle: handle } = session;
+  return { file: recordFile(handle), store: pid => storeRecord(handle, { ...session, activePid: pid }), call: () => call(handle) };
+}
+
+/** A running task whose record can name any process as its server. */
+function restlessTask(call) {
+  const task = taskRecord({ state: 'running' });
+  const { taskHandle: handle } = task;
+  return { file: recordFile(handle), store: pid => storeRecord(handle, { ...task, serverPid: pid }), call: () => call(handle) };
+}
+
+test('a refusal is thrown after its record is stored, and a change that throws stores nothing', async () => {
+  const file = path.join(tempDir, 'refused.json');
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ counted: 1 }));
+  let seen;
+  const stored = () => (seen = { ...read(), locked: fs.existsSync(`${file}.lease`) });
+  await assert.rejects(
+    updateRecord({ file, read, change: record => ({ write: { counted: record.counted + 1 }, refusal: new Error('refused'), stored }) }),
+    /refused/,
+  );
+  assert.deepEqual(read(), { counted: 2 });
+  assert.deepEqual(seen, { counted: 2, locked: true });
+
+  await assert.rejects(
+    updateRecord({
+      file,
+      read,
+      change: record => {
+        record.counted++;
+        throw new Error('invalid');
+      },
+    }),
+    /invalid/,
+  );
+  assert.deepEqual(read(), { counted: 2 });
+});
+
+test('one of two claims made at once in this process continues the task', async () => {
+  const task = taskRecord();
+  storeRecord(task.taskHandle, task);
+  const claims = await Promise.allSettled(['5', '6'].map(digit => tasks.claimTaskContinuation(task.taskHandle, taskHandle(digit))));
+  assert.deepEqual(claims.map(claim => claim.status).sort(), ['fulfilled', 'rejected']);
+  assert.equal(claims.find(claim => claim.status === 'rejected').reason.code, 'SESSION_BUSY');
+  assert.equal(storedRecord(task.taskHandle).continuedBy, claims.find(claim => claim.value).value.continuedBy);
+});
+
+test('a call cancelled while its session is created starts no turn and leaves no session', async () => {
+  const before = fs.readdirSync(sessions.getSessionsDir()).sort();
+  const controller = new AbortController();
+  const rename = fsp.rename;
+  let writes = 0;
+  fsp.rename = async (from, to) => {
+    if (String(to).startsWith(sessions.getSessionsDir())) {
+      writes++;
+      controller.abort();
+    }
+    return rename(from, to);
+  };
+  try {
+    await assert.rejects(sessions.acquireAndResolveSession(null, 'codex', tempDir, { abortSignal: controller.signal }), {
+      code: 'ABORTED',
+    });
+  } finally {
+    fsp.rename = rename;
+  }
+  assert.equal(writes, 1, 'the record was created, and no turn was written into it');
+  assert.deepEqual(fs.readdirSync(sessions.getSessionsDir()).sort(), before);
+});

@@ -19,6 +19,7 @@ const {
   rootRunningMs,
   touchRootTask,
 } = require('../../src/sessions/roots.ts');
+const { editRecord, storedRecord } = require('../helpers/records.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
 
@@ -50,12 +51,7 @@ function clocks(t) {
 const newRoot = (maxMinutes = 10) => createRoot({ maxMinutes, graceMinutes: 0, maxConcurrent: 4, maxCalls: 100 });
 const used = root => rootRunningMs(readRoot(root.rootHandle));
 /** Changes the stored record as another server, or an older version, left it. */
-function rewrite(root, change) {
-  const file = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${root.rootHandle}.json`);
-  const record = JSON.parse(fs.readFileSync(file, 'utf8'));
-  change(record);
-  fs.writeFileSync(file, JSON.stringify(record));
-}
+const rewrite = (root, change) => editRecord(root.rootHandle, change);
 
 for (const [size, step] of [
   ['small', -30_000],
@@ -183,6 +179,25 @@ for (const [effect, lastWrite, step] of [
     assert.equal(used(root), 11_000, 'the idle time before the task started does not count');
     await reserveRootCall(root.rootHandle);
     assert.equal(used(root), 11_000);
+  });
+}
+
+for (const [refusal, limits, call] of [
+  ['a reservation past maxConcurrent', { maxConcurrent: 1 }, root => reserveRootTask(root.rootHandle, { taskHandle: B })],
+  ['a call past maxCalls', { maxCalls: 1 }, root => reserveRootCall(root.rootHandle, A)],
+]) {
+  test(`${refusal} keeps the time counted until then, also when the server dies right after`, async t => {
+    const clock = clocks(t);
+    const root = await createRoot({ maxMinutes: 10, graceMinutes: 0, ...limits });
+    await reserveRootTask(root.rootHandle, { taskHandle: A });
+    clock.run(50_000);
+    await assert.rejects(call(root), { code: 'ROOT_LIMIT' });
+    const { calls, tasks } = storedRecord(root.rootHandle);
+    assert.deepEqual([calls, tasks.map(task => task.taskHandle)], [1, [A]], 'nothing of the refused change is stored');
+    // No process has this PID: what only the running task would still count is gone.
+    rewrite(root, record => (record.tasks[0].pid = 2 ** 22 + 1));
+    clock.run(50_000);
+    assert.equal(used(root), 50_000);
   });
 }
 

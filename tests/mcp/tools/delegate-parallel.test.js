@@ -35,6 +35,7 @@ const { claimsOverlap, resolveWriteClaim, readWorkspaceRepository } = require('.
 const { claudeTurnSettings } = require('../../../src/backends/claude/adapter.ts');
 const { awaitBeforeCallSettles } = require('../../helpers/wait.cjs');
 const { deadPid } = require('../../helpers/dead-pid.cjs');
+const { editRecord, recordFile, storeRecord, taskRecord } = require('../../helpers/records.cjs');
 const { superviseChange } = require('../../../src/execution/loop.ts');
 const { ToolError } = require('../../../src/contracts/error.ts');
 const { atomicWrite } = require('../../../src/storage/lock.ts');
@@ -1156,28 +1157,21 @@ async function oldRecords() {
   const at = longAgo.toISOString();
   // Listed after the damaged record of the test.
   const taskHandle = `task_${'f'.repeat(32)}`;
-  const task = path.join(process.env.coagent8_DIR, 'delegations', `${taskHandle}.json`);
-  const record = {
-    schemaVersion: 1,
-    taskHandle,
-    state: 'completed',
-    workspace: tempDir,
-    sessionHandle: 'syn_sess_old000',
-    backend: 'codex',
-  };
-  await atomicWrite(task, JSON.stringify({ ...record, model: null, serverPid: process.pid, startedAt: at, finishedAt: at }));
+  const task = recordFile(taskHandle);
+  storeRecord(taskHandle, taskRecord({ taskHandle, workspace: tempDir, startedAt: at, finishedAt: at }));
   fs.utimesSync(task, longAgo, longAgo);
   const created = await createRoot();
-  const root = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${created.rootHandle}.json`);
-  await atomicWrite(root, JSON.stringify({ ...created, createdAt: at }));
+  const root = recordFile(created.rootHandle);
+  editRecord(created.rootHandle, record => (record.createdAt = at));
   return { task, root, longAgo };
 }
 
 test('starting a task beside a damaged task record removes the old task and the old root (#412)', async () => {
   const repo = fixtureRepo();
   const { task, root, longAgo } = await oldRecords();
-  const damaged = path.join(path.dirname(task), `task_${'0'.repeat(32)}.json`);
-  fs.writeFileSync(damaged, '{"schemaVersion":1,"ta');
+  const damagedHandle = `task_${'0'.repeat(32)}`;
+  const damaged = recordFile(damagedHandle);
+  storeRecord(damagedHandle, '{"schemaVersion":1,"ta');
   fs.utimesSync(damaged, longAgo, longAgo);
   try {
     const started = await handleDelegate({ ...REQUEST, scope: ['a'] }, repo, null, null, approve);

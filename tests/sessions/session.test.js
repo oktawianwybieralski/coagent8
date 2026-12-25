@@ -32,6 +32,7 @@ const {
 const { withFileLock } = require('../../src/storage/lock.ts');
 const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
+const { editRecord } = require('../helpers/records.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
@@ -78,7 +79,7 @@ test('the session sweep leaves leases to the lease protocol (AUD-P1-9)', async (
   // The sweep once deleted every dead owner's `.json.lease` by name, outside the token
   // protocol, and could delete a newer lease that replaced it meanwhile. It now reaches
   // leases only through withFileLock on a session record, which verifies the owner.
-  createSession('agy', tempDir);
+  await createSession('agy', tempDir);
   const handle = 'syn_sess_0123456789abcdef01234567';
   const leasePath = path.join(getSessionsDir(), `${handle}.json.lease`);
   const lease = JSON.stringify({ token: randomUUID(), pid: 99999999, createdAt: Date.now() });
@@ -112,7 +113,7 @@ test('stale lease recovery does not steal replacement lease of a live owner', as
 
 test('session manager persists, updates, and closes multi-turn session handles cleanly', async () => {
   // Create session
-  const session = createSession('codex', process.cwd());
+  const session = await createSession('codex', process.cwd());
   assert.ok(session);
   assert.ok(session.sessionHandle.startsWith('syn_sess_'));
   assert.equal(session.backend, 'codex');
@@ -136,30 +137,30 @@ test('session manager persists, updates, and closes multi-turn session handles c
   assert.equal(getSession(session.sessionHandle), null);
 
   // Workspace and backend validation
-  const sess2 = createSession('codex', path.join(tempDir, 'project-a'));
+  const sess2 = await createSession('codex', path.join(tempDir, 'project-a'));
   assert.ok(getSession(sess2.sessionHandle, { backend: 'codex', workspace: path.join(tempDir, 'project-a') }));
   assert.equal(getSession(sess2.sessionHandle, { backend: 'claude' }), null);
   assert.equal(getSession(sess2.sessionHandle, { workspace: path.join(tempDir, 'project-b') }), null);
 
   // resolveOrInitSession tests
-  const resolvedValid = resolveOrInitSession(sess2.sessionHandle, 'codex', path.join(tempDir, 'project-a'));
+  const resolvedValid = await resolveOrInitSession(sess2.sessionHandle, 'codex', path.join(tempDir, 'project-a'));
   assert.ok(resolvedValid.session);
   assert.equal(resolvedValid.session.sessionHandle, sess2.sessionHandle);
 
-  const resolvedInvalid = resolveOrInitSession('syn_sess_nonexistent', 'codex', path.join(tempDir, 'project-a'));
+  const resolvedInvalid = await resolveOrInitSession('syn_sess_nonexistent', 'codex', path.join(tempDir, 'project-a'));
   assert.ok(resolvedInvalid.error);
   assert.ok(resolvedInvalid.error.includes('Invalid or expired session handle'));
 
-  const resolvedWrongDir = resolveOrInitSession(sess2.sessionHandle, 'codex', path.join(tempDir, 'project-b'));
+  const resolvedWrongDir = await resolveOrInitSession(sess2.sessionHandle, 'codex', path.join(tempDir, 'project-b'));
   assert.ok(resolvedWrongDir.error);
 
-  const resolvedFresh = resolveOrInitSession(null, 'codex', path.join(tempDir, 'project-a'));
+  const resolvedFresh = await resolveOrInitSession(null, 'codex', path.join(tempDir, 'project-a'));
   assert.ok(resolvedFresh.session);
   assert.ok(resolvedFresh.session.sessionHandle.startsWith('syn_sess_'));
 
   // Concurrency & process isolation test
-  const sessA = createSession('codex', path.join(tempDir, 'workspace-1'));
-  const sessB = createSession('codex', path.join(tempDir, 'workspace-2'));
+  const sessA = await createSession('codex', path.join(tempDir, 'workspace-1'));
+  const sessB = await createSession('codex', path.join(tempDir, 'workspace-2'));
   await updateSession(sessA.sessionHandle, { threadId: 'thread_aaa' });
   await updateSession(sessB.sessionHandle, { threadId: 'thread_bbb' });
   assert.equal(getSession(sessA.sessionHandle).threadId, 'thread_aaa');
@@ -204,7 +205,7 @@ test('session manager persists, updates, and closes multi-turn session handles c
 
 test('pruneExpiredSessions removes expired sessions and preserves legacy artifacts', async () => {
   const sessionsDir = getSessionsDir();
-  const activeSess = createSession('codex', path.join(tempDir, 'active'));
+  const activeSess = await createSession('codex', path.join(tempDir, 'active'));
 
   // Create an expired session file (> 2h old)
   const expiredHandle = 'syn_sess_expired123';
@@ -241,15 +242,12 @@ test('pruneExpiredSessions removes expired sessions and preserves legacy artifac
 });
 
 test('acquireSessionTurn safely reclaims lock held by dead process', async () => {
-  const sess = createSession('codex', path.join(tempDir, 'dead-proc-test'));
+  const sess = await createSession('codex', path.join(tempDir, 'dead-proc-test'));
   const sessionsDir = getSessionsDir();
   const filePath = path.join(sessionsDir, `${sess.sessionHandle}.json`);
 
   // Simulate a turn belonging to a dead PID (e.g. 99999999)
-  const sessionData = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  sessionData.activePid = 99999999;
-  sessionData.activeTurnAt = Date.now() - 20000;
-  fs.writeFileSync(filePath, JSON.stringify(sessionData, null, 2), 'utf8');
+  editRecord(sess.sessionHandle, record => Object.assign(record, { activePid: 99999999, activeTurnAt: Date.now() - 20000 }));
 
   // acquireSessionTurn should detect dead PID, safely reclaim the turn, and succeed
   const turn = await acquireSessionTurn(sess.sessionHandle);
@@ -265,18 +263,16 @@ test('acquireSessionTurn safely reclaims lock held by dead process', async () =>
 });
 
 test('active session turn is strictly immune from TTL expiration while executing', async () => {
-  const sess = createSession('codex', path.join(tempDir, 'active-ttl-test'));
+  const sess = await createSession('codex', path.join(tempDir, 'active-ttl-test'));
   assert.equal((await acquireSessionTurn(sess.sessionHandle)).ok, true);
   const sessionsDir = getSessionsDir();
   const filePath = path.join(sessionsDir, `${sess.sessionHandle}.json`);
 
   // Simulate an active turn owned by this live process, but lastUsedAt is 3 hours ago (> 2h TTL)
   const threeHoursAgo = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
-  const rawSession = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  rawSession.activePid = process.pid;
-  rawSession.activeTurnAt = Date.now() - 3 * 3600 * 1000;
-  rawSession.lastUsedAt = threeHoursAgo;
-  fs.writeFileSync(filePath, JSON.stringify(rawSession, null, 2), 'utf8');
+  editRecord(sess.sessionHandle, record =>
+    Object.assign(record, { activePid: process.pid, activeTurnAt: Date.now() - 3 * 3600 * 1000, lastUsedAt: threeHoursAgo }),
+  );
 
   // getSession MUST NOT delete an actively executing session
   const loaded = getSession(sess.sessionHandle);
@@ -300,9 +296,7 @@ test('active session turn is strictly immune from TTL expiration while executing
   await releaseSessionTurn(sess.sessionHandle);
 
   // Now that turn is released (IDLE), backdate lastUsedAt to 3 hours ago
-  const idleSession = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  idleSession.lastUsedAt = threeHoursAgo;
-  fs.writeFileSync(filePath, JSON.stringify(idleSession, null, 2), 'utf8');
+  editRecord(sess.sessionHandle, record => (record.lastUsedAt = threeHoursAgo));
 
   // Now that it is idle, getSession strictly expires and cleans it up
   const expired = getSession(sess.sessionHandle);
@@ -312,7 +306,7 @@ test('active session turn is strictly immune from TTL expiration while executing
 });
 
 test('dead legacy lock is preserved while the new unique-claim protocol acquires the turn', async () => {
-  const sess = createSession('codex', path.join(tempDir, 'competing-reclaim'));
+  const sess = await createSession('codex', path.join(tempDir, 'competing-reclaim'));
   const sessionsDir = getSessionsDir();
   const lockFile = path.join(sessionsDir, `${sess.sessionHandle}.json.lock`);
   const reclaimMutex = `${lockFile}.reclaim`;
@@ -332,8 +326,7 @@ test('dead legacy lock is preserved while the new unique-claim protocol acquires
 });
 
 test('F09/F10/F11: unique claim ownership, async contention, stale claimant recovery, validation and immutable fields', async () => {
-  const sess = createSession('codex', tempDir);
-  const file = getSessionFilePath(sess.sessionHandle);
+  const sess = await createSession('codex', tempDir);
   const first = await acquireSessionTurn(sess.sessionHandle);
   assert.ok(first.ok);
   assert.equal((await acquireSessionTurn(sess.sessionHandle)).ok, false);
@@ -342,9 +335,7 @@ test('F09/F10/F11: unique claim ownership, async contention, stale claimant reco
   await releaseSessionTurn(sess.sessionHandle, first.data.token);
   await assert.rejects(updateSession(sess.sessionHandle, { backend: 'agy' }), /Immutable/);
   assert.equal(getSession('../' + sess.sessionHandle), null);
-  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-  data.lastUsedAt = 'invalid-date';
-  fs.writeFileSync(file, JSON.stringify(data));
+  editRecord(sess.sessionHandle, record => (record.lastUsedAt = 'invalid-date'));
   assert.equal(getSession(sess.sessionHandle), null);
   const lock = path.join(tempDir, 'counter');
   let responsive = false;
@@ -361,9 +352,9 @@ test('F09/F10/F11: unique claim ownership, async contention, stale claimant reco
 });
 
 test('session leases reject a second process, permit an independent session and recover a dead turn owner', async () => {
-  const a = createSession('codex', tempDir),
-    b = createSession('codex', tempDir),
-    c = createSession('codex', tempDir);
+  const a = await createSession('codex', tempDir),
+    b = await createSession('codex', tempDir),
+    c = await createSession('codex', tempDir);
   const lease = await acquireSessionTurn(a.sessionHandle);
   assert.ok(lease.ok);
   const script = `const s=require(process.argv[1]);(async()=>{const busy=await s.acquireSessionTurn(process.argv[2]);const independent=await s.acquireSessionTurn(process.argv[3]);await s.releaseSessionTurn(process.argv[3],independent.data.token);const abandoned=await s.acquireSessionTurn(process.argv[4]);console.log(JSON.stringify({busy,independent,abandoned}));})().catch(()=>process.exit(1));`;
@@ -400,7 +391,7 @@ test('session leases reject a second process, permit an independent session and 
 test('production execution automatically prunes expired session metadata with history disabled', async () => {
   const data = path.join(tempDir, 'prune-production');
   fs.mkdirSync(data);
-  const script = `process.env.coagent8_DIR=process.argv[1];process.env.coagent8_HISTORY='off';const fs=require('node:fs');const path=require('node:path');const s=require(process.argv[2]);const {adapterRegistry}=require(process.argv[3]);const {executeTask}=require(process.argv[4]);(async()=>{const old=s.createSession('agy',process.argv[1]);const file=s.getSessionFilePath(old.sessionHandle);const raw=JSON.parse(fs.readFileSync(file));raw.lastUsedAt=new Date(0).toISOString();fs.writeFileSync(file,JSON.stringify(raw));adapterRegistry.agy={id:'agy',name:'fixture',probe:async()=>({installed:true,executionSupported:true,config:{defaultModel:'fixture-model'}}),execute:async()=>({status:'completed',isError:false,output:'public',truncated:false,continuationAvailable:false})};await executeTask('x','x',{backend:'agy'},process.argv[1]);console.log(JSON.stringify({oldFile:fs.existsSync(file)}));})().catch(e=>{console.error(e.message);process.exitCode=1;});`;
+  const script = `process.env.coagent8_DIR=process.argv[1];process.env.coagent8_HISTORY='off';const fs=require('node:fs');const path=require('node:path');const s=require(process.argv[2]);const {adapterRegistry}=require(process.argv[3]);const {executeTask}=require(process.argv[4]);(async()=>{const old=await s.createSession('agy',process.argv[1]);const file=s.getSessionFilePath(old.sessionHandle);const raw=JSON.parse(fs.readFileSync(file));raw.lastUsedAt=new Date(0).toISOString();fs.writeFileSync(file,JSON.stringify(raw));adapterRegistry.agy={id:'agy',name:'fixture',probe:async()=>({installed:true,executionSupported:true,config:{defaultModel:'fixture-model'}}),execute:async()=>({status:'completed',isError:false,output:'public',truncated:false,continuationAvailable:false})};await executeTask('x','x',{backend:'agy'},process.argv[1]);console.log(JSON.stringify({oldFile:fs.existsSync(file)}));})().catch(e=>{console.error(e.message);process.exitCode=1;});`;
   const result = await new Promise((resolve, reject) => {
     const p = spawn(
       process.execPath,
@@ -430,7 +421,7 @@ test('closing expired, invalidated or already closed sessions checks workspace u
   const { handleCloseSession } = require('../../src/mcp/tools/session.tool.ts');
   fs.mkdirSync(path.join(tempDir, 'other'), { recursive: true });
   for (const state of ['idle', 'invalidated', 'closed']) {
-    const s = createSession('codex', tempDir),
+    const s = await createSession('codex', tempDir),
       file = getSessionFilePath(s.sessionHandle),
       raw = JSON.parse(fs.readFileSync(file));
     raw.state = state;
@@ -447,7 +438,7 @@ test('closing expired, invalidated or already closed sessions checks workspace u
 });
 
 test('EXEC-001-T09c: aborting contender waiting for busy session lock rejects without corrupting active turn or stranding subsequent contenders', async () => {
-  const sess = createSession('codex', path.join(tempDir, 'contender-abort-test'));
+  const sess = await createSession('codex', path.join(tempDir, 'contender-abort-test'));
   const handle = sess.sessionHandle;
   const file = getSessionFilePath(handle);
 
@@ -535,7 +526,7 @@ test('EXEC-001-T09c: expired execution budget before or during session acquisiti
   assert.deepEqual(filesAfter, filesBefore, 'No orphaned session file should be created for pre-expired budget');
 
   // Case B: Pre-expired budget on existing session
-  const sess = createSession('codex', path.join(tempDir, 'existing-expired-test'));
+  const sess = await createSession('codex', path.join(tempDir, 'existing-expired-test'));
   const handle = sess.sessionHandle;
   const initialRecord = getSession(handle);
   assert.equal(initialRecord.turnToken, null);
@@ -591,7 +582,7 @@ test('EXEC-001-T09c: expired execution budget before or during session acquisiti
 });
 
 test('EXEC-001-T09c: acquireSessionTurn surfaces expiry ToolError even if rollback write fails', async () => {
-  const sess = createSession('codex', path.join(tempDir, 'failed-rollback-test'));
+  const sess = await createSession('codex', path.join(tempDir, 'failed-rollback-test'));
   const handle = sess.sessionHandle;
   const ac = new AbortController();
 
@@ -628,7 +619,7 @@ test('EXEC-001-T09c: acquireSessionTurn surfaces expiry ToolError even if rollba
 });
 
 test('EXEC-001-T09c: session lock timeout under contention returns {ok:false} when options are provided without expiry', async () => {
-  const sess = createSession('codex', path.join(tempDir, 'lock-contention-options-test'));
+  const sess = await createSession('codex', path.join(tempDir, 'lock-contention-options-test'));
   const handle = sess.sessionHandle;
   const file = getSessionFilePath(handle);
 
@@ -657,7 +648,7 @@ test('EXEC-001-T09c: session lock timeout under contention returns {ok:false} wh
 });
 
 test('EXEC-001-T09c: acquireSessionTurn rejects with TIMEOUT when real budget remainingExecutionMs reaches zero at sub-millisecond boundary', async () => {
-  const sess = createSession('codex', path.join(tempDir, 'budget-zero-remaining-test'));
+  const sess = await createSession('codex', path.join(tempDir, 'budget-zero-remaining-test'));
   const handle = sess.sessionHandle;
 
   let currentClock = 1000;
@@ -689,7 +680,7 @@ test('EXEC-001-T09c: acquireSessionTurn rejects with TIMEOUT when real budget re
 });
 
 test('cancel of a closed session says it is closed, not that no turn runs (FEEDBACK-060e)', async () => {
-  const session = createSession('codex', path.join(tempDir, 'closed-cancel'));
+  const session = await createSession('codex', path.join(tempDir, 'closed-cancel'));
   assert.equal(await closeSession(session.sessionHandle), true);
   const outcome = await cancelSession(session.sessionHandle);
   assert.equal(outcome.cancelled, false);
@@ -705,30 +696,31 @@ test('AUDIT-001-A08: a failed initial publication returns no handle, acquires no
   } = require('../../src/sessions/session.ts');
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-a08-'));
   const before = fs.existsSync(dir()) ? fs.readdirSync(dir()).sort() : [];
-  const rename = fs.renameSync;
-  // A new session publishes a temporary file by renaming it to a fresh handle; fail that step.
-  fs.renameSync = (from, to) => {
-    if (String(from).includes('.tmp.')) throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+  const fsp = require('node:fs/promises');
+  const rename = fsp.rename;
+  // A new session publishes a temporary file by renaming it to a fresh handle; fail that step for good (EPERM is retried).
+  fsp.rename = async (from, to) => {
+    if (String(to).startsWith(dir())) throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
     return rename(from, to);
   };
   try {
-    assert.throws(() => create('codex', workspace), /EPERM/, 'createSession reports the failure instead of returning a handle');
-    await assert.rejects(acquire(null, 'codex', workspace), /EPERM/, 'no turn is acquired after a failed creation');
+    await assert.rejects(create('codex', workspace), /EIO/, 'createSession reports the failure instead of returning a handle');
+    await assert.rejects(acquire(null, 'codex', workspace), /EIO/, 'no turn is acquired after a failed creation');
   } finally {
-    fs.renameSync = rename;
+    fsp.rename = rename;
   }
   const after = fs.existsSync(dir()) ? fs.readdirSync(dir()).sort() : [];
   assert.deepEqual(after, before, 'neither a session file nor a temporary file remains');
   assert.deepEqual(list(workspace), []);
   // The same path succeeds once publication works, and only then is the handle returned.
-  const created = create('codex', workspace);
+  const created = await create('codex', workspace);
   assert.ok(fs.existsSync(path.join(dir(), `${created.sessionHandle}.json`)));
   fs.rmSync(workspace, { recursive: true, force: true });
 });
 
 test('lastReview instructionsHash validation and matching in session records (#268)', async () => {
   const ws = path.join(tempDir, 'review-instructions-hash');
-  const sess = createSession('agy', ws);
+  const sess = await createSession('agy', ws);
   const hashA = hashReviewInstructions('Focus on A');
   const hashEmpty = hashReviewInstructions('');
   assert.equal(hashReviewInstructions('  Focus on A \n'), hashA);
@@ -757,7 +749,7 @@ test('lastReview instructionsHash validation and matching in session records (#2
   );
 
   // Legacy lastReview without instructionsHash never matches any request
-  const legacySess = createSession('agy', ws);
+  const legacySess = await createSession('agy', ws);
   await updateSession(legacySess.sessionHandle, {
     lastReview: {
       snapshot: 'snap-legacy',
@@ -779,7 +771,7 @@ test('lastReview instructionsHash validation and matching in session records (#2
   );
 
   // Legacy lastReview without reviewerChecks never matches any request (#296)
-  const noModeSess = createSession('agy', ws);
+  const noModeSess = await createSession('agy', ws);
   await updateSession(noModeSess.sessionHandle, {
     lastReview: {
       snapshot: 'snap-no-mode',
@@ -816,7 +808,7 @@ test('lastReview instructionsHash validation and matching in session records (#2
   );
 
   // Legacy lastReview without reasoningEffort never matches any request (#307)
-  const noEffortSess = createSession('agy', ws);
+  const noEffortSess = await createSession('agy', ws);
   await updateSession(noEffortSess.sessionHandle, {
     lastReview: {
       snapshot: 'snap-no-effort',
@@ -853,7 +845,7 @@ test('lastReview instructionsHash validation and matching in session records (#2
   );
 
   // Explicit reasoningEffort matches case-insensitively and distinguishes null vs named efforts (#307)
-  const effortSess = createSession('agy', ws);
+  const effortSess = await createSession('agy', ws);
   await updateSession(effortSess.sessionHandle, {
     lastReview: {
       snapshot: 'snap-effort',
@@ -946,7 +938,7 @@ test('lastReview instructionsHash validation and matching in session records (#2
 
 test('snapshotName persists on session records and rejects invalid path characters', async () => {
   const ws = path.join(tempDir, 'snapshot-name-ws');
-  const sess = createSession('claude', ws);
+  const sess = await createSession('claude', ws);
   const updated = await updateSession(sess.sessionHandle, { snapshotName: 'a1b2c3d4e5f6-deadbeef' });
   assert.equal(updated.snapshotName, 'a1b2c3d4e5f6-deadbeef');
   assert.equal(getSession(sess.sessionHandle).snapshotName, 'a1b2c3d4e5f6-deadbeef');
@@ -1040,7 +1032,7 @@ test('beginServerActivity retries renameSync on EPERM and EBUSY', t => {
 
 test('projectInstructionsHash sets, clears on undefined, and rejects non-SHA-256 values (#335)', async () => {
   const ws = path.join(tempDir, 'project-instructions-hash');
-  const sess = createSession('claude', ws);
+  const sess = await createSession('claude', ws);
   const validHash = 'a'.repeat(64);
   const set = await updateSession(sess.sessionHandle, { projectInstructionsHash: validHash });
   assert.equal(set.projectInstructionsHash, validHash);

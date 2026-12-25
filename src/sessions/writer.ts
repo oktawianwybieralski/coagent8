@@ -20,11 +20,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { atomicWrite, withFileLock } from '../storage/lock.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { ToolError } from '../contracts/index.js';
 import { claimsOverlap } from '../workspace/changes.js';
-import { isProcessGroupAlive, isRecordedProcessAlive, ownProcessIdentity } from './activity.js';
+import { isProcessGroupAlive, ownProcessIdentity } from './activity.js';
+import { recordedProcessAlive, updateRecord, type ProcessAnswers } from './record-update.js';
 
 /** File name of the writer record inside a Git directory. */
 export const WRITER_RECORD_FILE = 'coagent8-writer.json';
@@ -144,22 +144,36 @@ function readClaimWriters(dir: string): { file: string; record: WriterRecord }[]
     });
 }
 
+/** What is known of the processes that writer records name. */
+interface WriterLiveness {
+  server(record: WriterRecord): boolean;
+  /** The process groups of its workers that still live. Ask once the server is gone: until then it can add more. */
+  groups(record: WriterRecord): number[];
+}
+
+function writerLiveness(answers: ProcessAnswers, groupAlive: (groupId: number) => boolean): WriterLiveness {
+  return {
+    server: record => recordedProcessAlive(record.pid, record.pidIdentity, answers),
+    groups: record => record.workerGroups?.filter(group => answers(`group ${group}`, () => groupAlive(group))) ?? [],
+  };
+}
+
 /** Whether a record's writer can no longer change anything, as far as this machine can tell. */
-function writerGone(record: WriterRecord, groupAlive: (groupId: number) => boolean): boolean {
+function writerGone(record: WriterRecord, alive: WriterLiveness): boolean {
   if (record.endedAt) return true;
-  return !isRecordedProcessAlive(record.pid, record.pidIdentity) && !record.workerGroups?.some(groupAlive) && !record.starting;
+  return !alive.server(record) && !alive.groups(record).length && !record.starting;
 }
 
 /** @throws `SESSION_BUSY` when a record's writer may still be changing files. */
-function refuseBusy(record: WriterRecord, file: string, groupAlive: (groupId: number) => boolean): void {
-  if (isRecordedProcessAlive(record.pid, record.pidIdentity)) {
+function refuseBusy(record: WriterRecord, file: string, alive: WriterLiveness): void {
+  if (alive.server(record)) {
     const where = record.claim ? `${record.claim.join(', ')} in this work tree` : 'files in this work tree';
     throw new ToolError(
       'SESSION_BUSY',
       `Another delegate call has been changing ${where} since ${record.startedAt}; wait for it to finish, cancel it, or use a scope that does not overlap.`,
     );
   }
-  const living = record.workerGroups?.filter(groupAlive) ?? [];
+  const living = alive.groups(record);
   if (living.length) {
     throw new ToolError(
       'SESSION_BUSY',
@@ -175,8 +189,8 @@ function refuseBusy(record: WriterRecord, file: string, groupAlive: (groupId: nu
 }
 
 /** Removes the tombstones once no writer of a claim is left; a live one still needs them. */
-function collectIfAllGone(writers: { file: string; record: WriterRecord }[], groupAlive: (groupId: number) => boolean): void {
-  if (!writers.every(writer => writerGone(writer.record, groupAlive))) return;
+function collectIfAllGone(writers: { file: string; record: WriterRecord }[], alive: WriterLiveness): void {
+  if (!writers.every(writer => writerGone(writer.record, alive))) return;
   for (const writer of writers) fs.rmSync(writer.file, { force: true });
 }
 
@@ -199,28 +213,37 @@ export async function acquireWriterLease(
   const token = crypto.randomUUID();
   const file = claim.length ? path.join(dir, `${token}.json`) : wholeTreeFile;
   /** Writers that had ended before this one started: they were never its peers. */
-  const earlier = new Set<string>();
-  // A first read under the lock could outlast other servers' waits for it (#417).
-  ownProcessIdentity();
-  await withFileLock(wholeTreeFile, async () => {
-    const whole = readWriter(wholeTreeFile);
-    if (whole) refuseBusy(whole, wholeTreeFile, groupAlive);
-    const writers = readClaimWriters(dir);
-    for (const writer of writers) {
-      if (writerGone(writer.record, groupAlive)) earlier.add(writer.record.token);
-      else if (!claim.length || claimsOverlap(claim, writer.record.claim ?? [])) refuseBusy(writer.record, writer.file, groupAlive);
-    }
-    collectIfAllGone(writers, groupAlive);
-    // A writer of a claim takes over a dead whole-tree record by removing it; one of the tree overwrites it.
-    if (whole && claim.length) fs.rmSync(wholeTreeFile, { force: true });
-    const record: WriterRecord = {
-      pid: process.pid,
-      pidIdentity: ownProcessIdentity(),
-      token,
-      startedAt: new Date().toISOString(),
-      ...(claim.length ? { claim: [...claim] } : {}),
-    };
-    await atomicWrite(file, JSON.stringify(record));
+  const earlier = await updateRecord<WriterRecord | null, WriterRecord, Set<string>>({
+    file,
+    lock: wholeTreeFile,
+    read: () => readWriter(wholeTreeFile),
+    processes: (whole, answers) => {
+      const alive = writerLiveness(answers, groupAlive);
+      // A writer of the whole tree that may live refuses this call before any other record is read.
+      if (whole && (alive.server(whole) || alive.groups(whole).length || whole.starting)) return;
+      for (const { record } of readClaimWriters(dir)) writerGone(record, alive);
+    },
+    change: (whole, answers) => {
+      const alive = writerLiveness(answers, groupAlive);
+      if (whole) refuseBusy(whole, wholeTreeFile, alive);
+      const writers = readClaimWriters(dir);
+      const ended = new Set<string>();
+      for (const writer of writers) {
+        if (writerGone(writer.record, alive)) ended.add(writer.record.token);
+        else if (!claim.length || claimsOverlap(claim, writer.record.claim ?? [])) refuseBusy(writer.record, writer.file, alive);
+      }
+      collectIfAllGone(writers, alive);
+      // A writer of a claim takes over a dead whole-tree record by removing it; one of the tree overwrites it.
+      if (whole && claim.length) fs.rmSync(wholeTreeFile, { force: true });
+      const record: WriterRecord = {
+        pid: process.pid,
+        pidIdentity: ownProcessIdentity(),
+        token,
+        startedAt: new Date().toISOString(),
+        ...(claim.length ? { claim: [...claim] } : {}),
+      };
+      return { write: record, result: ended };
+    },
   });
   let released = false;
   let starting = 0;
@@ -278,18 +301,31 @@ export async function acquireWriterLease(
     async release() {
       if (released) return;
       released = true;
-      await withFileLock(wholeTreeFile, async () => {
+      await updateRecord<WriterRecord | null, WriterRecord, void>({
+        file,
+        lock: wholeTreeFile,
         // An unreadable record is left for the user: it may not be this call's.
-        const own = readWriter(file);
-        if (!claim.length) {
-          if (own?.token === token) fs.rmSync(file, { force: true });
-          return;
-        }
-        if (own?.token === token) {
+        read: () => readWriter(file),
+        processes: (_own, answers) => {
+          if (!claim.length) return;
+          let writers: ReturnType<typeof readClaimWriters>;
+          try {
+            writers = readClaimWriters(dir);
+          } catch {
+            // Reported once this writer's own end is stored, which another's damaged record must not prevent.
+            return;
+          }
+          const alive = writerLiveness(answers, groupAlive);
+          for (const { record } of writers) writerGone(record, alive);
+        },
+        change: (own, answers) => {
+          const isOwn = own?.token === token;
+          if (!claim.length) return { remove: isOwn, result: undefined };
+          const stored = () => collectIfAllGone(readClaimWriters(dir), writerLiveness(answers, groupAlive));
+          if (!isOwn) return { stored, result: undefined };
           const { starting: _starting, ...record } = own;
-          await atomicWrite(file, JSON.stringify({ ...record, endedAt: new Date().toISOString() }));
-        }
-        collectIfAllGone(readClaimWriters(dir), groupAlive);
+          return { write: { ...record, endedAt: new Date().toISOString() }, stored, result: undefined };
+        },
       });
     },
   };

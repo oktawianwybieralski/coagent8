@@ -85,7 +85,7 @@ function setupMockAdapter(executeImpl) {
 }
 
 async function createTestSession() {
-  const s = createSession('agy', tempDir);
+  const s = await createSession('agy', tempDir);
   await updateSession(s.sessionHandle, { threadId: randomUUID() });
   return s;
 }

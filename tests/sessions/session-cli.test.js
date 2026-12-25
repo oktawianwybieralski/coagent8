@@ -46,9 +46,9 @@ test('coagent8 session list outputs human text and JSON with workspace isolation
     assert.equal(emptyJsonErr.text(), '');
 
     // 3. Create sessions in both tempDir and otherDir
-    const s1 = createSession('codex', tempDir);
-    const s2 = createSession('agy', tempDir);
-    const sOther = createSession('claude', otherDir);
+    const s1 = await createSession('codex', tempDir);
+    const s2 = await createSession('agy', tempDir);
+    const sOther = await createSession('claude', otherDir);
 
     // 4. Human text list in tempDir shows s1 and s2, excludes sOther
     const textOut = sink(),
@@ -82,7 +82,7 @@ test('coagent8 session history inspects paginated turn history in text and JSON'
   const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-session-cli-hist-other-'));
 
   try {
-    const s = createSession('codex', tempDir);
+    const s = await createSession('codex', tempDir);
     const handle = s.sessionHandle;
 
     // Populate multi-turn history

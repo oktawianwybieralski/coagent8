@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
+const fsPromises = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -42,6 +43,7 @@ const {
   getSessionFilePath,
   pruneExpiredSessions,
   createSession,
+  getSessionsDir,
   updateSession,
   DEFAULT_SESSION_TTL_MS,
   MAX_RATE_LIMIT_RESUME_MS,
@@ -49,6 +51,9 @@ const {
 const { ownProcessIdentity } = require('../../../src/sessions/activity.ts');
 const { readRoot, cancelRoot, createRoot, reserveRootTask, bindRootTask } = require('../../../src/sessions/roots.ts');
 const { readPrices } = require('../../../src/models/prices.ts');
+const { acquireWriterLease } = require('../../../src/sessions/writer.ts');
+const { inProcessLocks, withFileLock } = require('../../../src/storage/lock.ts');
+const { editRecord, recordFile, storeRecord, storedRecord, taskRecord } = require('../../helpers/records.cjs');
 
 test.after(async () => {
   await stopActiveDelegations();
@@ -488,22 +493,20 @@ test('an expired session record continues the native session with the recorded t
 async function taskWithExpiredSession(repo) {
   const started = await handleDelegate(REQUEST, repo, null, null, approve);
   const task = await finished(started.structuredContent.taskHandle);
-  const file = getSessionFilePath(task.sessionHandle);
-  const lastUsedAt = new Date(Date.now() - DEFAULT_SESSION_TTL_MS - 60_000).toISOString();
-  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), lastUsedAt }));
+  editRecord(task.sessionHandle, record => {
+    record.lastUsedAt = new Date(Date.now() - DEFAULT_SESSION_TTL_MS - 60_000).toISOString();
+  });
   return task;
 }
 
-const rootFileOf = handle => path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${handle}.json`);
-
 /** Runs `fn` while a damaged root is stored. */
 async function besideDamagedRoot(fn) {
-  const file = rootFileOf(`root_${'0'.repeat(32)}`);
-  fs.writeFileSync(file, '{"schemaVersion":1,"ro');
+  const handle = `root_${'0'.repeat(32)}`;
+  storeRecord(handle, '{"schemaVersion":1,"ro');
   try {
     await fn();
   } finally {
-    fs.rmSync(file, { force: true });
+    fs.rmSync(recordFile(handle), { force: true });
   }
 }
 
@@ -513,7 +516,7 @@ for (const pruned of [false, true]) {
   test(`a task with an expired session continues beside a damaged unrelated root${pruned ? ', also after its own root was pruned' : ''} (#412)`, async () => {
     const repo = fixtureRepo();
     const task = await taskWithExpiredSession(repo);
-    if (pruned) fs.rmSync(rootFileOf(task.rootHandle));
+    if (pruned) fs.rmSync(recordFile(task.rootHandle));
     await besideDamagedRoot(async () => {
       const next = await finished((await sendTo(task, repo)).structuredContent.taskHandle);
       assert.equal(next.state, 'completed');
@@ -527,7 +530,7 @@ test('a send whose session no readable root holds stays in the root of its task;
   const repo = fixtureRepo();
   const task = await taskWithExpiredSession(repo);
   // Another live record of the same CLI session, which the send then continues.
-  const live = createSession(task.backend, repo, task.nativeSessionId, 'workspace-write', 'delegate');
+  const live = await createSession(task.backend, repo, task.nativeSessionId, 'workspace-write', 'delegate');
   await besideDamagedRoot(async () => {
     // Without a continued task the damaged root could be the one of the session.
     const named = { ...REQUEST, root_handle: task.rootHandle, session_handle: live.sessionHandle };
@@ -538,7 +541,7 @@ test('a send whose session no readable root holds stays in the root of its task;
     await reserveRootTask(other.rootHandle, { taskHandle });
     await bindRootTask(other.rootHandle, taskHandle, live.sessionHandle);
     await assert.rejects(sendTo(task, repo), { code: 'INPUT_LIMIT', message: /different roots/ });
-    fs.rmSync(rootFileOf(other.rootHandle));
+    fs.rmSync(recordFile(other.rootHandle));
 
     const next = await finished((await sendTo(task, repo)).structuredContent.taskHandle);
     assert.equal(next.sessionHandle, live.sessionHandle);
@@ -566,6 +569,224 @@ test('two tasks of one expired session continue under one record, never in the C
   const t2 = await finished((await send(second)).structuredContent.taskHandle);
   assert.equal(t2.state, 'completed');
   assert.equal(t2.sessionHandle, t1.sessionHandle);
+});
+
+test('messages sent at once to two tasks of one expired session share the new record', async () => {
+  const repo = fixtureRepo();
+  const first = await finished((await handleDelegate(REQUEST, repo, null, null, approve)).structuredContent.taskHandle);
+  const again = { ...REQUEST, task: 'Second task', session_handle: first.sessionHandle };
+  const second = await finished((await handleDelegate(again, repo, null, null, approve)).structuredContent.taskHandle);
+  editRecord(first.sessionHandle, record => {
+    record.lastUsedAt = new Date(Date.now() - DEFAULT_SESSION_TTL_MS - 60_000).toISOString();
+  });
+  const stored = () => fs.readdirSync(getSessionsDir()).filter(name => name.endsWith('.json'));
+  const before = stored();
+
+  const sent = await Promise.allSettled(
+    [first, second].map(task => handleSession({ action: 'send', task_handle: task.taskHandle, message: 'Go on' }, repo, approve)),
+  );
+  const started = sent.filter(answer => answer.status === 'fulfilled').map(answer => answer.value.structuredContent);
+  assert.ok(started.length > 0);
+  for (const answer of sent) if (answer.status === 'rejected') assert.equal(answer.reason.code, 'SESSION_BUSY');
+  for (const { taskHandle } of started) await finished(taskHandle);
+  // A refused start closes a record of its own, so every new file counts, not only the live sessions.
+  const created = stored().filter(name => !before.includes(name));
+  assert.equal(created.length, 1);
+  for (const { sessionHandle } of started) assert.equal(`${sessionHandle}.json`, created[0]);
+});
+
+/**
+ * Two ended tasks of one expired session, and a writer of a.ts that the test holds: a message to the
+ * task with scope a.ts is refused, one to the task with scope b.ts gets as far as its consent form.
+ */
+async function expiredSessionWithBusyPath(scopes) {
+  const repo = fixtureRepo();
+  const ended = async args =>
+    finished((await handleDelegate({ ...REQUEST, ...args }, repo, null, null, approve)).structuredContent.taskHandle);
+  const first = await ended({ scope: [scopes[0]] });
+  const second = await ended({ scope: [scopes[1]], task: 'Second task', session_handle: first.sessionHandle });
+  assert.equal(second.nativeSessionId, first.nativeSessionId);
+  editRecord(first.sessionHandle, record => {
+    record.lastUsedAt = new Date(Date.now() - DEFAULT_SESSION_TTL_MS - 60_000).toISOString();
+  });
+  await saveConfig({ ...loadConfig(), governance: { models: { allow: [], ask: [MODEL], deny: [] } } });
+  const stored = () => fs.readdirSync(getSessionsDir()).filter(name => name.endsWith('.json'));
+  const before = stored();
+  return {
+    first,
+    second,
+    lease: await acquireWriterLease(path.join(repo, '.git'), undefined, ['a.ts']),
+    send: (task, askConsent) => handleSession({ action: 'send', task_handle: task.taskHandle, message: 'Go on' }, repo, { askConsent }),
+    /** Handles of the session records stored since. */
+    created: () =>
+      stored()
+        .filter(name => !before.includes(name))
+        .map(name => name.slice(0, -'.json'.length)),
+  };
+}
+
+test('a refused message leaves the new record to another one that is still starting in it', async () => {
+  const { first, second, lease, send, created } = await expiredSessionWithBusyPath(['a.ts', 'b.ts']);
+  try {
+    // The first message creates the record.
+    const refused = send(first, approve.askConsent);
+    const starting = send(second, async () => {
+      await assert.rejects(refused, { code: 'SESSION_BUSY' });
+      return { approved: true, remember: false };
+    });
+    const [creator, joined] = await Promise.allSettled([refused, starting]);
+    assert.equal(creator.status, 'rejected');
+    assert.equal(creator.reason.code, 'SESSION_BUSY');
+    assert.equal(joined.status, 'fulfilled', String(joined.reason));
+    const task = await finished(joined.value.structuredContent.taskHandle);
+    assert.equal(task.state, 'completed');
+    assert.deepEqual(created(), [task.sessionHandle]);
+
+    // Nor does a message refused once the task has ended close the record.
+    await assert.rejects(send(first, approve.askConsent), { code: 'SESSION_BUSY' });
+    assert.deepEqual(created(), [task.sessionHandle]);
+    assert.equal(storedRecord(task.sessionHandle).state, 'idle');
+  } finally {
+    await lease.release();
+  }
+});
+
+for (const [last, scopes] of [
+  ['the message that joined', ['a.ts', 'b.ts']],
+  ['the message that created it', ['b.ts', 'a.ts']],
+]) {
+  test(`a new record whose messages are all refused is closed when ${last} ends last`, async () => {
+    const { first, second, lease, send, created } = await expiredSessionWithBusyPath(scopes);
+    try {
+      const sent = [];
+      let whileStarting;
+      const decline = async () => {
+        await assert.rejects(sent[scopes.indexOf('a.ts')], { code: 'SESSION_BUSY' });
+        whileStarting = created().map(handle => storedRecord(handle).state);
+        return { approved: false, remember: false };
+      };
+      sent.push(send(first, decline), send(second, decline));
+      const answers = await Promise.allSettled(sent);
+      assert.deepEqual(
+        answers.map(answer => answer.reason?.code),
+        scopes.map(scope => (scope === 'a.ts' ? 'SESSION_BUSY' : 'POLICY_DENIED')),
+      );
+      assert.deepEqual(whileStarting, ['idle'], 'open while the other message is starting');
+      assert.deepEqual(
+        created().map(handle => storedRecord(handle).state),
+        ['closed'],
+      );
+    } finally {
+      await lease.release();
+    }
+  });
+}
+
+test('a message sent while the unused new record is being closed continues under another one', async () => {
+  const { first, second, lease, send, created } = await expiredSessionWithBusyPath(['b.ts', 'b.ts']);
+  let release;
+  let held;
+  try {
+    let unused;
+    let closing = () => false;
+    const refused = send(first, async () => {
+      [unused] = created();
+      const file = getSessionFilePath(unused);
+      await new Promise((resolve, reject) => {
+        held = withFileLock(file, () => {
+          resolve();
+          return new Promise(done => (release = done));
+        });
+        held.catch(reject);
+      });
+      // The close queues behind the lock held here, which replaces the end of the queue.
+      const queueEnd = inProcessLocks.get(path.resolve(file));
+      closing = () => inProcessLocks.get(path.resolve(file)) !== queueEnd;
+      return { approved: false, remember: false };
+    });
+    refused.catch(() => undefined);
+    const deadline = Date.now() + 60_000;
+    while (!closing()) {
+      assert.ok(Date.now() < deadline, 'the close waits for the record');
+      await delay(5);
+    }
+    const sent = send(second, approve.askConsent);
+    release();
+    await assert.rejects(refused, { code: 'POLICY_DENIED' });
+    const task = await finished((await sent).structuredContent.taskHandle);
+    assert.equal(task.state, 'completed');
+    assert.notEqual(task.sessionHandle, unused);
+    assert.equal(storedRecord(unused).state, 'closed');
+    assert.equal(created().length, 2);
+  } finally {
+    release?.();
+    await held;
+    await lease.release();
+  }
+});
+
+/**
+ * Lets the next new session record be stored and fails later writes of it, as a full disk does.
+ * @param failures - How many of them fail.
+ */
+function failWritesAfterCreation(t, failures) {
+  const original = fsPromises.rename;
+  let file;
+  let failed = 0;
+  t.mock.method(fsPromises, 'rename', function (from, to) {
+    if (!file && path.dirname(to) === getSessionsDir() && to.endsWith('.json') && !fs.existsSync(to)) file = to;
+    else if (to === file && failed < failures) {
+      failed++;
+      return Promise.reject(Object.assign(new Error(`ENOSPC: failed write ${failed}`), { code: 'ENOSPC' }));
+    }
+    return original.call(this, from, to);
+  });
+  return () => failed;
+}
+
+test('a new record that could not be completed is closed, and a waiting message continues under a complete one', async t => {
+  const { first, second, lease, send, created } = await expiredSessionWithBusyPath(['b.ts', 'b.ts']);
+  try {
+    const projectInstructionsHash = 'a'.repeat(64);
+    for (const task of [first, second]) editRecord(task.taskHandle, record => Object.assign(record, { projectInstructionsHash }));
+    const failed = failWritesAfterCreation(t, 1);
+    let records;
+    // The first message creates the record, the second one waits for it.
+    const [creator, waiting] = await Promise.allSettled([
+      send(first, approve.askConsent),
+      send(second, async () => {
+        records = created().map(storedRecord);
+        return { approved: true, remember: false };
+      }),
+    ]);
+    assert.equal(failed(), 1);
+    assert.match(String(creator.reason), /ENOSPC: failed write 1/);
+    assert.equal(waiting.status, 'fulfilled', String(waiting.reason));
+    const task = await finished(waiting.value.structuredContent.taskHandle);
+    assert.equal(task.state, 'completed');
+    // Read at the consent form: the turn itself changes the record.
+    const used = records.find(record => record.sessionHandle === task.sessionHandle);
+    assert.equal(used.model, MODEL);
+    assert.equal(used.projectInstructionsHash, projectInstructionsHash);
+    assert.equal(used.threadId, first.nativeSessionId);
+    assert.deepEqual(
+      records.filter(record => record !== used).map(record => record.state),
+      ['closed'],
+    );
+  } finally {
+    await lease.release();
+  }
+});
+
+test('a message whose new record can be neither completed nor closed is refused with the first error', async t => {
+  const { first, lease, send } = await expiredSessionWithBusyPath(['b.ts', 'b.ts']);
+  try {
+    const failed = failWritesAfterCreation(t, 2);
+    await assert.rejects(send(first, approve.askConsent), /ENOSPC: failed write 1/);
+    assert.equal(failed(), 2, 'the close was tried');
+  } finally {
+    await lease.release();
+  }
 });
 
 test('a turn ending SESSION_INVALID invalidates its session and a second send to that failed task seeds', async () => {
@@ -639,7 +860,7 @@ test('a real rate_limited turn stores resumeAfter on the session, keeps it acros
   );
 
   // 4. Within normal TTL (1h) after resumeAfter -> still kept; past normal TTL (3h) after resumeAfter -> expired & swept.
-  const afterReset = createSession('codex', repo, '11111111-aaaa-bbbb-cccc-123456789012', 'workspace-write', 'delegate');
+  const afterReset = await createSession('codex', repo, '11111111-aaaa-bbbb-cccc-123456789012', 'workspace-write', 'delegate');
   const afterFile = getSessionFilePath(afterReset.sessionHandle);
   const afterRec = JSON.parse(fs.readFileSync(afterFile, 'utf8'));
   afterRec.lastUsedAt = sixHoursAgo;
@@ -656,7 +877,7 @@ test('a real rate_limited turn stores resumeAfter on the session, keeps it acros
   assert.equal(fs.existsSync(afterFile), false, 'sweep removes session after resumeAfter + normal TTL');
 
   // 5. Implausibly far resumeAfter (1 year in the future) is bounded to 8 days past lastUsedAt + normal TTL.
-  const far = createSession('codex', repo, '11111111-aaaa-bbbb-cccc-123456789012', 'workspace-write', 'delegate');
+  const far = await createSession('codex', repo, '11111111-aaaa-bbbb-cccc-123456789012', 'workspace-write', 'delegate');
   const farFile = getSessionFilePath(far.sessionHandle);
   const farRec = JSON.parse(fs.readFileSync(farFile, 'utf8'));
   farRec.lastUsedAt = new Date(now - MAX_RATE_LIMIT_RESUME_MS - 3 * 3600 * 1000).toISOString();
@@ -667,7 +888,7 @@ test('a real rate_limited turn stores resumeAfter on the session, keeps it acros
   assert.equal(fs.existsSync(farFile), false, 'sweep removes session past 8-day cap + normal TTL');
 
   // 6. Malformed resumeAfter in a session file is dropped instead of making the session unreadable.
-  const malformed = createSession('codex', repo, '11111111-aaaa-bbbb-cccc-123456789012', 'workspace-write', 'delegate');
+  const malformed = await createSession('codex', repo, '11111111-aaaa-bbbb-cccc-123456789012', 'workspace-write', 'delegate');
   const malformedFile = getSessionFilePath(malformed.sessionHandle);
   const malformedRec = JSON.parse(fs.readFileSync(malformedFile, 'utf8'));
   malformedRec.resumeAfter = 'not-a-valid-iso-date';
@@ -819,7 +1040,7 @@ test('review task, running task, unknown handle, another workspace, empty messag
 
   // 1. review task -> refused naming session_handle to pass to review
   const reviewHandle = createTaskHandle();
-  const reviewSession = createSession('codex', repo, '11111111-aaaa-bbbb-cccc-123456789012', 'read-only', 'review');
+  const reviewSession = await createSession('codex', repo, '11111111-aaaa-bbbb-cccc-123456789012', 'read-only', 'review');
   await writeTask({
     schemaVersion: 1,
     taskHandle: reviewHandle,
@@ -894,7 +1115,7 @@ test('review task, running task, unknown handle, another workspace, empty messag
 
   // 7. old record (no loop field, no originalTask):
   //    a) with live session -> continues with warning about unknown loop
-  const liveOldSession = createSession('codex', repo, '11111111-aaaa-bbbb-cccc-123456789012', 'workspace-write', 'delegate');
+  const liveOldSession = await createSession('codex', repo, '11111111-aaaa-bbbb-cccc-123456789012', 'workspace-write', 'delegate');
   const oldLiveHandle = createTaskHandle();
   await writeTask({
     schemaVersion: 1,
@@ -1174,55 +1395,36 @@ test('pruneTasks keeps a rate_limited task record until bounded resumeAfter plus
   const finishedAtMs = Date.UTC(2026, 0, 1, 0, 0, 0);
   const handle = createTaskHandle();
   const resumeAtMs = finishedAtMs + 7.5 * 24 * 3600 * 1000;
-  await writeTask({
-    schemaVersion: 1,
-    taskHandle: handle,
+  const limited = {
     state: 'rate_limited',
-    role: 'delegate',
     workspace: repo,
-    sessionHandle: 'syn_sess_0123456789abcdef01234567',
-    backend: 'codex',
-    model: MODEL,
-    serverPid: process.pid,
     startedAt: new Date(finishedAtMs - 1000).toISOString(),
     finishedAt: new Date(finishedAtMs).toISOString(),
-    resumeAfter: new Date(resumeAtMs).toISOString(),
-  });
-  const file = path.join(process.env.coagent8_DIR, 'delegations', `${handle}.json`);
+  };
+  storeRecord(handle, taskRecord({ ...limited, taskHandle: handle, resumeAfter: new Date(resumeAtMs).toISOString() }));
+  const file = recordFile(handle);
   const mtime = new Date(finishedAtMs);
   fs.utimesSync(file, mtime, mtime);
 
   // At 7.2 days (past 7-day TASK_RETENTION_MS, before resumeAfter): kept!
-  pruneTasks(finishedAtMs + 7.2 * 24 * 3600 * 1000);
+  await pruneTasks(finishedAtMs + 7.2 * 24 * 3600 * 1000);
   assert.ok(fs.existsSync(file), 'kept past 7 days before resumeAfter');
 
   // At resumeAfter + 1h (within DEFAULT_SESSION_TTL_MS): still kept!
-  pruneTasks(resumeAtMs + DEFAULT_SESSION_TTL_MS / 2);
+  await pruneTasks(resumeAtMs + DEFAULT_SESSION_TTL_MS / 2);
   assert.ok(fs.existsSync(file), 'kept within session idle lifetime after resumeAfter');
 
   // Past resumeAfter + DEFAULT_SESSION_TTL_MS: pruned!
-  pruneTasks(resumeAtMs + DEFAULT_SESSION_TTL_MS + 1000);
+  await pruneTasks(resumeAtMs + DEFAULT_SESSION_TTL_MS + 1000);
   assert.equal(fs.existsSync(file), false, 'pruned once past resumeAfter + session idle lifetime');
 
   // Implausibly far resumeAfter (1 year out) is capped at MAX_RATE_LIMIT_RESUME_MS + DEFAULT_SESSION_TTL_MS.
   const farHandle = createTaskHandle();
-  await writeTask({
-    schemaVersion: 1,
-    taskHandle: farHandle,
-    state: 'rate_limited',
-    role: 'delegate',
-    workspace: repo,
-    sessionHandle: 'syn_sess_0123456789abcdef01234568',
-    backend: 'codex',
-    model: MODEL,
-    serverPid: process.pid,
-    startedAt: new Date(finishedAtMs - 1000).toISOString(),
-    finishedAt: new Date(finishedAtMs).toISOString(),
-    resumeAfter: new Date(finishedAtMs + 365 * 24 * 3600 * 1000).toISOString(),
-  });
-  const farFile = path.join(process.env.coagent8_DIR, 'delegations', `${farHandle}.json`);
+  const farResume = new Date(finishedAtMs + 365 * 24 * 3600 * 1000).toISOString();
+  storeRecord(farHandle, taskRecord({ ...limited, taskHandle: farHandle, resumeAfter: farResume }));
+  const farFile = recordFile(farHandle);
   fs.utimesSync(farFile, mtime, mtime);
-  pruneTasks(finishedAtMs + MAX_RATE_LIMIT_RESUME_MS + DEFAULT_SESSION_TTL_MS + 1000);
+  await pruneTasks(finishedAtMs + MAX_RATE_LIMIT_RESUME_MS + DEFAULT_SESSION_TTL_MS + 1000);
   assert.equal(fs.existsSync(farFile), false, 'pruned past 8-day cap + session idle lifetime');
 });
 
@@ -1304,7 +1506,7 @@ test('async delegate with session_handle carries over originalTask and messages,
   //    native send still works, while seeded send is refused.
   {
     const repo = fixtureRepo();
-    const orphanSession = createSession('codex', repo, '11111111-aaaa-bbbb-cccc-123456789012', 'workspace-write', 'delegate');
+    const orphanSession = await createSession('codex', repo, '11111111-aaaa-bbbb-cccc-123456789012', 'workspace-write', 'delegate');
     const continued = await handleDelegate(
       { ...REQUEST, session_handle: orphanSession.sessionHandle, task: 'Follow-up without earlier record' },
       repo,
@@ -1357,7 +1559,7 @@ test('close with delete_history reports skipped still-running task records, end 
   const repo = fixtureRepo();
 
   // 1. Session idle while a looped task record is still running: close with delete_history names the skipped task.
-  const idleSession = createSession('codex', repo, '11111111-aaaa-bbbb-cccc-123456789012', 'workspace-write', 'delegate');
+  const idleSession = await createSession('codex', repo, '11111111-aaaa-bbbb-cccc-123456789012', 'workspace-write', 'delegate');
   const runningHandle = createTaskHandle();
   await writeTask({
     schemaVersion: 1,

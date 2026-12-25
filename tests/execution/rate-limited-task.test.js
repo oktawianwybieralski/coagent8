@@ -125,7 +125,7 @@ test('without a reset time the task is rate_limited with no resumeAfter, and the
 
 test('without a reset time the task takes the one its session recorded, only while it is still ahead', async () => {
   // A turn in a fresh native session leaves the session's earlier value in place.
-  const session = createSession('claude', tempDir, '11111111-aaaa-bbbb-cccc-123456789012', 'read-only', 'review');
+  const session = await createSession('claude', tempDir, '11111111-aaaa-bbbb-cccc-123456789012', 'read-only', 'review');
   const file = getSessionFilePath(session.sessionHandle);
   const record = JSON.parse(fs.readFileSync(file, 'utf8'));
   const outcome = {

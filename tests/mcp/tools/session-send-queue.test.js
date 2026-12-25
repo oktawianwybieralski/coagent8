@@ -800,7 +800,7 @@ test('a running task owned by another live server process is refused with SESSIO
   const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', windowsHide: true });
   try {
     const foreignHandle = createTaskHandle();
-    const sess = createSession('codex', repo, '11111111-aaaa-bbbb-cccc-123456789012', 'workspace-write', 'delegate');
+    const sess = await createSession('codex', repo, '11111111-aaaa-bbbb-cccc-123456789012', 'workspace-write', 'delegate');
     await writeTask({
       schemaVersion: 1,
       taskHandle: foreignHandle,

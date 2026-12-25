@@ -77,35 +77,35 @@ function rewrite(handle, change) {
   fs.writeFileSync(file, JSON.stringify({ ...record(handle), ...change }));
 }
 
-test('a new session records its role with the profile the role runs', () => {
+test('a new session records its role with the profile the role runs', async () => {
   for (const role of ['consult', 'review']) {
-    const s = createSession('agy', workspace, null, 'read-only', role);
+    const s = await createSession('agy', workspace, null, 'read-only', role);
     assert.equal(record(s.sessionHandle).role, role);
     assert.equal(record(s.sessionHandle).profile, undefined);
     assert.equal(sessionProfile(getSession(s.sessionHandle)), 'read-only');
   }
-  const writer = createSession('agy', workspace, null, 'workspace-write', 'delegate');
+  const writer = await createSession('agy', workspace, null, 'workspace-write', 'delegate');
   assert.equal(record(writer.sessionHandle).role, 'delegate');
   assert.equal(record(writer.sessionHandle).profile, 'workspace-write');
-  assert.throws(() => createSession('agy', workspace, null, 'read-only', 'delegate'));
-  assert.throws(() => createSession('agy', workspace, null, 'workspace-write', 'review'));
+  await assert.rejects(createSession('agy', workspace, null, 'read-only', 'delegate'));
+  await assert.rejects(createSession('agy', workspace, null, 'workspace-write', 'review'));
 });
 
-test('a record whose role disagrees with its profile, or is unknown, is not a session', () => {
-  const reader = createSession('agy', workspace, null, 'read-only', 'review');
+test('a record whose role disagrees with its profile, or is unknown, is not a session', async () => {
+  const reader = await createSession('agy', workspace, null, 'read-only', 'review');
   rewrite(reader.sessionHandle, { role: 'delegate' });
   assert.equal(getSession(reader.sessionHandle), null);
-  const writer = createSession('agy', workspace, null, 'workspace-write', 'delegate');
+  const writer = await createSession('agy', workspace, null, 'workspace-write', 'delegate');
   rewrite(writer.sessionHandle, { role: 'consult' });
   assert.equal(getSession(writer.sessionHandle), null);
-  const other = createSession('agy', workspace, null, 'read-only', 'consult');
+  const other = await createSession('agy', workspace, null, 'read-only', 'consult');
   rewrite(other.sessionHandle, { role: 'author' });
   assert.equal(getSession(other.sessionHandle), null);
 });
 
 test('records written before roles keep their profile', async () => {
-  const reader = createSession('agy', workspace);
-  const writer = createSession('agy', workspace, null, 'workspace-write');
+  const reader = await createSession('agy', workspace);
+  const writer = await createSession('agy', workspace, null, 'workspace-write');
   assert.equal(record(reader.sessionHandle).role, undefined);
   assert.equal(sessionProfile(getSession(reader.sessionHandle)), 'read-only');
   assert.equal(sessionProfile(getSession(writer.sessionHandle)), 'workspace-write');
@@ -146,7 +146,7 @@ test('runner turns record their role and continue only within the same profile',
     );
     assert.equal(turn, before, 'no turn ran');
 
-    const writer = createSession('agy', workspace, '11111111-2222-3333-4444-999999999999', 'workspace-write', 'delegate');
+    const writer = await createSession('agy', workspace, '11111111-2222-3333-4444-999999999999', 'workspace-write', 'delegate');
     await assert.rejects(
       runTask('review', { prompt: 'p', publicInput: 'p', args: { backend: 'agy', session_handle: writer.sessionHandle }, cwd: workspace }),
       err => err.code === 'POLICY_DENIED',
@@ -199,8 +199,8 @@ test('executionCwd moves the backend, not the session', async () => {
   }
 });
 
-test('a session recorded with the removed coordinator role stays readable as a read-only session (#212)', () => {
-  const s = createSession('agy', workspace, null, 'read-only', 'consult');
+test('a session recorded with the removed coordinator role stays readable as a read-only session (#212)', async () => {
+  const s = await createSession('agy', workspace, null, 'read-only', 'consult');
   rewrite(s.sessionHandle, { role: 'coordinate' });
   const read = getSession(s.sessionHandle);
   assert.ok(read, 'still a session');

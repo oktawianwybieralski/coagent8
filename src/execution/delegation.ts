@@ -1089,7 +1089,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
       ['roots', () => pruneRoots(undefined, joined ?? undefined)],
     ] as const) {
       try {
-        sweep();
+        await sweep();
       } catch (err) {
         process.stderr.write(`CoAgent8: the removal of old ${kind} did not finish: ${redactDiagnostic((err as Error).message, 512)}\n`);
       }
