@@ -19,7 +19,7 @@ import {
   type TaskRole,
 } from '../contracts/index.js';
 import { TASK_ROLES } from '../contracts/execution.js';
-import { pruneHistoryDirectory, invalidateHistoryCache, setSessionActivityChecker } from './history/index.js';
+import { pruneHistoryDirectory, invalidateHistoryCache } from './history/index.js';
 import { canonicalPath } from '../workspace/identity.js';
 import { sanitizeHandle } from './identity.js';
 import { redactDiagnostic } from '../security/index.js';
@@ -617,7 +617,7 @@ export async function closeSession(
     invalidateHistoryCache(handle);
     // Closing succeeded; reclaiming history space is maintenance and only reported.
     try {
-      await pruneHistoryDirectory(0, undefined, options.keepHistory ? handle : '');
+      await pruneHistoryDirectory(options.keepHistory ? { keep: handle } : {});
     } catch (err) {
       process.stderr.write(`Warning: history pruning after close failed: ${redactDiagnostic((err as Error).message)}\n`);
     }
@@ -856,15 +856,6 @@ async function sweepExpiredSessions(): Promise<void> {
   };
   await sweepRecords(sessions.entries(), removeIfExpired, isStoreFailure);
 }
-/** History keeps the events of a session whose turn runs, or when the store fails; a record that cannot be read counts as idle. */
-setSessionActivityChecker(handle => {
-  try {
-    const raw = state().sessions.read(handle) as Partial<SessionRecord> | null | undefined;
-    return isRecordedProcessAlive(raw?.activePid, raw?.activePidIdentity);
-  } catch (err) {
-    return !(err instanceof DamagedRecordError);
-  }
-});
 let lastPrunedDir = '',
   lastPrunedAt = 0,
   pruning: Promise<void> | undefined;

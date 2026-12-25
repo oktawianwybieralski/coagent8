@@ -16,25 +16,13 @@ const {
 } = require('../src/security/index.ts');
 
 // Activity contract
-const { isProcessAlive, getSessionsDir, getSessionFilePath, isSessionActive } = require('../src/sessions/activity.ts');
+const { isProcessAlive, getSessionsDir, getSessionFilePath } = require('../src/sessions/activity.ts');
 
 // History submodules
 const { SESSION_LIMIT, TOTAL_LIMIT, getHistoryDir, fileFor, logFileFor } = require('../src/sessions/history/types.ts');
 const { paginateHistory } = require('../src/sessions/history/page.ts');
-const {
-  pruneHistoryDirectory,
-  evictOldestSessions,
-  sessionMayBeActive,
-  setSessionActivityChecker,
-} = require('../src/sessions/history/retention.ts');
-const {
-  getHistory,
-  sessionHistory,
-  deleteHistory,
-  getTurnMapping,
-  clearHistoryCache,
-  invalidateHistoryCache,
-} = require('../src/sessions/history/reader.ts');
+const { getHistory, sessionHistory } = require('../src/sessions/history/reader.ts');
+const { deleteHistory, pruneHistoryDirectory } = require('../src/sessions/history/removal.ts');
 const { createHistoryWriter } = require('../src/sessions/history/writer.ts');
 
 // Main barrels
@@ -94,29 +82,6 @@ test('S4 history: module decomposition and compatibility shims', () => {
   assert.equal(historyMain.deleteHistory, deleteHistory);
   assert.equal(historyMain.pruneHistoryDirectory, pruneHistoryDirectory);
   assert.equal(historyMain.paginateHistory, paginateHistory);
-});
-
-test('S4 history: session activity checker protects active turns during eviction', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-s4-activity-'));
-  try {
-    process.env.coagent8_DIR = dir;
-    const sess = await createSession('codex', dir);
-
-    // Default activity checker sees sess is idle initially (no activePid)
-    assert.equal(sessionMayBeActive(sess.sessionHandle), false);
-
-    // Custom activity checker contract can protect specific sessions
-    let protectedHandle = sess.sessionHandle;
-    setSessionActivityChecker(h => h === protectedHandle);
-    assert.equal(sessionMayBeActive(sess.sessionHandle), true);
-    assert.equal(sessionMayBeActive('other_handle'), false);
-
-    // Reset activity checker
-    setSessionActivityChecker(isSessionActive);
-    assert.equal(sessionMayBeActive(sess.sessionHandle), false);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 test('S4 boundaries: history modules have zero dependency on session.ts (runtime cycle eliminated)', () => {

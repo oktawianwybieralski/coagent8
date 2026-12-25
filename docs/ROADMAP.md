@@ -206,7 +206,7 @@ Select local checks by change scope using the [quality gate](../.agents/rules/14
 | POLICY | `models/governance.test.js`, `execution/price-limit.test.js` |
 | CACHE | `backends/probe-cache.test.js`, `models/prices.test.js`, `backends/availability.test.js` |
 | LIFE | `execution/controller-history.test.js`, `execution/controller-cooldown.test.js`, `execution/pipeline.test.js` |
-| SESSION | `sessions/session.test.js`, `sessions/history.test.js`, `sessions/history-capacity.test.js` |
+| SESSION | `sessions/session.test.js`, `sessions/history.test.js`, `sessions/history-capacity.test.js`, `sessions/history-views.test.js`, `sessions/history-files.test.js`, `sessions/history-database.test.js`, the files under `sqlite/` |
 | LOCK | `storage/lock.test.js` |
 | PROCESS | `execution/process.test.js`, `execution/progress.test.js` |
 | REVIEW | `workspace/git.test.js`, `workspace/git-fixture.test.js`, `review/gate.test.js`, `mcp/tools/review.test.js` |

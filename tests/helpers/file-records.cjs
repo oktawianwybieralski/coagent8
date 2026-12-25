@@ -47,6 +47,10 @@ async function holdFile(file) {
   return Object.assign(release, { isAwaited: () => inProcessLocks.get(key) !== queueEnd });
 }
 
+/** The files of a history that exist: the log and the snapshot. */
+const historyFiles = handle =>
+  ['.jsonl', '.json'].map(extension => path.join(process.env.coagent8_DIR, 'history', `${handle}${extension}`)).filter(fs.existsSync);
+
 module.exports = {
   recordFile,
   holdFile,
@@ -109,4 +113,33 @@ module.exports = {
     };
   },
   isAnyRecordHeld: () => Object.values(directories).some(directory => namesIn(directory()).some(name => name.endsWith('.lease'))),
+  storedHistoryText: handle =>
+    historyFiles(handle)
+      .map(file => fs.readFileSync(file, 'utf8'))
+      .join('\n'),
+  storeHistory(handle, bytes, date) {
+    const directory = path.join(process.env.coagent8_DIR, 'history');
+    const file = path.join(directory, `${handle}.jsonl`);
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(file, '');
+    fs.truncateSync(file, bytes);
+    fs.utimesSync(file, date, date);
+    // The cached total does not know the file.
+    fs.rmSync(path.join(directory, '.capacity.meta'), { force: true });
+  },
+  hasHistory: handle => historyFiles(handle).length > 0,
+  removeHistory(handle) {
+    for (const file of historyFiles(handle)) fs.rmSync(file);
+    fs.rmSync(path.join(process.env.coagent8_DIR, 'history', '.capacity.meta'), { force: true });
+  },
+  ageHistory(handle, date) {
+    for (const file of historyFiles(handle)) fs.utimesSync(file, date, date);
+  },
+  damageFirstEvent(handle) {
+    const file = path.join(process.env.coagent8_DIR, 'history', `${handle}.json`);
+    const history = JSON.parse(fs.readFileSync(file, 'utf8'));
+    history.events[0].messageId = 'x'.repeat(300 * 1024);
+    history.events[0].type = 'assistant_message';
+    fs.writeFileSync(file, JSON.stringify(history));
+  },
 };

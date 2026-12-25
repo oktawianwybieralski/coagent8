@@ -7,6 +7,7 @@ import { BufferLimitError } from '../contracts/error.js';
 import { DatabaseError } from '../storage/database-error.js';
 import { openDatabase, type OpenDatabaseOptions, type Prepare } from '../storage/database.js';
 import { LockTimeoutError } from '../storage/lock.js';
+import { openDatabaseHistory } from './history/database-store.js';
 import type { RecordChange } from './record-update.js';
 import { DamagedRecordError, type AgingRecordTable, type StateStore } from './record-store.js';
 
@@ -152,11 +153,13 @@ function databaseTable(database: OpenDatabase, { table, toColumns, toRecord, lis
  */
 export async function openDatabaseStore(dataDir: string, options?: OpenDatabaseOptions): Promise<StateStore> {
   const database = await openDatabase(dataDir, options);
+  const sessions = databaseTable(database, SESSIONS);
   return {
-    sessions: databaseTable(database, SESSIONS),
+    sessions,
     tasks: databaseTable(database, TASKS),
     roots: databaseTable(database, ROOTS),
     claims: databaseTable(database, CLAIMS),
+    history: openDatabaseHistory(database, sessions),
     eraseRemoved: () => database.checkpoint(),
     isStoreFailure: err => err instanceof DatabaseError || err instanceof LockTimeoutError,
     close: () => database.close(),

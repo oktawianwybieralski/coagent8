@@ -17,9 +17,6 @@ import { readBootId } from './host-clock.js';
 import { sanitizeHandle } from './identity.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { ToolError } from '../contracts/error.js';
-import type { SessionActivityChecker } from '../contracts/session.js';
-
-export type { SessionActivityChecker };
 
 /**
  * Returns the resolved directory path where session metadata files are stored.
@@ -165,8 +162,8 @@ export function getSessionFilePath(handle: string): string | null {
 }
 
 /**
- * Default activity checker: verifies whether the on-disk session record for a handle
- * exists and is actively executing a turn with an alive process.
+ * Verifies whether the session record for a handle exists in the files and is actively
+ * executing a turn with an alive process.
  *
  * @param handle - Session handle to test.
  * @returns True if the session has an active execution turn.
