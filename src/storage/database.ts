@@ -6,8 +6,8 @@
  * - **Opening** checks the SQLite version, the file system, which program the file belongs to and its
  *   schema version. A database that fails a check is neither repaired nor replaced, and a lost one
  *   whose `-wal` file is still there is not replaced.
- * - **Creation** builds the whole database under a temporary name and publishes it with `link`, so
- *   the file is never visible half made, and one of several creators wins.
+ * - **Creation** builds the whole database under a temporary name, with the content its creator gives,
+ *   and publishes it with `link`, so the file is never visible half made, and one of several creators wins.
  * - **Waiting**: the busy timeout of SQLite is 0, so that an asynchronous call can repeat a busy step
  *   without blocking the event loop.
  * - **Loading**: `node:sqlite` is loaded when a database is opened, not with this module, because
@@ -98,6 +98,22 @@ export type Prepare = (sql: string) => StatementSync;
 /** What bounds a wait for other processes, in every form {@link storageWait} takes. */
 type WaitOptions = Parameters<typeof storageWait>[0];
 
+/**
+ * The content of a database from its creation on. It is not asked for when the database exists, and it is
+ * lost when another process publishes one first, so only what is stored tells whose content that is.
+ * What a function throws ends the creation, and nothing is published; an error of the file system is
+ * reported as one of the database.
+ */
+export interface InitialContent {
+  /**
+   * Stores the content in the new database, which nobody else can see yet. The connection is only valid
+   * until the end of the call, and the call does not count as a wait for other processes.
+   */
+  fill(database: Database): void | Promise<void>;
+  /** Runs when the file is complete, as the last step before it is published; it prevents that by throwing. */
+  beforePublish?(): void | Promise<void>;
+}
+
 /** How a database is opened; the lock options bound the wait for other processes. */
 export interface OpenDatabaseOptions extends FileLockOptions {
   /** Open for reading; the database must exist and its schema must not lack a step. */
@@ -106,6 +122,8 @@ export interface OpenDatabaseOptions extends FileLockOptions {
   create?: boolean;
   /** The schema to apply (default: {@link SCHEMA_STEPS}). */
   steps?: readonly SchemaStep[];
+  /** What a database that this call creates holds from the start (default: nothing). */
+  content?: InitialContent;
 }
 
 /** @throws DatabaseError `unsupported-node` unless `version` is SQLite {@link MIN_SQLITE_VERSION} or newer. */
@@ -242,7 +260,7 @@ export interface DatabaseCheck {
 
 /** An open connection to the database. */
 export class Database {
-  /** Absolute path of the database file. */
+  /** Absolute path of the database file, also before it is published there. */
   readonly file: string;
   readonly #connection: DatabaseSync;
   readonly #readOnly: boolean;
@@ -508,6 +526,9 @@ function isSameFile(one: BigIntStats, other: BigIntStats | null | undefined): bo
   return one.dev === other?.dev && one.ino === other.ino;
 }
 
+/** The version a database has once all steps are applied. */
+const targetVersion = (steps: readonly SchemaStep[]) => steps[steps.length - 1].version;
+
 /** The start of every temporary name next to `file`; the number of the process that uses it follows. */
 const temporaryPrefix = (file: string) => `${file}.new-`;
 const temporaryName = (file: string) => `${temporaryPrefix(file)}${process.pid}-${randomUUID()}`;
@@ -569,8 +590,44 @@ async function definedError(err: unknown, file: string): Promise<unknown> {
   }
 }
 
-/** Builds a complete database under a temporary name and publishes it, unless another process was first. */
-async function createDatabase(file: string, steps: readonly SchemaStep[], wait: StorageWait): Promise<void> {
+/**
+ * What a connection to the database of `file` verifies again.
+ * @param location - The path the connection was opened at, where the file is `identity`.
+ */
+function connectionCheck(
+  file: string,
+  location: string,
+  identity: BigIntStats,
+  connection: DatabaseSync,
+  steps: readonly SchemaStep[],
+): DatabaseCheck {
+  const target = targetVersion(steps);
+  let userVersion: StatementSync | undefined;
+  const check: DatabaseCheck = {
+    inPlace() {
+      // Windows refuses to move or delete a file SQLite has open, since SQLite does not share it for
+      // deletion (os_win.c). POSIX allows it, and SQLite then goes on with the old file.
+      if (process.platform === 'win32') return;
+      if (!isSameFile(identity, statSync(location, { bigint: true, throwIfNoEntry: false }))) throw movedDatabase(file);
+    },
+    all() {
+      check.inPlace();
+      userVersion ??= connection.prepare('PRAGMA user_version');
+      const version = Number(userVersion.get()?.user_version);
+      if (version === RETIRED_VERSION) throw retiredDatabase(file);
+      if (schemaMajor(version) > schemaMajor(target)) throw newerDatabase(file, version);
+      return version;
+    },
+  };
+  return check;
+}
+
+/**
+ * Builds a complete database under a temporary name and publishes it, unless another process was first.
+ * @param options - What to build, and the bounds that a wait after the filling begins with again.
+ */
+async function createDatabase(file: string, wait: StorageWait, options: OpenDatabaseOptions): Promise<void> {
+  const { steps = SCHEMA_STEPS, content } = options;
   const temporary = temporaryName(file);
   try {
     // SQLite gives its side files the permissions of the database file.
@@ -580,12 +637,18 @@ async function createDatabase(file: string, steps: readonly SchemaStep[], wait: 
       // auto_vacuum has to come before the first page is written, which journal_mode does.
       connection.exec(`PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA application_id = ${APPLICATION_ID};`);
       await applySteps(connection, 0, steps, () => pragma(connection, 'user_version'), wait);
+      if (content) {
+        const identity = await fs.stat(temporary, { bigint: true });
+        await content.fill(new Database(file, connection, false, connectionCheck(file, temporary, identity, connection, steps)));
+        wait = storageWait(options);
+      }
       // Closing would do this too, but SQLite ignores a failure there (sqlite3PagerClose), and only
       // the file itself is published, without its log.
       await emptyLog(connection, wait);
     } finally {
       connection.close();
     }
+    await content?.beforePublish?.();
     await fs.link(temporary, file).catch((err: NodeJS.ErrnoException) => {
       if (err.code !== 'EEXIST') throw err;
     });
@@ -604,11 +667,10 @@ async function createDatabase(file: string, steps: readonly SchemaStep[], wait: 
  * @throws `LockTimeoutError`, or ToolError `ABORTED` or `TIMEOUT`, when the wait ends first.
  */
 export async function openDatabase(dataDir: string, options: OpenDatabaseOptions = {}): Promise<Database> {
-  const { readOnly = false, create = !readOnly, steps = SCHEMA_STEPS } = options;
+  const { readOnly = false, create = !readOnly, steps = SCHEMA_STEPS, content } = options;
   const directory = path.resolve(dataDir);
   const file = path.join(directory, DATABASE_FILE);
-  const wait = storageWait(options);
-  const target = steps[steps.length - 1].version;
+  let wait = storageWait(options);
 
   wait.throwIfCancelled();
   // Before the directory is created, as far as `process.versions` tells; a loaded SQLite that
@@ -630,7 +692,8 @@ export async function openDatabase(dataDir: string, options: OpenDatabaseOptions
       if (!found) {
         if (logLeft) throw lostDatabase(file);
         if (!create || readOnly) throw missingDatabase(file);
-        await createDatabase(file, steps, wait);
+        await createDatabase(file, wait, options);
+        if (content) wait = storageWait(options);
         found = await lookAt(file);
         if (!found) throw missingDatabase(file);
       }
@@ -644,31 +707,14 @@ export async function openDatabase(dataDir: string, options: OpenDatabaseOptions
       await removeLeftovers(file, found);
     }
 
-    const identity = found;
     const connection = await connect(file, readOnly, wait);
-    let userVersion: StatementSync | undefined;
-    const check: DatabaseCheck = {
-      inPlace() {
-        // Windows refuses to move or delete a file SQLite has open, since SQLite does not share it for
-        // deletion (os_win.c). POSIX allows it, and SQLite then goes on with the old file.
-        if (process.platform === 'win32') return;
-        if (!isSameFile(identity, statSync(file, { bigint: true, throwIfNoEntry: false }))) throw movedDatabase(file);
-      },
-      all() {
-        check.inPlace();
-        userVersion ??= connection.prepare('PRAGMA user_version');
-        const version = Number(userVersion.get()?.user_version);
-        if (version === RETIRED_VERSION) throw retiredDatabase(file);
-        if (schemaMajor(version) > schemaMajor(target)) throw newerDatabase(file, version);
-        return version;
-      },
-    };
+    const check = connectionCheck(file, file, found, connection, steps);
     try {
       const current = await whenFree(wait, () =>
         unlessBusy(() => {
           if (pragma(connection, 'application_id') !== APPLICATION_ID) throw foreignDatabase(file);
           const version = check.all();
-          if (readOnly && version < target) throw olderDatabase(file, version);
+          if (readOnly && version < targetVersion(steps)) throw olderDatabase(file, version);
           return version;
         }),
       );

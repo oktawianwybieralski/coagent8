@@ -1,5 +1,5 @@
 /**
- * Reads the state that 0.8 keeps in files, for its import into the database (#383). Nothing uses it yet.
+ * Reads the state that 0.8 keeps in files, for its import into the database (#383).
  *
  * @remarks
  * It changes nothing on the disk and takes no lock, so no server may write to the folders meanwhile.
@@ -97,6 +97,13 @@ async function readRecord({ kind, folder, directory, files, isValid }: RecordSou
   return { type: 'record', kind, handle, record, writtenAt };
 }
 
+/** Reports a folder that has the name of a record. */
+async function folderInPlace({ kind, folder, directory }: RecordSource, name: string, handle: string): Promise<LegacyFinding> {
+  const finding = { type: 'finding', folder, file: name, kind, handle } as const;
+  const time = await lastWrite(path.join(directory, name));
+  return time ? { ...finding, reason: 'not-a-file', writtenAt: Math.round(time.mtimeMs) } : { ...finding, reason: 'vanished' };
+}
+
 async function* readRecords(source: RecordSource): AsyncGenerator<LegacyItem> {
   const { kind, folder, directory, files } = source;
   for (const entry of await listFolder(directory)) {
@@ -104,7 +111,7 @@ async function* readRecords(source: RecordSource): AsyncGenerator<LegacyItem> {
     if (folder === 'delegations' && name === ROOTS && entry.isDirectory()) continue;
     const handle = handleIn(name, files);
     if (handle === undefined) yield otherFile(folder, name);
-    else if (entry.isDirectory()) yield { type: 'finding', folder, file: name, reason: 'not-a-file', kind, handle };
+    else if (entry.isDirectory()) yield await folderInPlace(source, name, handle);
     else yield await readRecord(source, name, handle);
   }
 }

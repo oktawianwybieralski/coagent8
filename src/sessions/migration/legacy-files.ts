@@ -56,7 +56,7 @@ export interface LegacyFinding {
   /** What the file should hold, and for which handle, when its name tells. */
   kind?: LegacyKind;
   handle?: string;
-  /** Time of the last write in whole milliseconds, with `damaged`. */
+  /** Time of the last write in whole milliseconds: with `damaged`, and with `not-a-file` for a record. */
   writtenAt?: number;
   /** The line of the log that is torn or damaged, counted from 1. */
   line?: number;

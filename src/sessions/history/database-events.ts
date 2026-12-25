@@ -33,6 +33,13 @@ const TEXT = `iif(e.type IN ('user_message', 'assistant_message'),
   (SELECT group_concat(t.text, '' ORDER BY t.part) FROM history_texts t WHERE t.history_id = e.history_id AND t.seq = e.seq),
   NULL) AS text`;
 
+/** The field of an event that `item_id` holds; in every other event such a field is part of the body. */
+const ITEM_FIELDS: Partial<Record<ConversationEvent['type'], 'messageId' | 'toolId'>> = {
+  assistant_message: 'messageId',
+  tool_started: 'toolId',
+  tool_finished: 'toolId',
+};
+
 /**
  * The content of a JSON string. Node.js 24.15 cuts a text at a NUL when it reads it (`src/node_sqlite.cc`),
  * and UTF-8 has no halves of a surrogate pair, which two parts of a message can divide.
@@ -42,7 +49,7 @@ const toFragment = (text: string) => JSON.stringify(text).slice(1, -1);
 function toEvent(row: EventRow, handle: string): ConversationEvent {
   const { eventId, provider, ...payload } = JSON.parse(row.body) as Record<string, unknown>;
   const { type } = row;
-  const item = row.item_id === null ? {} : { [type === 'assistant_message' ? 'messageId' : 'toolId']: row.item_id };
+  const item = row.item_id === null ? {} : { [ITEM_FIELDS[type]!]: row.item_id };
   const text = row.text === null ? {} : { text: JSON.parse(`"${row.text}"`) as string };
   const event = {
     type,
@@ -135,29 +142,57 @@ export function readTurnIds(prepare: Prepare, { id }: StoredHistory): string[] {
   return rows.map(row => row.turn_id as string);
 }
 
+/** The columns of an event, and its text when it is a message. */
+function toRow(event: ConversationEvent): Omit<EventRow, 'seq'> {
+  const { type, sequence: _sequence, turnId, timestamp, sessionHandle: _handle, schemaVersion: _version, ...body } = event;
+  const rest = body as Record<string, unknown>;
+  const take = (field: string | undefined): string | null => {
+    if (field === undefined || rest[field] === undefined) return null;
+    const value = rest[field] as string;
+    delete rest[field];
+    return value;
+  };
+  const itemId = take(ITEM_FIELDS[type]);
+  const text = take(type === 'user_message' || type === 'assistant_message' ? 'text' : undefined);
+  return { type, turn_id: turnId, at: timestamp, item_id: itemId, text, body: JSON.stringify(rest) };
+}
+
+function insertRow(prepare: Prepare, id: number, seq: number, { turn_id, type, at, item_id, body }: Omit<EventRow, 'seq'>): void {
+  prepare('INSERT INTO history_events (history_id, seq, turn_id, type, at, item_id, body) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+    id,
+    seq,
+    turn_id,
+    type,
+    at,
+    item_id,
+    body,
+  );
+}
+
+/** Stores the text of the message at `seq` that came with the event numbered `part`. */
+function insertText(prepare: Prepare, id: number, seq: number, part: number, text: string | null): void {
+  if (text === null) return;
+  prepare('INSERT INTO history_texts (history_id, seq, part, text) VALUES (?, ?, ?, ?)').run(id, seq, part, toFragment(text));
+}
+
+/** Stores an event as it is, one that is already combined from its parts. */
+export function insertEvent(prepare: Prepare, id: number, event: ConversationEvent): void {
+  const row = toRow(event);
+  insertRow(prepare, id, event.sequence, row);
+  insertText(prepare, id, event.sequence, event.sequence, row.text);
+}
+
 /** Stores an event, or merges it into the one it continues or replaces. */
 export function storeEvent(prepare: Prepare, id: number, event: ConversationEvent): void {
-  const { type, sequence, turnId, timestamp, sessionHandle: _handle, schemaVersion: _version, ...rest } = event;
-  const { messageId, toolId, text, ...body } = rest as { messageId?: string; toolId?: string; text?: string };
-  const itemId = messageId ?? toolId ?? null;
-  const storedType = type === 'assistant_delta' ? 'assistant_message' : type;
-  const earlier = mergedPosition(prepare, id, turnId, storedType, itemId);
-  const seq = earlier ?? sequence;
+  const isDelta = event.type === 'assistant_delta';
+  const row = toRow(isDelta ? { ...event, type: 'assistant_message' } : event);
+  const earlier = mergedPosition(prepare, id, row.turn_id, row.type, row.item_id);
+  const seq = earlier ?? event.sequence;
   if (earlier === undefined) {
-    prepare('INSERT INTO history_events (history_id, seq, turn_id, type, at, item_id, body) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-      id,
-      seq,
-      turnId,
-      storedType,
-      timestamp,
-      itemId,
-      JSON.stringify(body),
-    );
-  } else if (type !== 'assistant_delta') {
-    prepare('UPDATE history_events SET at = ?, body = ? WHERE history_id = ? AND seq = ?').run(timestamp, JSON.stringify(body), id, seq);
+    insertRow(prepare, id, seq, row);
+  } else if (!isDelta) {
+    prepare('UPDATE history_events SET at = ?, body = ? WHERE history_id = ? AND seq = ?').run(row.at, row.body, id, seq);
     prepare('DELETE FROM history_texts WHERE history_id = ? AND seq = ?').run(id, seq);
   }
-  if (text !== undefined) {
-    prepare('INSERT INTO history_texts (history_id, seq, part, text) VALUES (?, ?, ?, ?)').run(id, seq, sequence, toFragment(text));
-  }
+  insertText(prepare, id, seq, event.sequence, row.text);
 }

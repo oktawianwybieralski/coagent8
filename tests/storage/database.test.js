@@ -574,6 +574,95 @@ test('a database whose log cannot be moved into the file is not published', asyn
   assert.deepEqual(await keys(await open(dataDir)), []);
 });
 
+const newFiles = dataDir => fs.readdirSync(dataDir).filter(name => name.includes('.new-'));
+
+test('a new database is published with its content, and only once it is complete', async () => {
+  const dataDir = dataDirectory();
+  const seen = [];
+  const look = step => seen.push([step, fs.existsSync(fileOf(dataDir)), newFiles(dataDir).filter(name => name.endsWith('-wal')).length]);
+  const database = await open(dataDir, {
+    content: {
+      async fill(filled) {
+        assert.equal(filled.file, fileOf(dataDir));
+        await put(filled, 'first');
+        await new Promise(setImmediate);
+        await put(filled, 'second');
+        assert.deepEqual(await keys(filled), ['first', 'second']);
+        look('filled');
+      },
+      beforePublish: () => look('complete'),
+    },
+  });
+  // With the log gone, the file alone holds everything.
+  assert.deepEqual(seen, [
+    ['filled', false, 1],
+    ['complete', false, 0],
+  ]);
+  assert.deepEqual(await keys(database), ['first', 'second']);
+  assert.deepEqual(newFiles(dataDir), []);
+
+  const unexpected = () => assert.fail('the database exists');
+  assert.deepEqual(await keys(await open(dataDir, { content: { fill: unexpected, beforePublish: unexpected } })), ['first', 'second']);
+});
+
+test('a creation whose content fails publishes nothing and leaves no file', async () => {
+  const dataDir = dataDirectory();
+  const failure = new Error('simulated');
+  const fail = () => {
+    throw failure;
+  };
+  const isFailure = err => err === failure;
+  const controller = new AbortController();
+  const fillDisk = async database => {
+    await put(database, 'before');
+    const pages = await pragma(database, 'page_count');
+    await database.read(prepare => prepare(`PRAGMA max_page_count = ${pages + 2}`).get());
+    await put(database, 'large', 'x'.repeat(1024 * 1024));
+  };
+  for (const [options, refusal] of [
+    [{ content: { fill: fail } }, isFailure],
+    [{ content: { fill: async database => put(database, 'a').then(fail) } }, isFailure],
+    [{ content: { fill: database => put(database, 'a'), beforePublish: fail } }, isFailure],
+    [{ content: { fill: () => {}, beforePublish: async () => fail() } }, isFailure],
+    [{ content: { fill: () => controller.abort() }, abortSignal: controller.signal }, { code: 'ABORTED' }],
+    [{ content: { fill: fillDisk } }, isRefusal('full', 'PROCESS_ERROR', /no space left/)],
+  ]) {
+    await assert.rejects(openDatabase(dataDir, options), refusal);
+    assert.deepEqual(fs.readdirSync(dataDir), []);
+  }
+  assert.deepEqual(await keys(await open(dataDir)), []);
+});
+
+test('content is lost when another process publishes a database first', async () => {
+  const dataDir = dataDirectory();
+  const database = await open(dataDir, {
+    content: { fill: filled => put(filled, 'mine'), beforePublish: async () => put(await open(dataDir), 'theirs') },
+  });
+  assert.deepEqual(await keys(database), ['theirs']);
+  assert.deepEqual(newFiles(dataDir), []);
+});
+
+test('the time a creation takes for its content is not taken from the wait after it', async t => {
+  const dataDir = dataDirectory();
+  const timeoutMs = 1000;
+  let reader;
+  t.after(() => reader?.isOpen && reader.close());
+  await open(dataDir, {
+    timeoutMs,
+    content: {
+      async fill(filled) {
+        const [name] = newFiles(dataDir);
+        reader = new DatabaseSync(path.join(dataDir, name), { readOnly: true });
+        reader.exec('BEGIN; SELECT * FROM sqlite_schema');
+        await put(filled, 'kept');
+        await new Promise(resolve => setTimeout(resolve, timeoutMs + 100));
+        // The log cannot be emptied before the reader ends, so there is a wait after the filling.
+        setTimeout(() => reader.close(), 100);
+      },
+    },
+  });
+});
+
 test('a really full disk gives the defined error and never an incomplete database', async t => {
   const mountPoint = fs.mkdtempSync(path.join(root, 'full-'));
   const script = path.join(__dirname, '..', 'fixtures', 'storage', 'full-disk.cjs');

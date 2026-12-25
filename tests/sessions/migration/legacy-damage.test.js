@@ -73,11 +73,20 @@ for (const { kind, folder, handleOf, make, limit } of KINDS) {
 
   test(`a folder with the name of a ${kind} record is reported, not read`, async () => {
     fs.mkdirSync(recordFile(handleOf('b')));
+    fs.utimesSync(recordFile(handleOf('b')), 1_700_000_000, 1_700_000_000);
     storeRecord(handleOf('c'), make(handleOf('c')));
     const { records, findings } = await readUnchanged();
     assert.equal(records.length, 1);
     assert.deepEqual(findings, [
-      { type: 'finding', folder, file: `${handleOf('b')}.json`, reason: 'not-a-file', kind, handle: handleOf('b') },
+      {
+        type: 'finding',
+        folder,
+        file: `${handleOf('b')}.json`,
+        reason: 'not-a-file',
+        kind,
+        handle: handleOf('b'),
+        writtenAt: 1_700_000_000_000,
+      },
     ]);
   });
 }

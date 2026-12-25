@@ -841,9 +841,11 @@ A test file runs on both stores when `tests/sqlite/` has a file of the same path
 and loads it; `tests/helpers/records.cjs` reads and changes stored records
 and histories in either one.
 
-### Reading the 0.8 files for the migration
+### Migration of the 0.8 files
 
-Nothing uses this yet (#383). `readLegacyState` (`src/sessions/migration/legacy.ts`) reads the folders `sessions`,
+No server uses this yet (#383).
+
+**Reading.** `readLegacyState` (`src/sessions/migration/legacy.ts`) reads the folders `sessions`,
 `delegations` and `history` that 0.8 writes, each given as a path, since they can have other names by then. It
 gives the records, then the histories, one after another with the time of the last write, and changes
 nothing on the disk: it takes no lock, cuts no torn line and keeps no cache, so nobody may write there meanwhile.
@@ -858,6 +860,26 @@ nothing on the disk: it takes no lock, cuts no torn line and keeps no cache, so 
 
 `tests/fixtures/migration/` holds what the published 0.8.3 and 0.8.4 stored with the fixture CLIs, and the
 script that records it. The time of each file is part of the data, because it decides which file of a history is newer.
+
+**Import.** `importLegacyState` (`src/sessions/migration/import.ts`) creates the database of a data directory
+with everything the reader gives, as the initial content of a new database (see
+[SQLite database](#sqlite-database)): there is either no database or a complete one, so a failed import is repeated.
+The caller makes sure that no server writes to the old folders.
+
+- Records and events are stored in the layout of the stores, with the time of the last write of their files, so
+  their retention goes on. A history keeps its sequence numbers and its revision; its events are not combined again.
+- A damaged record of a session, task or root, or a folder with its name, becomes a row that its reader refuses as damaged. So
+  a `request_id` stays taken, and the lookup of a root fails instead of lifting a limit.
+- Claims, locks, temporary files and the size cache are left out. End notes are not read: they answer for a
+  running or damaged task in every store.
+- Each item is read back through the store and compared, and at the end the rows of each table are counted. A
+  difference, or a file that disappears meanwhile, ends the import with an error that names it.
+- The last transaction stores the entry `migration` in `meta`: the id of the migration, the time, the version, the
+  folders, the counts and the findings. `readMigrationEntry` reads and validates it.
+- An import that finds a database reports it when its entry has the same id, also when another process published
+  it in the same moment. With another id or no entry it is an error, and the database keeps its data.
+- Cancellation is noticed between two steps. Histories are stored in transactions of about 10 ms with turns of the
+  event loop between them; the parsing of one history, one record and a disk sync are not divided.
 
 ### History
 
@@ -930,7 +952,10 @@ database is built completely under a temporary name, with mode 0600, which SQLit
 passes on to the side files. Its log is moved into the file with a confirmed
 checkpoint, since SQLite ignores a failure of the one at closing, and only then the
 file is published with `link`: no process sees half of it, and one of several
-creators wins. A temporary name that cannot be removed fails nothing; each opening
+creators wins. With the option `content`, the creator fills the database before that, and a check of its own runs directly
+before `link`; when either throws or the call is cancelled, nothing is published and the temporary file is removed.
+Neither runs for a database that exists, and the content is lost when another process publishes first, so the caller reads what
+is stored to learn whose it is. A temporary name that cannot be removed fails nothing; each opening
 for writing removes those of dead processes after 10 minutes (a process in another
 container looks dead) and temporary names of the database itself. A process must not
 read or copy the file itself while it has it open: on POSIX, closing any descriptor
@@ -966,7 +991,7 @@ Busy steps are repeated at every turn of the event loop for 10 ms, then after
 random pauses of 1 to 10 ms, each followed by 2 ms of such turns; `checkpoint` only
 pauses, because a reader can take long. The wait takes the
 options of the file lock and ends with its errors: `LockTimeoutError`, `ABORTED`,
-`TIMEOUT`; a call has one deadline for all its waits. A disk sync during a checkpoint
+`TIMEOUT`; a call has one deadline for all its waits, which begins again after a new database was filled. A disk sync during a checkpoint
 still blocks the event loop for as long as the disk takes: with eight constant writers
 on Windows, more than 100 ms in some runs. `checkpoint` returns true only when the log
 is empty, so that deleted content is gone; it returns false while another connection
