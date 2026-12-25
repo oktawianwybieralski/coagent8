@@ -52,7 +52,7 @@ flowchart LR
 | src/sessions/ | Workspace/provider identity, continuation, leases, archive retention/pagination |
 | src/config.ts, src/config-overrides.ts, src/paths.ts | File/editor configuration, effective overrides and canonical paths |
 | src/security/, src/contracts/ | Answer/diagnostic redaction and shared event/error/result contracts |
-| src/storage/ | File locking, atomic writes, bounded file reads and the SQLite database (not used yet) |
+| src/storage/ | File locking, atomic writes, bounded file reads and the SQLite database |
 | src/diagnostics/ | Doctor and sanitized issue reports |
 | src/integrations/, extensions/vscode/ | Optional registration, backups/rollback, owned runtime and editor UI |
 
@@ -777,6 +777,68 @@ not ended, and the holder stops these rewrites before its own release changes th
 rewrite before a start fails, the worker is not started; when the one after it fails, the record keeps
 its mark of a starting worker until a later write or the release, and that mark refuses a takeover.
 
+### Where the state is kept
+
+Sessions, tasks, roots and the claims on a request id have two stores behind the interface of
+`src/sessions/record-store.ts` (#381). `state.ts` chooses one for each data directory, once:
+
+- **Files** (`file-store.ts`): one JSON file and one lock for each record, in `sessions/`,
+  `delegations/` and `delegations/roots/`. Every user has this store until their data is
+  migrated (#383), which removes it.
+- **SQLite** (`database-store.ts`, next section): one row for each record. It is chosen only
+  when `COAGENT8_TEST_STATE=sqlite` and the marker of the test environment,
+  `COAGENT8_TEST_ENVIRONMENT`, are both set. The variable alone changes nothing, so nobody can
+  split their state in two.
+
+A store keeps a record as it is given and does not judge it: the module that owns the record
+validates what it reads, and one damaged record does not affect the others (#412). An error tells
+damaged content from a file the system refused to read, whose record can be healthy. A list leaves
+such a record out. A sweep of old tasks or roots awaits one removal after another
+(`src/sessions/record-sweep.ts`, #449); it names a record that is damaged, or whose removal failed, in a
+warning, leaves it in place and goes on. Only an error that concerns the whole database, such as a used
+up wait for other writers, ends it, since each further removal would meet it too. Closing with
+`delete_history` names the tasks whose texts it could not remove, and is then an error. The lookup of the
+root of a session or task returns a healthy match; without one it fails while any root cannot be read,
+because that root could be the one and its limits would be passed. Reads are
+synchronous. `updateRecord` works on a `RecordPlace`, which runs the decision under the lock
+of the file or inside `transact`; a refusal commits what it counted before it is thrown.
+
+`openState()` is the only way to the database; files need no opening. The server awaits it once in each call of a tool other
+than `doctor` and `issue`, and in resource requests: after the arguments are checked and before a
+consent form, a turn or any other effect. Neither the server start nor these two tools
+load `node:sqlite`. A database that cannot be used therefore fails the call with its
+`DatabaseError`; nothing is written to files instead, and the next call tries again, so
+after a failed opening a repaired database needs no restart. Once open, the database stays
+open until the process ends: when its file is moved, deleted or replaced, which only POSIX
+allows, every call fails until the same file is back or the server is restarted.
+`coagent8 session list` opens the state in the same way.
+`coagent8 wait` opens it read-only, creates nothing, and reports a failure unless an end
+note answers for the task. The shutdown of the server and the end of both commands
+close it; an open one keeps no process alive.
+
+In the database store:
+
+- the `result` of a task is a column of its own, and a list of tasks never reads it;
+- the tasks of one session are found through an index; workspaces are compared with
+  `canonicalPath` in code, as in files;
+- `updated_at` and `created_at` take the place of the file times for the retention;
+- a record or result over 8 MiB is refused when it is written, so a task whose result is
+  longer ends with the short note of `writeFinalTask`;
+- `coagent8_SESSIONS_DIR` has no effect.
+
+Closing a session with `delete_history` ends with a checkpoint, so that the removed texts are
+neither in the database nor in its log. When another process still reads after 5 s, the
+answer says that they can still be on the disk and that the same call removes them.
+
+These stay files in both cases: `config.json`, models, prices, quota, setup records, project
+profiles, the runtime, the writer record in the Git directory, the activity of servers, end
+notes, and the history until #382. `activity.ts`, which the VS Code extension uses,
+imports no database.
+
+Tests of the state run on both stores: a file under `tests/sqlite/` switches the store and
+loads the test file of the same path, and `tests/helpers/records.cjs` reads and changes
+stored records in either one.
+
 Archive writes are best-effort. Initial/periodic/final failures warn and preserve
 execution/answer; coagent8_HISTORY=off suppresses new archives only. Session acquisition
 and turn leases remain required; lease release failure is SESSION_INVALID.
@@ -793,9 +855,9 @@ so accounted capacity is not an instantaneous physical disk ceiling.
 
 ## SQLite database
 
-**Not used yet by any state** (#381): sessions, tasks, roots and history are still
-files. `src/storage/database.ts` opens the database, `schema.ts` holds its tables.
-`storage/index.ts` does not export them, and `node:sqlite` is loaded when a
+**No user has it yet**: [the state](#where-the-state-is-kept) is in it only in tests, and the
+history follows (#382). `src/storage/database.ts` opens the database, `schema.ts` holds its
+tables. `storage/index.ts` does not export them, and `node:sqlite` is loaded when a
 database is opened, never at server start or in the VS Code extension.
 
 **Location.** `<data directory>/coagent8.db` with `-wal` and `-shm` next to it. A new
@@ -826,9 +888,15 @@ Windows refuses to move or delete a database that SQLite has open.
 | `busy_timeout=0` | SQLite would block the event loop while it waits. |
 
 **Transactions.** `transact` runs a synchronous function between `BEGIN IMMEDIATE`
-and `COMMIT`; `read` gives one consistent state, also on a read-only connection. The
+and `COMMIT`; `read` gives one consistent state, also on a read-only connection. `readNow`
+does the same synchronously, and inside a running transaction it reads the state of that
+transaction. No writer holds it up; only while another process recovers the log after a crash
+does it block the event loop, for 100 ms at most. The
 statements a function gets throw when no transaction is open; a kept one works again
-while a later transaction of the connection runs.
+while a later transaction of the connection runs. The rows of `iterate` end with the
+transaction, also when the function left some unread or threw: an unfinished query would keep
+the connection at that state of the database after the commit, so that later reads are old and a
+write fails with `SQLITE_BUSY_SNAPSHOT`.
 Busy steps are repeated at every turn of the event loop for 10 ms, then after
 random pauses of 1 to 10 ms, each followed by 2 ms of such turns; `checkpoint` only
 pauses, because a reader can take long. The wait takes the
@@ -2052,7 +2120,7 @@ are refused, as is another parent for a continued session. Without a match in a 
 root refuses such a lookup with `PROTOCOL_ERROR`, because it could be the one and its limits would be
 passed (#412); a match is used whatever the other roots are. A root the system refuses to read refuses it
 too, with the system's error code and the advice to try again; deleting the file is advised only for
-damaged content. Naming a root does not lift this refusal
+damaged content in the file store, since the database has no file for each root. Naming a root does not lift this refusal
 for a session or parent that no readable root holds, since a conflict with the damaged one cannot be
 ruled out. It is lifted where the answer is known: a session created for the start is in no root, and
 `send` to a task that its named root holds stays in that root, unless another readable root holds the session.

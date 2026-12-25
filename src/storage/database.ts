@@ -78,15 +78,25 @@ const REMOVE_PAUSE_MS = 25;
 const LEFTOVER_AGE_MS = 10 * 60 * 1000;
 /** What follows the prefix of a temporary name: process number, UUID and the ending of a side file. */
 const TEMPORARY_SUFFIX = /^(\d+)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:-wal|-shm|-journal)?$/;
+/**
+ * How long {@link Database.readNow} blocks at most while another process recovers the log, and the pause
+ * between its attempts. A reader waits for nothing else.
+ */
+const READ_NOW_MS = 100;
+const READ_NOW_PAUSE_MS = 1;
+const PAUSE = new Int32Array(new SharedArrayBuffer(4));
 /** More than SQLite asks for at once: it extends the index of the log by 32 KiB. */
 const SPACE_PROBE_BYTES = 64 * 1024;
 
 /**
  * Gives a statement that is compiled once per connection. It works only while a transaction of
- * that connection is open; with none, for example after an `await`, calling it or asking its
- * iterator for a row throws.
+ * that connection is open; with none, for example after an `await`, calling it throws. An iterator
+ * ends with the transaction it was made in, read to the end or not; asking it for a row later throws.
  */
 export type Prepare = (sql: string) => StatementSync;
+
+/** What bounds a wait for other processes, in every form {@link storageWait} takes. */
+type WaitOptions = Parameters<typeof storageWait>[0];
 
 /** How a database is opened; the lock options bound the wait for other processes. */
 export interface OpenDatabaseOptions extends FileLockOptions {
@@ -144,7 +154,39 @@ function pragma(connection: DatabaseSync, name: 'application_id' | 'user_version
  * Runs `body` in one transaction, all in one turn of the event loop.
  * @param check - Refuses the database by throwing; runs in the transaction and gives `body` its result.
  * @param committed - Runs directly after the commit, before another connection is likely to begin.
+ * @returns The result of `body`, or `BUSY` when the transaction could not begin.
  */
+function attemptTransaction<C, T>(
+  connection: DatabaseSync,
+  mode: 'IMMEDIATE' | 'DEFERRED',
+  check: () => C,
+  body: (checked: C) => T,
+  committed?: () => void,
+): T | typeof BUSY {
+  if (connection.isTransaction) throw new Error('A database transaction cannot start inside another one.');
+  try {
+    const begun = unlessBusy(() => {
+      connection.exec(`BEGIN ${mode}`);
+      // A deferred transaction takes its snapshot here, so `body` does not meet a busy database.
+      return { checked: check() };
+    });
+    if (begun === BUSY) return BUSY;
+    const result = body(begun.checked);
+    if (typeof (result as PromiseLike<unknown> | null | undefined)?.then === 'function') {
+      // Its rejection would be unhandled; the error below reports the mistake.
+      Promise.resolve(result).catch(() => {});
+      throw new TypeError('The function of a database transaction must be synchronous, but it returned a promise.');
+    }
+    connection.exec('COMMIT');
+    committed?.();
+    return result;
+  } finally {
+    // Open after a failure only; some errors, such as a full disk, already rolled it back.
+    if (connection.isTransaction) connection.exec('ROLLBACK');
+  }
+}
+
+/** Repeats {@link attemptTransaction} until it can begin. */
 function runTransaction<C, T>(
   connection: DatabaseSync,
   mode: 'IMMEDIATE' | 'DEFERRED',
@@ -153,44 +195,28 @@ function runTransaction<C, T>(
   wait: StorageWait,
   committed?: () => void,
 ): Promise<T> {
-  return whenFree(wait, () => {
-    if (connection.isTransaction) throw new Error('A database transaction cannot start inside another one.');
-    try {
-      const begun = unlessBusy(() => {
-        connection.exec(`BEGIN ${mode}`);
-        // A deferred transaction takes its snapshot here, so `body` does not meet a busy database.
-        return { checked: check() };
-      });
-      if (begun === BUSY) return BUSY;
-      const result = body(begun.checked);
-      if (typeof (result as PromiseLike<unknown> | null | undefined)?.then === 'function') {
-        // Its rejection would be unhandled; the error below reports the mistake.
-        Promise.resolve(result).catch(() => {});
-        throw new TypeError('The function of a database transaction must be synchronous, but it returned a promise.');
-      }
-      connection.exec('COMMIT');
-      committed?.();
-      return result;
-    } finally {
-      // Open after a failure only; some errors, such as a full disk, already rolled it back.
-      if (connection.isTransaction) connection.exec('ROLLBACK');
-    }
-  });
+  return whenFree(wait, () => attemptTransaction(connection, mode, check, body, committed));
 }
 
-/** Gives the rows of an iterator, and calls `check` before each. */
-function* checkedRows<T>(rows: Iterator<T>, check: () => void): Generator<T> {
+/**
+ * Gives the rows of an iterator while it is in `open`, and takes it out at the end.
+ * @throws When somebody else took it out: the transaction that ended it can be followed by another one.
+ */
+function* checkedRows<T>(rows: Iterator<T>, open: Set<Iterator<unknown>>): Generator<T> {
   try {
     for (;;) {
-      check();
+      if (!open.has(rows)) throw usedTooLate();
       const row = rows.next();
       if (row.done) return;
       yield row.value;
     }
   } finally {
-    // An unfinished query keeps its state of the database in use.
-    rows.return?.();
+    if (open.delete(rows)) rows.return?.();
   }
+}
+
+function usedTooLate(): Error {
+  return new Error('A database statement was used after its transaction had ended.');
 }
 
 /**
@@ -223,6 +249,8 @@ export class Database {
   readonly #check: DatabaseCheck;
   readonly #statements = new Map<string, StatementSync>();
   readonly #guarded = new Map<string, StatementSync>();
+  /** Queries of the running transaction whose rows were not all read. */
+  readonly #openRows = new Set<Iterator<unknown>>();
   #checkpointAt = CHECKPOINT_PAGES;
 
   /** @internal Use {@link openDatabase}. */
@@ -238,8 +266,9 @@ export class Database {
     let guarded = this.#guarded.get(sql);
     if (!guarded) {
       const connection = this.#connection;
+      const openRows = this.#openRows;
       const check = () => {
-        if (!connection.isTransaction) throw new Error('A database statement was used after its transaction had ended.');
+        if (!connection.isTransaction) throw usedTooLate();
       };
       guarded = new Proxy(this.#prepare(sql), {
         get(statement, name) {
@@ -249,7 +278,10 @@ export class Database {
           return (...args: unknown[]) => {
             check();
             const result: unknown = Reflect.apply(value, statement, args);
-            return name === 'iterate' ? checkedRows(result as Iterator<unknown>, check) : result;
+            if (name !== 'iterate') return result;
+            const rows = result as Iterator<unknown>;
+            openRows.add(rows);
+            return checkedRows(rows, openRows);
           };
         },
       });
@@ -268,21 +300,40 @@ export class Database {
   };
 
   /**
+   * Runs the function of a transaction and ends the queries it left unfinished: over the commit or the
+   * rollback, one would keep the connection at this state of the database, where later reads are old and
+   * a write fails with `SQLITE_BUSY_SNAPSHOT`.
+   */
+  #runFunction<T>(fn: (prepare: Prepare) => T): T {
+    try {
+      return fn(this.#prepareGuarded);
+    } finally {
+      for (const rows of this.#openRows) rows.return?.();
+      this.#openRows.clear();
+    }
+  }
+
+  /**
    * Changes the database in one transaction that no other writer can interleave with.
    *
    * @typeParam T - Result of the transaction.
    * @param fn - Reads and writes through the statements of `prepare`. It is synchronous and runs at
    * most once; when it throws, nothing is changed.
    * @param options - Bounds of the wait for other writers (default: 5000 ms).
+   * @param committed - Runs once the change is committed, before other code of this process can see it;
+   * it must not throw.
    * @returns The result of `fn`, after the commit.
    * @throws `LockTimeoutError` when other writers held the database for the whole timeout.
    * @throws ToolError `ABORTED` or `TIMEOUT` when the wait is cancelled or its budget expires.
    * @throws DatabaseError when the database cannot be used.
    */
-  async transact<T>(fn: (prepare: Prepare) => T, options?: FileLockOptions): Promise<T> {
+  async transact<T>(fn: (prepare: Prepare) => T, options?: WaitOptions, committed?: () => void): Promise<T> {
     // SQLite accepts BEGIN IMMEDIATE on a read-only connection and takes no write lock.
     if (this.#readOnly) throw new Error('This database connection is read-only.');
-    return this.#run('IMMEDIATE', fn, options);
+    return this.#run('IMMEDIATE', fn, options, () => {
+      committed?.();
+      this.#limitLog();
+    });
   }
 
   /**
@@ -320,17 +371,38 @@ export class Database {
     return this.#run('DEFERRED', fn, options);
   }
 
-  async #run<T>(mode: 'IMMEDIATE' | 'DEFERRED', fn: (prepare: Prepare) => T, options?: FileLockOptions): Promise<T> {
+  /**
+   * Reads one consistent state of the database at once. Called while a transaction of this connection
+   * runs, it reads the state of that transaction, its own changes included.
+   *
+   * @remarks Writers do not hold it up. Only the recovery of the log by another process does, after a
+   * crash; this call then blocks the event loop, for 100 ms at most.
+   * @typeParam T - Result of the read.
+   * @param fn - Reads through the statements of `prepare`; synchronous, and runs at most once.
+   * @returns The result of `fn`.
+   * @throws {@link LockTimeoutError} when the recovery took longer.
+   * @throws DatabaseError when the database cannot be used.
+   */
+  readNow<T>(fn: (prepare: Prepare) => T): T {
+    this.#assertOpen();
+    if (this.#connection.isTransaction) return fn(this.#prepareGuarded);
+    const deadline = performance.now() + READ_NOW_MS;
+    try {
+      for (;;) {
+        const result = attemptTransaction(this.#connection, 'DEFERRED', this.#check.all, () => this.#runFunction(fn));
+        if (result !== BUSY) return result;
+        if (performance.now() >= deadline) throw new LockTimeoutError();
+        Atomics.wait(PAUSE, 0, 0, READ_NOW_PAUSE_MS);
+      }
+    } catch (err) {
+      throw toDatabaseError(err, this.file);
+    }
+  }
+
+  async #run<T>(mode: 'IMMEDIATE' | 'DEFERRED', fn: (prepare: Prepare) => T, options?: WaitOptions, committed?: () => void): Promise<T> {
     this.#assertOpen();
     try {
-      return await runTransaction(
-        this.#connection,
-        mode,
-        this.#check.all,
-        () => fn(this.#prepareGuarded),
-        storageWait(options),
-        mode === 'IMMEDIATE' ? () => this.#limitLog() : undefined,
-      );
+      return await runTransaction(this.#connection, mode, this.#check.all, () => this.#runFunction(fn), storageWait(options), committed);
     } catch (err) {
       this.#assertOpen();
       throw await definedError(err, this.file);

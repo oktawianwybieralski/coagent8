@@ -26,15 +26,10 @@ const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-session-roles-
 
 const { adapterRegistry } = require('../../src/backends/registry.ts');
 const { runTask } = require('../../src/execution/task.ts');
-const {
-  createSession,
-  getSession,
-  getSessionFilePath,
-  sessionProfile,
-  acquireAndResolveSession,
-} = require('../../src/sessions/session.ts');
+const { createSession, getSession, sessionProfile, acquireAndResolveSession } = require('../../src/sessions/session.ts');
 const { saveConfig } = require('../../src/config.ts');
 const { canonicalPath } = require('../../src/workspace/identity.ts');
+const { storeRecord, storedRecord } = require('../helpers/records.cjs');
 
 test.after(() => {
   for (const dir of [tempDir, workspace, elsewhere]) fs.rmSync(dir, { recursive: true, force: true });
@@ -68,13 +63,10 @@ function useFixture() {
   };
 }
 
-function record(handle) {
-  return JSON.parse(fs.readFileSync(getSessionFilePath(handle), 'utf8'));
-}
+const record = storedRecord;
 
 function rewrite(handle, change) {
-  const file = getSessionFilePath(handle);
-  fs.writeFileSync(file, JSON.stringify({ ...record(handle), ...change }));
+  storeRecord(handle, { ...record(handle), ...change });
 }
 
 test('a new session records its role with the profile the role runs', async () => {

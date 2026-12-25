@@ -20,6 +20,7 @@ import { serveStdio } from './mcp/stdio-server.js';
 import { runModelsCli } from './diagnostics/models-cli.js';
 import { runDoctorCli } from './diagnostics/doctor-cli.js';
 import { runSessionCli } from './sessions/session-cli.js';
+import { closeState } from './sessions/state.js';
 import { runWaitCli } from './sessions/wait-cli.js';
 import { runIssueCli } from './diagnostics/issue-cli.js';
 
@@ -292,13 +293,21 @@ export async function runCli(
   // 7. Session command
   if (cmd === 'session') {
     const runSession = deps.runSessionCli ?? runSessionCli;
-    return await runSession(rest, streams.stdout as unknown as NodeJS.WritableStream, streams.stderr as unknown as NodeJS.WritableStream);
+    return await runSession(
+      rest,
+      streams.stdout as unknown as NodeJS.WritableStream,
+      streams.stderr as unknown as NodeJS.WritableStream,
+    ).finally(closeState);
   }
 
   // Blocks until a delegation finishes; a client runs it as a background command.
   if (cmd === 'wait') {
     await ensureDirectRuntimeLease();
-    return await runWaitCli(rest, streams.stdout as unknown as NodeJS.WritableStream, streams.stderr as unknown as NodeJS.WritableStream);
+    return await runWaitCli(
+      rest,
+      streams.stdout as unknown as NodeJS.WritableStream,
+      streams.stderr as unknown as NodeJS.WritableStream,
+    ).finally(closeState);
   }
 
   // 8. Issue command

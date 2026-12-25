@@ -25,6 +25,7 @@ const { hasActiveServerCalls, ownProcessIdentity } = require('../../../src/sessi
 const { readTask, writeFinalTask, writeTask, createTaskHandle, pruneTasks } = require('../../../src/sessions/tasks.ts');
 const { runWaitCli } = require('../../../src/sessions/wait-cli.ts');
 const { WRITER_RECORD_FILE } = require('../../../src/sessions/writer.ts');
+const { breakStore } = require('../../helpers/records.cjs');
 test.after(async () => {
   await stopActiveDelegations();
   fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
@@ -252,21 +253,17 @@ test('a final state appears only after the writer is free, so a woken caller can
 
 test('a task that cannot be recorded does not start, and the writer is released', async () => {
   const repo = fixtureRepo();
-  const store = path.join(process.env.coagent8_DIR, 'delegations');
-  const kept = `${store}.kept`;
-  fs.renameSync(store, kept);
-  fs.writeFileSync(store, 'not a directory');
+  const broken = breakStore();
   try {
     process.env.CODEX_FIXTURE_CAPTURE = path.join(tempDir, 'unrecorded-capture.json');
     fs.rmSync(process.env.CODEX_FIXTURE_CAPTURE, { force: true });
     // The store holds the root as well as the task, so the start ends before any writer or worker.
-    await assert.rejects(handleDelegate(REQUEST, repo, null, null, approve), /ENOTDIR|EEXIST/);
+    await assert.rejects(handleDelegate(REQUEST, repo, null, null, approve), broken.refusal);
     assert.equal(fs.existsSync(process.env.CODEX_FIXTURE_CAPTURE), false, 'no worker started');
     assert.equal(fs.existsSync(writerRecord(repo)), false);
   } finally {
     process.env.CODEX_FIXTURE_CAPTURE = path.join(tempDir, 'capture.json');
-    fs.rmSync(store, { force: true });
-    fs.renameSync(kept, store);
+    broken.repair();
   }
 });
 

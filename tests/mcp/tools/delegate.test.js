@@ -30,6 +30,7 @@ const {
 } = require('../../../src/workspace/changes.ts');
 const { codexAppServerArgs, codexSandboxMismatch } = require('../../../src/backends/codex/app-server.ts');
 const { claudeTurnSettings, CLAUDE_TOOLS } = require('../../../src/backends/claude/adapter.ts');
+const { holdRecord, interceptWrites, storeRecord } = require('../../helpers/records.cjs');
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
 const approve = { askConsent: async () => ({ approved: true, remember: false }) };
@@ -617,7 +618,6 @@ test('turn limits: async defaults to 60m and caps at 4h, sync keeps 15m/30m, roo
   const { stopActiveDelegations } = require('../../../src/execution/delegation.ts');
   const { readTask } = require('../../../src/sessions/tasks.ts');
   const { createRoot, readRoot } = require('../../../src/sessions/roots.ts');
-  const { atomicWrite } = require('../../../src/storage/lock.ts');
   const { createServer } = require('../../../src/mcp/server.ts');
   const { readResult } = require('../../helpers/result.cjs');
   const { setTimeout: delay } = require('node:timers/promises');
@@ -730,7 +730,6 @@ test('turn limits: async defaults to 60m and caps at 4h, sync keeps 15m/30m, roo
 
     // 4. Root remaining running time bounds async turn, and continuation grace bounds a continued session.
     const root = await createRoot({ maxMinutes: 10, graceMinutes: 5 });
-    const rootFile = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${root.rootHandle}.json`);
     const at = minutesAgo => new Date(Date.now() - minutesAgo * 60_000).toISOString();
     // Seed 6 minutes of running time -> 4 minutes remaining before maxMinutes (10m).
     const firstInRoot = await startDelegate(
@@ -744,7 +743,7 @@ test('turn limits: async defaults to 60m and caps at 4h, sync keeps 15m/30m, roo
     const seeded = readRoot(root.rootHandle);
     seeded.tasks[0].startedAt = at(20);
     seeded.tasks[0].endedAt = at(14); // 6m used -> 4m (240_000 ms) left
-    await atomicWrite(rootFile, JSON.stringify(seeded));
+    storeRecord(root.rootHandle, seeded);
 
     const rootBounded = await startDelegate(
       { task: 'Root bounded', backend: 'codex', model: MODEL, root_handle: root.rootHandle },
@@ -763,7 +762,7 @@ test('turn limits: async defaults to 60m and caps at 4h, sync keeps 15m/30m, roo
     const pastLimit = readRoot(root.rootHandle);
     pastLimit.tasks[1].startedAt = at(12);
     pastLimit.tasks[1].endedAt = at(7); // 6m + 5m = 11m used -> 4m grace left
-    await atomicWrite(rootFile, JSON.stringify(pastLimit));
+    storeRecord(root.rootHandle, pastLimit);
 
     const graceBounded = await startDelegate(
       { task: 'Continue in grace', backend: 'codex', model: MODEL, session_handle: firstTask.sessionHandle },
@@ -809,7 +808,6 @@ test('deducts post-reservation elapsed time from root remaining duration and ref
   const { stopActiveDelegations } = require('../../../src/execution/delegation.ts');
   const { readTask } = require('../../../src/sessions/tasks.ts');
   const { createRoot, readRoot } = require('../../../src/sessions/roots.ts');
-  const { atomicWrite } = require('../../../src/storage/lock.ts');
   const { setTimeout: delay } = require('node:timers/promises');
 
   const originalCodex = adapterRegistry.codex;
@@ -850,7 +848,6 @@ test('deducts post-reservation elapsed time from root remaining duration and ref
     });
 
     const root = await createRoot({ maxMinutes: 10, graceMinutes: 5 });
-    const rootFile = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${root.rootHandle}.json`);
     const seed = await startDelegate(
       { task: 'Seed', backend: 'codex', model: MODEL, root_handle: root.rootHandle },
       repo,
@@ -865,7 +862,7 @@ test('deducts post-reservation elapsed time from root remaining duration and ref
     const seeded = readRoot(root.rootHandle);
     seeded.tasks[0].startedAt = atMsAgo(20 * 60_000);
     seeded.tasks[0].endedAt = atMsAgo(12 * 60_000); // 8m used -> 120_000 ms left
-    await atomicWrite(rootFile, JSON.stringify(seeded));
+    storeRecord(root.rootHandle, seeded);
 
     let now = 1_000;
     let clockCalls = 0;
@@ -896,7 +893,7 @@ test('deducts post-reservation elapsed time from root remaining duration and ref
     nearGrace.tasks[0].endedAt = atMsAgo(19 * 60_000); // 1m
     nearGrace.tasks[1].startedAt = atMsAgo(15 * 60_000);
     nearGrace.tasks[1].endedAt = atMsAgo(6 * 60_000 + 10_000); // 8m 50s -> total 9m 50s (10_000 ms base left, 310_000 ms with grace)
-    await atomicWrite(rootFile, JSON.stringify(nearGrace));
+    storeRecord(root.rootHandle, nearGrace);
 
     clockCalls = 0;
     const graceDeducted = await startDelegate(
@@ -921,7 +918,7 @@ test('deducts post-reservation elapsed time from root remaining duration and ref
     almostEmpty.tasks[1].endedAt = atMsAgo(25 * 60_000); // 0m
     almostEmpty.tasks[2].startedAt = atMsAgo(24 * 60_000);
     almostEmpty.tasks[2].endedAt = atMsAgo(24 * 60_000); // 0m -> 30_000 ms left before maxMinutes
-    await atomicWrite(rootFile, JSON.stringify(almostEmpty));
+    storeRecord(root.rootHandle, almostEmpty);
 
     const callsBeforeRefusal = readRoot(root.rootHandle).calls;
     const executedBeforeRefusal = recordedTimeouts.length;
@@ -940,23 +937,20 @@ test('deducts post-reservation elapsed time from root remaining duration and ref
     assert.equal(readRoot(root.rootHandle).calls, callsBeforeRefusal, 'refused start must refund its root call');
 
     // 4. Delay injected during reserveRootTask's atomic persistence write is included in the deduction.
-    const fsp = require('node:fs/promises');
-    const realRename = fsp.rename;
     const forWriteDelay = readRoot(root.rootHandle);
     forWriteDelay.refundedMs = 0;
     forWriteDelay.tasks[0].startedAt = atMsAgo(20 * 60_000);
     forWriteDelay.tasks[0].endedAt = atMsAgo(12 * 60_000); // 8m used -> 120_000 ms left
-    await atomicWrite(rootFile, JSON.stringify(forWriteDelay));
+    storeRecord(root.rootHandle, forWriteDelay);
 
     let writeNow = 1_000;
     let writeDelayCount = 0;
-    fsp.rename = async (src, dest) => {
-      if (dest === rootFile && writeDelayCount === 0) {
+    const endIntercept = interceptWrites(handle => {
+      if (handle === root.rootHandle && writeDelayCount === 0) {
         writeDelayCount++;
         writeNow += 30_000;
       }
-      return realRename.call(fsp, src, dest);
-    };
+    });
     try {
       const writeDeducted = await startDelegate(
         { task: 'Reservation write delay', backend: 'codex', model: MODEL, root_handle: root.rootHandle, timeout_ms: 100_000 },
@@ -974,11 +968,10 @@ test('deducts post-reservation elapsed time from root remaining duration and ref
       assert.ok(recordedTimeouts.at(-1) <= 90_000);
       await waitTask(writeDeducted.structuredContent.taskHandle);
     } finally {
-      fsp.rename = realRename;
+      endIntercept();
     }
 
     // 5. Delay while waiting for the root file lock before accounting is NOT deducted or charged as ROOT_LIMIT.
-    const { withFileLock } = require('../../../src/storage/lock.ts');
     const forLockDelay = readRoot(root.rootHandle);
     forLockDelay.refundedMs = 0;
     forLockDelay.tasks[0].startedAt = atMsAgo(20 * 60_000);
@@ -987,21 +980,10 @@ test('deducts post-reservation elapsed time from root remaining duration and ref
       extra.startedAt = atMsAgo(25 * 60_000);
       extra.endedAt = atMsAgo(25 * 60_000);
     }
-    await atomicWrite(rootFile, JSON.stringify(forLockDelay));
+    storeRecord(root.rootHandle, forLockDelay);
 
     let lockNow = 1_000;
-    let releaseLock;
-    let lockEnteredResolve;
-    const lockEntered = new Promise(resolve => {
-      lockEnteredResolve = resolve;
-    });
-    const holdLock = withFileLock(rootFile, async () => {
-      lockEnteredResolve();
-      await new Promise(resolve => {
-        releaseLock = resolve;
-      });
-    });
-    await lockEntered;
+    const releaseLock = await holdRecord(root.rootHandle);
 
     const pendingStart = startDelegate(
       { task: 'Lock contention before accounting', backend: 'codex', model: MODEL, root_handle: root.rootHandle, timeout_ms: 100_000 },
@@ -1013,8 +995,7 @@ test('deducts post-reservation elapsed time from root remaining duration and ref
     await delay(50);
     // Advance clock by 150_000 ms (more than the 120_000 ms left in the root) while waiting on the lock.
     lockNow += 150_000;
-    releaseLock();
-    await holdLock;
+    await releaseLock();
     const lockContended = await pendingStart;
     assert.equal(lockContended.structuredContent.timeoutBound, 'timeout_ms', 'lock wait must not count against root budget');
     assert.equal(lockContended.structuredContent.timeoutMs, 100_000, 'lock wait must not reduce timeoutMs');

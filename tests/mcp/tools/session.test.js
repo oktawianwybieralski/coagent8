@@ -14,15 +14,15 @@ const {
   acquireSessionTurn,
   releaseSessionTurn,
   cancelSession,
-  getSessionFilePath,
   isProcessAlive,
   setExecutionCanceller,
 } = require('../../../src/sessions/session.ts');
 const { handleSession, handleCancelSession, sessionToolDefinition } = require('../../../src/mcp/tools/session.tool.ts');
 const { createHistoryWriter, pruneHistoryDirectory } = require('../../../src/sessions/history/index.ts');
 const { withFileLock } = require('../../../src/storage/lock.ts');
+const { closeState, openState } = require('../../../src/sessions/state.ts');
 const { createTaskHandle, readTask, writeTask } = require('../../../src/sessions/tasks.ts');
-const { storeRecord } = require('../../helpers/records.cjs');
+const { editRecord, interceptWrites, isAnyRecordHeld, removeRecord, storeRecord, storedRecord } = require('../../helpers/records.cjs');
 const { canonicalPath } = require('../../../src/workspace/identity.ts');
 const { redactDiagnostic } = require('../../../src/security/redaction.ts');
 
@@ -120,16 +120,15 @@ test('cancel tool releases leases, child execution and recovers locks', async ()
 test('cancelSession respects external live processes and protects replacement turn tokens', async () => {
   const sess = await createSession('agy', tempDir);
   const handle = sess.sessionHandle;
-  const file = getSessionFilePath(handle);
 
   // 1. External live process protection
   // Set an activePid with a live PID different from current process (e.g. parent process.ppid if alive)
   const externalPid = process.ppid;
   if (isProcessAlive(externalPid)) {
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-    raw.activePid = externalPid;
-    raw.state = 'running';
-    fs.writeFileSync(file, JSON.stringify(raw));
+    editRecord(handle, record => {
+      record.activePid = externalPid;
+      record.state = 'running';
+    });
 
     await assert.rejects(
       async () => handleCancelSession({ session_handle: handle, workspace_path: tempDir }),
@@ -140,7 +139,6 @@ test('cancelSession respects external live processes and protects replacement tu
   // 2. Replacement turn token protection
   const sess2 = await createSession('agy', tempDir);
   const handle2 = sess2.sessionHandle;
-  const file2 = getSessionFilePath(handle2);
 
   const turn1 = await acquireSessionTurn(handle2);
   assert.ok(turn1.ok);
@@ -150,41 +148,40 @@ test('cancelSession respects external live processes and protects replacement tu
   // while cancellation is in flight
   const turn2Token = randomUUID();
   setExecutionCanceller(() => {
-    const currentRecord = JSON.parse(fs.readFileSync(file2, 'utf8'));
-    currentRecord.turnToken = turn2Token;
-    currentRecord.state = 'running';
-    fs.writeFileSync(file2, JSON.stringify(currentRecord));
+    editRecord(handle2, record => {
+      record.turnToken = turn2Token;
+      record.state = 'running';
+    });
     return 'settled';
   });
 
   const cancelRes = await cancelSession(handle2, tempDir);
   assert.equal(cancelRes.cancelled, true);
 
-  const updatedRecord = JSON.parse(fs.readFileSync(file2, 'utf8'));
+  const updatedRecord = storedRecord(handle2);
   assert.equal(updatedRecord.turnToken, turn2Token, 'Replacement turn token must be preserved');
   assert.equal(updatedRecord.state, 'running', 'Replacement running turn must not be forced to idle');
 
   // 3. Idle session cancellation must not clear a newly acquired turn
   const sess3 = await createSession('agy', tempDir);
   const handle3 = sess3.sessionHandle;
-  const file3 = getSessionFilePath(handle3);
 
   // Hook executionCanceller to acquire a turn while cancelSession is in flight
   const turn3Token = randomUUID();
   setExecutionCanceller(async () => {
     // Session was idle when cancelSession was called (targetToken was null)
     // Now simulate a turn being acquired
-    const currentRecord = JSON.parse(fs.readFileSync(file3, 'utf8'));
-    currentRecord.turnToken = turn3Token;
-    currentRecord.state = 'running';
-    fs.writeFileSync(file3, JSON.stringify(currentRecord));
+    editRecord(handle3, record => {
+      record.turnToken = turn3Token;
+      record.state = 'running';
+    });
     return 'settled';
   });
 
   const cancelRes3 = await cancelSession(handle3, tempDir);
   assert.equal(cancelRes3.cancelled, true);
 
-  const updatedRecord3 = JSON.parse(fs.readFileSync(file3, 'utf8'));
+  const updatedRecord3 = storedRecord(handle3);
   assert.equal(updatedRecord3.turnToken, turn3Token, 'Initially idle cancellation must not clear newly acquired turn');
   assert.equal(updatedRecord3.state, 'running', 'Initially idle cancellation must not force new running turn to idle');
 
@@ -463,7 +460,7 @@ test('second client cancels a confirmed running Claude turn, releases lease and 
     assert.equal(afterCancel.activePid, null, 'session activePid must be cleared');
     assert.equal(afterCancel.turnToken, null, 'session turnToken lease must be released');
     assert.equal(afterCancel.threadId, readyData.sessionId, 'native Claude session ID from system/init is preserved for continuation');
-    assert.equal(fs.existsSync(`${getSessionFilePath(handle)}.lease`), false, 'no storage lock lease file remains after cancel');
+    assert.equal(isAnyRecordHeld(), false, 'no storage lock remains after cancel');
 
     // 6. Client 1 receives the cancelled turn result with ABORTED and continuationAvailable
     const turn1Res = await turn1Promise;
@@ -1042,8 +1039,11 @@ async function withDataDir(historyMode, fn) {
   process.env.coagent8_DIR = dir;
   setHistory(historyMode);
   try {
+    await openState();
     await fn(dir);
   } finally {
+    // Windows refuses to remove an open database.
+    closeState();
     process.env.coagent8_DIR = saved.dir;
     setHistory(saved.history);
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1115,7 +1115,7 @@ for (const [name, damage] of [
 }
 
 function dropRecord({ handle }) {
-  fs.rmSync(getSessionFilePath(handle));
+  removeRecord(handle);
 }
 
 test('a damaged history nobody can be named for stays, is named with its folder, and keeps no task text (#421)', () =>
@@ -1272,12 +1272,12 @@ async function withPatchedFs(name, replace, fn) {
   }
 }
 
-/** Fails calls of an `fs/promises` function whose argument at `index` is `file`. */
+/** Fails calls of an `fs/promises` function whose first argument is `file`. */
 const failFor =
-  (file, code, index = 0) =>
+  (file, code) =>
   original =>
   async (...args) => {
-    if (args[index] === file) throw Object.assign(new Error(`fixture ${code}`), { code });
+    if (args[0] === file) throw Object.assign(new Error(`fixture ${code}`), { code });
     return original(...args);
   };
 
@@ -1376,8 +1376,15 @@ test('a failed removal of stored task text is reported beside the removed histor
       finishedAt: new Date().toISOString(),
       originalTask: 'Stored task text',
     });
-    const taskFile = path.join(dir, 'delegations', `${taskHandle}.json`);
-    const answer = await withPatchedFs('rename', failFor(taskFile, 'ENOSPC', 1), () => closeAndDelete(stored.handle, dir));
+    const endInterception = interceptWrites(handle => {
+      if (handle === taskHandle) throw Object.assign(new Error('fixture ENOSPC'), { code: 'ENOSPC' });
+    });
+    let answer;
+    try {
+      answer = await closeAndDelete(stored.handle, dir);
+    } finally {
+      endInterception();
+    }
     assert.equal(answer.isError, true);
     assert.match(answer.content[0].text, /closed successfully.*history was removed.*task text failed.*ENOSPC/);
     assert.doesNotMatch(answer.content[0].text, /task text was removed/);

@@ -10,6 +10,7 @@ import { redactDiagnostic, redactHomePath, redactPublicContent, redactPublicData
 import { truncateToByteLength } from '../execution/runtime/stream.js';
 import { resolveWorkspacePath } from '../workspace/workspace.js';
 import { listSessions } from './session.js';
+import { openState } from './state.js';
 import { getTurnMapping, sessionHistory } from './history/index.js';
 import type { SessionRecord } from './types.js';
 import type { ConversationEvent } from '../contracts/index.js';
@@ -175,6 +176,7 @@ export async function runSessionCli(
         return 130;
       }
       const resolvedWorkspace = workspace ? resolveWorkspacePath(workspace) : resolveWorkspacePath();
+      await openState();
       const sessions = listSessions(resolvedWorkspace).map(publicSessionRecord);
 
       if (effectiveSignal.aborted) {

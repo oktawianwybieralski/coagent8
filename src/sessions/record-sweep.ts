@@ -11,17 +11,20 @@ export interface RecordFailure {
   error: Error;
 }
 
+/** A record as a message names it. */
+type Named = { readonly name: string };
+
 /**
  * Runs `step` for each record, whatever happened to the ones before it.
  * @returns The records whose step threw, in order.
  */
-export function eachRecord(names: readonly string[], step: (name: string) => void): RecordFailure[] {
+export function eachRecord<R extends Named>(records: readonly R[], step: (record: R) => void): RecordFailure[] {
   const failures: RecordFailure[] = [];
-  for (const name of names) {
+  for (const record of records) {
     try {
-      step(name);
+      step(record);
     } catch (err) {
-      failures.push({ name, error: err as Error });
+      failures.push({ name: record.name, error: err as Error });
     }
   }
   return failures;
@@ -29,14 +32,23 @@ export function eachRecord(names: readonly string[], step: (name: string) => voi
 
 /**
  * Runs a removal for each record, one after another, and names in a warning each one that failed.
+ * @param endsSweep - Tells an error that the removal of each further record would meet as well.
  * @returns Once each removal ended; a removal that throws or rejects does not reject it.
+ * @throws The first error for which `endsSweep` returns true; the records after it are not tried.
  */
-export async function sweepRecords(names: readonly string[], remove: (name: string) => void | Promise<void>): Promise<void> {
-  for (const name of names) {
+export async function sweepRecords<R extends Named>(
+  records: readonly R[],
+  remove: (record: R) => void | Promise<void>,
+  endsSweep: (err: unknown) => boolean = () => false,
+): Promise<void> {
+  for (const record of records) {
     try {
-      await remove(name);
+      await remove(record);
     } catch (err) {
-      process.stderr.write(`CoAgent8: the stored record ${name} was left in place: ${redactDiagnostic((err as Error).message, 512)}\n`);
+      if (endsSweep(err)) throw err;
+      process.stderr.write(
+        `CoAgent8: the stored record ${record.name} was left in place: ${redactDiagnostic((err as Error).message, 512)}\n`,
+      );
     }
   }
 }
