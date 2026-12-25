@@ -409,14 +409,13 @@ export function nativeSessionTasks(backend: string, workspace: string, nativeSes
  * `sessionHandle` (and `workspace` when given), regardless of `coagent8_HISTORY` (#330).
  * Reports any matching task handles that were skipped because the task is still running (for
  * example a looped task between turns whose session is idle).
- * @returns Count of stripped records, handles of skipped running tasks, the tasks for which this failed and
- * why (a damaged one also when its session is not known), and whether what was removed, now or
- * earlier, is off the disk too.
+ * @returns Count of stripped records, handles of skipped running tasks, and the tasks for which this failed
+ * and why (a damaged one also when its session is not known).
  */
 export async function stripSessionTaskTexts(
   sessionHandle: string,
   workspace?: string,
-): Promise<{ stripped: number; skippedRunning: string[]; notStripped: { taskHandle: string; reason: string }[]; erased: boolean }> {
+): Promise<{ stripped: number; skippedRunning: string[]; notStripped: { taskHandle: string; reason: string }[] }> {
   await openState();
   const canonicalWorkspace = workspace ? canonicalPath(workspace) : undefined;
   const holdsTexts = (task: ListedTask | null): task is ListedTask =>
@@ -447,11 +446,11 @@ export async function stripSessionTaskTexts(
       if (outcome === 'stripped') stripped++;
       else if (outcome === 'running') skippedRunning.push(handle);
     } catch (err) {
-      // Named to the caller, so that one task keeps neither the others nor the checkpoint from being cleaned.
+      // Named to the caller, so that one task does not keep the others from being cleaned.
       notStripped.push({ taskHandle: handle, reason: redactDiagnostic((err as Error).message, 256) });
     }
   }
-  return { stripped, skippedRunning, notStripped, erased: await state().eraseRemoved() };
+  return { stripped, skippedRunning, notStripped };
 }
 
 /** The warning in a task's result that names an accepted message the worker never got (#330). */

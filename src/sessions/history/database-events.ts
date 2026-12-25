@@ -86,13 +86,15 @@ export function readEvents(prepare: Prepare, { id, handle }: StoredHistory, rang
     `SELECT ${COLUMNS}, ${TEXT} FROM history_events e WHERE ${conditions.join(' AND ')} ORDER BY e.seq ${isBackward ? 'DESC' : 'ASC'} LIMIT ?`,
   ).iterate(...values) as Iterable<unknown> as Iterable<EventRow>;
   const events: ConversationEvent[] = [];
-  let pageChars = 0;
+  let pageBytes = 0;
   for (const row of rows) {
-    events.push(toEvent(row, handle));
+    const event = toEvent(row, handle);
+    events.push(event);
     // Texts can be long: what follows a full page is not read.
-    if (range && pageChars > PAGE_LIMIT) break;
+    if (range && pageBytes > PAGE_LIMIT) break;
     const isCut = isInsideMessage && events.length === 1;
-    pageChars += isCut ? 0 : (row.text?.length ?? 0);
+    // Not the stored form, which can be longer than the text is on the page.
+    pageBytes += !isCut && 'text' in event ? Buffer.byteLength(event.text) : 0;
   }
   return isBackward ? events.reverse() : events;
 }
@@ -109,7 +111,7 @@ function mergedPosition(prepare: Prepare, id: number, turnId: string, type: Conv
 
 /**
  * The tool the latest turn started last and has not finished; null when there is none or the turn has ended.
- * @remarks Read from the latest event back to that start, or to the start of the turn when no tool runs.
+ * @remarks Reads back from the latest event only as far as the answer needs.
  */
 export function readRunningTool(prepare: Prepare, { id, handle }: StoredHistory): ToolStarted | null {
   const rows = prepare(`SELECT ${COLUMNS}, NULL AS text FROM history_events e WHERE e.history_id = ? ORDER BY e.seq DESC`).iterate(id);
@@ -125,6 +127,12 @@ export function readRunningTool(prepare: Prepare, { id, handle }: StoredHistory)
     else if (row.type === 'tool_started' && !finished.has(row.item_id)) return toEvent(row, handle) as ToolStarted;
   }
   return null;
+}
+
+/** The turns of a history in the order of their first events. */
+export function readTurnIds(prepare: Prepare, { id }: StoredHistory): string[] {
+  const rows = prepare('SELECT turn_id FROM history_events WHERE history_id = ? GROUP BY turn_id ORDER BY min(seq)').all(id);
+  return rows.map(row => row.turn_id as string);
 }
 
 /** Stores an event, or merges it into the one it continues or replaces. */

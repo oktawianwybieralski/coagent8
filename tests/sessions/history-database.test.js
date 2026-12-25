@@ -15,6 +15,7 @@ const { openDatabaseHistory } = require('../../src/sessions/history/database-sto
 const { openFileHistory } = require('../../src/sessions/history/file-store.ts');
 const { TOTAL_LIMIT, createHistoryWriter, paginateHistory } = require('../../src/sessions/history/index.ts');
 const { historyPageRange } = require('../../src/sessions/history/page.ts');
+const { handleSession } = require('../../src/mcp/tools/session.tool.ts');
 const { closeState, openState, state } = require('../../src/sessions/state.ts');
 const { LockTimeoutError } = require('../../src/storage/lock.ts');
 const {
@@ -98,7 +99,7 @@ function randomTurns(seed) {
   });
 }
 
-test('the database gives the same events, pages, order and cursors as the files', async t => {
+test('the database gives the same events, pages, order and cursor positions as the files', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-01T00:00:00Z') });
   const stores = [openFileHistory(), state().history];
   for (let seed = 1; seed <= 12; seed++) {
@@ -119,6 +120,8 @@ test('the database gives the same events, pages, order and cursors as the files'
     assert.equal(JSON.stringify(whole.events), JSON.stringify(files.events), `seed ${seed}: the whole history`);
     assert.equal(whole.nextSequence, files.nextSequence);
     assert.equal(whole.workspace, files.workspace);
+    const turns = { workspace: files.workspace, turnIds: ['turn-0', 'turn-1', 'turn-2'] };
+    for (const store of stores) assert.deepEqual(await store.turnIds(handle), turns, `seed ${seed}: the turns in their order`);
 
     const middle = files.events[files.events.length >> 1].timestamp;
     for (const from of ['start', 'end'])
@@ -209,6 +212,78 @@ test('a page reads no more texts than it can hold', async () => {
     const { events } = await history.read(handle, historyPageRange(handle, undefined, 100, { from }));
     assert.equal(events.length, 3, 'the page is full after the second text; the third one shows that there is more');
   }
+});
+
+test('a page of characters divided between parts leads to the events after it', async () => {
+  const handle = newHandle();
+  const { history } = state();
+  const append = history.appender(turn(handle));
+  await append([text('before-1', 'first'), text('before-2', 'second')], false);
+  // Each part ends with the first half of a character and the next one begins with the other half.
+  await append([delta('m', '\ud83d'), ...Array.from({ length: 21_000 }, () => delta('m', '\ude00\ud83d')), delta('m', '\ude00')], true);
+  await append([text('after-1', 'third'), text('after-2', 'fourth')], false);
+  const messages = ['before-1', 'before-2', 'm', 'after-1', 'after-2'];
+  for (const from of ['start', 'end']) {
+    const seen = [];
+    let cursor;
+    do {
+      const part = await history.read(handle, historyPageRange(handle, cursor, 100, { from }));
+      const page = paginateHistory(part, handle, cursor, 100, { from });
+      seen.push(...page.events.map(e => e.messageId));
+      cursor = page.nextCursor;
+    } while (cursor);
+    assert.deepEqual([...new Set(seen)].sort(), [...messages].sort(), `from ${from}`);
+  }
+});
+
+test('turns are numbered without reading their events', async () => {
+  const handle = newHandle();
+  const { history } = state();
+  for (const id of ['first', 'second']) await history.appender(turn(handle, id))([text('m', `answer of ${id}`)], false);
+  damageFirstEvent(handle);
+  await assert.rejects(history.read(handle));
+  // The page needs one event more than it shows, so it begins after the damaged one.
+  await history.appender(turn(handle, 'second'))([{ type: 'turn_finished', status: 'completed' }], false);
+  const answer = await handleSession({ action: 'history', session_handle: handle, from: 'end', limit: 1 }, root);
+  assert.match(answer.content[0].text, /### Turn 2/);
+});
+
+test('delete_history empties the log, or says that it could not, also when the tasks cannot be listed', async t => {
+  const handle = newHandle();
+  const { history, tasks } = state();
+  await history.appender(turn(handle))([text('m', 'MARKER')], false);
+  assert.ok(occurrences('MARKER') > 0);
+  const { remove } = history;
+  const { entries } = tasks;
+  let isListFailing = false;
+  t.mock.method(history, 'remove', async (...args) => {
+    const removed = await remove(...args);
+    isListFailing = true;
+    return removed;
+  });
+  t.mock.method(tasks, 'entries', filter => {
+    if (isListFailing) throw new Error('fixture list failure');
+    return entries(filter);
+  });
+  const close = async () => {
+    isListFailing = false;
+    const answer = await handleSession({ action: 'close', session_handle: handle, delete_history: true }, root);
+    assert.equal(answer.isError, true);
+    assert.match(answer.content[0].text, /task text failed.*fixture list failure/);
+    return answer.content[0].text;
+  };
+  const unfinished = /can still be in the database files on the disk.*Close with delete_history again/;
+
+  const removed = await close();
+  assert.match(removed, /history was removed/);
+  assert.doesNotMatch(removed, unfinished);
+  assert.equal(occurrences('MARKER'), 0);
+  const checkpoint = t.mock.method(Database.prototype, 'checkpoint', async () => false);
+  assert.match(await close(), unfinished);
+  checkpoint.mock.mockImplementation(() => Promise.reject(new Error('fixture disk failure')));
+  const failed = await close();
+  assert.match(failed, unfinished);
+  assert.match(failed, /fixture disk failure/);
 });
 
 test('a streamed message is written in its parts, not again and again', async () => {
@@ -312,7 +387,7 @@ test('nothing is asked about a process while the database is held', async t => {
   });
   try {
     let pid = 4_000_000;
-    // Every read names another ended process, so one asked about in the transaction would show here.
+    // Each read for `restless` names another ended process, so one asked about in the transaction would show here.
     const sessions = { read: handle => ({ activePid: handle === restless ? ++pid : pid }) };
     const [restless, idle] = [newHandle(), newHandle()];
     storeHistory(restless, 1000, new Date(0));
@@ -350,11 +425,23 @@ test('a removal on request refuses another workspace, damaged content or not, an
   failAt(1);
   await assert.rejects(history.remove(busy, root), /storage is busy, so nothing was removed/);
   assert.equal(hasHistory(busy), true);
-  failAt(2);
-  await assert.rejects(history.remove(busy, root), /can no longer be read, but its content is not all deleted yet/);
-  t.mock.restoreAll();
-  assert.equal(hasHistory(busy), false);
-  await history.remove(busy, root);
+  const removeHalf = async () => {
+    failAt(2);
+    await assert.rejects(history.remove(busy, root), /can no longer be read, but its content is not all deleted yet/);
+    t.mock.restoreAll();
+    assert.equal(hasHistory(busy), false);
+  };
+  await removeHalf();
+  assert.deepEqual(await history.remove(busy, root), [busy], 'the next try says that it removed the rest');
+  assert.deepEqual(await history.remove(busy, root), []);
+  for (const [other, workspace] of [
+    [newHandle(), root],
+    [busy, os.tmpdir()],
+  ]) {
+    await history.appender(turn(busy))([text('m', 'MARKER')], false);
+    await removeHalf();
+    assert.deepEqual(await history.remove(other, workspace), [], 'the rest of a history is named only to its owner');
+  }
   assert.equal(await state().eraseRemoved(), true);
   assert.equal(occurrences('MARKER'), 0, 'the next try deleted the rest');
 });
@@ -394,6 +481,31 @@ test('a write that fails reports the error and stores nothing of its batch', asy
     (await state().history.read(handle)).events.map(e => e.type),
     ['turn_started'],
   );
+});
+
+test('two processes append to one history without a lost event, a gap or a repeated number', async t => {
+  const workers = await startWorkers(t, path.join(__dirname, '..', 'fixtures', 'storage', 'state-worker.cjs'), 2);
+  const { history } = state();
+  const handle = newHandle();
+  await history.appender(turn(handle, 'before'))([{ type: 'turn_started' }], false);
+  const count = 150;
+  const turnIds = ['one', 'two'];
+  const revisions = await Promise.all(
+    workers.map((worker, i) => worker.call('appendHistory', { turn: turn(handle, turnIds[i]), turnIds, count })),
+  );
+  assert.deepEqual(revisions, [count, count], 'each append gives the history a new revision');
+  const { events, nextSequence } = await history.read(handle);
+  assert.deepEqual(
+    events.map(e => e.sequence),
+    Array.from({ length: 1 + 2 * count }, (_, i) => i + 1),
+  );
+  assert.equal(nextSequence, 2 + 2 * count);
+  for (const turnId of turnIds) {
+    assert.deepEqual(
+      events.filter(e => e.turnId === turnId).map(e => e.message),
+      Array.from({ length: count }, (_, i) => `${turnId} ${i}`),
+    );
+  }
 });
 
 test('eight processes do not pass the total limit of the history together', async t => {

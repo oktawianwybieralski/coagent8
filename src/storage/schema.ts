@@ -73,11 +73,12 @@ CREATE TABLE request_claims (
 ) STRICT;
 
 -- No foreign key to sessions: the history outlives the session record.
--- A history that is being removed has no handle: it is gone for readers at once, and its content is
--- deleted in steps. A new history of the same session gets an id of its own.
+-- A history that is being removed has its handle in removed_handle only: it is gone for readers at once,
+-- and its content is deleted in steps. A new history of the same session gets an id of its own.
 CREATE TABLE history_sessions (
   id INTEGER PRIMARY KEY,
   handle TEXT UNIQUE,
+  removed_handle TEXT,
   workspace TEXT NOT NULL,
   next_sequence INTEGER NOT NULL,
   revision TEXT NOT NULL,

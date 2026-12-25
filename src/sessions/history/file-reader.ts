@@ -237,8 +237,8 @@ const TAIL_BLOCK_BYTES = 8 * 1024;
  *
  * @remarks Reads backward in 8 KiB blocks (`TAIL_BLOCK_BYTES`) until it holds the last
  * non-blank line whole, so it reads about one record instead of the whole log (up to
- * `SESSION_LIMIT`), which `load()` has read already. Records have no size limit: the scan
- * continues to the file start if needed. Lines are split on `\n` bytes and decoded whole, so
+ * `SESSION_LIMIT`). Records have no size limit: the scan continues to the file start if needed.
+ * Lines are split on `\n` bytes and decoded whole, so
  * UTF-8 sequences never break. Semantics match the former whole-file scan: trailing blank
  * lines are ignored, a final record that parses is kept (with or without its newline), and
  * an unparsable one is removed together with everything after it.

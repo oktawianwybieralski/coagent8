@@ -799,10 +799,10 @@ names the tasks for which the removal of texts failed, and is then an error. The
 session or task returns a healthy match; without one it fails while any root cannot be read, because that
 root could be the one and its limits would be passed. Records are read synchronously. The
 [history](#history) differs in both: its stores validate each event they return, and its reads are
-asynchronous. `updateRecord` works on a `RecordPlace`, which runs the decision under the lock of the file or inside `transact`; a refusal commits
-what it counted before it is thrown. A place can name a group, for a new record whose creation depends on
-others: the file store then takes a lock that the group shares, while a transaction keeps every other
-change out anyway.
+asynchronous. `updateRecord` works on a `RecordPlace`, which runs the decision under the lock of the file
+or inside `transact`; a refusal commits what it counted before it is thrown. A place can name a group, for
+a new record whose creation depends on others: the file store then takes a lock that the group shares,
+while a transaction keeps every other change out anyway.
 
 `openState()` is the only way to the database; files need no opening. The server awaits it in each call of
 a tool other than `doctor` and `issue`, after the arguments are checked and before a consent form or a
@@ -855,7 +855,7 @@ open session is closed.
 
 `history/writer.ts` combines and redacts the events of a turn, `history/store.ts` is the interface of
 the two stores, and `history/reader.ts` and `removal.ts` are what the rest of the program calls. For the same
-turns both stores give the same events, sequences, pages and cursors: a streamed part continues its message, and
+turns both stores give the same events, sequences and pages: a streamed part continues its message, and
 a complete message replaces what was streamed of it, at the position of the first part.
 The server stores what a turn did every 250 ms, in one append or transaction. A killed server loses at most this
 interval, and what the redaction held back at the end of a streamed message.
@@ -870,7 +870,7 @@ The functions below exist for the tools of #388; no tool uses the last three yet
 | Latest events | `sessionHistory` with `from: "end"` | The events of the page and one more; with `messagesOnly` also the events between them |
 | Events since a time | `sessionHistory` with `since` | The same, from the first event of that time on, and the entries since then in the index of the times |
 | Running tool | `runningTool` | Back from the latest event to the start of the tool, at most the latest turn |
-| Export as JSON Lines | `exportHistory` | Everything; as `history/<handle>.jsonl` it is a history that 0.8 reads |
+| Export as JSON Lines | `exportHistory` | Everything; as `history/<handle>.jsonl` it is a history that 0.8.4 reads; 0.8.0 to 0.8.3 refuse one with a token usage marked `incomplete` |
 
 **Files.** Append-only coalesced .jsonl deltas and atomic .json snapshots preserve legacy
 reads and repair torn tails under lock. Every write reserves
@@ -889,10 +889,9 @@ Sweeps ask whether a turn runs while they hold these locks; only the server's ow
 `history_texts` one for each part of a message: with the text in one column, every part would write the
 whole message again (1 GiB of log for a message of 1 MiB, measured). `bytes` counts the events as lines of
 the .jsonl log, so the limit of a session is reached at the same event as in files (the header of the log
-aside), and the database takes about as much space as is counted. There are no snapshots, so the total limit
-holds up to twice as many events.
+aside). There are no snapshots, so the total limit holds up to twice as many events.
 
-A removal has two parts. One transaction takes the handle from the history, so no reader sees it any more; its content is then
+A removal has two parts. One transaction moves the handle of the history to `removed_handle`, so no reader sees it any more; its content is then
 deleted in transactions of about 10 ms, with turns of the event loop in between, and the freed pages go back to
 the file system. What a crash leaves in between is deleted by the next removal or the next turn.
 A sweep takes each history away through `updateRecord`, so whether a turn runs is asked before the transaction

@@ -19,6 +19,7 @@ import {
 } from '../../sessions/history/index.js';
 import type { ToolStarted } from '../../sessions/history/store.js';
 import { unfinishedTool } from '../../sessions/history/unfinished-tool.js';
+import { state } from '../../sessions/state.js';
 import { resolveWorkspacePath } from '../../workspace/workspace.js';
 import { ToolError } from '../../contracts/index.js';
 import { DEFAULT_ROOT_LIMITS } from '../../contracts/execution.js';
@@ -318,8 +319,8 @@ async function scanLatestEvents(task: DelegationTask): Promise<{ events: Paginat
 /**
  * The latest tool of the latest turn that started and has not finished. Starts and finishes are
  * matched by their tool id only. A start found without its finish is running, as its finish could
- * only come after it; that no tool runs is known only when the scan holds the whole latest turn and
- * every finish in it matched a start.
+ * only come after it; that no tool runs in a turn that has not ended is known only when the scan
+ * holds the whole turn and every finish in it matched a start.
  * @param complete - Whether the scan reached the start of the history.
  * @returns The tool, null when none runs, or `unavailable` when the scan cannot tell.
  */
@@ -604,7 +605,7 @@ export async function handleCloseSession(args: ToolArguments, workspace = resolv
       text += ` History removal failed: ${redactDiagnostic((err as Error).message)}`;
     }
     try {
-      const { stripped, skippedRunning, notStripped, erased } = await stripSessionTaskTexts(args.session_handle, workspace);
+      const { stripped, skippedRunning, notStripped } = await stripSessionTaskTexts(args.session_handle, workspace);
       if (stripped) text += ` Stored task text was removed from ${stripped} finished task record(s).`;
       if (skippedRunning.length) {
         text += ` Stored task text was not removed for still-running task(s): ${skippedRunning.join(', ')}. Once they finish, or after cancel, close with delete_history again to remove it.`;
@@ -613,13 +614,18 @@ export async function handleCloseSession(args: ToolArguments, workspace = resolv
         failed = true;
         text += ` Removal of stored task text failed, and it can still be stored in: ${notStripped.map(({ taskHandle, reason }) => `${taskHandle} (${reason})`).join(', ')}. Close with delete_history again to retry; the text in a damaged record stays until that record is removed.`;
       }
-      if (!erased) {
-        text +=
-          ' The removed history and task texts can still be in the database files on the disk, because another process was reading them. Close with delete_history again to remove them.';
-      }
     } catch (err) {
       failed = true;
       text += ` Removal of stored task text failed, so some may remain: ${redactDiagnostic((err as Error).message)}`;
+    }
+    // Whatever failed above, something can have been removed, now or by an earlier call.
+    const unerased = (reason: string) =>
+      ` The removed history and task texts can still be in the database files on the disk, because ${reason}. Close with delete_history again to remove them.`;
+    try {
+      if (!(await state().eraseRemoved())) text += unerased('another process was reading them');
+    } catch (err) {
+      failed = true;
+      text += unerased(`emptying the log failed (${redactDiagnostic((err as Error).message)})`);
     }
   }
   return {

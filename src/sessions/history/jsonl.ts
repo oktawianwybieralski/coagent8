@@ -16,7 +16,10 @@ export function historyHeader({
   return `${JSON.stringify(header)}\n`;
 }
 
-/** The whole history. As the log of its session, it gives a server of 0.8 the same events. */
+/**
+ * The whole history. As the log of its session, it gives a server of 0.8.4 the same events; 0.8.0 to
+ * 0.8.3 refuse it when a token usage in it is marked `incomplete`.
+ */
 export function historyToJsonl(history: History): string {
   return historyHeader(history) + history.events.map(event => `${JSON.stringify(event)}\n`).join('');
 }

@@ -201,6 +201,10 @@ export function openFileHistory(): HistoryStore {
       const hasEnded = turn.some(e => e.type === 'turn_finished');
       return { workspace: history.workspace, tool: hasEnded ? null : unfinishedTool(turn).tool };
     },
+    async turnIds(handle) {
+      const history = await load(handle);
+      return history && { workspace: history.workspace, turnIds: [...new Set(history.events.map(e => e.turnId))] };
+    },
     appender: fileAppender,
     remove: removeHistoryFiles,
     async prune({ keep, wait } = {}) {

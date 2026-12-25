@@ -9,7 +9,7 @@ import { openState, state } from '../state.js';
 import type { PruneOptions } from './store.js';
 
 /**
- * Permanently removes the history of a session, a damaged one too.
+ * Permanently removes the history of a session.
  *
  * @param handle - Session handle to delete.
  * @param workspace - Calling workspace path for verification.

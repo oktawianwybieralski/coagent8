@@ -1,4 +1,4 @@
-/** What one call finds out about a session without paging: events since a time, the running tool, an export. */
+/** What can be asked about a session: the events since a time, the running tool, an export. */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -56,6 +56,8 @@ test('the events since a time, in pages of both directions', async t => {
   assert.deepEqual(await typesSince('2026-01-01T10:04:00Z'), []);
   assert.deepEqual(await typesSince('2026-01-01T10:00:00Z', { messagesOnly: true }), ['user_message', 'assistant_message']);
   await assert.rejects(sessionHistory(handle, tempDir, undefined, 50, { since: 'yesterday' }), /History since must be a time/);
+  assert.deepEqual(await typesSince('+010000-01-01T00:00:00Z'), [], 'a year of five digits is later than every event');
+  assert.equal((await typesSince('-000001-01-01T00:00:00Z')).length, 5, 'and one before 0000 earlier');
 
   const since = '2026-01-01T10:01:00Z';
   for (const from of ['start', 'end']) {
@@ -75,6 +77,16 @@ test('the events since a time, in pages of both directions', async t => {
 
   await store('2026-01-01T10:05:00Z', { type: 'assistant_message', messageId: 'm1', text: 'an answer' });
   assert.deepEqual(await typesSince('2026-01-01T10:04:00Z'), ['assistant_message'], 'a message sent whole has the time of that');
+});
+
+test('a cursor is judged only for a history of this workspace', async t => {
+  const { handle, beginTurn, store } = await newSession(t);
+  await assert.rejects(sessionHistory(handle, tempDir, 'malformed'), NOWHERE);
+  await assert.rejects(sessionHistory(handle, tempDir, 'malformed', 0), /History limit must be/);
+  beginTurn();
+  await store('2026-01-01T10:00:00Z', { type: 'user_message', text: 'a question' });
+  await assert.rejects(sessionHistory(handle, os.tmpdir(), 'malformed'), NOWHERE);
+  await assert.rejects(sessionHistory(handle, tempDir, 'malformed'), /Invalid history cursor/);
 });
 
 test('the running tool is the one the latest turn started last and has not finished', async t => {

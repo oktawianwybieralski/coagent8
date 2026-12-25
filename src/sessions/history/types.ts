@@ -34,7 +34,7 @@ export interface HistoryPageOptions {
   messagesOnly?: boolean;
   /**
    * Restrict events to those with this time or a later one. A streamed message keeps the time of its
-   * first part until the backend sends it whole.
+   * first part until a whole message replaces it.
    */
   since?: string;
 }

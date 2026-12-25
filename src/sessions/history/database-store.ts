@@ -18,7 +18,7 @@ import { canonicalPath } from '../../workspace/identity.js';
 import { sanitizeHandle } from '../identity.js';
 import { DamagedRecordError, type RecordTable } from '../record-store.js';
 import { recordedProcessAlive, updateRecord, type RecordPlace, type RecordWait } from '../record-update.js';
-import { readEvents, readRunningTool, storeEvent } from './database-events.js';
+import { readEvents, readRunningTool, readTurnIds, storeEvent } from './database-events.js';
 import type { HistoryAppender, HistoryStore } from './store.js';
 import { RETENTION_MS, SESSION_LIMIT, TOTAL_LIMIT, toConversationEvent, type HistoryTurn } from './types.js';
 
@@ -45,7 +45,8 @@ function sessionRow(prepare: Prepare, handle: string): SessionRow | undefined {
 }
 
 /** Takes a history away from readers; a new one of the same session begins again. */
-const hide = (prepare: Prepare, handle: string) => void prepare('UPDATE history_sessions SET handle = NULL WHERE handle = ?').run(handle);
+const hide = (prepare: Prepare, handle: string) =>
+  void prepare('UPDATE history_sessions SET handle = NULL, removed_handle = handle WHERE handle = ?').run(handle);
 
 const storedBytes = (prepare: Prepare) => prepare('SELECT coalesce(sum(bytes), 0) AS bytes FROM history_sessions').get()!.bytes as number;
 
@@ -211,6 +212,11 @@ export function openDatabaseHistory(database: Database, sessions: RecordTable): 
         const session = sessionRow(prepare, handle);
         return session ? { workspace: session.workspace, tool: readRunningTool(prepare, session) } : null;
       }),
+    turnIds: handle =>
+      database.read(prepare => {
+        const session = sessionRow(prepare, handle);
+        return session ? { workspace: session.workspace, turnIds: readTurnIds(prepare, session) } : null;
+      }),
     appender(turn): HistoryAppender {
       const owner = canonicalPath(turn.workspace);
       let hasPruned = false;
@@ -231,7 +237,11 @@ export function openDatabaseHistory(database: Database, sessions: RecordTable): 
       try {
         isStored = await database.transact(prepare => {
           const session = sessionRow(prepare, handle);
-          if (!session) return false;
+          if (!session) {
+            // An earlier removal can have left content, which goes below.
+            const left = prepare('SELECT 1 FROM history_sessions WHERE removed_handle = ? AND workspace = ?').get(handle, caller);
+            return left !== undefined;
+          }
           if (isRecordedElsewhere || session.workspace !== caller) throw new Error('History workspace mismatch.');
           hide(prepare, handle);
           return true;

@@ -20,6 +20,9 @@ export type PagePosition =
   /** Without `before`, the page begins at the latest event. */
   | { direction: 'backward'; before?: number; offset: number; revision?: string };
 
+/** The latest time whose ISO form has a year of four digits. */
+const LATEST_TIME = Date.parse('9999-12-31T23:59:59.999Z');
+
 /**
  * What a page may contain, for a store that reads only this. With an `offset`, a backward page begins
  * inside the message at `before`.
@@ -98,8 +101,9 @@ export function historyPageRange(handle: string, cursor?: string, limit = 50, op
     position = decodeHistoryCursor(cursor, handle);
     if (from !== undefined && position.direction !== wanted) throw new Error('Invalid history cursor.');
   }
-  // Stored times have this form, so they can be compared as text.
-  return { ...position, limit, messagesOnly, ...(since === undefined ? {} : { since: new Date(since).toISOString() }) };
+  if (since === undefined) return { ...position, limit, messagesOnly };
+  // Stored times have the ISO form, so they can be compared as text. A later year begins with a plus sign, which sorts first.
+  return { ...position, limit, messagesOnly, since: new Date(Math.min(Date.parse(since), LATEST_TIME)).toISOString() };
 }
 
 /**

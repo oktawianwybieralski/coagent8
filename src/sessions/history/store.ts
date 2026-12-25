@@ -21,7 +21,7 @@ export type ToolStarted = Extract<ConversationEvent, { type: 'tool_started' }>;
  * @param events - An `assistant_delta` continues the message with its id; an `assistant_message` or
  * `turn_finished` replaces the one of the same turn.
  * @param isStreaming - More parts of a message are likely to follow soon.
- * @param wait - Bounds the wait for other processes.
+ * @param wait - Bounds the wait for access to the history; a later wait of the same write can be outside of it.
  * @throws When a size limit is reached, or the events cannot be stored. Some or all of them can be stored then.
  */
 export type HistoryAppender = (events: AdapterEvent[], isStreaming: boolean, wait?: RecordWait) => Promise<void>;
@@ -46,9 +46,11 @@ export interface HistoryStore {
    * finish ends every start of its id, and no tool runs in a turn that has a `turn_finished`.
    */
   runningTool(handle: string): Promise<{ workspace: string; tool: ToolStarted | null } | null>;
+  /** The turns of a history in the order of their first events, with the workspace of the history. */
+  turnIds(handle: string): Promise<{ workspace: string; turnIds: string[] } | null>;
   appender(turn: HistoryTurn): HistoryAppender;
   /**
-   * Removes a history with all its content, a damaged one too.
+   * Removes a history with all its content, also what an earlier removal of it left.
    * @param workspace - The caller's workspace.
    * @param recordedWorkspace - Workspace in the session's own record, when there is one.
    * @returns Names of what was removed; empty when nothing was stored.

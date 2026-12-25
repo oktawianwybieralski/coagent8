@@ -12,7 +12,7 @@ const { handleSession } = require('../../../src/mcp/tools/session.tool.ts');
 const { endRootTask, reserveRootTask } = require('../../../src/sessions/roots.ts');
 const { createHistoryWriter } = require('../../../src/sessions/history/index.ts');
 const { acquireSessionTurn, createSession, releaseSessionTurn } = require('../../../src/sessions/session.ts');
-const { closeState, openState } = require('../../../src/sessions/state.ts');
+const { closeState, openState, state } = require('../../../src/sessions/state.ts');
 const { isTaskFinished, readTask } = require('../../../src/sessions/tasks.ts');
 const { runWaitCli } = require('../../../src/sessions/wait-cli.ts');
 
@@ -96,6 +96,26 @@ const commands = {
         throw err;
       }
     }
+  },
+  /**
+   * Appends this many events to the history of a turn, one by one, at the same time as the processes of the other turns.
+   * @returns The number of different revisions seen, one look after each append.
+   */
+  async appendHistory({ turn, turnIds, count }) {
+    const { history } = state();
+    const append = history.appender(turn);
+    const revisions = new Set();
+    for (let i = 0; i < count; i++) {
+      await append([{ type: 'warning', message: `${turn.turnId} ${i}` }], false);
+      let { revision, events } = await history.read(turn.handle);
+      revisions.add(revision);
+      // Nobody goes on before everybody has begun.
+      while (i === 0 && !turnIds.every(id => events.some(e => e.turnId === id))) {
+        await delay(1);
+        ({ events } = await history.read(turn.handle));
+      }
+    }
+    return revisions.size;
   },
   async takeTurn({ sessionHandle }) {
     return (await acquireSessionTurn(sessionHandle)).ok;

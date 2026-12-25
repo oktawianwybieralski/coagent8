@@ -1,5 +1,5 @@
 /**
- * Removal of the history files of one session on request, damaged ones too.
+ * Removal of the history files of one session on request.
  *
  * @packageDocumentation
  */
@@ -56,8 +56,8 @@ async function storedWorkspace(file: string): Promise<string | null> {
 }
 
 /**
- * Permanently removes the history files (.jsonl log and .json snapshot) of a session, damaged ones
- * too, and takes their bytes off the directory total.
+ * Permanently removes the history files (.jsonl log and .json snapshot) of a session, and takes their
+ * bytes off the directory total.
  *
  * @remarks
  * Ownership is decided from what can still be read, not from a full load, which refuses a damaged

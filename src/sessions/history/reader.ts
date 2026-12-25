@@ -58,25 +58,32 @@ export async function sessionHistory(
   limit = 50,
   options?: HistoryPageOptions,
 ): Promise<HistoryPage> {
-  const range = historyPageRange(handle, cursor, limit, options);
-  const history = owned(await (await openHistory()).read(handle, range), workspace);
-  return paginateHistory(history, handle, cursor, limit, options);
+  const store = await openHistory();
+  let range = historyPageRange(handle, undefined, limit, options);
+  try {
+    range = historyPageRange(handle, cursor, limit, options);
+  } catch (err) {
+    // Without a history of this workspace, that is what the caller learns, not what is wrong with the cursor.
+    owned(await store.read(handle, range), workspace);
+    throw err;
+  }
+  return paginateHistory(owned(await store.read(handle, range), workspace), handle, cursor, limit, options);
 }
 
 /**
- * The tool a session runs now: the one its latest turn started last and has not finished.
+ * The tool that the latest turn of a session started last and has not finished.
  *
  * @param handle - Session handle to inspect.
  * @param workspace - Calling workspace path for ownership enforcement.
- * @returns The start of the tool, or null when none runs.
+ * @returns The start of the tool, or null when there is none or the turn has ended.
  */
 export async function runningTool(handle: string, workspace: string): Promise<ToolStarted | null> {
   return owned(await (await openHistory()).runningTool(handle), workspace).tool;
 }
 
 /**
- * Exports the history of a session as JSON Lines, as it is stored: with redacted credentials, but not
- * with what is redacted from public output only, such as home paths.
+ * Exports the history of a session as JSON Lines, as it is stored: with redacted credentials, but
+ * with the home paths in the texts of messages.
  *
  * @param handle - Session handle to export.
  * @param workspace - Calling workspace path for ownership enforcement.
@@ -94,15 +101,7 @@ export async function exportHistory(handle: string, workspace: string): Promise<
  * @returns Map from turnId string to 1-based turn number.
  */
 export async function getTurnMapping(handle: string, workspace: string): Promise<Map<string, number>> {
-  const h = await getHistory(handle);
-  const map = new Map<string, number>();
-  if (!h || h.workspace !== canonicalPath(workspace)) return map;
-  let turn = 0;
-  for (const e of h.events) {
-    if (!map.has(e.turnId)) {
-      turn++;
-      map.set(e.turnId, turn);
-    }
-  }
-  return map;
+  const turns = await (await openHistory()).turnIds(handle);
+  if (turns?.workspace !== canonicalPath(workspace)) return new Map();
+  return new Map(turns.turnIds.map((turnId, index) => [turnId, index + 1]));
 }
