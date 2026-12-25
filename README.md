@@ -48,8 +48,8 @@ your own installed and signed-in CLI.
 
 ## Status
 
-`0.8.3` is the current release (a preview for testers, following `0.6.0`,
-`0.7.0`, `0.8.0`, `0.8.1` and `0.8.2`); `0.9.0` will be the first release candidate (`rc.1` on `1.0.x`). Every
+`0.8.4` is the current release (a preview for testers, following `0.6.0`,
+`0.7.0` and `0.8.0` to `0.8.3`); `0.9.0` will be the first release candidate (`rc.1` on `1.0.x`). Every
 version below 1.0.0 is a **preview**, with the same version number on GitHub, npm
 and VS Code. Each release is published on npm as `latest` (`next` follows it
 for old registrations).
@@ -112,6 +112,14 @@ reasoning effort runs again, warns when its instructions name a file the
 reviewer cannot see, and can no longer end `READY` when an ignored
 `.gitattributes` hides part of the change.
 
+`0.8.4` is a fix release. On Linux and macOS the agents of a server that was
+killed or crashed end with it. The result of a delegated task keeps the warnings
+of its earlier turns, shows checks and a review only for the change they belong
+to, and names a message that never reached the agent. An asynchronous `consult`
+or `review` accepts `request_id`, so a repeated call does not start a second
+turn. A turn that was stopped shows the tokens reported so far, marked as
+incomplete, and one damaged file no longer stops the removal of old records.
+
 ## Quick start
 
 You need **Node.js 24 or later** and at least one of these CLIs, installed and
@@ -127,8 +135,8 @@ signed in:
 
 Install **CoAgent8** (`okidev.coagent8-mcp`) from the
 [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=okidev.coagent8-mcp),
-or download `coagent8-mcp-0.8.3.vsix` from the
-[GitHub release](https://github.com/oktawianwybieralski/coagent8/releases/tag/v0.8.3)
+or download `coagent8-mcp-0.8.4.vsix` from the
+[GitHub release](https://github.com/oktawianwybieralski/coagent8/releases/tag/v0.8.4)
 and run **Extensions: Install from VSIX...**. Then:
 
 1. The first start shows one notice with the CLIs it found, or an offer to set
@@ -185,7 +193,7 @@ On Windows, a host that starts commands without a shell may need
 `coagent8 mcp` starts the server; run in a terminal without arguments,
 `coagent8` shows help. Older entries without `mcp` keep working, because
 `coagent8` and `coagent8-mcp` still start the server when a host pipes their
-standard input. `coagent8@0.8.3` pins a version.
+standard input. `coagent8@0.8.4` pins a version.
 
 A host with its own tool deadline can stop a long review early. For Codex, set
 `tool_timeout_sec = 1800` in `[mcp_servers.coagent8]` (setup does this). Continue

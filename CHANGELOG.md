@@ -9,6 +9,58 @@ request that made the change: `#PR: description (by @author)`. This project
 adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 Release procedure: [.agents/rules/12-release-workflow.md](.agents/rules/12-release-workflow.md).
 
+## v0.8.4 - (2026-12-25)
+
+- Acceptance:
+  - Bug fix:
+    - [#395](https://github.com/oktawianwybieralski/coagent8/pull/395): Take the host consent from an operator flag (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Antigravity (agy):
+  - Bug fix:
+    - [#430](https://github.com/oktawianwybieralski/coagent8/pull/430): Report actions that a deny rule or a hook stopped (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Backends:
+  - Bug fix:
+    - [#445](https://github.com/oktawianwybieralski/coagent8/pull/445): Report the usage of a turn that ended early (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#436](https://github.com/oktawianwybieralski/coagent8/pull/436): Probe again when the configured executable changes (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Delegate:
+  - Bug fix:
+    - [#448](https://github.com/oktawianwybieralski/coagent8/pull/448): Report a message whose turn never ran as not delivered (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#447](https://github.com/oktawianwybieralski/coagent8/pull/447): Keep a loop's evidence only while the change is the same (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#441](https://github.com/oktawianwybieralski/coagent8/pull/441): Keep warnings of earlier turns in the final result (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Docs:
+  - Bug fix:
+    - [#408](https://github.com/oktawianwybieralski/coagent8/pull/408): Say that agents run on the host without a sandbox (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Execution:
+  - Bug fix:
+    - [#427](https://github.com/oktawianwybieralski/coagent8/pull/427): Report a turn stopped before its CLI starts as timed out (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- MCP:
+  - Bug fix:
+    - [#443](https://github.com/oktawianwybieralski/coagent8/pull/443): Accept request_id for asynchronous consult and review (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#432](https://github.com/oktawianwybieralski/coagent8/pull/432): Report an approval form that outlasts its call as timed out (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Process:
+  - Bug fix:
+    - [#446](https://github.com/oktawianwybieralski/coagent8/pull/446): End a turn's processes when its server dies on POSIX (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#389](https://github.com/oktawianwybieralski/coagent8/pull/389): Accept a program that closes its input before it is read (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Release:
+  - Bug fix:
+    - [#453](https://github.com/oktawianwybieralski/coagent8/pull/453): Ship the job helper of 0.8.2 again (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Review:
+  - Bug fix:
+    - [#444](https://github.com/oktawianwybieralski/coagent8/pull/444): Tell a dead server's copy apart from a reused PID (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#402](https://github.com/oktawianwybieralski/coagent8/pull/402): Read an index of any size for working changes (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#377](https://github.com/oktawianwybieralski/coagent8/pull/377): Notice a changed Git config and a long index listing (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Sessions:
+  - Bug fix:
+    - [#455](https://github.com/oktawianwybieralski/coagent8/pull/455): Ask which servers of a root live before its lock (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#450](https://github.com/oktawianwybieralski/coagent8/pull/450): Send project instructions again after a failed turn (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#449](https://github.com/oktawianwybieralski/coagent8/pull/449): Let one damaged record not stop the removal of old ones (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#437](https://github.com/oktawianwybieralski/coagent8/pull/437): Remove a damaged history and expired ones when asked (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#429](https://github.com/oktawianwybieralski/coagent8/pull/429): Keep project instructions in resumed turns (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#428](https://github.com/oktawianwybieralski/coagent8/pull/428): Measure a root's running time on a monotonic clock (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+    - [#423](https://github.com/oktawianwybieralski/coagent8/pull/423): Read the server's own identity before taking a lock (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+- Setup:
+  - Bug fix:
+    - [#426](https://github.com/oktawianwybieralski/coagent8/pull/426): Remove the runtime lease a stopped probe leaves behind (by [@oktawianwybieralski](https://github.com/oktawianwybieralski))
+
 ## v0.8.3 - (2026-12-23)
 
 - Antigravity (agy):
