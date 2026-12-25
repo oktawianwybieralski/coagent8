@@ -1218,7 +1218,7 @@ function ownedLauncherRegistrations(
         if (!entryOwnership(client, raw, saved, root, undefined, recorded).owned) return [];
         return [{ client, entry, prefix: recorded ?? [] }];
       } catch {
-        // A disabled or unreadable entry starts nothing that a pointer move could stop.
+        // An entry that is disabled or in a file setup cannot read is left out: it cannot be judged.
         return [];
       }
     }),
@@ -1356,9 +1356,9 @@ async function selectVerifiedRuntimeCopyLocked(
         cwd,
       );
 
-    // Each registration starts the stable launcher with its own Node.js, so the probes above, made
-    // with the caller's, say nothing about them. Only a refusal of its Node.js counts, and only when
-    // the current runtime starts with it: any other registration was broken before.
+    // A launcher registration can name a Node.js other than the caller's, so the probes above say
+    // nothing about it. It counts only when the candidate refuses its Node.js and the current
+    // runtime starts with it.
     const findStranded = async (incumbent: string): Promise<StrandedRegistration[]> => {
       const others = ownedLauncherRegistrations(options.home, env, namespace).filter(
         ({ entry, prefix }) => entry.command !== node.command || prefix.join('\0') !== node.argsPrefix.join('\0'),

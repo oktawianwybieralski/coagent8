@@ -11,9 +11,9 @@
  *
  * Ownership is recorded in `~/.coagent8/vscode-mcp.json`, which survives the uninstall: the
  * `vscode:uninstall` hook removes each entry of its own VS Code installation that is still
- * exactly as written. Other installations (Stable, Insiders) share the file and keep theirs. An entry the
- * user edited or wrote is theirs and is never changed; an entry the user removed is not
- * added again until they ask for it.
+ * exactly as written. Other installations (Stable, Insiders) share the file and keep theirs. An
+ * entry that does not match its record or, without a record, lacks the extension's shape is the
+ * user's and is never changed; an entry the user removed is not added again until they ask for it.
  *
  * @packageDocumentation
  */
@@ -314,7 +314,7 @@ export interface VscodeSyncOptions {
   onCleanupWarning?: (warning: string) => void;
   /** Optional lock wait bound (ms) for post-registration runtime pruning. */
   cleanupTimeoutMs?: number;
-  /** Optional precondition evaluated under the profile lock immediately before writing `mcp.json`. */
+  /** Optional precondition evaluated under the profile lock immediately before the entry is added or replaced. */
   beforeWrite?: () => boolean | Promise<boolean>;
   /** The environment VS Code starts the server in, without the entry's own; defaults to this process's. */
   env?: NodeJS.ProcessEnv;

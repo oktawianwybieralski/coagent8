@@ -17,8 +17,8 @@ import { EXTENSION_ORIGIN } from '../../../src/integrations/setup-storage.js';
 import { redactDiagnostic } from '../../../src/security/redaction.js';
 
 /**
- * Longest wait for each of the two leases the hook takes: the profile lease a VS Code window
- * holds for well under a second, and the setup lease a running setup can hold much longer.
+ * Longest wait for each of the two leases the hook takes: the profile lease of a VS Code window,
+ * which can be held longer while it starts a server, and the setup lease of a running setup.
  * VS Code kills the hook after five seconds; both waits leave time for Node to start and for
  * the cleanup itself. What a lease still held protects stays and is reported.
  */

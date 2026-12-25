@@ -1283,7 +1283,7 @@ for (const [situation, requirement] of [
     const newer = path.join(options.home, 'newer/index.cjs');
     write(newer, fs.readFileSync(source, 'utf8') + '\n// newer\n');
 
-    // agy is not among the selected clients: its server must not stop starting either.
+    // agy is not among the selected clients: it is replaced only if the current runtime still starts it.
     const results = await setupClients({ ...options, runtimeSource: newer, version: '0.9.0', clients: ['claude'] });
     const selected = requirement ? ['claude'] : ['claude', 'agy'];
     assert.deepEqual(
@@ -1329,7 +1329,7 @@ test('setup keeps the runtime and says why when it cannot replace a registration
   const registered = fs.readFileSync(file, 'utf8');
   const pointer = () => fs.readFileSync(path.join(root, 'runtime/current/pointer.json'), 'utf8');
   const before = pointer();
-  // A pinned entry is newer than the candidate, so setup may not rewrite it.
+  // The entry starts 0.8.0, newer than the candidate, so setup may not rewrite it.
   await assert.rejects(
     setupClients({ ...options, version: '0.7.0', pin: true, clients: ['claude'] }),
     /registration of claude would stop starting.*could not replace the claude registration/s,

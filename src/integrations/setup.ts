@@ -1,9 +1,10 @@
 /**
  * Shared local-default-profile setup used by the CLI and VS Code onboarding.
  * @remarks
- * Existing manual entries are preserved. Managed updates require a successful
- * native-host check before and after replacement; SDK probes alone cannot approve
- * a migration. No backend download, login, or background synchronization occurs.
+ * Existing manual entries are preserved. For a client whose host setup can call, a
+ * managed update also needs a successful native-host check after replacement and,
+ * unless the entry was broken, before it. No backend download, login, or background
+ * synchronization occurs.
  * @packageDocumentation
  */
 import fs from 'node:fs';
@@ -126,7 +127,7 @@ export interface SetupOptions {
   unpin?: boolean;
   /**
    * A run the user did not ask for. It never rewrites a registration because of its Node.js;
-   * the runtime pointer stays instead.
+   * the runtime pointer stays while the current runtime still starts that registration.
    */
   unattended?: boolean;
 }
@@ -850,8 +851,8 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
             existingVersion = existingRuntime ? extractRuntimeVersion(existingRuntime) : null;
           }
           const isNewer = existingVersion ? newerVersion(existingVersion, candidateVersion) : false;
-          // A registration on a Node.js the runtime refuses is a broken connection that explicit
-          // setup and repair replace with the candidate, which names a supported one.
+          // A registration on a Node.js the runtime refuses is a broken connection. Explicit setup and
+          // repair replace an owned, not newer one with the candidate, which names a supported one.
           let refused = stranded;
           broken ||= refused !== undefined;
           if (!broken) {

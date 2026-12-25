@@ -136,16 +136,17 @@ the server ends at start with an error that names both versions, and the server
 you already have stays. Each registration from setup names its own Node.js, so
 with several installed (for example through nvm):
 
-- `coagent8 setup` or `repair`, run with a supported Node.js, replaces a
-  registration whose Node.js is refused and says so.
-- Anything else that would switch the runtime (a VS Code extension update,
-  rollback, pin, unpin or PATH integration) keeps the current one while such a
-  registration still works with it. The error names the client and both
-  versions: update that Node.js or run `coagent8 setup`.
+- `coagent8 setup` or `repair`, run with a supported Node.js, replaces a refused
+  registration of the clients it is run for, and of any other that the new
+  runtime would stop, and says so. One of a newer CoAgent8 stays. Adding or
+  updating CoAgent8 in a CLI chat from VS Code does the same.
+- A VS Code extension update, rollback, pin, unpin or PATH integration keeps the
+  current runtime while such a registration still works with it. The error names
+  the client and both versions: update that Node.js or run `coagent8 setup`.
 
-A registration you wrote yourself is never checked or changed, so one that runs
-the newest npm package, or the shared launcher with an older Node.js, can stop
-starting after an update.
+A registration you wrote yourself is never changed, though `setup` and `repair`
+start it to check it. One that runs the newest npm package, or the shared
+launcher with an older Node.js, can stop starting after an update.
 
 ### VS Code
 
