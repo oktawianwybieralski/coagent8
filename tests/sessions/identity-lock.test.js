@@ -16,6 +16,7 @@ const { createSession, getSessionFilePath } = require('../../src/sessions/sessio
 const { createTaskHandle } = require('../../src/sessions/tasks.ts');
 const { WRITER_RECORD_FILE } = require('../../src/sessions/writer.ts');
 const { deadPid } = require('../helpers/dead-pid.cjs');
+const { recordFile, storeRecord } = require('../helpers/records.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
@@ -124,7 +125,7 @@ const slowIdentityReads = (lease, ms) => `
 test('servers that stay alive reserve on one root without reading an identity under its lock', async () => {
   const servers = 6;
   const root = await createRoot({ maxCalls: servers - 1, maxConcurrent: 64 });
-  const lease = path.join(tempDir, 'delegations', 'roots', `${root.rootHandle}.json.lease`);
+  const lease = `${recordFile(root.rootHandle)}.lease`;
   // On the code before the fix the last server waits for 1 + 2 + 3 + 4 reads of the others, longer than the 5 s of the lock.
   const script = `${slowIdentityReads(lease, 700)}
     const { reserveRootTask } = require(${source('sessions/roots.ts')});
@@ -173,7 +174,7 @@ function onLivenessCheck(t, isSought, asked) {
 
 test('a server that joins between the questions and the lock makes the update start over', async t => {
   const { rootHandle } = await createRoot();
-  const file = path.join(tempDir, 'delegations', 'roots', `${rootHandle}.json`);
+  const file = recordFile(rootHandle);
   // The process that started this test lives as long as it does. Without an identity no program is needed.
   const joiner = { taskHandle: createTaskHandle(), pid: process.ppid, depth: 1, startedAt: new Date().toISOString() };
   const joined = JSON.stringify({ ...readRoot(rootHandle), calls: 1, tasks: [joiner] });
@@ -194,7 +195,7 @@ test('a server that joins between the questions and the lock makes the update st
   await withFileLock(file, async () => {
     // The call asks its questions before it first waits, which here is for this lock.
     reservation = reserveRootTask(rootHandle, { taskHandle: own, clock });
-    fs.writeFileSync(file, joined);
+    storeRecord(rootHandle, joined);
   });
   await reservation;
 
@@ -211,12 +212,12 @@ test('a server that joins between the questions and the lock makes the update st
 
 test('an update gives up unchanged when servers join in every round', async t => {
   const { rootHandle } = await createRoot();
-  const file = path.join(tempDir, 'delegations', 'roots', `${rootHandle}.json`);
+  const file = recordFile(rootHandle);
   const highest = deadPid();
   const joiner = pid => ({ taskHandle: createTaskHandle(), pid, depth: 1, startedAt: new Date().toISOString() });
   let newest = highest;
   let stored = JSON.stringify({ ...readRoot(rootHandle), tasks: [joiner(newest)] });
-  fs.writeFileSync(file, stored);
+  storeRecord(rootHandle, stored);
   // The question about the newest server is the moment in which the next one joins.
   onLivenessCheck(
     t,
@@ -225,7 +226,7 @@ test('an update gives up unchanged when servers join in every round', async t =>
       const record = JSON.parse(stored);
       record.tasks.push(joiner(--newest));
       stored = JSON.stringify(record);
-      fs.writeFileSync(file, stored);
+      storeRecord(rootHandle, stored);
     },
   );
   await assert.rejects(reserveRootTask(rootHandle, { taskHandle: createTaskHandle() }), { code: 'SESSION_BUSY' });
@@ -242,7 +243,7 @@ test('a slow identity read does not keep the writer lock', async () => {
 });
 
 test('a slow identity read does not keep the session lock', async () => {
-  const { sessionHandle } = createSession('codex', tempDir);
+  const { sessionHandle } = await createSession('codex', tempDir);
   await assertLockFreeWhileReading(
     getSessionFilePath(sessionHandle),
     `const turn = await require(${source('sessions/session.ts')}).acquireSessionTurn('${sessionHandle}');
@@ -271,7 +272,7 @@ test('a slow identity read does not keep the lock of a continued task', async ()
 
 // The sweep reads the identity only for a record with this PID, as one left by an earlier process.
 test('a slow identity read does not keep the history capacity lock', async () => {
-  const { sessionHandle } = createSession('codex', tempDir);
+  const { sessionHandle } = await createSession('codex', tempDir);
   const session = getSessionFilePath(sessionHandle);
   const history = path.join(tempDir, 'history');
   const log = path.join(history, `${sessionHandle}.jsonl`);

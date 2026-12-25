@@ -11,7 +11,7 @@ import {
   type ReviewIdentity,
 } from './types.js';
 import { getDataDir } from '../paths.js';
-import { atomicWrite, withFileLock, combineSignals, type FileLockOptions } from '../storage/lock.js';
+import { atomicWrite, combineSignals, type FileLockOptions } from '../storage/lock.js';
 import {
   PROVIDERS,
   ToolError,
@@ -27,6 +27,7 @@ import { canonicalPath } from '../workspace/identity.js';
 import { sanitizeHandle } from './identity.js';
 import { redactDiagnostic } from '../security/index.js';
 import { getSessionsDir, isProcessAlive, isRecordedProcessAlive, ownProcessIdentity, getSessionFilePath } from './activity.js';
+import { askNow, recordedProcessAlive, updateRecord, type ProcessAnswers, type RecordChange } from './record-update.js';
 
 export { getSessionsDir, isProcessAlive, isRecordedProcessAlive, getSessionFilePath };
 
@@ -107,16 +108,6 @@ function parseCompletedReview(raw: unknown): CompletedReview | undefined {
   };
 }
 const ownedTurns = new Map<string, string>();
-function saveSessionFile(file: string, record: SessionRecord): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.tmp.${crypto.randomUUID()}`;
-  try {
-    fs.writeFileSync(temp, JSON.stringify(record), { mode: 0o600, flag: 'wx' });
-    fs.renameSync(temp, file);
-  } finally {
-    fs.rmSync(temp, { force: true });
-  }
-}
 function parseSession(raw: unknown, handle: string): SessionRecord | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const s = raw as SessionRecord;
@@ -180,25 +171,29 @@ function readRecord(file: string, handle: string): SessionRecord | null {
     return null;
   }
 }
-function active(s: SessionRecord): boolean {
-  return isRecordedProcessAlive(s.activePid, s.activePidIdentity);
+function active(s: SessionRecord, answers: ProcessAnswers = askNow): boolean {
+  return recordedProcessAlive(s.activePid, s.activePidIdentity, answers);
 }
 /**
  * Whether an idle session has passed its retention lifetime. A rate-limited session stays alive
  * until its `resumeAfter` (bounded to {@link MAX_RATE_LIMIT_RESUME_MS} after `lastUsedAt`) plus
  * the normal idle lifetime (#330).
  */
-function isSessionIdleExpired(s: SessionRecord, now = Date.now()): boolean {
-  if (active(s)) return false;
+function isSessionIdleExpired(s: SessionRecord, answers: ProcessAnswers = askNow): boolean {
+  if (active(s, answers)) return false;
   const lastUsedMs = Date.parse(s.lastUsedAt);
   const expiresAt = rateLimitRetentionDeadlineMs(lastUsedMs, s.resumeAfter) ?? lastUsedMs + DEFAULT_SESSION_TTL_MS;
-  return now > expiresAt;
+  return Date.now() > expiresAt;
+}
+/** Whether a turn may continue this record. */
+function isUsable(s: SessionRecord, answers: ProcessAnswers = askNow): boolean {
+  return s.state !== 'closed' && s.state !== 'invalidated' && !isSessionIdleExpired(s, answers);
 }
 export function getSession(handle: string, options: GetSessionOptions = {}): SessionRecord | null {
   const file = getSessionFilePath(handle);
   if (!file) return null;
   const s = readRecord(file, handle);
-  if (!s || s.state === 'closed' || s.state === 'invalidated' || isSessionIdleExpired(s)) return null;
+  if (!s || !isUsable(s)) return null;
   if (
     (options.backend && s.backend !== options.backend) ||
     (options.workspace && canonicalPath(s.workspace) !== canonicalPath(options.workspace))
@@ -272,23 +267,26 @@ export function assertSessionNotExpired(
   }
 }
 
-async function withSessionLock<T>(
+/**
+ * Changes a session's record; `change` gets null when there is none or it is not valid.
+ * @returns What `change` found, or why nothing was changed, with the thrown error as `cause`.
+ */
+async function changeSession<T>(
   handle: string,
-  fn: (file: string) => T | Promise<T>,
+  change: (s: SessionRecord | null, answers: ProcessAnswers, file: string) => RecordChange<SessionRecord, T>,
   options?: number | AbortSignal | FileLockOptions | BackendReadContext,
-): Promise<SessionResult<T>> {
+): Promise<SessionResult<T> & { cause?: Error }> {
   const file = getSessionFilePath(handle);
   if (!file) return { ok: false, error: 'Invalid session handle format' };
-  // A first read under the lock could outlast other servers' waits for it (#417).
-  ownProcessIdentity();
   try {
-    return await withFileLock(
+    const data = await updateRecord({
       file,
-      async () => {
-        return { ok: true, data: await fn(file) };
-      },
+      read: () => readRecord(file, handle),
+      processes: (s, answers) => void (s && active(s, answers)),
+      change: (s, answers) => change(s, answers, file),
       options,
-    );
+    });
+    return { ok: true, data };
   } catch (err) {
     if (options !== undefined && typeof options !== 'number') {
       if (err instanceof ToolError) {
@@ -303,7 +301,7 @@ async function withSessionLock<T>(
         assertSessionNotExpired(effectiveSignal, budget, 'Session lock');
       }
     }
-    return { ok: false, error: (err as Error).message };
+    return { ok: false, error: (err as Error).message, cause: err as Error };
   }
 }
 /** The execution profile a session was created with; records without one are read-only. */
@@ -317,13 +315,17 @@ export function roleProfile(role: TaskRole): ExecutionProfile {
   return role === 'delegate' ? 'workspace-write' : 'read-only';
 }
 
-export function createSession(
+/**
+ * Creates a session record.
+ * @returns The record, once it is stored: a turn needs it to exist.
+ */
+export async function createSession(
   backend: string,
   workspace = process.cwd(),
   threadId: string | null = null,
   profile: ExecutionProfile = 'read-only',
   role?: TaskRole,
-): SessionRecord {
+): Promise<SessionRecord> {
   if (!PROVIDERS.includes(backend as (typeof PROVIDERS)[number])) throw new Error('Invalid session provider.');
   if (role && roleProfile(role) !== profile) throw new Error(`A ${role} session cannot run ${profile}.`);
   const handle = `syn_sess_${crypto.randomBytes(12).toString('hex')}`,
@@ -346,8 +348,38 @@ export function createSession(
     ...(role ? { role } : {}),
     ...(process.env.CLAUDE_CODE_SESSION_ID ? { callerSession: process.env.CLAUDE_CODE_SESSION_ID } : {}),
   };
-  saveSessionFile(getSessionFilePath(handle)!, s);
+  await atomicWrite(getSessionFilePath(handle)!, JSON.stringify(s));
   return s;
+}
+
+/** Removes the record of a session whose first turn did not start. */
+async function discardNewSession(handle: string): Promise<void> {
+  try {
+    await fsp.rm(getSessionFilePath(handle)!, { force: true });
+  } catch {
+    // The refusal of the turn is what the caller has to learn; the record expires.
+  }
+}
+
+/** Gives back a turn whose caller stopped waiting while it was acquired; a failure is only reported. */
+async function rollBackTurn(handle: string, token: string): Promise<void> {
+  const rollBack = () =>
+    changeSession(handle, s => {
+      if (s?.turnToken !== token) return { result: undefined };
+      s.turnToken = null;
+      s.activePid = null;
+      s.activeTurnAt = null;
+      s.state = 'idle';
+      s.turnCount = Math.max(0, (s.turnCount || 1) - 1);
+      s.lastUsedAt = new Date().toISOString();
+      return { write: s, result: undefined };
+    });
+  let rolledBack = await rollBack();
+  if (!rolledBack.ok) rolledBack = await rollBack();
+  if (ownedTurns.get(handle) === token) ownedTurns.delete(handle);
+  if (!rolledBack.ok) {
+    process.stderr.write(`Warning: failed to rollback session turn for ${handle}: ${rolledBack.error}\n`);
+  }
 }
 
 /**
@@ -355,11 +387,10 @@ export function createSession(
  * CoAgent8 server process (`process.pid`, not a backend CLI child PID) as `activePid`.
  *
  * Checks cancellation signals and execution budget before lock acquisition,
- * during the lock wait, and across synchronous boundaries immediately after write.
- * Atomic file writes (`atomicWrite` via `fs.rename`) represent uninterruptible OS
- * operations; if cancellation occurs across a write boundary, rollback to idle is
- * attempted and turn ownership is revoked. If rollback write fails due to OS I/O error,
- * the record remains until stale recovery reclaims it.
+ * during the lock wait, before the write and after it. The write itself cannot be
+ * interrupted; when the caller stopped waiting during it, a second update rolls the
+ * record back to idle and turn ownership is revoked. If that fails, the record remains
+ * until stale recovery reclaims it.
  *
  * @param handle - Valid session handle.
  * @param options - Optional timeout, cancellation signal, lock options, or read context (`EXEC-001-T09c`).
@@ -373,12 +404,11 @@ export async function acquireSessionTurn(
   const { effectiveSignal, budget } = parseSessionOptions(options);
   assertSessionNotExpired(effectiveSignal, budget, 'Session turn acquisition');
 
-  const locked = await withSessionLock(
+  const locked = await changeSession<SessionResult<{ token: string }>>(
     handle,
-    async file => {
-      const s = getSession(handle);
-      if (!s) return { ok: false, error: 'Invalid or expired session handle.' };
-      if (active(s)) return { ok: false, error: 'Session is currently busy executing another turn.' };
+    (s, answers) => {
+      if (!s || !isUsable(s, answers)) return { result: { ok: false, error: 'Invalid or expired session handle.' } };
+      if (active(s, answers)) return { result: { ok: false, error: 'Session is currently busy executing another turn.' } };
 
       assertSessionNotExpired(effectiveSignal, budget, 'Session turn acquisition');
 
@@ -391,32 +421,9 @@ export async function acquireSessionTurn(
       s.turnCount = (s.turnCount || 0) + 1;
       s.lastUsedAt = new Date().toISOString();
 
-      // Persist turn record atomically. `resumeAfter` stays on the record until the backend turn
-      // actually runs and finishes, so any failure before launch preserves rate-limit retention (#330).
-      // Note: atomicWrite and fs.rename are atomic OS operations that cannot be
-      // interrupted mid-stream without risking corrupted temporary state on disk.
-      await atomicWrite(file, JSON.stringify(s));
-
-      // Verify cancellation status immediately across synchronous boundary after write
-      if (isSessionExpired(effectiveSignal, budget)) {
-        s.turnToken = null;
-        s.activePid = null;
-        s.activeTurnAt = null;
-        s.state = 'idle';
-        s.turnCount = Math.max(0, (s.turnCount || 1) - 1);
-        s.lastUsedAt = new Date().toISOString();
-        try {
-          await atomicWrite(file, JSON.stringify(s));
-        } catch (rollbackErr) {
-          process.stderr.write(`Warning: failed to persist session rollback for ${handle}: ${(rollbackErr as Error).message}\n`);
-        } finally {
-          ownedTurns.delete(handle);
-        }
-        assertSessionNotExpired(effectiveSignal, budget, 'Session turn acquisition');
-      }
-
-      ownedTurns.set(handle, token);
-      return { ok: true, data: { token } };
+      // `resumeAfter` stays on the record until the backend turn actually runs and finishes, so any
+      // failure before launch preserves rate-limit retention (#330).
+      return { write: s, result: { ok: true, data: { token } }, stored: () => ownedTurns.set(handle, token) };
     },
     options,
   );
@@ -426,21 +433,27 @@ export async function acquireSessionTurn(
     return { ok: false, error: locked.error };
   }
 
+  const token = locked.data?.data?.token;
+  if (token && isSessionExpired(effectiveSignal, budget)) {
+    await rollBackTurn(handle, token);
+    assertSessionNotExpired(effectiveSignal, budget, 'Session turn acquisition');
+  }
   return locked.data!;
 }
 export async function releaseSessionTurn(handle: string, token = ownedTurns.get(handle)): Promise<SessionResult> {
-  const locked = await withSessionLock(handle, async file => {
-    const s = readRecord(file, handle);
-    if (!s) return fs.existsSync(file) ? { ok: false, error: 'Invalid session record prevents verifying turn release.' } : { ok: true };
-    if (!token || s.turnToken !== token || s.activePid !== process.pid) return { ok: false, error: 'Turn ownership mismatch.' };
+  const locked = await changeSession<SessionResult>(handle, (s, _answers, file) => {
+    if (!s) {
+      return {
+        result: fs.existsSync(file) ? { ok: false, error: 'Invalid session record prevents verifying turn release.' } : { ok: true },
+      };
+    }
+    if (!token || s.turnToken !== token || s.activePid !== process.pid) return { result: { ok: false, error: 'Turn ownership mismatch.' } };
     s.activePid = null;
     s.activeTurnAt = null;
     s.turnToken = null;
     if (s.state === 'running') s.state = 'idle';
     s.lastUsedAt = new Date().toISOString();
-    await atomicWrite(file, JSON.stringify(s));
-    ownedTurns.delete(handle);
-    return { ok: true };
+    return { write: s, result: { ok: true }, stored: () => ownedTurns.delete(handle) };
   });
   return locked.data || { ok: false, error: locked.error };
 }
@@ -449,10 +462,9 @@ export async function updateSession(
   updates: Partial<SessionRecord> = {},
   token = ownedTurns.get(handle),
 ): Promise<SessionRecord | null> {
-  const locked = await withSessionLock(handle, async file => {
-    const s = readRecord(file, handle);
-    if (!s) return null;
-    if (active(s) && (!token || token !== s.turnToken)) throw new Error('Turn ownership mismatch.');
+  const locked = await changeSession<SessionRecord | null>(handle, (s, answers) => {
+    if (!s) return { result: null };
+    if (active(s, answers) && (!token || token !== s.turnToken)) throw new Error('Turn ownership mismatch.');
     const allowed = [
       'threadId',
       'model',
@@ -470,10 +482,9 @@ export async function updateSession(
       if (!allowed.includes(key as (typeof allowed)[number])) throw new Error(`Immutable session field: ${key}`);
     const updated = parseSession({ ...s, ...updates, lastUsedAt: new Date().toISOString() }, handle);
     if (!updated) throw new Error('Invalid session update.');
-    await atomicWrite(file, JSON.stringify(updated));
-    return updated;
+    return { write: updated, result: updated };
   });
-  if (!locked.ok) throw new Error(locked.error);
+  if (!locked.ok) throw locked.cause ?? new Error(locked.error);
   return locked.data || null;
 }
 /**
@@ -481,22 +492,20 @@ export async function updateSession(
  * @param options - `keepHistory` spares the history of this session in that sweep, for a caller that
  * removes it next and reports what it removed.
  * @returns False when the session is unknown or already closed.
- * @throws When the session is busy, belongs to another workspace or its lock stays held.
+ * @throws When the session is busy, belongs to another workspace, kept changing or its lock stays held.
  */
 export async function closeSession(handle: string, workspace?: string, options: { keepHistory?: boolean } = {}): Promise<boolean> {
-  const locked = await withSessionLock(handle, async file => {
-    const s = readRecord(file, handle);
-    if (!s) return false;
+  const locked = await changeSession<boolean>(handle, (s, answers) => {
+    if (!s) return { result: false };
     if (workspace && canonicalPath(s.workspace) !== canonicalPath(workspace)) throw new Error('Session workspace mismatch.');
-    if (s.state === 'closed') return false;
-    if (active(s)) throw new Error('Cannot close session: busy executing another turn.');
+    if (s.state === 'closed') return { result: false };
+    if (active(s, answers)) throw new Error('Cannot close session: busy executing another turn.');
     s.state = 'closed';
     s.threadId = null;
     s.turnToken = null;
-    await atomicWrite(file, JSON.stringify(s));
-    return true;
+    return { write: s, result: true };
   });
-  if (!locked.ok) throw new Error(locked.error);
+  if (!locked.ok) throw locked.cause ?? new Error(locked.error);
   if (locked.data) {
     invalidateHistoryCache(handle);
     // Closing succeeded; reclaiming history space is maintenance and only reported.
@@ -512,10 +521,8 @@ export async function closeSession(handle: string, workspace?: string, options: 
  * Resolves or initializes a session and atomically acquires exclusive turn ownership.
  *
  * Checks cancellation signals and execution budget before creating or resolving session,
- * during lock acquisition waits, and across synchronous boundaries immediately after write.
- * Atomic file writes (`atomicWrite` via `fs.rename`) represent uninterruptible OS
- * operations; if cancellation occurs across a write boundary, rollback to idle is
- * attempted, any newly initialized empty session file is removed, and turn token is revoked.
+ * during lock acquisition waits, and after the write, which cannot be interrupted: when the
+ * caller stopped waiting meanwhile, the turn is rolled back and a newly created session is removed.
  *
  * @param handle - Optional existing session handle to resume.
  * @param backend - Target CLI provider (default: 'codex').
@@ -536,7 +543,7 @@ export async function acquireAndResolveSession(
   assertSessionNotExpired(effectiveSignal, budget, 'Session acquisition');
 
   const isNewSession = !handle;
-  const s = handle ? getSession(handle, { backend, workspace }) : createSession(backend, workspace, null, profile, role);
+  const s = handle ? getSession(handle, { backend, workspace }) : await createSession(backend, workspace, null, profile, role);
   if (!s) return { error: 'Invalid or expired session handle (workspace/provider mismatch or invalidation).' };
   if (sessionProfile(s) !== profile) return { error: `The session was started ${sessionProfile(s)} and cannot run a ${profile} turn.` };
 
@@ -544,74 +551,29 @@ export async function acquireAndResolveSession(
   try {
     acquired = await acquireSessionTurn(s.sessionHandle, options);
   } catch (err) {
-    if (isNewSession) {
-      const file = getSessionFilePath(s.sessionHandle);
-      if (file) {
-        try {
-          fs.rmSync(file, { force: true });
-        } catch {
-          /* ignore cleanup error */
-        }
-      }
-    }
+    if (isNewSession) await discardNewSession(s.sessionHandle);
     throw err;
   }
 
   if (!acquired.ok) {
-    if (isNewSession) {
-      const file = getSessionFilePath(s.sessionHandle);
-      if (file) {
-        try {
-          fs.rmSync(file, { force: true });
-        } catch {
-          /* ignore cleanup error */
-        }
-      }
-    }
+    if (isNewSession) await discardNewSession(s.sessionHandle);
     return { error: acquired.error };
   }
 
   if (isSessionExpired(effectiveSignal, budget)) {
-    if (acquired.data?.token) {
-      const rollbackTurn = async (file: string) => {
-        const rec = readRecord(file, s.sessionHandle);
-        if (rec && rec.turnToken === acquired.data?.token) {
-          rec.activePid = null;
-          rec.activeTurnAt = null;
-          rec.turnToken = null;
-          rec.state = 'idle';
-          rec.turnCount = Math.max(0, (rec.turnCount || 1) - 1);
-          rec.lastUsedAt = new Date().toISOString();
-          await atomicWrite(file, JSON.stringify(rec));
-          ownedTurns.delete(s.sessionHandle);
-        }
-      };
-      let rollbackResult = await withSessionLock(s.sessionHandle, rollbackTurn);
-      if (!rollbackResult.ok) {
-        rollbackResult = await withSessionLock(s.sessionHandle, rollbackTurn);
-      }
-      ownedTurns.delete(s.sessionHandle);
-      if (!rollbackResult.ok) {
-        process.stderr.write(`Warning: failed to rollback session turn for ${s.sessionHandle}: ${rollbackResult.error}\n`);
-      }
-    }
-    if (isNewSession) {
-      const file = getSessionFilePath(s.sessionHandle);
-      if (file) {
-        try {
-          fs.rmSync(file, { force: true });
-        } catch {
-          /* ignore cleanup error */
-        }
-      }
-    }
+    if (acquired.data) await rollBackTurn(s.sessionHandle, acquired.data.token);
+    if (isNewSession) await discardNewSession(s.sessionHandle);
     assertSessionNotExpired(effectiveSignal, budget, 'Session acquisition');
   }
 
   return { session: getSession(s.sessionHandle)! };
 }
-export function resolveOrInitSession(handle?: string | null, backend = 'codex', workspace = process.cwd()): AcquireSessionResult {
-  const s = handle ? getSession(handle, { backend, workspace }) : createSession(backend, workspace);
+export async function resolveOrInitSession(
+  handle?: string | null,
+  backend = 'codex',
+  workspace = process.cwd(),
+): Promise<AcquireSessionResult> {
+  const s = handle ? getSession(handle, { backend, workspace }) : await createSession(backend, workspace);
   return s ? { session: s } : { error: 'Invalid or expired session handle.' };
 }
 
@@ -681,38 +643,37 @@ export async function cancelSession(handle: string, workspace?: string): Promise
   if (outcome === 'timed_out') {
     throw new Error(`Session '${sanitized}' execution cancellation timed out; active processes may still be running.`);
   }
-  let released = false;
 
   // 2. Validate external process and reset running state under session lock
-  const locked = await withSessionLock(sanitized, async f => {
-    const s = readRecord(f, sanitized);
-    if (!s) return;
+  const locked = await changeSession<boolean>(sanitized, (s, answers) => {
+    if (!s) return { result: false };
 
-    if (s.activePid && s.activePid !== process.pid && isRecordedProcessAlive(s.activePid, s.activePidIdentity)) {
+    if (s.activePid && s.activePid !== process.pid && active(s, answers)) {
       throw new Error(`Cannot cancel session '${sanitized}': actively running in another CoAgent8 server process (PID ${s.activePid}).`);
     }
 
-    if (targetToken ? s.turnToken === targetToken : !s.turnToken && (s.state === 'running' || s.activePid)) {
+    const release = targetToken ? s.turnToken === targetToken : !s.turnToken && Boolean(s.state === 'running' || s.activePid);
+    if (release) {
       s.state = 'idle';
       s.activePid = null;
       s.turnToken = null;
       s.activeTurnAt = null;
       s.lastUsedAt = new Date().toISOString();
-      await atomicWrite(f, JSON.stringify(s));
-      released = true;
     }
-
-    if (targetToken && ownedTurns.get(sanitized) === targetToken) {
-      ownedTurns.delete(sanitized);
-    } else if (!targetToken && !s.turnToken) {
-      ownedTurns.delete(sanitized);
-    }
+    return {
+      ...(release ? { write: s } : {}),
+      result: release,
+      stored: () => {
+        if (targetToken ? ownedTurns.get(sanitized) === targetToken : !s.turnToken) ownedTurns.delete(sanitized);
+      },
+    };
   });
   if (!locked.ok) {
-    throw new Error(`Failed to lock session during cancellation: ${locked.error}`);
+    const message = `Failed to lock session during cancellation: ${locked.error}`;
+    throw locked.cause instanceof ToolError ? new ToolError(locked.cause.code, message, { cause: locked.cause }) : new Error(message);
   }
 
-  return outcome === 'settled' || released
+  return outcome === 'settled' || locked.data
     ? { cancelled: true, message: `Session '${sanitized}' execution cancelled and resources released.` }
     : { cancelled: false, message: `Session '${sanitized}' has no running turn; nothing to cancel.` };
 }
@@ -787,13 +748,11 @@ async function sweepExpiredSessions(dir: string): Promise<void> {
     for (const name of await fsp.readdir(dir)) {
       if (!name.endsWith('.json') || !sanitizeHandle(name.slice(0, -5))) continue;
       const handle = name.slice(0, -5);
-      await withSessionLock(handle, async file => {
-        const s = readRecord(file, handle);
-        if (s && isSessionIdleExpired(s)) {
-          await fsp.rm(file, { force: true });
-          invalidateHistoryCache(handle);
-        }
-      });
+      await changeSession<void>(handle, (s, answers) =>
+        s && isSessionIdleExpired(s, answers)
+          ? { remove: true, result: undefined, stored: () => invalidateHistoryCache(handle) }
+          : { result: undefined },
+      );
     }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;

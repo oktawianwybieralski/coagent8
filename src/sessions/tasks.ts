@@ -3,8 +3,8 @@
  *
  * @remarks
  * A record is written before a waiter can see the worker finish, so a wake-up finds the
- * complete result, or the note that it could not be stored. It outlives the MCP request, not the
- * server: a running record whose server process is gone reads as `interrupted`.
+ * complete result, or the note that it could not be stored. The work outlives the MCP request, not the
+ * server; the record stays, and a running one whose server process is gone reads as `interrupted`.
  *
  * @packageDocumentation
  */
@@ -15,11 +15,12 @@ import path from 'node:path';
 import { ToolError, errorCodeOf, type ReviewVerdict, type TaskRole, type TimeoutBound } from '../contracts/index.js';
 import { getDataDir } from '../paths.js';
 import { redactDiagnostic } from '../security/redaction.js';
-import { atomicWrite, withFileLock } from '../storage/lock.js';
+import { atomicWrite } from '../storage/lock.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { canonicalPath } from '../workspace/identity.js';
-import { isRecordedProcessAlive, ownProcessIdentity } from './activity.js';
+import { ownProcessIdentity } from './activity.js';
 import { sweepRecords } from './record-sweep.js';
+import { askNow, recordedProcessAlive, updateRecord, type ProcessAnswers, type RecordChange } from './record-update.js';
 import { rateLimitRetentionDeadlineMs } from './session.js';
 
 /**
@@ -195,8 +196,8 @@ export function isTaskFinished(state: TaskState): boolean {
 const activeContinuationClaims = new Map<string, string>();
 
 /** Shared liveness check for process-owned file claims (`claimTaskRequest`, `claimTaskContinuation`). */
-function isClaimHolderAlive(pid: unknown, identity: unknown): boolean {
-  return typeof pid === 'number' && isRecordedProcessAlive(pid, typeof identity === 'string' ? identity : undefined);
+function isClaimHolderAlive(pid: unknown, identity: unknown, answers: ProcessAnswers = askNow): boolean {
+  return typeof pid === 'number' && recordedProcessAlive(pid, typeof identity === 'string' ? identity : undefined, answers);
 }
 
 /** Whether a task record or end note already exists on disk for `handle`. */
@@ -215,7 +216,7 @@ function hasTaskRecord(handle: string): boolean {
  * owner died or released it in this process (for example after a failed rollback write) is stale
  * and may be taken over.
  */
-export function activeContinuationOf(task: DelegationTask): string | undefined {
+export function activeContinuationOf(task: DelegationTask, answers: ProcessAnswers = askNow): string | undefined {
   const successor = task.continuedBy;
   if (!successor) return undefined;
   if (hasTaskRecord(successor)) return successor;
@@ -224,7 +225,28 @@ export function activeContinuationOf(task: DelegationTask): string | undefined {
     const sameIdentity = !task.continuedByIdentity || task.continuedByIdentity === ownProcessIdentity();
     return sameIdentity && activeContinuationClaims.get(task.taskHandle) === successor ? successor : undefined;
   }
-  return isClaimHolderAlive(task.continuedByPid, task.continuedByIdentity) ? successor : undefined;
+  return isClaimHolderAlive(task.continuedByPid, task.continuedByIdentity, answers) ? successor : undefined;
+}
+
+/**
+ * Changes a task record. `change` gets it as {@link readTask} shows it, or null when there is none.
+ * @param processes - What else `change` asks about processes.
+ */
+function updateTask<T>(
+  handle: string,
+  change: (task: DelegationTask | null, answers: ProcessAnswers) => RecordChange<DelegationTask, T>,
+  processes?: (task: DelegationTask, answers: ProcessAnswers) => void,
+): Promise<T> {
+  const shown = (task: DelegationTask | null, answers: ProcessAnswers) => task && asShown(task, answers);
+  return updateRecord({
+    file: taskFile(handle),
+    read: () => readStoredTask(handle),
+    processes: (stored, answers) => {
+      const task = shown(stored, answers);
+      if (task) processes?.(task, answers);
+    },
+    change: (stored, answers) => change(shown(stored, answers), answers),
+  });
 }
 
 /**
@@ -241,16 +263,12 @@ async function confirmTaskContinuation(taskHandle: string, successorHandle: stri
   }
   if (!preview || preview.continuedBy !== successorHandle) return;
   if (preview.continuedByPid === undefined && preview.continuedByIdentity === undefined) return;
-  const file = taskFile(taskHandle);
-  // A first read under the lock could outlast other servers' waits for it (#417).
-  ownProcessIdentity();
   try {
-    await withFileLock(file, async () => {
-      const current = readTask(taskHandle);
-      if (!current || current.continuedBy !== successorHandle) return;
-      if (current.continuedByPid === undefined && current.continuedByIdentity === undefined) return;
+    await updateTask(taskHandle, current => {
+      if (!current || current.continuedBy !== successorHandle) return { result: undefined };
+      if (current.continuedByPid === undefined && current.continuedByIdentity === undefined) return { result: undefined };
       const { continuedByPid: _pid, continuedByIdentity: _id, ...confirmed } = current;
-      await atomicWrite(file, JSON.stringify(confirmed));
+      return { write: confirmed, result: undefined };
     });
   } catch (err) {
     process.stderr.write(
@@ -284,16 +302,12 @@ export async function writeTask(task: DelegationTask): Promise<void> {
  * or has an active or confirmed continuation.
  */
 export async function claimTaskContinuation(taskHandle: string, successorHandle: string): Promise<DelegationTask> {
-  const file = taskFile(taskHandle);
-  // A first read under the lock could outlast other servers' waits for it (#417).
-  ownProcessIdentity();
-  return withFileLock(file, async () => {
-    const current = readTask(taskHandle);
+  const claim = (current: DelegationTask | null, answers: ProcessAnswers): RecordChange<DelegationTask, DelegationTask> => {
     if (!current) throw new ToolError('SESSION_INVALID', `No task ${taskHandle.slice(0, 80)}.`);
     if (current.state === 'running') {
       throw new ToolError('SESSION_BUSY', `Task ${taskHandle} is still running; wait for it to finish before continuing it.`);
     }
-    const existing = activeContinuationOf(current);
+    const existing = activeContinuationOf(current, answers);
     if (existing) {
       throw new ToolError('SESSION_BUSY', `Task ${taskHandle} was already continued by ${existing}; send to ${existing} instead.`);
     }
@@ -305,10 +319,9 @@ export async function claimTaskContinuation(taskHandle: string, successorHandle:
       continuedByPid: process.pid,
       ...(identity ? { continuedByIdentity: identity } : {}),
     };
-    await atomicWrite(file, JSON.stringify(updated));
-    activeContinuationClaims.set(taskHandle, successorHandle);
-    return updated;
-  });
+    return { write: updated, result: updated, stored: () => activeContinuationClaims.set(taskHandle, successorHandle) };
+  };
+  return updateTask(taskHandle, claim, activeContinuationOf);
 }
 
 /**
@@ -319,14 +332,10 @@ export async function releaseTaskContinuation(taskHandle: string, successorHandl
   if (activeContinuationClaims.get(taskHandle) === successorHandle) {
     activeContinuationClaims.delete(taskHandle);
   }
-  const file = taskFile(taskHandle);
-  // A first read under the lock could outlast other servers' waits for it (#417).
-  ownProcessIdentity();
-  await withFileLock(file, async () => {
-    const current = readTask(taskHandle);
-    if (!current || current.continuedBy !== successorHandle || hasTaskRecord(successorHandle)) return;
+  await updateTask(taskHandle, current => {
+    if (!current || current.continuedBy !== successorHandle || hasTaskRecord(successorHandle)) return { result: undefined };
     const { continuedBy: _removed, continuedByPid: _pid, continuedByIdentity: _id, ...rest } = current;
-    await atomicWrite(file, JSON.stringify(rest));
+    return { write: rest, result: undefined };
   });
 }
 
@@ -437,22 +446,18 @@ export async function stripSessionTaskTexts(
       skippedRunning.push(task.taskHandle);
       continue;
     }
-    const file = taskFile(handle);
-    // The read of a running task inside the lock can need this server's identity (#417).
-    ownProcessIdentity();
-    await withFileLock(file, async () => {
-      const current = readTask(handle);
-      if (!current || current.sessionHandle !== sessionHandle) return;
-      if (canonicalWorkspace && canonicalPath(current.workspace) !== canonicalWorkspace) return;
-      if (current.originalTask === undefined && current.messages === undefined && current.queuedMessages === undefined) return;
-      if (!isTaskFinished(current.state)) {
-        skippedRunning.push(current.taskHandle);
-        return;
+    const outcome = await updateTask<'stripped' | 'running' | undefined>(handle, current => {
+      if (!current || current.sessionHandle !== sessionHandle) return { result: undefined };
+      if (canonicalWorkspace && canonicalPath(current.workspace) !== canonicalWorkspace) return { result: undefined };
+      if (current.originalTask === undefined && current.messages === undefined && current.queuedMessages === undefined) {
+        return { result: undefined };
       }
+      if (!isTaskFinished(current.state)) return { result: 'running' };
       const { originalTask: _task, messages: _messages, queuedMessages: _queued, nativeSessionId: _native, ...rest } = current;
-      await atomicWrite(file, JSON.stringify({ ...rest, result: withoutNoticeTexts(rest.result) }));
-      stripped++;
+      return { write: { ...rest, result: withoutNoticeTexts(rest.result) }, result: 'stripped' };
     });
+    if (outcome === 'stripped') stripped++;
+    else if (outcome === 'running') skippedRunning.push(task.taskHandle);
   }
   return { stripped, skippedRunning };
 }
@@ -503,13 +508,22 @@ export async function forgetNativeSession(sessionHandle: string, workspace: stri
   if (nativeSessionId) closed.add(nativeSessionId);
   for (const { file, task } of holders) {
     if (!closed.has(task.nativeSessionId)) continue;
-    await withFileLock(file, async () => {
-      const current = read(file);
-      if (!current || !closed.has(current.nativeSessionId)) return;
-      const { nativeSessionId: _removed, ...rest } = current;
-      await atomicWrite(file, JSON.stringify(rest));
+    await updateRecord({
+      file,
+      read: () => read(file),
+      change: current => {
+        if (!current || !closed.has(current.nativeSessionId)) return { result: undefined };
+        const { nativeSessionId: _removed, ...rest } = current;
+        return { write: rest, result: undefined };
+      },
     });
   }
+}
+
+interface RequestClaim {
+  pid?: unknown;
+  identity?: unknown;
+  token?: unknown;
 }
 
 /**
@@ -523,32 +537,32 @@ export async function forgetNativeSession(sessionHandle: string, workspace: stri
 export async function claimTaskRequest(handle: string): Promise<() => Promise<void>> {
   const file = `${taskFile(handle)}.starting`;
   const token = crypto.randomUUID();
-  const readHolder = (): { pid?: unknown; identity?: unknown; token?: unknown } | null => {
+  const readHolder = (): RequestClaim | null => {
     try {
-      return JSON.parse(readBoundedFileSync(file, 1024)) as { pid?: unknown; identity?: unknown; token?: unknown };
+      return JSON.parse(readBoundedFileSync(file, 1024)) as RequestClaim;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      // Written atomically under this lock, so unreadable means damaged, and nobody can own it.
+      // A claim that cannot be read or parsed, also when the system refuses the read, counts as one without an owner.
       return {};
     }
   };
-  // A first read under the lock could outlast other servers' waits for it (#417).
-  ownProcessIdentity();
-  await withFileLock(file, async () => {
-    const holder = readHolder();
-    if (holder && isClaimHolderAlive(holder.pid, holder.identity)) {
-      throw new ToolError('SESSION_BUSY', 'The same request_id is still starting; read its task shortly.');
-    }
-    await atomicWrite(file, JSON.stringify({ pid: process.pid, identity: ownProcessIdentity(), token }));
+  await updateRecord({
+    file,
+    read: readHolder,
+    processes: (holder, answers) => void isClaimHolderAlive(holder?.pid, holder?.identity, answers),
+    change: (holder, answers) => {
+      if (isClaimHolderAlive(holder?.pid, holder?.identity, answers)) {
+        throw new ToolError('SESSION_BUSY', 'The same request_id is still starting; read its task shortly.');
+      }
+      return { write: { pid: process.pid, identity: ownProcessIdentity(), token }, result: undefined };
+    },
   });
   let released = false;
   return async () => {
     if (released) return;
     released = true;
     try {
-      await withFileLock(file, async () => {
-        if (readHolder()?.token === token) fs.rmSync(file, { force: true });
-      });
+      await updateRecord({ file, read: readHolder, change: holder => ({ remove: holder?.token === token, result: undefined }) });
     } catch (err) {
       process.stderr.write(`CoAgent8: the claim on ${handle} was not removed: ${(err as Error).message}\n`);
     }
@@ -676,12 +690,12 @@ function removeEndNote(handle: string): void {
 }
 
 /** Removes end notes past the retention of task records. */
-function pruneEndNotes(now: number): void {
+async function pruneEndNotes(now: number): Promise<void> {
   const dir = endNotesDir(false);
   if (!dir) return;
   // A waiter can name any directory: only files named like a note are removed.
   const notes = fs.readdirSync(dir).filter(name => END_NOTE_FILE.test(name));
-  sweepRecords(notes, name => {
+  await sweepRecords(notes, name => {
     const file = path.join(dir, name);
     const modified = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
     if (modified !== undefined && now - modified >= TASK_RETENTION_MS) fs.rmSync(file, { force: true });
@@ -702,14 +716,11 @@ function isTaskShaped(value: unknown): value is DelegationTask {
 }
 
 /**
- * Reads a task record.
- * @param handle - The task handle.
- * @returns The record, or null when there is none. A running record of a dead server reads as
- * `interrupted`: the worker ended with its server, and partial changes stay for inspection.
+ * Reads a task record with the state it was stored in, or its end note.
  * @throws `PROTOCOL_ERROR` for a record without an end note that is damaged or that the system refuses to
  * read, `INPUT_LIMIT` for a malformed handle.
  */
-export function readTask(handle: string): DelegationTask | null {
+function readStoredTask(handle: string): DelegationTask | null {
   const file = taskFile(handle);
   let task: DelegationTask;
   try {
@@ -739,7 +750,26 @@ export function readTask(handle: string): DelegationTask | null {
       ...(queuedMessages !== undefined ? { queuedMessages } : {}),
     };
   }
-  return isRecordedProcessAlive(task.serverPid, task.serverIdentity) ? task : { ...task, state: 'interrupted' };
+  return task;
+}
+
+/** A stored record as readers see it: a running one of a dead server is `interrupted`. */
+function asShown(task: DelegationTask, answers: ProcessAnswers = askNow): DelegationTask {
+  if (task.state !== 'running') return task;
+  return recordedProcessAlive(task.serverPid, task.serverIdentity, answers) ? task : { ...task, state: 'interrupted' };
+}
+
+/**
+ * Reads a task record.
+ * @param handle - The task handle.
+ * @returns The record, or null when there is none. A running record of a dead server reads as
+ * `interrupted`: the worker ended with its server, and partial changes stay for inspection.
+ * @throws `PROTOCOL_ERROR` for a record without an end note that is damaged or that the system refuses to
+ * read, `INPUT_LIMIT` for a malformed handle.
+ */
+export function readTask(handle: string): DelegationTask | null {
+  const task = readStoredTask(handle);
+  return task && asShown(task);
 }
 
 /**
@@ -834,34 +864,43 @@ export function rateLimitedNotice(task: DelegationTask): string {
   return lines.join('\n');
 }
 
+/** When a file was last written, or undefined when it does not exist. */
+function modifiedMs(file: string): number | undefined {
+  return fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+}
+
 /** Removes one old task record or claim; see {@link pruneTasks}. */
-function pruneTaskFile(name: string, now: number): void {
+async function pruneTaskFile(name: string, now: number): Promise<void> {
   const file = path.join(tasksDir(), name);
-  const modified = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
-  if (modified === undefined || now - modified < TASK_RETENTION_MS) return;
+  const isPast = (modified: number | undefined): modified is number => modified !== undefined && now - modified >= TASK_RETENTION_MS;
+  // Most files are recent: they are told without their lock.
+  if (!isPast(modifiedMs(file))) return;
   // A claim left by a dead process is taken over by its request; one that never returns ages out.
-  if (!name.endsWith('.json.starting')) {
-    const task = readTask(name.slice(0, -'.json'.length));
-    if (!task || !isTaskFinished(task.state)) return;
-    // Keep a rate_limited task record until its bounded resumeAfter plus the session's idle lifetime (#330).
-    if (task.state === 'rate_limited' && task.resumeAfter) {
-      const finishedMs = task.finishedAt ? Date.parse(task.finishedAt) : Number.NaN;
-      const anchorMs = Number.isFinite(finishedMs) ? finishedMs : modified;
-      const keepUntil = rateLimitRetentionDeadlineMs(anchorMs, task.resumeAfter);
-      if (keepUntil !== null && now <= keepUntil) return;
-    }
+  if (name.endsWith('.json.starting')) {
+    await updateRecord({ file, read: () => modifiedMs(file), change: modified => ({ remove: isPast(modified), result: undefined }) });
+    return;
   }
-  fs.rmSync(file, { force: true });
+  const handle = name.slice(0, -'.json'.length);
+  await updateRecord({
+    file,
+    read: () => ({ modified: modifiedMs(file), task: readStoredTask(handle) }),
+    processes: ({ task }, answers) => void (task && asShown(task, answers)),
+    change: ({ modified, task }, answers) => ({
+      remove: isPast(modified) && task !== null && isTaskPastRetention(asShown(task, answers), modified, now),
+      result: undefined,
+    }),
+  });
 }
 
 /**
  * Removes finished task records past their retention, with old claims and end notes. One that cannot be
  * removed, or that cannot be read and has no end note to tell its state, is named in a warning and stays.
  * @param now - Reference time in epoch milliseconds.
+ * @throws When the end notes or the records cannot be listed.
  */
-export function pruneTasks(now = Date.now()): void {
+export async function pruneTasks(now = Date.now()): Promise<void> {
   try {
-    pruneEndNotes(now);
+    await pruneEndNotes(now);
   } finally {
     // The notes are in another directory: a failure to list them says nothing about the records.
     let names: string[] = [];
@@ -873,6 +912,16 @@ export function pruneTasks(now = Date.now()): void {
     const stored = names.filter(
       name => name.endsWith('.json.starting') || (name.endsWith('.json') && TASK_HANDLE.test(name.slice(0, -'.json'.length))),
     );
-    sweepRecords(stored, name => pruneTaskFile(name, now));
+    await sweepRecords(stored, name => pruneTaskFile(name, now));
   }
+}
+
+/** Whether a task record whose file is past the retention may go. */
+function isTaskPastRetention(task: DelegationTask, modified: number, now: number): boolean {
+  if (!isTaskFinished(task.state)) return false;
+  // Keep a rate_limited task record until its bounded resumeAfter plus the session's idle lifetime (#330).
+  if (task.state !== 'rate_limited' || !task.resumeAfter) return true;
+  const finishedMs = task.finishedAt ? Date.parse(task.finishedAt) : Number.NaN;
+  const keepUntil = rateLimitRetentionDeadlineMs(Number.isFinite(finishedMs) ? finishedMs : modified, task.resumeAfter);
+  return keepUntil === null || now > keepUntil;
 }

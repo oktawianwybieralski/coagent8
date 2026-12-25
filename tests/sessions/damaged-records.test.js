@@ -11,7 +11,7 @@ process.env.coagent8_END_NOTES_DIR = path.join(tempDir, 'notes');
 
 const { pruneTasks } = require('../../src/sessions/tasks.ts');
 const { findRootOfSession, findRootOfTask, pruneRoots } = require('../../src/sessions/roots.ts');
-const { DEFAULT_ROOT_LIMITS } = require('../../src/contracts/execution.ts');
+const records = require('../helpers/records.cjs');
 
 const tasksDir = path.join(process.env.coagent8_DIR, 'delegations');
 const rootsDir = path.join(tasksDir, 'roots');
@@ -29,42 +29,33 @@ const rootOf = digit => `root_${digit.repeat(32)}`;
 const sessionOf = digit => `syn_sess_${digit.repeat(24)}`;
 
 function storeTask(digit, text) {
-  const file = path.join(tasksDir, `${taskOf(digit)}.json`);
-  const task = {
-    schemaVersion: 1,
+  const file = records.recordFile(taskOf(digit));
+  const task = records.taskRecord({
     taskHandle: taskOf(digit),
-    state: 'completed',
     workspace: tempDir,
     sessionHandle: sessionOf(digit),
-    backend: 'codex',
-    model: null,
-    serverPid: process.pid,
     startedAt: LONG_AGO.toISOString(),
     finishedAt: LONG_AGO.toISOString(),
     originalTask: 'PRIVATE',
-  };
-  fs.writeFileSync(file, text ?? JSON.stringify(task));
+  });
+  records.storeRecord(taskOf(digit), text ?? task);
   fs.utimesSync(file, LONG_AGO, LONG_AGO);
   return file;
 }
 
 function rootRecord(digit) {
   const at = LONG_AGO.toISOString();
-  return {
-    schemaVersion: 1,
+  return records.rootRecord({
     rootHandle: rootOf(digit),
-    state: 'open',
-    limits: DEFAULT_ROOT_LIMITS,
     createdAt: at,
     calls: 1,
     tasks: [{ taskHandle: taskOf(digit), sessionHandle: sessionOf(digit), pid: process.pid, depth: 1, startedAt: at, endedAt: at }],
-  };
+  });
 }
 
 function storeRoot(digit, text) {
-  const file = path.join(rootsDir, `${rootOf(digit)}.json`);
-  fs.writeFileSync(file, text ?? JSON.stringify(rootRecord(digit)));
-  return file;
+  records.storeRecord(rootOf(digit), text ?? rootRecord(digit));
+  return records.recordFile(rootOf(digit));
 }
 
 const DAMAGED_ROOTS = {
@@ -76,11 +67,11 @@ const DAMAGED_ROOTS = {
 };
 
 /** The lines that `run` writes to stderr. */
-function warningsOf(t, run) {
+async function warningsOf(t, run) {
   let text = '';
   const { mock } = t.mock.method(process.stderr, 'write', chunk => ((text += chunk), true));
   try {
-    run();
+    await run();
   } finally {
     mock.restore();
   }
@@ -92,9 +83,9 @@ for (const [kind, store, sweep, texts] of [
   ['roots', storeRoot, pruneRoots, DAMAGED_ROOTS],
 ]) {
   for (const [damage, text] of Object.entries(texts)) {
-    test(`the sweep of old ${kind} leaves a damaged record (${damage}), names it once and removes the others`, t => {
+    test(`the sweep of old ${kind} leaves a damaged record (${damage}), names it once and removes the others`, async t => {
       const [before, damaged, after] = [store('a'), store('b', text), store('c')];
-      const warnings = warningsOf(t, () => sweep());
+      const warnings = await warningsOf(t, () => sweep());
       assert.deepEqual([before, damaged, after].map(fs.existsSync), [false, true, false]);
       assert.equal(fs.readFileSync(damaged, 'utf8'), text);
       assert.equal(warnings.length, 1, warnings.join('\n'));
@@ -102,7 +93,7 @@ for (const [kind, store, sweep, texts] of [
     });
   }
 
-  test(`the sweep of old ${kind} goes on after a file that cannot be removed`, t => {
+  test(`the sweep of old ${kind} goes on after a file that cannot be removed`, async t => {
     const [before, held, after] = [store('a'), store('b'), store('c')];
     const { rmSync } = fs;
     const { mock } = t.mock.method(fs, 'rmSync', (file, ...rest) => {
@@ -111,7 +102,7 @@ for (const [kind, store, sweep, texts] of [
     });
     let warnings;
     try {
-      warnings = warningsOf(t, () => sweep());
+      warnings = await warningsOf(t, () => sweep());
     } finally {
       mock.restore();
     }
@@ -201,13 +192,13 @@ for (const [name, find, value] of [
   });
 }
 
-test('the sweeps tell a record the system does not let them read from a damaged one', t => {
+test('the sweeps tell a record the system does not let them read from a damaged one', async t => {
   for (const [sweep, dir, handleOf, store] of [
     [pruneTasks, tasksDir, taskOf, storeTask],
     [pruneRoots, rootsDir, rootOf, storeRoot],
   ]) {
     const files = [store('b', DAMAGED['cut text']), refuseRead(dir, handleOf('c'))];
-    const [damaged, refused, ...rest] = warningsOf(t, () => sweep());
+    const [damaged, refused, ...rest] = await warningsOf(t, () => sweep());
     assert.deepEqual(rest, []);
     assert.ok(damaged.includes(handleOf('b')) && /is not valid\./.test(damaged), damaged);
     assert.ok(refused.includes(handleOf('c')) && REFUSED.test(refused), refused);
@@ -215,7 +206,7 @@ test('the sweeps tell a record the system does not let them read from a damaged 
   }
 });
 
-test('old tasks are removed also when the end notes cannot be listed', t => {
+test('old tasks are removed also when the end notes cannot be listed', async t => {
   const notes = process.env.coagent8_END_NOTES_DIR;
   fs.mkdirSync(notes, { recursive: true, mode: 0o700 });
   const old = storeTask('a');
@@ -224,6 +215,6 @@ test('old tasks are removed also when the end notes cannot be listed', t => {
     if (dir === notes) throw Object.assign(new Error('fixture EIO'), { code: 'EIO' });
     return readdirSync(dir, ...rest);
   });
-  assert.throws(() => pruneTasks(), /fixture EIO/);
+  await assert.rejects(pruneTasks(), /fixture EIO/);
   assert.equal(fs.existsSync(old), false);
 });

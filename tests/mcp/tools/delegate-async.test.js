@@ -420,7 +420,7 @@ test('a running task of a dead server reads as interrupted; old finished tasks a
   const live = { ...base, taskHandle: createTaskHandle(), state: 'running', serverPid: process.pid };
   await writeTask(old);
   await writeTask(live);
-  pruneTasks(Date.now() + 8 * 24 * 3600 * 1000);
+  await pruneTasks(Date.now() + 8 * 24 * 3600 * 1000);
   assert.equal(readTask(old.taskHandle), null);
   assert.equal(readTask(live.taskHandle).state, 'running', 'a running task stays');
 });
@@ -542,7 +542,7 @@ test('a waiter reads the end note from the directory the server named', async ()
   fs.rmSync(endNote(taskHandle));
 });
 
-test('pruning end notes removes old notes and nothing else in that directory', () => {
+test('pruning end notes removes old notes and nothing else in that directory', async () => {
   const dir = endNotesDir();
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const old = new Date(Date.now() - 30 * 24 * 3600 * 1000);
@@ -552,7 +552,7 @@ test('pruning end notes removes old notes and nothing else in that directory', (
     fs.writeFileSync(file, '{}');
     fs.utimesSync(file, old, old);
   }
-  pruneTasks();
+  await pruneTasks();
   assert.equal(fs.existsSync(note), false);
   assert.equal(fs.existsSync(other), true);
   fs.rmSync(other);

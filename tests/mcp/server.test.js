@@ -16,7 +16,7 @@ const { readResult } = require('../helpers/result.cjs');
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
 test('MCP server registers and fulfills coagent8://sessions and coagent8://sessions/{id}/history resources', async () => {
-  const sess = createSession('agy', tempDir);
+  const sess = await createSession('agy', tempDir);
   const writer = createHistoryWriter(sess.sessionHandle, tempDir, 'agy', randomUUID());
   writer.accept({ type: 'turn_started' });
   writer.accept({ type: 'user_message', text: 'Testing MCP resource exposure' });
@@ -25,7 +25,7 @@ test('MCP server registers and fulfills coagent8://sessions and coagent8://sessi
   await writer.flush();
   // A session of another workspace stays invisible through resources (AUD-P1-8).
   const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-other-workspace-'));
-  const other = createSession('agy', otherDir);
+  const other = await createSession('agy', otherDir);
   const otherWriter = createHistoryWriter(other.sessionHandle, otherDir, 'agy', randomUUID());
   otherWriter.accept({ type: 'turn_started' });
   otherWriter.accept({ type: 'user_message', text: 'Other workspace' });

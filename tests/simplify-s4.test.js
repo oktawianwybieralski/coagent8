@@ -100,7 +100,7 @@ test('S4 history: session activity checker protects active turns during eviction
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-s4-activity-'));
   try {
     process.env.coagent8_DIR = dir;
-    const sess = createSession('codex', dir);
+    const sess = await createSession('codex', dir);
 
     // Default activity checker sees sess is idle initially (no activePid)
     assert.equal(sessionMayBeActive(sess.sessionHandle), false);

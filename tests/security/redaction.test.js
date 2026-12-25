@@ -421,7 +421,7 @@ test('AUD-P0-2: user_message stored in history preserves user code and token key
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-hist-test-'));
   let sess = null;
   try {
-    sess = createSession('codex', tempDir);
+    sess = await createSession('codex', tempDir);
     const writer = createHistoryWriter(sess.sessionHandle, tempDir, 'codex', 'turn-1');
     const userPrompt = 'const token = getToken(req); password = "test"; C:\\Users\\User\\project';
     writer.accept({ type: 'turn_started' });

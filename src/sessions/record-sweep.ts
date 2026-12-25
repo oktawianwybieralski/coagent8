@@ -27,9 +27,16 @@ export function eachRecord(names: readonly string[], step: (name: string) => voi
   return failures;
 }
 
-/** Runs a removal for each record and names every one that failed in a warning; it never throws for a record. */
-export function sweepRecords(names: readonly string[], remove: (name: string) => void): void {
-  for (const { name, error } of eachRecord(names, remove)) {
-    process.stderr.write(`CoAgent8: the stored record ${name} was left in place: ${redactDiagnostic(error.message, 512)}\n`);
+/**
+ * Runs a removal for each record, one after another, and names in a warning each one that failed.
+ * @returns Once each removal ended; a removal that throws or rejects does not reject it.
+ */
+export async function sweepRecords(names: readonly string[], remove: (name: string) => void | Promise<void>): Promise<void> {
+  for (const name of names) {
+    try {
+      await remove(name);
+    } catch (err) {
+      process.stderr.write(`CoAgent8: the stored record ${name} was left in place: ${redactDiagnostic((err as Error).message, 512)}\n`);
+    }
   }
 }

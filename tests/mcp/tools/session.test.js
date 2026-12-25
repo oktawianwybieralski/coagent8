@@ -22,6 +22,7 @@ const { handleSession, handleCancelSession, sessionToolDefinition } = require('.
 const { createHistoryWriter, pruneHistoryDirectory } = require('../../../src/sessions/history/index.ts');
 const { withFileLock } = require('../../../src/storage/lock.ts');
 const { createTaskHandle, readTask, writeTask } = require('../../../src/sessions/tasks.ts');
+const { storeRecord } = require('../../helpers/records.cjs');
 const { canonicalPath } = require('../../../src/workspace/identity.ts');
 const { redactDiagnostic } = require('../../../src/security/redaction.ts');
 
@@ -31,8 +32,8 @@ test('session tool consolidates list, history and close actions', async () => {
   assert.match(sessionToolDefinition.inputSchema.properties.cursor.description, /history/i);
   assert.match(sessionToolDefinition.inputSchema.properties.limit.description, /history/i);
 
-  const sess = createSession('agy', tempDir);
-  const sessExtra = createSession('codex', tempDir);
+  const sess = await createSession('agy', tempDir);
+  const sessExtra = await createSession('codex', tempDir);
   const handle = sess.sessionHandle;
 
   // Write durable history so history action has data
@@ -45,7 +46,7 @@ test('session tool consolidates list, history and close actions', async () => {
 
   // 1. action: list (workspace-scoped; cursor and limit are history-only)
   const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-other-list-'));
-  const other = createSession('agy', otherDir);
+  const other = await createSession('agy', otherDir);
   const listRes = await handleSession({ action: 'list', limit: 1, cursor: '{"v":1,"after":1,"offset":0}', workspace_path: tempDir });
   assert.ok(
     !listRes.structuredContent.sessions.some(s => s.sessionHandle === other.sessionHandle),
@@ -78,7 +79,7 @@ test('session tool consolidates list, history and close actions', async () => {
 });
 
 test('cancel tool releases leases, child execution and recovers locks', async () => {
-  const sess = createSession('agy', tempDir);
+  const sess = await createSession('agy', tempDir);
   const handle = sess.sessionHandle;
 
   // Simulate acquiring a turn
@@ -117,7 +118,7 @@ test('cancel tool releases leases, child execution and recovers locks', async ()
 });
 
 test('cancelSession respects external live processes and protects replacement turn tokens', async () => {
-  const sess = createSession('agy', tempDir);
+  const sess = await createSession('agy', tempDir);
   const handle = sess.sessionHandle;
   const file = getSessionFilePath(handle);
 
@@ -137,7 +138,7 @@ test('cancelSession respects external live processes and protects replacement tu
   }
 
   // 2. Replacement turn token protection
-  const sess2 = createSession('agy', tempDir);
+  const sess2 = await createSession('agy', tempDir);
   const handle2 = sess2.sessionHandle;
   const file2 = getSessionFilePath(handle2);
 
@@ -164,7 +165,7 @@ test('cancelSession respects external live processes and protects replacement tu
   assert.equal(updatedRecord.state, 'running', 'Replacement running turn must not be forced to idle');
 
   // 3. Idle session cancellation must not clear a newly acquired turn
-  const sess3 = createSession('agy', tempDir);
+  const sess3 = await createSession('agy', tempDir);
   const handle3 = sess3.sessionHandle;
   const file3 = getSessionFilePath(handle3);
 
@@ -221,7 +222,7 @@ test('formatExecutionResult produces clean Markdown with answer at top, and hand
   );
 
   // Test handleSessionHistory across two turns
-  const s = createSession('codex', tempDir);
+  const s = await createSession('codex', tempDir);
   const w1 = createHistoryWriter(s.sessionHandle, tempDir, 'codex', randomUUID());
   w1.accept({ type: 'turn_started' });
   w1.accept({ type: 'user_message', text: 'Turn 1 prompt' });
@@ -261,7 +262,7 @@ test('cancel reports cancelled: false when the session has no running turn (SIMP
   const { cancelSession, setExecutionCanceller } = require('../../../src/sessions/session.ts');
   const { composeExecutionCancellation } = require('../../../src/execution/controller.ts');
   composeExecutionCancellation();
-  const idle = createSession('agy', tempDir);
+  const idle = await createSession('agy', tempDir);
   const result = await cancelSession(idle.sessionHandle, tempDir);
   assert.equal(result.cancelled, false);
   assert.match(result.message, /nothing to cancel/);
@@ -270,7 +271,7 @@ test('cancel reports cancelled: false when the session has no running turn (SIMP
 test('session list and the sessions resource show a workspace under the home directory as ~ (SIMPLIFY-001)', async () => {
   const workspace = fs.mkdtempSync(path.join(os.homedir(), 'coagent8-list-'));
   try {
-    const created = createSession('agy', workspace);
+    const created = await createSession('agy', workspace);
     const listed = await handleSession({ action: 'list' }, workspace);
     const record = listed.structuredContent.sessions.find(s => s.sessionHandle === created.sessionHandle);
     // Windows stores the canonical lower-case path.
@@ -311,7 +312,7 @@ test('sessions of a deleted workspace can still be listed, read and closed, only
   const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-deleted-'));
   const other = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-other-'));
-  const created = createSession('agy', workspace);
+  const created = await createSession('agy', workspace);
   // Native 0.7.0 acceptance: another client deleted the repository a review session ran in.
   fs.rmSync(workspace, { recursive: true, force: true });
   const server = createServer(),
@@ -546,9 +547,9 @@ test('session list can show only the sessions of the calling agent', async () =>
   const previous = process.env.CLAUDE_CODE_SESSION_ID;
   try {
     process.env.CLAUDE_CODE_SESSION_ID = 'caller-a';
-    const mine = createSession('codex', workspace);
+    const mine = await createSession('codex', workspace);
     process.env.CLAUDE_CODE_SESSION_ID = 'caller-b';
-    const theirs = createSession('codex', workspace);
+    const theirs = await createSession('codex', workspace);
     process.env.CLAUDE_CODE_SESSION_ID = 'caller-a';
     const handles = async args =>
       (await handleSession({ action: 'list', ...args }, workspace)).structuredContent.sessions.map(s => s.sessionHandle).sort();
@@ -564,7 +565,7 @@ test('session list can show only the sessions of the calling agent', async () =>
 
 test('session history can show messages only, across pages of other events', async () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-messages-'));
-  const handle = createSession('codex', workspace).sessionHandle;
+  const handle = (await createSession('codex', workspace)).sessionHandle;
   const writer = createHistoryWriter(handle, workspace, 'codex', randomUUID());
   writer.accept({ type: 'turn_started' });
   writer.accept({ type: 'user_message', text: 'the question' });
@@ -593,7 +594,7 @@ test('session history from=end shows latest events, active tool_started with tim
 
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-session-end-'));
   const otherWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-session-end-other-'));
-  const handle = createSession('codex', workspace).sessionHandle;
+  const handle = (await createSession('codex', workspace)).sessionHandle;
 
   const w1 = createHistoryWriter(handle, workspace, 'codex', randomUUID());
   w1.accept({ type: 'turn_started' });
@@ -702,7 +703,7 @@ test('session history from=end shows latest events, active tool_started with tim
 test('backward fragment rendering labels older and newer adjacent pages accurately for user and assistant messages', async () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-session-frag-render-'));
   try {
-    const handle = createSession('codex', workspace).sessionHandle;
+    const handle = (await createSession('codex', workspace)).sessionHandle;
     const userText = 'U'.repeat(200000);
     const assistantText = 'A'.repeat(300000);
     const writer = createHistoryWriter(handle, workspace, 'codex', randomUUID());
@@ -771,7 +772,7 @@ const { execFileSync } = require('node:child_process');
 
 async function progressTask(workspace, overrides = {}) {
   const taskHandle = `task_${randomUUID().replace(/-/g, '')}`;
-  const sessionHandle = overrides.sessionHandle ?? createSession('claude', workspace).sessionHandle;
+  const sessionHandle = overrides.sessionHandle ?? (await createSession('claude', workspace)).sessionHandle;
   await writeTask({
     schemaVersion: 1,
     taskHandle,
@@ -1018,7 +1019,7 @@ test('the root report shows a task with a damaged record as unreadable and the o
     const base = { schemaVersion: 1, taskHandle, workspace: tempDir, sessionHandle: 'syn_sess_report', backend: 'codex', model: null };
     await writeTask({ ...base, state: 'completed', serverPid: process.pid, startedAt: at, finishedAt: at });
   }
-  fs.writeFileSync(path.join(process.env.coagent8_DIR, 'delegations', `${damaged}.json`), '{"schemaVersion":1,"ta');
+  storeRecord(damaged, '{"schemaVersion":1,"ta');
   const report = await handleSession({ action: 'root', root_handle: rootHandle });
   assert.deepEqual(
     report.structuredContent.tasks.map(task => [task.taskHandle, task.state]),
@@ -1051,7 +1052,7 @@ async function withDataDir(historyMode, fn) {
 
 /** Stores a session with a finished one-turn history, whatever `coagent8_HISTORY` says. */
 async function storedHistory(workspace) {
-  const { sessionHandle: handle } = createSession('agy', workspace);
+  const { sessionHandle: handle } = await createSession('agy', workspace);
   const mode = process.env.coagent8_HISTORY;
   delete process.env.coagent8_HISTORY;
   try {
@@ -1250,7 +1251,7 @@ test('closing with delete_history says that an expired history of the open sessi
 
 test('closing with delete_history creates no history directory when nothing was archived (#422)', () =>
   withDataDir('off', async dir => {
-    const { sessionHandle } = createSession('agy', dir);
+    const { sessionHandle } = await createSession('agy', dir);
     const writer = createHistoryWriter(sessionHandle, dir, 'agy', randomUUID());
     writer.accept({ type: 'turn_started' });
     await writer.flush();

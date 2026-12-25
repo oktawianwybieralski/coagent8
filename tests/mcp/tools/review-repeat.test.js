@@ -116,7 +116,7 @@ test('an unchanged repeat review starts no model turn, refers to the earlier ver
   assert.ok(hist.structuredContent.events.length > 0);
 
   // If the caller explicitly passed another valid session_handle in the same workspace, that handle is retained
-  const otherSameWorkspace = createSession('agy', repo, '11111111-2222-3333-4444-555555555599');
+  const otherSameWorkspace = await createSession('agy', repo, '11111111-2222-3333-4444-555555555599');
   const repeatWithExplicit = readResult(
     await handleReview('review', { session_handle: otherSameWorkspace.sessionHandle }, repo, null, null, approve),
   );
@@ -477,7 +477,7 @@ test('a legacy session record without coverage is ignored and retried', async ()
 
   // Clear first session's lastReview and create a legacy session record where lastReview has no coverage field
   await updateSession(first.sessionHandle, { lastReview: undefined });
-  const legacySession = createSession('agy', repo, '11111111-2222-3333-4444-555555555588');
+  const legacySession = await createSession('agy', repo, '11111111-2222-3333-4444-555555555588');
   await updateSession(legacySession.sessionHandle, {
     lastReview: {
       snapshot,
@@ -756,7 +756,7 @@ test('a legacy session record without instructionsHash never matches and runs a 
 
   // Replace with a legacy session record whose lastReview has coverage: COMPLETE but no instructionsHash field
   await updateSession(first.sessionHandle, { lastReview: undefined });
-  const legacySession = createSession('agy', repo, '11111111-2222-3333-4444-555555555577');
+  const legacySession = await createSession('agy', repo, '11111111-2222-3333-4444-555555555577');
   await updateSession(legacySession.sessionHandle, {
     lastReview: {
       snapshot,

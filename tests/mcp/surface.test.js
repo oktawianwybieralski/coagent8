@@ -258,7 +258,7 @@ test('server tools/call dispatches canonical tools and rejects legacy aliases as
   assert.ok(codexCall.content[0].text.includes('Unknown tool: codex_status'));
 
   // 4. Call session action via canonical session tool
-  const sess = createSession('agy', tempDir);
+  const sess = await createSession('agy', tempDir);
   const sessionCall = await callHandler(
     {
       method: 'tools/call',
