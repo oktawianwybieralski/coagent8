@@ -1,6 +1,6 @@
 /**
- * Changes of stored session, task and root records, in a shape a synchronous database transaction can
- * carry out as well (#380).
+ * Changes of stored records, in one shape for a locked file and for a synchronous database
+ * transaction (#380).
  *
  * @remarks
  * Whether a recorded process lives is asked before the lock: on Windows and macOS the answer can start a
@@ -43,7 +43,7 @@ export type RecordChange<W, T> = {
   write?: W;
   /** Removes the record instead. */
   remove?: boolean;
-  /** Runs once the effect is stored and before the lock is released, for what must follow it under that lock. */
+  /** Runs once the effect is stored, before another change of the record by this process; it must not throw. */
   stored?: () => void;
 } & (
   | { result: T }
@@ -51,26 +51,58 @@ export type RecordChange<W, T> = {
   | { refusal: Error }
 );
 
-/** One change of one record. */
-export interface RecordUpdate<R, W, T> {
-  /** The file that is written or removed. */
-  file: string;
-  /** The resource to lock, where several records share one; by default the file. */
-  lock?: string;
+/** What bounds and cancels the wait for a record. */
+export type RecordWait = number | AbortSignal | FileLockOptions | BackendReadContext;
+
+/** Where one record is kept, for a change that nobody else's change can come between. */
+export interface RecordPlace {
+  /** Names the record in an error. */
+  readonly name: string;
+  /**
+   * Keeps every other change of the record out, asks `decide` what to do and carries it out.
+   * @param decide - Synchronous; when it throws or returns undefined, nothing is stored.
+   * @returns What `decide` returned, once its effect is stored.
+   */
+  apply<C extends RecordChange<object, unknown>>(decide: () => C | undefined, options?: RecordWait): Promise<C | undefined>;
+}
+
+/**
+ * The place of a record that is a JSON file of its own.
+ * @param lock - The resource to lock, where several records share one.
+ */
+export function filePlace(file: string, lock = file): RecordPlace {
+  return {
+    name: path.basename(file),
+    apply: (decide, options) =>
+      withFileLock(
+        lock,
+        async () => {
+          const decided = decide();
+          if (decided?.write !== undefined) await atomicWrite(file, JSON.stringify(decided.write));
+          else if (decided?.remove) fs.rmSync(file, { force: true });
+          decided?.stored?.();
+          return decided;
+        },
+        options,
+      ),
+  };
+}
+
+/** One change of one record: of a JSON file with its lock (see {@link filePlace}), or at another place. */
+export type RecordUpdate<R, W extends object, T> = ({ file: string; lock?: string } | { place: RecordPlace }) & {
   /** Reads the record; runs before the lock for the questions, and again under it. */
   read: () => R;
   /** Asks everything about processes that `change` needs to know of this record. */
   processes?: (record: R, answers: ProcessAnswers) => void;
   /** Decides, synchronously and with these answers only; it runs once, on the record read under the lock. */
   change: (record: R, answers: ProcessAnswers) => RecordChange<W, T>;
-  serialize?: (record: W) => string;
   /** Bounds and cancels the wait for the lock. */
-  options?: number | AbortSignal | FileLockOptions | BackendReadContext;
-}
+  options?: RecordWait;
+};
 
 /**
- * How often one update may try. A lost round means that someone else's change came in between, and the
- * most processes that can join one record at once are those of a root with all its places taken.
+ * How often one update may try: the most tasks that a root can run at once. Nothing bounds how many
+ * processes join a record, so an update can use them up and fail.
  */
 const MAX_ROUNDS = ROOT_LIMIT_BOUNDS.maxConcurrent;
 
@@ -83,7 +115,7 @@ class UnansweredQuestion extends Error {
 }
 
 /** Asks what the record as it is now raises, and returns the memory of those answers. */
-function askBeforeLock<R, W, T>(update: RecordUpdate<R, W, T>): ProcessAnswers {
+function askBeforeLock<R, W extends object, T>(update: RecordUpdate<R, W, T>): ProcessAnswers {
   const known = new Map<string, boolean>();
   const ask: ProcessAnswers = (question, find) => {
     const answer = known.get(question) ?? find();
@@ -111,34 +143,24 @@ function askBeforeLock<R, W, T>(update: RecordUpdate<R, W, T>): ProcessAnswers {
  * is stored; the lock's errors; and `SESSION_BUSY`, with nothing changed, when the record named new processes
  * in every round: asking under the lock would hold up the others, and a guess could be wrong about a live one.
  */
-export async function updateRecord<R, W, T>(update: RecordUpdate<R, W, T>): Promise<T> {
-  const { file, lock = file, read, processes, change, serialize = JSON.stringify, options } = update;
+export async function updateRecord<R, W extends object, T>(update: RecordUpdate<R, W, T>): Promise<T> {
+  const { read, processes, change, options } = update;
+  const place = 'place' in update ? update.place : filePlace(update.file, update.lock);
   for (let round = 0; round < MAX_ROUNDS; round++) {
     const answers = askBeforeLock(update);
-    const done = await withFileLock(
-      lock,
-      async () => {
-        const record = read();
-        try {
-          processes?.(record, answers);
-        } catch (err) {
-          if (err instanceof UnansweredQuestion) return undefined;
-          throw err;
-        }
-        const decided = change(record, answers);
-        if (decided.write !== undefined) await atomicWrite(file, serialize(decided.write));
-        else if (decided.remove) fs.rmSync(file, { force: true });
-        decided.stored?.();
-        return decided;
-      },
-      options,
-    );
+    const done = await place.apply(() => {
+      const record = read();
+      try {
+        processes?.(record, answers);
+      } catch (err) {
+        if (err instanceof UnansweredQuestion) return undefined;
+        throw err;
+      }
+      return change(record, answers);
+    }, options);
     if (!done) continue;
     if ('refusal' in done) throw done.refusal;
     return done.result;
   }
-  throw new ToolError(
-    'SESSION_BUSY',
-    `The record ${path.basename(file)} kept changing while it was updated, so nothing was changed; try again.`,
-  );
+  throw new ToolError('SESSION_BUSY', `The record ${place.name} kept changing while it was updated, so nothing was changed; try again.`);
 }

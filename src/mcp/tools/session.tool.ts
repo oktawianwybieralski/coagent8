@@ -581,7 +581,9 @@ export async function handleCancelSession(args: {
 /**
  * Closes a session and, with `delete_history`, removes its history files and stored task texts.
  * @remarks The two removals are independent: a failure of one does not keep what the other removes.
- * @returns What was and what was not removed; `isError` when a requested removal failed.
+ * @returns What was and what was not removed; `isError` when a requested removal failed, also for a
+ * damaged task record that may be one of this session. The texts of a running task, and removed ones that
+ * another process keeps in the database files, are named without it.
  * @throws When the handle is missing or invalid, the session is busy, its record names another
  * workspace, or its lock stays held: the session is then not closed. Also when the CLI's session id
  * cannot be removed from the task records: the session is then already closed, and closing it again
@@ -607,10 +609,18 @@ export async function handleCloseSession(args: ToolArguments, workspace = resolv
       text += ` History removal failed: ${redactDiagnostic((err as Error).message)}`;
     }
     try {
-      const { stripped, skippedRunning } = await stripSessionTaskTexts(args.session_handle, workspace);
+      const { stripped, skippedRunning, notStripped, erased } = await stripSessionTaskTexts(args.session_handle, workspace);
       if (stripped) text += ` Stored task text was removed from ${stripped} finished task record(s).`;
       if (skippedRunning.length) {
         text += ` Stored task text was not removed for still-running task(s): ${skippedRunning.join(', ')}. Once they finish, or after cancel, close with delete_history again to remove it.`;
+      }
+      if (notStripped.length) {
+        failed = true;
+        text += ` Removal of stored task text failed, and it can still be stored in: ${notStripped.map(({ taskHandle, reason }) => `${taskHandle} (${reason})`).join(', ')}. Close with delete_history again to retry; the text in a damaged record stays until that record is removed.`;
+      }
+      if (!erased) {
+        text +=
+          ' The removed task text can still be in the database files on the disk, because another process was reading them. Close with delete_history again to remove it.';
       }
     } catch (err) {
       failed = true;

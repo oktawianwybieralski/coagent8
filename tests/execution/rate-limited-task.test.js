@@ -16,9 +16,10 @@ const { startBackgroundTask, stopActiveDelegations } = require('../../src/execut
 const { readTask, finishedTaskText } = require('../../src/sessions/tasks.ts');
 const { ToolError } = require('../../src/contracts/index.ts');
 const { parseResumeAfter } = require('../../src/backends/rate-limit.ts');
-const { createSession, getSessionFilePath } = require('../../src/sessions/session.ts');
+const { createSession } = require('../../src/sessions/session.ts');
 const { handleSession } = require('../../src/mcp/tools/session.tool.ts');
 const { runWaitCli } = require('../../src/sessions/wait-cli.ts');
+const { storeRecord, storedRecord } = require('../helpers/records.cjs');
 
 test.after(async () => {
   await stopActiveDelegations();
@@ -126,16 +127,15 @@ test('without a reset time the task is rate_limited with no resumeAfter, and the
 test('without a reset time the task takes the one its session recorded, only while it is still ahead', async () => {
   // A turn in a fresh native session leaves the session's earlier value in place.
   const session = await createSession('claude', tempDir, '11111111-aaaa-bbbb-cccc-123456789012', 'read-only', 'review');
-  const file = getSessionFilePath(session.sessionHandle);
-  const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const record = storedRecord(session.sessionHandle);
   const outcome = {
     ...outcomeWith({ code: 'RATE_LIMITED', retryable: true, message: 'Usage limit reached.' }),
     sessionHandle: session.sessionHandle,
   };
   const ahead = new Date(Date.now() + 3600 * 1000).toISOString();
-  fs.writeFileSync(file, JSON.stringify({ ...record, resumeAfter: ahead }));
+  storeRecord(session.sessionHandle, { ...record, resumeAfter: ahead });
   assert.equal((await runTask(outcome)).resumeAfter, ahead);
-  fs.writeFileSync(file, JSON.stringify({ ...record, resumeAfter: new Date(Date.now() - 60_000).toISOString() }));
+  storeRecord(session.sessionHandle, { ...record, resumeAfter: new Date(Date.now() - 60_000).toISOString() });
   const task = await runTask(outcome);
   assert.equal(task.state, 'rate_limited');
   assert.equal(task.resumeAfter, undefined);

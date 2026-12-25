@@ -39,6 +39,7 @@ import { redactDiagnostic } from '../security/index.js';
 import { parseResumeAfter, resumeAfterLimit } from '../backends/rate-limit.js';
 import { beginServerActivity, isRecordedProcessAlive, ownProcessIdentity } from '../sessions/activity.js';
 import { cancelSession, getSession } from '../sessions/session.js';
+import { sweepAsHousekeeping } from '../sessions/record-sweep.js';
 import { acquireWriterLease } from '../sessions/writer.js';
 import { createExecutionBudget } from './runtime/budget.js';
 import { truncateToByteLength } from './runtime/stream.js';
@@ -50,6 +51,7 @@ import {
   isRepeatedMessage,
   pruneTasks,
   readTask,
+  readTaskState,
   taskMessageRefusal,
   undeliveredNotice,
   writeFinalTask,
@@ -674,7 +676,8 @@ export async function cancelTaskHandle(taskHandle: string, workspace?: string): 
     throw new ToolError('INPUT_LIMIT', `Invalid task handle: '${redactDiagnostic(taskHandle, 80)}'.`);
   }
   const active = delegationByTask.get(taskHandle);
-  const recorded = readTask(taskHandle);
+  // A task of this server is stopped also when its record cannot be read.
+  const recorded = active ? null : readTask(taskHandle);
   const taskWorkspace = active?.workspace ?? recorded?.workspace;
   if (workspace && taskWorkspace && canonicalPath(taskWorkspace) !== canonicalPath(workspace)) {
     throw new Error('Task workspace mismatch.');
@@ -764,7 +767,7 @@ export async function cancelRootTasks(rootHandle: string, waitMs = CANCEL_SETTLE
     const root = readRoot(rootHandle);
     const tasks = root?.tasks ?? [];
     // A task leaves the root just before its final state is stored: a read after this cancel must find that state.
-    const running = tasks.filter(task => isRootTaskServerAlive(task) && (!task.endedAt || readTask(task.taskHandle)?.state === 'running'));
+    const running = tasks.filter(task => isRootTaskServerAlive(task) && (!task.endedAt || readTaskState(task.taskHandle) === 'running'));
     if (!running.length || Date.now() >= deadline) {
       return {
         ended: tasks.filter(task => task.endedAt && !running.includes(task)).map(task => task.taskHandle),
@@ -1083,17 +1086,8 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
 
   try {
     const joined = requestedRoot(start);
-    // Old records are housekeeping: neither a new task nor the other sweep depends on removing them.
-    for (const [kind, sweep] of [
-      ['tasks', () => pruneTasks()],
-      ['roots', () => pruneRoots(undefined, joined ?? undefined)],
-    ] as const) {
-      try {
-        await sweep();
-      } catch (err) {
-        process.stderr.write(`CoAgent8: the removal of old ${kind} did not finish: ${redactDiagnostic((err as Error).message, 512)}\n`);
-      }
-    }
+    await sweepAsHousekeeping('tasks', () => pruneTasks());
+    await sweepAsHousekeeping('roots', () => pruneRoots(undefined, joined ?? undefined));
     const clock = start.options.clock ?? (() => performance.now());
     const rootHandle = joined ?? (await createRoot(start.root?.limits)).rootHandle;
     const giveUpNewRoot = async () => {
@@ -1226,12 +1220,23 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     const storeResult = async (result: DelegationTask['result']) => {
       await store({ result }).catch(logUnstored);
     };
+    /** The session as the task leaves it, or null: a failed read costs only what the session would have told. */
+    const sessionAtEnd = (sessionHandle: string) => {
+      try {
+        return getSession(sessionHandle);
+      } catch (err) {
+        process.stderr.write(
+          `CoAgent8: the session of task ${taskHandle} could not be read at its end: ${redactDiagnostic((err as Error).message, 512)}\n`,
+        );
+        return null;
+      }
+    };
     /** Whether the final state was stored; a reader cannot learn the end when it was not. */
     let finalStored = false;
     /** Never rejects: a waiter must learn the end, and nobody awaits this but the shutdown. */
     const finish = async (update: Pick<DelegationTask, 'state' | 'result' | 'sessionHandle' | 'review' | 'resumeAfter'>) => {
       if (!task) return;
-      const session = start.role === 'delegate' ? getSession(update.sessionHandle) : null;
+      const session = start.role === 'delegate' ? sessionAtEnd(update.sessionHandle) : null;
       const native = session?.threadId
         ? { nativeSessionId: session.threadId, projectInstructionsHash: session.projectInstructionsHash ?? null }
         : {};
@@ -1418,7 +1423,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
           state === 'rate_limited'
             ? resumeAfterLimit(
                 boundedOutcome.result.error,
-                boundedOutcome.sessionHandle ? getSession(boundedOutcome.sessionHandle)?.resumeAfter : undefined,
+                boundedOutcome.sessionHandle ? sessionAtEnd(boundedOutcome.sessionHandle)?.resumeAfter : undefined,
               )
             : undefined;
         await finish({

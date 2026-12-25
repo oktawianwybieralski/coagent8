@@ -51,6 +51,8 @@ import {
   type CancelOutcome,
 } from '../sessions/session.js';
 import { createHistoryWriter } from '../sessions/history/index.js';
+import { sweepAsHousekeeping } from '../sessions/record-sweep.js';
+import { openState } from '../sessions/state.js';
 import { redactDiagnostic, redactCredentialFormats } from '../security/redaction.js';
 import { truncateToByteLength, BufferLimitError } from './runtime/stream.js';
 import { combineSignals } from '../storage/lock.js';
@@ -509,7 +511,9 @@ async function executeTaskInternal(
     let acquired: Awaited<ReturnType<typeof acquireAndResolveSession>>;
     try {
       assertSessionContextNotExpired('before');
-      await pruneExpiredSessions();
+      // Opened apart from the sweep: state that cannot be used refuses the turn, a failed sweep does not.
+      await openState();
+      await sweepAsHousekeeping('sessions', () => pruneExpiredSessions());
       assertSessionContextNotExpired('before');
 
       acquired = await acquireAndResolveSession(

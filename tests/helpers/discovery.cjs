@@ -9,7 +9,7 @@ const DEFAULT_TEST_CONCURRENCY = 2;
 // timeout, while a single hanging `test()` failed at ~507ms with `--test-timeout=500`).
 // 300,000 ms (5 min) leaves >5x headroom above the slowest observed single test (~55s in
 // tests/mcp/tools/review.test.js) on a loaded CI machine under coverage while ending a
-// hang well before the 30-minute CI job limit (#305).
+// hang well before the 60-minute CI job limit (#305).
 const DEFAULT_TEST_TIMEOUT_MS = 300_000;
 const FLAGS_WITH_ARG = new Set([
   '-r',

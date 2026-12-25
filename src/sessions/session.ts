@@ -1,7 +1,6 @@
-import fs from 'node:fs';
-import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   SessionRecord,
   SessionResult,
@@ -10,8 +9,7 @@ import {
   type CompletedReview,
   type ReviewIdentity,
 } from './types.js';
-import { getDataDir } from '../paths.js';
-import { atomicWrite, combineSignals, type FileLockOptions } from '../storage/lock.js';
+import { combineSignals, type FileLockOptions } from '../storage/lock.js';
 import {
   PROVIDERS,
   ToolError,
@@ -21,13 +19,15 @@ import {
   type TaskRole,
 } from '../contracts/index.js';
 import { TASK_ROLES } from '../contracts/execution.js';
-import { readBoundedFileSync } from '../storage/read.js';
-import { pruneHistoryDirectory, invalidateHistoryCache } from './history/index.js';
+import { pruneHistoryDirectory, invalidateHistoryCache, setSessionActivityChecker } from './history/index.js';
 import { canonicalPath } from '../workspace/identity.js';
 import { sanitizeHandle } from './identity.js';
 import { redactDiagnostic } from '../security/index.js';
 import { getSessionsDir, isProcessAlive, isRecordedProcessAlive, ownProcessIdentity, getSessionFilePath } from './activity.js';
-import { askNow, recordedProcessAlive, updateRecord, type ProcessAnswers, type RecordChange } from './record-update.js';
+import { DamagedRecordError, type StoredEntry } from './record-store.js';
+import { eachRecord, sweepRecords, type RecordFailure } from './record-sweep.js';
+import { askNow, recordedProcessAlive, updateRecord, type ProcessAnswers, type RecordChange, type RecordWait } from './record-update.js';
+import { openState, state } from './state.js';
 
 export { getSessionsDir, isProcessAlive, isRecordedProcessAlive, getSessionFilePath };
 
@@ -164,12 +164,17 @@ function parseSession(raw: unknown, handle: string): SessionRecord | null {
     ...(lastReview ? { lastReview } : {}),
   };
 }
-function readRecord(file: string, handle: string): SessionRecord | null {
+/** The session `read` gives, or null when there is none or it is not valid. */
+function toSession(handle: string, read: () => unknown): SessionRecord | null {
   try {
-    return parseSession(JSON.parse(readBoundedFileSync(file)), handle);
-  } catch {
-    return null;
+    return parseSession(read(), handle);
+  } catch (err) {
+    if (err instanceof DamagedRecordError) return null;
+    throw err;
   }
+}
+function readRecord(handle: string): SessionRecord | null {
+  return sanitizeHandle(handle) ? toSession(handle, () => state().sessions.read(handle)) : null;
 }
 function active(s: SessionRecord, answers: ProcessAnswers = askNow): boolean {
   return recordedProcessAlive(s.activePid, s.activePidIdentity, answers);
@@ -180,19 +185,16 @@ function active(s: SessionRecord, answers: ProcessAnswers = askNow): boolean {
  * the normal idle lifetime (#330).
  */
 function isSessionIdleExpired(s: SessionRecord, answers: ProcessAnswers = askNow): boolean {
-  if (active(s, answers)) return false;
   const lastUsedMs = Date.parse(s.lastUsedAt);
   const expiresAt = rateLimitRetentionDeadlineMs(lastUsedMs, s.resumeAfter) ?? lastUsedMs + DEFAULT_SESSION_TTL_MS;
-  return Date.now() > expiresAt;
+  // The time first: whether the process lives can take a program to find out.
+  return Date.now() > expiresAt && !active(s, answers);
 }
 /** Whether a turn may continue this record. */
 function isUsable(s: SessionRecord, answers: ProcessAnswers = askNow): boolean {
   return s.state !== 'closed' && s.state !== 'invalidated' && !isSessionIdleExpired(s, answers);
 }
-export function getSession(handle: string, options: GetSessionOptions = {}): SessionRecord | null {
-  const file = getSessionFilePath(handle);
-  if (!file) return null;
-  const s = readRecord(file, handle);
+function usableSession(s: SessionRecord | null, options: GetSessionOptions): SessionRecord | null {
   if (!s || !isUsable(s)) return null;
   if (
     (options.backend && s.backend !== options.backend) ||
@@ -200,6 +202,9 @@ export function getSession(handle: string, options: GetSessionOptions = {}): Ses
   )
     return null;
   return s;
+}
+export function getSession(handle: string, options: GetSessionOptions = {}): SessionRecord | null {
+  return usableSession(readRecord(handle), options);
 }
 /**
  * Why a stored session of this workspace cannot continue, so a refusal can name it.
@@ -209,9 +214,7 @@ export function getSession(handle: string, options: GetSessionOptions = {}): Ses
  * belongs to another workspace, which a refusal must not reveal.
  */
 export function unavailableSessionState(handle: string, workspace: string): 'closed' | 'invalidated' | 'expired' | undefined {
-  const file = getSessionFilePath(handle);
-  if (!file) return undefined;
-  const s = readRecord(file, handle);
+  const s = readRecord(handle);
   if (!s || canonicalPath(s.workspace) !== canonicalPath(workspace)) return undefined;
   if (s.state === 'closed' || s.state === 'invalidated') return s.state;
   return isSessionIdleExpired(s) ? 'expired' : undefined;
@@ -268,39 +271,44 @@ export function assertSessionNotExpired(
 }
 
 /**
+ * Reports a failed write as the end of its wait, when the caller gave up or its budget expired.
+ * @throws ToolError `TIMEOUT` when the budget expired; otherwise `err` when it is a ToolError, and
+ * `ABORTED` when the caller gave up. It returns in other cases, and for `options` that are a number or missing.
+ */
+function throwIfWaitEnded(err: unknown, options?: RecordWait): void {
+  if (options === undefined || typeof options === 'number') return;
+  const { effectiveSignal, budget } = parseSessionOptions(options);
+  if (err instanceof ToolError) {
+    if (isBudgetExpired(budget)) {
+      throw new ToolError('TIMEOUT', 'Execution budget expired while waiting for session lock.');
+    }
+    throw err;
+  }
+  if (isSessionExpired(effectiveSignal, budget)) assertSessionNotExpired(effectiveSignal, budget, 'Session lock');
+}
+
+/**
  * Changes a session's record; `change` gets null when there is none or it is not valid.
  * @returns What `change` found, or why nothing was changed, with the thrown error as `cause`.
  */
 async function changeSession<T>(
   handle: string,
-  change: (s: SessionRecord | null, answers: ProcessAnswers, file: string) => RecordChange<SessionRecord, T>,
+  change: (s: SessionRecord | null, answers: ProcessAnswers) => RecordChange<SessionRecord, T>,
   options?: number | AbortSignal | FileLockOptions | BackendReadContext,
 ): Promise<SessionResult<T> & { cause?: Error }> {
-  const file = getSessionFilePath(handle);
-  if (!file) return { ok: false, error: 'Invalid session handle format' };
+  if (!sanitizeHandle(handle)) return { ok: false, error: 'Invalid session handle format' };
   try {
+    await openState();
     const data = await updateRecord({
-      file,
-      read: () => readRecord(file, handle),
+      place: state().sessions.place(handle),
+      read: () => readRecord(handle),
       processes: (s, answers) => void (s && active(s, answers)),
-      change: (s, answers) => change(s, answers, file),
+      change,
       options,
     });
     return { ok: true, data };
   } catch (err) {
-    if (options !== undefined && typeof options !== 'number') {
-      if (err instanceof ToolError) {
-        const { budget } = parseSessionOptions(options);
-        if (isBudgetExpired(budget)) {
-          throw new ToolError('TIMEOUT', 'Execution budget expired while waiting for session lock.');
-        }
-        throw err;
-      }
-      const { effectiveSignal, budget } = parseSessionOptions(options);
-      if (isSessionExpired(effectiveSignal, budget)) {
-        assertSessionNotExpired(effectiveSignal, budget, 'Session lock');
-      }
-    }
+    throwIfWaitEnded(err, options);
     return { ok: false, error: (err as Error).message, cause: err as Error };
   }
 }
@@ -315,25 +323,24 @@ export function roleProfile(role: TaskRole): ExecutionProfile {
   return role === 'delegate' ? 'workspace-write' : 'read-only';
 }
 
-/**
- * Creates a session record.
- * @returns The record, once it is stored: a turn needs it to exist.
- */
-export async function createSession(
-  backend: string,
-  workspace = process.cwd(),
-  threadId: string | null = null,
-  profile: ExecutionProfile = 'read-only',
-  role?: TaskRole,
-): Promise<SessionRecord> {
+/** What a new session record starts with; the rest of a record is the same for each. */
+interface NewSession {
+  backend: string;
+  workspace: string;
+  threadId: string | null;
+  profile: ExecutionProfile;
+  role?: TaskRole;
+}
+
+/** A complete record under a new handle, not stored yet. */
+function newSessionRecord({ backend, workspace, threadId, profile, role }: NewSession): SessionRecord {
   if (!PROVIDERS.includes(backend as (typeof PROVIDERS)[number])) throw new Error('Invalid session provider.');
   if (role && roleProfile(role) !== profile) throw new Error(`A ${role} session cannot run ${profile}.`);
-  const handle = `syn_sess_${crypto.randomBytes(12).toString('hex')}`,
-    now = new Date().toISOString();
+  const now = new Date().toISOString();
   // The profile is written with the record, before any turn starts, and never updated.
-  const s: SessionRecord = {
+  return {
     schemaVersion: 2,
-    sessionHandle: handle,
+    sessionHandle: `syn_sess_${crypto.randomBytes(12).toString('hex')}`,
     backend,
     workspace: canonicalPath(workspace),
     threadId,
@@ -348,14 +355,108 @@ export async function createSession(
     ...(role ? { role } : {}),
     ...(process.env.CLAUDE_CODE_SESSION_ID ? { callerSession: process.env.CLAUDE_CODE_SESSION_ID } : {}),
   };
-  await atomicWrite(getSessionFilePath(handle)!, JSON.stringify(s));
+}
+
+/**
+ * Creates a session record.
+ * @param options - Bounds and cancels the wait for the store.
+ * @returns The record, once it is stored: a turn needs it to exist.
+ * @throws ToolError `ABORTED` or `TIMEOUT` when the wait was cancelled or its budget expired; nothing is stored then.
+ */
+export async function createSession(
+  backend: string,
+  workspace = process.cwd(),
+  threadId: string | null = null,
+  profile: ExecutionProfile = 'read-only',
+  role?: TaskRole,
+  options?: RecordWait,
+): Promise<SessionRecord> {
+  const s = newSessionRecord({ backend, workspace, threadId, profile, role });
+  await openState();
+  try {
+    await state().sessions.write(s.sessionHandle, s, options);
+  } catch (err) {
+    throwIfWaitEnded(err, options);
+    throw err;
+  }
   return s;
+}
+
+/** How long a look for a live session is repeated while a record cannot be read, and the pause between. */
+const UNREAD_RETRY_MS = 1000;
+const UNREAD_PAUSE_MS = 25;
+
+/** The valid records for which `matches` is true, and those that could not be read, each of which can be one as well. */
+function findSessions(matches: (s: SessionRecord) => boolean): { found: SessionRecord[]; unread: RecordFailure[] } {
+  const found: SessionRecord[] = [];
+  const failures = eachRecord(state().sessions.entries(), ({ handle, read }) => {
+    const s = parseSession(read(), handle);
+    if (s && matches(s)) found.push(s);
+  });
+  // Nobody can continue a record whose content is damaged.
+  const unread = failures.filter(({ error }) => !(error instanceof DamagedRecordError) || error.refusedCode !== undefined);
+  return { found, unread };
+}
+
+/** Refuses to take sessions that cannot be read for none: a second turn could then run in the same CLI session. */
+function unreadSessions(unread: readonly RecordFailure[]): ToolError {
+  return new ToolError(
+    'PROTOCOL_ERROR',
+    `${unread.map(({ error }) => error.message).join(' ')} ${unread.length > 1 ? 'One of these session records' : 'This session record'} could be the live one of the CLI session to continue, so nothing was started. Try again shortly, or check the permissions of the file.`,
+    { cause: unread[0].error },
+  );
+}
+
+/**
+ * The record under which a `delegate` turn continues a CLI's own session: a live one of that session, or
+ * a new one when there is none. The look and the creation are one change, so servers that call this at
+ * once get the same record, and its turn lease keeps their turns apart. While none is found and a record
+ * cannot be read, the look is repeated for a short time, without the lock in between.
+ * @param nativeSessionId - The CLI's id of its session.
+ * @param known - What a new record says of that session from its first write on.
+ * @returns The record, one with a running turn first, and whether this call created it.
+ * @throws What {@link updateRecord} throws, and `PROTOCOL_ERROR` when a record that could be the live one
+ * stays unreadable; nothing is stored then.
+ */
+export async function continueNativeSession(
+  backend: string,
+  workspace: string,
+  nativeSessionId: string,
+  known: Pick<Partial<SessionRecord>, 'model' | 'projectInstructionsHash'> = {},
+): Promise<{ session: SessionRecord; created: boolean }> {
+  const fresh = newSessionRecord({ backend, workspace, threadId: nativeSessionId, profile: 'workspace-write', role: 'delegate' });
+  const { sessionHandle } = fresh;
+  const complete = parseSession({ ...fresh, ...known }, sessionHandle);
+  if (!complete) throw new Error('Invalid native session.');
+  await openState();
+  const isOfNative = (s: SessionRecord) =>
+    s.threadId === nativeSessionId && s.backend === backend && canonicalPath(s.workspace) === complete.workspace;
+  type Look = { session: SessionRecord; created: boolean } | { unread: RecordFailure[] };
+  const retryUntil = performance.now() + UNREAD_RETRY_MS;
+  for (;;) {
+    const look = await updateRecord<ReturnType<typeof findSessions>, SessionRecord, Look>({
+      place: state().sessions.place(sessionHandle, JSON.stringify([backend, complete.workspace, nativeSessionId])),
+      read: () => findSessions(isOfNative),
+      // Asked whatever the time says: a record can pass its lifetime before `change` judges it.
+      processes: ({ found }, answers) => found.forEach(s => active(s, answers)),
+      change: ({ found, unread }, answers) => {
+        const live = found.filter(s => isUsable(s, answers));
+        const session = live.find(s => active(s, answers)) ?? live[0];
+        if (session) return { result: { session, created: false } };
+        if (unread.length) return { result: { unread } };
+        return { write: complete, result: { session: complete, created: true } };
+      },
+    });
+    if ('session' in look) return look;
+    if (performance.now() >= retryUntil) throw unreadSessions(look.unread);
+    await delay(UNREAD_PAUSE_MS);
+  }
 }
 
 /** Removes the record of a session whose first turn did not start. */
 async function discardNewSession(handle: string): Promise<void> {
   try {
-    await fsp.rm(getSessionFilePath(handle)!, { force: true });
+    await state().sessions.remove(handle);
   } catch {
     // The refusal of the turn is what the caller has to learn; the record expires.
   }
@@ -441,10 +542,12 @@ export async function acquireSessionTurn(
   return locked.data!;
 }
 export async function releaseSessionTurn(handle: string, token = ownedTurns.get(handle)): Promise<SessionResult> {
-  const locked = await changeSession<SessionResult>(handle, (s, _answers, file) => {
+  const locked = await changeSession<SessionResult>(handle, s => {
     if (!s) {
       return {
-        result: fs.existsSync(file) ? { ok: false, error: 'Invalid session record prevents verifying turn release.' } : { ok: true },
+        result: state().sessions.has(handle)
+          ? { ok: false, error: 'Invalid session record prevents verifying turn release.' }
+          : { ok: true },
       };
     }
     if (!token || s.turnToken !== token || s.activePid !== process.pid) return { result: { ok: false, error: 'Turn ownership mismatch.' } };
@@ -490,15 +593,19 @@ export async function updateSession(
 /**
  * Closes an idle session and sweeps the expired histories.
  * @param options - `keepHistory` spares the history of this session in that sweep, for a caller that
- * removes it next and reports what it removed.
- * @returns False when the session is unknown or already closed.
+ * removes it next and reports what it removed. `onlyUnused` leaves a session in which a turn was started.
+ * @returns False when the session is unknown or already closed, or was left.
  * @throws When the session is busy, belongs to another workspace, kept changing or its lock stays held.
  */
-export async function closeSession(handle: string, workspace?: string, options: { keepHistory?: boolean } = {}): Promise<boolean> {
+export async function closeSession(
+  handle: string,
+  workspace?: string,
+  options: { keepHistory?: boolean; onlyUnused?: boolean } = {},
+): Promise<boolean> {
   const locked = await changeSession<boolean>(handle, (s, answers) => {
     if (!s) return { result: false };
     if (workspace && canonicalPath(s.workspace) !== canonicalPath(workspace)) throw new Error('Session workspace mismatch.');
-    if (s.state === 'closed') return { result: false };
+    if (s.state === 'closed' || (options.onlyUnused && (s.turnCount ?? 0) > 0)) return { result: false };
     if (active(s, answers)) throw new Error('Cannot close session: busy executing another turn.');
     s.state = 'closed';
     s.threadId = null;
@@ -543,7 +650,7 @@ export async function acquireAndResolveSession(
   assertSessionNotExpired(effectiveSignal, budget, 'Session acquisition');
 
   const isNewSession = !handle;
-  const s = handle ? getSession(handle, { backend, workspace }) : await createSession(backend, workspace, null, profile, role);
+  const s = handle ? getSession(handle, { backend, workspace }) : await createSession(backend, workspace, null, profile, role, options);
   if (!s) return { error: 'Invalid or expired session handle (workspace/provider mismatch or invalidation).' };
   if (sessionProfile(s) !== profile) return { error: `The session was started ${sessionProfile(s)} and cannot run a ${profile} turn.` };
 
@@ -591,8 +698,7 @@ export function setExecutionCanceller(fn: ExecutionCanceller): void {
  * @returns Null when the handle is invalid or has no readable record.
  */
 export function sessionWorkspace(handle: string): string | null {
-  const file = getSessionFilePath(handle);
-  return (file && readRecord(file, handle)?.workspace) || null;
+  return readRecord(handle)?.workspace ?? null;
 }
 
 /**
@@ -620,10 +726,8 @@ export async function cancelSession(handle: string, workspace?: string): Promise
   const sanitized = sanitizeHandle(handle);
   if (!sanitized) throw new Error(`Invalid session handle: '${handle}'.`);
 
-  const file = getSessionFilePath(sanitized);
-  if (!file) throw new Error(`Invalid session handle: '${handle}'.`);
-
-  const stored = readRecord(file, sanitized);
+  await openState();
+  const stored = readRecord(sanitized);
   if (!stored) {
     return { cancelled: false, message: `Session '${sanitized}' not found.` };
   }
@@ -684,18 +788,9 @@ export async function cancelSession(handle: string, workspace?: string): Promise
  * @returns Live (not closed, invalidated or expired) sessions; none when no session was ever stored.
  */
 export function listSessions(workspace: string): SessionRecord[] {
-  const dir = getSessionsDir();
-  let files: string[];
-  try {
-    files = fs.readdirSync(dir);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw err;
-  }
   const results: SessionRecord[] = [];
-  for (const name of files) {
-    if (!name.endsWith('.json') || !sanitizeHandle(name.slice(0, -5))) continue;
-    const s = getSession(name.slice(0, -5), { workspace });
+  for (const { handle, read } of state().sessions.entries()) {
+    const s = usableSession(toSession(handle, read), { workspace });
     if (s) results.push(s);
   }
   return results;
@@ -705,7 +800,7 @@ export function listSessions(workspace: string): SessionRecord[] {
  * Finds the most recent completed review with this identity among the live sessions of one
  * workspace and backend (`AX-007c`).
  * @returns The session handle, stored outcome and whether the session can continue, or null when none matches.
- * @throws When the sessions directory cannot be read; an unreadable record counts as absent.
+ * @throws When the sessions cannot be listed; an unreadable record counts as absent.
  */
 export function findCompletedReview(
   workspace: string,
@@ -743,32 +838,45 @@ export function findCompletedReview(
   return found;
 }
 
-async function sweepExpiredSessions(dir: string): Promise<void> {
-  try {
-    for (const name of await fsp.readdir(dir)) {
-      if (!name.endsWith('.json') || !sanitizeHandle(name.slice(0, -5))) continue;
-      const handle = name.slice(0, -5);
-      await changeSession<void>(handle, (s, answers) =>
+/** @throws When the sessions cannot be listed, or with an error that concerns the whole store. */
+async function sweepExpiredSessions(): Promise<void> {
+  const { sessions, isStoreFailure } = state();
+  const removeIfExpired = async ({ handle, read }: StoredEntry) => {
+    const seen = toSession(handle, read);
+    if (!seen || !isSessionIdleExpired(seen)) return;
+    await updateRecord({
+      place: sessions.place(handle),
+      read: () => readRecord(handle),
+      processes: (s, answers) => void (s && active(s, answers)),
+      change: (s, answers) =>
         s && isSessionIdleExpired(s, answers)
           ? { remove: true, result: undefined, stored: () => invalidateHistoryCache(handle) }
           : { result: undefined },
-      );
-    }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-  }
+    });
+  };
+  await sweepRecords(sessions.entries(), removeIfExpired, isStoreFailure);
 }
+/** History keeps the events of a session whose turn runs, or when the store fails; a record that cannot be read counts as idle. */
+setSessionActivityChecker(handle => {
+  try {
+    const raw = state().sessions.read(handle) as Partial<SessionRecord> | null | undefined;
+    return isRecordedProcessAlive(raw?.activePid, raw?.activePidIdentity);
+  } catch (err) {
+    return !(err instanceof DamagedRecordError);
+  }
+});
 let lastPrunedDir = '',
   lastPrunedAt = 0,
   pruning: Promise<void> | undefined;
 export async function pruneExpiredSessions(force = false): Promise<void> {
+  await openState();
   const dir = getSessionsDir();
   if (pruning) {
     await pruning;
     if (dir === lastPrunedDir) return;
   }
   if (!force && dir === lastPrunedDir && Date.now() - lastPrunedAt < 60000) return;
-  pruning = sweepExpiredSessions(dir);
+  pruning = sweepExpiredSessions();
   try {
     await pruning;
     lastPrunedDir = dir;

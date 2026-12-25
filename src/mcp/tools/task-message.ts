@@ -21,8 +21,7 @@ import { sendToRunningTask } from '../../execution/delegation.js';
 import { carriedInstructionsHash } from '../../execution/project-instructions.js';
 import { isRecordedProcessAlive } from '../../sessions/activity.js';
 import { readRoot } from '../../sessions/roots.js';
-import { closeSession, createSession, getSession, listSessions, unavailableSessionState, updateSession } from '../../sessions/session.js';
-import type { SessionRecord } from '../../sessions/types.js';
+import { closeSession, continueNativeSession, getSession, unavailableSessionState } from '../../sessions/session.js';
 import {
   activeContinuationOf,
   claimTaskContinuation,
@@ -35,6 +34,7 @@ import {
   taskMessageRefusal,
   type DelegationTask,
 } from '../../sessions/tasks.js';
+import type { SessionRecord } from '../../sessions/types.js';
 import { normalizeScopeEntry } from '../../workspace/changes.js';
 import { canonicalPath } from '../../workspace/identity.js';
 import { resolveWorkspacePath } from '../../workspace/workspace.js';
@@ -92,29 +92,68 @@ export function continuedTimeoutMs(task: DelegationTask | null): number | undefi
     : Math.min(task.requestedTimeoutMs, resolveExecutionLimits(loadConfig()).asyncMaxMs);
 }
 
-/** Session records being stored or closed for a CLI's own session, so a message sent meanwhile waits for the outcome. */
-const nativeSessionStarts = new Map<string, Promise<unknown>>();
+/** The messages of this process that are starting in one CLI session. */
+interface NativeSessionUse {
+  starts: number;
+  /** The session record one of them created. */
+  created?: string;
+  /** The end of that record when nothing used it. */
+  closing?: Promise<unknown>;
+}
 
-/** By session handle, the records created here for a CLI's own session, while starts of this process use them. */
-const newNativeSessions = new Map<string, { starts: number; launched: boolean }>();
+/** By CLI session, while messages of this process are starting in it. */
+const nativeSessionUses = new Map<string, NativeSessionUse>();
 
-/** Creates the session record that continues a CLI's own session, with what the task's records know of it. */
-async function createNativeSession(prev: DelegationTask, workspace: string, nativeSessionId: string): Promise<SessionRecord> {
-  const session = await createSession(prev.backend, workspace, nativeSessionId, 'workspace-write', 'delegate');
+/**
+ * Runs the start of one message in a CLI session whose session record expired. The last start of this
+ * process to end closes the record that one of them created, unless a turn was started in it, here or by another server.
+ * @param key - Names the CLI session.
+ */
+async function withNativeSession<T>(key: string, workspace: string, start: (use: NativeSessionUse) => Promise<T>): Promise<T> {
+  let use = nativeSessionUses.get(key);
+  // A message sent during the close would still find the record live and then be refused in it.
+  for (; use?.closing; use = nativeSessionUses.get(key)) await use.closing;
+  use ??= { starts: 0 };
+  nativeSessionUses.set(key, use);
+  // Counted before the record is looked for, so no other start closes the one that is found.
+  use.starts++;
   try {
-    // A later task may have changed what the CLI's session holds, also under another session record (#363).
-    const records = nativeSessionTasks(prev.backend, workspace, nativeSessionId);
-    const projectInstructionsHash = carriedInstructionsHash(records.map(task => task.projectInstructionsHash));
-    const carried = { ...(prev.model ? { model: prev.model } : {}), ...(projectInstructionsHash ? { projectInstructionsHash } : {}) };
-    const created = Object.keys(carried).length ? ((await updateSession(session.sessionHandle, carried)) ?? session) : session;
-    newNativeSessions.set(created.sessionHandle, { starts: 0, launched: false });
-    return created;
-  } catch (err) {
-    // Left live, the record would continue the CLI's session without what the tasks know of it. A fault that
-    // also fails this close leaves it so until it expires; the caller learns the first error either way.
-    await closeSession(session.sessionHandle, workspace).catch(() => undefined);
-    throw err;
+    return await start(use);
+  } finally {
+    if (--use.starts === 0) {
+      if (use.created) {
+        use.closing = closeSession(use.created, workspace, { onlyUnused: true }).catch(() => undefined);
+        await use.closing;
+      }
+      nativeSessionUses.delete(key);
+    }
   }
+}
+
+/** The live session record of a CLI's own session, or a new one with what the task's records know of it. */
+function sessionOfNative(prev: DelegationTask, workspace: string, nativeSessionId: string) {
+  // A later task may have changed what the CLI's session holds, also under another session record (#363).
+  const records = nativeSessionTasks(prev.backend, workspace, nativeSessionId);
+  const projectInstructionsHash = carriedInstructionsHash(records.map(task => task.projectInstructionsHash));
+  return continueNativeSession(prev.backend, workspace, nativeSessionId, {
+    ...(prev.model ? { model: prev.model } : {}),
+    ...(projectInstructionsHash ? { projectInstructionsHash } : {}),
+  });
+}
+
+/**
+ * Another server closes the record it created when its own message started nothing, also while a message
+ * of this one is starting in it. No turn runs in a closed record; the task itself can still be continued.
+ */
+function closedMeanwhile(err: unknown, sessionHandle: string, workspace: string): unknown {
+  const code = err instanceof ToolError ? err.code : undefined;
+  if (code !== 'SESSION_INVALID' && code !== 'SESSION_BUSY') return err;
+  if (unavailableSessionState(sessionHandle, workspace) !== 'closed') return err;
+  return new ToolError(
+    'SESSION_BUSY',
+    `Session '${sessionHandle}' was closed while the message was being sent; nothing was started. Send the message again to continue the task.`,
+    { cause: err },
+  );
 }
 
 /**
@@ -202,28 +241,14 @@ export async function handleSendTaskMessage(
     );
   }
 
-  const nativeKey = `${prev.backend}\n${canonicalPath(verifiedWorkspace)}\n${prev.nativeSessionId}`;
-  // From the end of this wait to the entry below nothing awaits, so two messages to this server process
-  // never both miss the other's record.
-  for (let start = nativeSessionStarts.get(nativeKey); start; start = nativeSessionStarts.get(nativeKey)) {
-    // Its failure is reported to its own caller.
-    await start.catch(() => undefined);
-  }
-  // The session record expires hours before the CLI forgets its own session: another record continues it.
   const recordState = prev.sessionHandle ? unavailableSessionState(prev.sessionHandle, verifiedWorkspace) : undefined;
   const nativeSessionId = recordState === 'closed' || recordState === 'invalidated' ? undefined : prev.nativeSessionId;
-  let existingSession = prev.sessionHandle ? getSession(prev.sessionHandle, { backend: prev.backend, workspace: verifiedWorkspace }) : null;
-  // Reusing a live record of the CLI's session lets its turn refuse a second run; another server process
-  // can still create a second record at the same time.
-  if (!existingSession && nativeSessionId) {
-    existingSession =
-      listSessions(verifiedWorkspace).find(session => session.backend === prev.backend && session.threadId === nativeSessionId) ?? null;
-  }
-  if (existingSession && isRecordedProcessAlive(existingSession.activePid, existingSession.activePidIdentity)) {
-    throw new ToolError('SESSION_BUSY', `Session '${existingSession.sessionHandle}' is currently busy executing another turn.`);
-  }
-  const resumesNative = !existingSession && Boolean(nativeSessionId);
-  const shouldSeed = !existingSession?.threadId && !resumesNative;
+  const existingSession = prev.sessionHandle
+    ? getSession(prev.sessionHandle, { backend: prev.backend, workspace: verifiedWorkspace })
+    : null;
+  if (existingSession) assertNoTurn(existingSession);
+  const resumedId = existingSession ? undefined : nativeSessionId;
+  const shouldSeed = !existingSession?.threadId && !resumedId;
   if (shouldSeed && !prev.originalTask) {
     throw new ToolError(
       'SESSION_INVALID',
@@ -266,79 +291,68 @@ export async function handleSendTaskMessage(
   const reviewTask = (acceptedMessages: readonly string[]) =>
     formatLoopReviewTask(prev.originalTask, [...nextMessages, ...acceptedMessages]);
 
-  if (resumesNative) {
-    const start = createNativeSession(prev, verifiedWorkspace, nativeSessionId!);
-    nativeSessionStarts.set(nativeKey, start);
-    try {
-      existingSession = await start;
-    } finally {
-      nativeSessionStarts.delete(nativeKey);
-    }
-  }
-  const request: ExecutionRequest = {
+  const requestIn = (session: SessionRecord | null): ExecutionRequest => ({
     backend: prev.backend,
-    ...(shouldSeed ? {} : { session_handle: existingSession!.sessionHandle }),
-    ...(prev.model && (shouldSeed || prev.model !== existingSession!.model) ? { model: prev.model } : {}),
+    ...(shouldSeed ? {} : { session_handle: session!.sessionHandle }),
+    ...(prev.model && (shouldSeed || prev.model !== session!.model) ? { model: prev.model } : {}),
     ...(prev.reasoningEffort ? { reasoning_effort: prev.reasoningEffort } : {}),
     ...(prev.outputPriceBelow !== undefined ? { output_price_below: prev.outputPriceBelow } : {}),
     ...(prev.requestedTimeoutMs !== undefined ? { timeout_ms: continuedTimeoutMs(prev) } : {}),
-  };
+  });
   // A record written before #330 does not say whether it had an explicit effort, so it gets the
   // treatment of an ordinary request: the session's effort and the check against the CLI's list.
   const recordedSelection = prev.loop !== undefined;
 
   const { abortSignal, ...delegateOptions } = options;
-  // Nothing awaits between finding the record and this count, so the last start cannot close it in between.
-  const newSession = existingSession ? newNativeSessions.get(existingSession.sessionHandle) : undefined;
-  if (newSession) newSession.starts++;
-  const started = startAsyncDelegate({
-    prompt,
-    publicInput: message,
-    reviewTask,
-    scope: effectiveScope,
-    checks,
-    loop,
-    request,
-    workspaceCwd: verifiedWorkspace,
-    abortSignal: abortSignal ?? null,
-    requestId,
-    customFingerprint: fingerprint,
-    root: { ...root, freshSession: resumesNative },
-    taskMetadata: {
+  /** @param freshSession - Whether the session was created for this start. */
+  const startIn = (session: SessionRecord | null, freshSession = false) =>
+    startAsyncDelegate({
+      prompt,
+      publicInput: message,
+      reviewTask,
+      scope: effectiveScope,
+      checks,
       loop,
-      ...(prev.originalTask !== undefined ? { originalTask: prev.originalTask } : {}),
-      messages: nextMessages,
-      continues: prev.taskHandle,
-      ...(prev.outputPriceBelow !== undefined ? { outputPriceBelow: prev.outputPriceBelow } : {}),
-    },
-    beforeLaunch: async successorHandle => {
-      await claimTaskContinuation(prev.taskHandle, successorHandle);
-    },
-    rollbackLaunch: async successorHandle => {
-      await releaseTaskContinuation(prev.taskHandle, successorHandle);
-    },
-    recordedSelection,
-    delivery: 'continued',
-    startWarnings,
-    options: delegateOptions,
+      request: requestIn(session),
+      workspaceCwd: verifiedWorkspace,
+      abortSignal: abortSignal ?? null,
+      requestId,
+      customFingerprint: fingerprint,
+      root: { ...root, freshSession },
+      taskMetadata: {
+        loop,
+        ...(prev.originalTask !== undefined ? { originalTask: prev.originalTask } : {}),
+        messages: nextMessages,
+        continues: prev.taskHandle,
+        ...(prev.outputPriceBelow !== undefined ? { outputPriceBelow: prev.outputPriceBelow } : {}),
+      },
+      beforeLaunch: async successorHandle => {
+        await claimTaskContinuation(prev.taskHandle, successorHandle);
+      },
+      rollbackLaunch: async successorHandle => {
+        await releaseTaskContinuation(prev.taskHandle, successorHandle);
+      },
+      recordedSelection,
+      delivery: 'continued',
+      startWarnings,
+      options: delegateOptions,
+    });
+  if (!resumedId) return startIn(existingSession);
+  // The session record expires hours before the CLI forgets its own session: another record continues it.
+  const nativeKey = `${prev.backend}\n${canonicalPath(verifiedWorkspace)}\n${resumedId}`;
+  return withNativeSession(nativeKey, verifiedWorkspace, async use => {
+    const { session, created } = await sessionOfNative(prev, verifiedWorkspace, resumedId);
+    if (created) use.created = session.sessionHandle;
+    assertNoTurn(session);
+    return startIn(session, created).catch((err: unknown) => {
+      throw closedMeanwhile(err, session.sessionHandle, verifiedWorkspace);
+    });
   });
-  if (!newSession) return started;
-  try {
-    const result = await started;
-    if ('structuredContent' in result) newSession.launched = true;
-    return result;
-  } finally {
-    if (--newSession.starts === 0) {
-      const { sessionHandle } = existingSession!;
-      newNativeSessions.delete(sessionHandle);
-      // Another message may have started a task in the record, so only the last start knows that nothing uses it.
-      if (!newSession.launched) {
-        const closing = closeSession(sessionHandle, verifiedWorkspace).catch(() => undefined);
-        // A message sent during the close would still find the record live and then be refused in it.
-        nativeSessionStarts.set(nativeKey, closing);
-        await closing;
-        if (nativeSessionStarts.get(nativeKey) === closing) nativeSessionStarts.delete(nativeKey);
-      }
-    }
+}
+
+/** @throws `SESSION_BUSY` while a live server runs a turn in the session. */
+function assertNoTurn(session: SessionRecord): void {
+  if (isRecordedProcessAlive(session.activePid, session.activePidIdentity)) {
+    throw new ToolError('SESSION_BUSY', `Session '${session.sessionHandle}' is currently busy executing another turn.`);
   }
 }

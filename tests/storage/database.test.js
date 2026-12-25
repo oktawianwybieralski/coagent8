@@ -176,6 +176,78 @@ test('a transaction that throws or returns a promise changes nothing', async () 
   assert.deepEqual(await keys(database), []);
 });
 
+for (const method of ['transact', 'read', 'readNow']) {
+  test(`rows left unread by ${method} do not keep the connection at an old state`, async () => {
+    const dataDir = dataDirectory();
+    const [database, other] = [await open(dataDir), await open(dataDir)];
+    await put(other, 'a');
+    await put(other, 'b');
+    const failure = new Error('refused by the caller');
+    /** Kept, so that no garbage collection ends the query. */
+    const unread = [];
+    const takeOne = prepare => {
+      const rows = prepare('SELECT key FROM meta ORDER BY key').iterate();
+      unread.push(rows);
+      return rows.next().value.key;
+    };
+    const cases = [
+      ['returns', async () => assert.equal(await database[method](takeOne), 'a')],
+      [
+        'throws',
+        () =>
+          assert.rejects(
+            async () =>
+              database[method](prepare => {
+                takeOne(prepare);
+                throw failure;
+              }),
+            err => err === failure,
+          ),
+      ],
+    ];
+    const expected = ['a', 'b'];
+    for (const [end, leaveUnread] of cases) {
+      await leaveUnread();
+      await put(other, `other, ${end}`);
+      expected.push(`other, ${end}`);
+      expected.sort();
+      assert.deepEqual(await keys(database), expected, `a read after a function that ${end}`);
+      await database.transact(prepare => prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run(`own, ${end}`, ''), { timeoutMs: 200 });
+      expected.push(`own, ${end}`);
+      expected.sort();
+    }
+    // Their transaction has ended, so they give no rows of a later one.
+    for (const rows of unread) {
+      assert.throws(() => rows.next(), /after its transaction had ended/);
+    }
+    await database.read(prepare => {
+      const all = prepare('SELECT key FROM meta ORDER BY key').iterate();
+      assert.equal(all.next().value.key, 'a');
+      takeOne(prepare);
+    });
+    await database.read(() => assert.throws(() => unread.at(-1).next(), /after its transaction had ended/));
+  });
+}
+
+test('rows left unread by a read inside a transaction end with that transaction', async () => {
+  const dataDir = dataDirectory();
+  const [database, other] = [await open(dataDir), await open(dataDir)];
+  await put(other, 'a');
+  await put(other, 'b');
+  const take = prepare => prepare('SELECT key FROM meta ORDER BY key').iterate();
+  let inner;
+  await database.transact(prepare => {
+    const outer = prepare('SELECT key FROM meta ORDER BY key DESC').iterate();
+    assert.equal(outer.next().value.key, 'b');
+    inner = database.readNow(take);
+    assert.equal(inner.next().value.key, 'a');
+    assert.equal(outer.next().value.key, 'a', 'the read ended no rows of the transaction');
+  });
+  await put(other, 'c');
+  assert.deepEqual(await keys(database), ['a', 'b', 'c']);
+  assert.throws(() => inner.next(), /after its transaction had ended/);
+});
+
 test('statements are compiled once per connection', async () => {
   const database = await open(dataDirectory());
   const statement = () => database.read(prepare => [prepare('SELECT 1')]);
@@ -249,6 +321,83 @@ test('a read-only connection sees each commit of a writer and cannot write', asy
   assert.deepEqual(await keys(writer), ['a', 'b', 'c']);
 });
 
+test('a read at once needs no wait for a writer and sees its own running transaction', async t => {
+  const dataDir = dataDirectory();
+  const database = await open(dataDir);
+  const other = raw(t, dataDir);
+  const keysNow = () =>
+    database.readNow(prepare =>
+      prepare('SELECT key FROM meta ORDER BY key')
+        .all()
+        .map(row => row.key),
+    );
+  other.exec("BEGIN IMMEDIATE; INSERT INTO meta (key, value) VALUES ('other', '')");
+  assert.deepEqual(keysNow(), []);
+  other.exec('COMMIT');
+  assert.deepEqual(keysNow(), ['other']);
+  await database.transact(prepare => {
+    prepare("INSERT INTO meta (key, value) VALUES ('own', '')").run();
+    assert.deepEqual(keysNow(), ['other', 'own']);
+  });
+  assert.throws(
+    () =>
+      database.readNow(() => {
+        throw new TypeError('of the caller');
+      }),
+    TypeError,
+  );
+  assert.deepEqual(keysNow(), ['other', 'own'], 'a failed read leaves the connection usable');
+});
+
+test('a read at once waits a short time for the recovery of the log, and no longer', async t => {
+  const database = await open(dataDirectory());
+  const one = () => database.readNow(prepare => prepare('SELECT 1 AS one').get().one);
+  let busy = 5;
+  const { exec } = DatabaseSync.prototype;
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    // SQLITE_BUSY_RECOVERY, which another process causes only while it reads the log after a crash.
+    if (sql === 'BEGIN DEFERRED' && busy-- > 0) {
+      throw Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 261 });
+    }
+    return exec.call(this, sql);
+  });
+  assert.equal(one(), 1);
+  busy = Infinity;
+  const started = performance.now();
+  assert.throws(one, LockTimeoutError);
+  assert.ok(performance.now() - started >= 100);
+  busy = 0;
+  assert.equal(one(), 1);
+  database.close();
+  assert.throws(one, /connection is closed/);
+});
+
+test('what follows a commit runs before other code of this process, and only after a commit', async () => {
+  const database = await open(dataDirectory());
+  const order = [];
+  const written = database.transact(
+    prepare => {
+      prepare("INSERT INTO meta (key, value) VALUES ('a', '')").run();
+      queueMicrotask(() => order.push('other code'));
+    },
+    undefined,
+    () => order.push(database.readNow(prepare => prepare('SELECT count(*) AS n FROM meta').get().n)),
+  );
+  await written;
+  assert.deepEqual(order, [1, 'other code']);
+  await assert.rejects(
+    database.transact(
+      () => {
+        throw new Error('refused');
+      },
+      undefined,
+      () => order.push('never'),
+    ),
+    /refused/,
+  );
+  assert.equal(order.length, 2);
+});
+
 test('a confirmed checkpoint leaves no deleted content; a reader in a query prevents the confirmation', async t => {
   const dataDir = dataDirectory();
   const database = await open(dataDir);
@@ -301,7 +450,7 @@ test('a reached page limit reports a full disk, rolls the transaction back and l
   assert.deepEqual(await keys(database), ['before', 'later']);
 });
 
-test('a damaged database is refused and left as it is', async () => {
+test('a damaged database is refused', async () => {
   const dataDir = dataDirectory();
   const first = await open(dataDir);
   await put(first, 'a', 'x'.repeat(100000));
@@ -310,7 +459,7 @@ test('a damaged database is refused and left as it is', async () => {
   const damaged = isRefusal(
     'corrupt',
     'PROTOCOL_ERROR',
-    /is damaged\. It was left as it is.*move the file away together with its -wal and -shm files\. After that, copy a backup/,
+    /is damaged\. CoAgent8 did not repair or replace it\..*move the file away together with its -wal and -shm files\. After that, copy a backup/,
   );
   for (const content of [Buffer.alloc(0), Buffer.from('not a database'), Buffer.alloc(8192, 65), good.subarray(0, 8192)]) {
     fs.writeFileSync(fileOf(dataDir), content);

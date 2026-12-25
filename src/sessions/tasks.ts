@@ -12,16 +12,18 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ToolError, errorCodeOf, type ReviewVerdict, type TaskRole, type TimeoutBound } from '../contracts/index.js';
+import { ToolError, type ReviewVerdict, type TaskRole, type TimeoutBound } from '../contracts/index.js';
 import { getDataDir } from '../paths.js';
 import { redactDiagnostic } from '../security/redaction.js';
-import { atomicWrite } from '../storage/lock.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { canonicalPath } from '../workspace/identity.js';
 import { ownProcessIdentity } from './activity.js';
+import { isTaskHandle } from './identity.js';
+import { DamagedRecordError, type AgingRecordTable, type EntryFilter } from './record-store.js';
 import { sweepRecords } from './record-sweep.js';
-import { askNow, recordedProcessAlive, updateRecord, type ProcessAnswers, type RecordChange } from './record-update.js';
+import { askNow, recordedProcessAlive, updateRecord, type ProcessAnswers, type RecordChange, type RecordPlace } from './record-update.js';
 import { rateLimitRetentionDeadlineMs } from './session.js';
+import { openState, state } from './state.js';
 
 /**
  * State of a task. `rate_limited` is final like `failed`: the turn stopped at the provider's limit
@@ -107,7 +109,6 @@ export interface DelegationTask {
   result?: { text: string; isError: boolean };
 }
 
-const TASK_HANDLE = /^task_[a-f0-9]{32}$/;
 /** A result is bounded by the tool's own output limits; this bounds reading a damaged file. */
 const MAX_TASK_BYTES = 8 * 1024 * 1024;
 /** Longest stored original task text for a `delegate` task, refused rather than cut (#330). */
@@ -165,13 +166,8 @@ export function isRepeatedMessage(accepted: readonly string[], key: string): boo
   throw new ToolError('INPUT_LIMIT', 'This request_id was already used for a different message.');
 }
 
-function tasksDir(): string {
-  return path.join(getDataDir(), 'delegations');
-}
-
-function taskFile(handle: string): string {
-  if (!TASK_HANDLE.test(handle)) throw new ToolError('INPUT_LIMIT', 'Invalid task handle.');
-  return path.join(tasksDir(), `${handle}.json`);
+function assertTaskHandle(handle: string): void {
+  if (!isTaskHandle(handle)) throw new ToolError('INPUT_LIMIT', 'Invalid task handle.');
 }
 
 /**
@@ -195,15 +191,14 @@ export function isTaskFinished(state: TaskState): boolean {
 /** In-flight continuation claims owned by this process, keyed by `taskHandle` to `successorHandle`. */
 const activeContinuationClaims = new Map<string, string>();
 
-/** Shared liveness check for process-owned file claims (`claimTaskRequest`, `claimTaskContinuation`). */
+/** Shared liveness check for process-owned claims (`claimTaskRequest`, `claimTaskContinuation`). */
 function isClaimHolderAlive(pid: unknown, identity: unknown, answers: ProcessAnswers = askNow): boolean {
   return typeof pid === 'number' && recordedProcessAlive(pid, typeof identity === 'string' ? identity : undefined, answers);
 }
 
-/** Whether a task record or end note already exists on disk for `handle`. */
+/** Whether a task record or end note already exists for `handle`. */
 function hasTaskRecord(handle: string): boolean {
-  if (!TASK_HANDLE.test(handle)) return false;
-  return fs.existsSync(taskFile(handle)) || Boolean(readEndNote(handle));
+  return isTaskHandle(handle) && (state().tasks.has(handle) || Boolean(readEndNote(handle)));
 }
 
 /**
@@ -232,14 +227,16 @@ export function activeContinuationOf(task: DelegationTask, answers: ProcessAnswe
  * Changes a task record. `change` gets it as {@link readTask} shows it, or null when there is none.
  * @param processes - What else `change` asks about processes.
  */
-function updateTask<T>(
+async function updateTask<T>(
   handle: string,
   change: (task: DelegationTask | null, answers: ProcessAnswers) => RecordChange<DelegationTask, T>,
   processes?: (task: DelegationTask, answers: ProcessAnswers) => void,
 ): Promise<T> {
+  assertTaskHandle(handle);
+  await openState();
   const shown = (task: DelegationTask | null, answers: ProcessAnswers) => task && asShown(task, answers);
   return updateRecord({
-    file: taskFile(handle),
+    place: state().tasks.place(handle),
     read: () => readStoredTask(handle),
     processes: (stored, answers) => {
       const task = shown(stored, answers);
@@ -250,11 +247,11 @@ function updateTask<T>(
 }
 
 /**
- * Clears the pending claimer PID and identity on `taskHandle` once its successor record exists on
- * disk, making `continuedBy` final even if the successor is pruned before `taskHandle` (#330).
+ * Clears the pending claimer PID and identity on `taskHandle` once its successor record is
+ * stored, making `continuedBy` final even if the successor is pruned before `taskHandle` (#330).
  */
 async function confirmTaskContinuation(taskHandle: string, successorHandle: string): Promise<void> {
-  if (!TASK_HANDLE.test(taskHandle)) return;
+  if (!isTaskHandle(taskHandle)) return;
   let preview: DelegationTask | null;
   try {
     preview = readTask(taskHandle);
@@ -282,10 +279,11 @@ async function confirmTaskContinuation(taskHandle: string, successorHandle: stri
  * @param task - The record.
  */
 export async function writeTask(task: DelegationTask): Promise<void> {
+  assertTaskHandle(task.taskHandle);
+  await openState();
   // A new task of a reused handle: a note of the earlier one must not answer for it.
   if (task.state === 'running') removeEndNote(task.taskHandle);
-  fs.mkdirSync(tasksDir(), { recursive: true, mode: 0o700 });
-  await atomicWrite(taskFile(task.taskHandle), JSON.stringify(task));
+  await state().tasks.write(task.taskHandle, task);
   if (task.continues) {
     if (activeContinuationClaims.get(task.continues) === task.taskHandle) {
       activeContinuationClaims.delete(task.continues);
@@ -295,7 +293,7 @@ export async function writeTask(task: DelegationTask): Promise<void> {
 }
 
 /**
- * Atomically marks an ended task as continued by `successorHandle` under the task file's lock,
+ * Atomically marks an ended task as continued by `successorHandle` under the record's lock,
  * enforcing at most one successor per task (#330). Allows takeover when a previous claim left no
  * successor record and its claiming process died or already released the claim in this process.
  * @throws `SESSION_INVALID` when the task does not exist, `SESSION_BUSY` when it is still running
@@ -339,37 +337,35 @@ export async function releaseTaskContinuation(taskHandle: string, successorHandl
   });
 }
 
+/** A task record of a list, which need not have its result. */
+export type ListedTask = Omit<DelegationTask, 'result'>;
+
+/** The task records as readers see them, without those that {@link storedTask} refuses. */
+function shownTasks(filter?: EntryFilter): ListedTask[] {
+  return state()
+    .tasks.entries(filter)
+    .flatMap(({ handle, read }) => {
+      try {
+        const task = storedTask(handle, read);
+        return task ? [asShown(task)] : [];
+      } catch {
+        return [];
+      }
+    });
+}
+
 /**
  * The finished `delegate` task records of `workspace`, the one that ended last at the end. A record
  * of an interrupted task counts from its start.
  */
-function finishedDelegateTasks(workspace: string): DelegationTask[] {
-  let names: string[];
-  try {
-    names = fs.readdirSync(tasksDir());
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw err;
-  }
+function finishedDelegateTasks(workspace: string, filter?: EntryFilter): ListedTask[] {
   const canonicalWorkspace = canonicalPath(workspace);
-  const found: DelegationTask[] = [];
-  for (const name of names) {
-    if (!name.endsWith('.json')) continue;
-    const handle = name.slice(0, -'.json'.length);
-    if (!TASK_HANDLE.test(handle)) continue;
-    let task: DelegationTask | null;
-    try {
-      task = readTask(handle);
-    } catch {
-      continue;
-    }
-    if (!task || (task.role ?? 'delegate') !== 'delegate' || !isTaskFinished(task.state)) continue;
-    if (canonicalPath(task.workspace) !== canonicalWorkspace) continue;
-    found.push(task);
-  }
-  const started = (task: DelegationTask) => Date.parse(task.startedAt) || 0;
-  const ended = (task: DelegationTask) => (task.finishedAt && Date.parse(task.finishedAt)) || started(task);
-  const messages = (task: DelegationTask) => (Array.isArray(task.messages) ? task.messages.length : 0);
+  const found = shownTasks(filter).filter(
+    task => (task.role ?? 'delegate') === 'delegate' && isTaskFinished(task.state) && canonicalPath(task.workspace) === canonicalWorkspace,
+  );
+  const started = (task: ListedTask) => Date.parse(task.startedAt) || 0;
+  const ended = (task: ListedTask) => (task.finishedAt && Date.parse(task.finishedAt)) || started(task);
+  const messages = (task: ListedTask) => (Array.isArray(task.messages) ? task.messages.length : 0);
   return found.sort((a, b) => ended(a) - ended(b) || started(a) - started(b) || messages(a) - messages(b));
 }
 
@@ -378,9 +374,9 @@ function finishedDelegateTasks(workspace: string): DelegationTask[] {
  * `workspace`, so an async `delegate` continuing a session via `session_handle` can carry forward
  * its original task text and follow-up messages (#330).
  */
-export function findLatestFinishedDelegateTask(sessionHandle: string, workspace: string): DelegationTask | null {
+export function findLatestFinishedDelegateTask(sessionHandle: string, workspace: string): ListedTask | null {
   return (
-    finishedDelegateTasks(workspace)
+    finishedDelegateTasks(workspace, { sessionHandle })
       .filter(task => task.sessionHandle === sessionHandle)
       .at(-1) ?? null
   );
@@ -392,7 +388,7 @@ export function findLatestFinishedDelegateTask(sessionHandle: string, workspace:
  * task's, belongs to it when an earlier one of these shares its session record or is the task it
  * continues.
  */
-export function nativeSessionTasks(backend: string, workspace: string, nativeSessionId: string): DelegationTask[] {
+export function nativeSessionTasks(backend: string, workspace: string, nativeSessionId: string): ListedTask[] {
   const sessions = new Set<string>();
   const handles = new Set<string>();
   return finishedDelegateTasks(workspace).filter(task => {
@@ -413,53 +409,49 @@ export function nativeSessionTasks(backend: string, workspace: string, nativeSes
  * `sessionHandle` (and `workspace` when given), regardless of `coagent8_HISTORY` (#330).
  * Reports any matching task handles that were skipped because the task is still running (for
  * example a looped task between turns whose session is idle).
- * @returns Count of stripped records and handles of skipped running tasks.
+ * @returns Count of stripped records, handles of skipped running tasks, the tasks for which this failed and
+ * why (a damaged one also when its session is not known), and whether what was removed, now or
+ * earlier, is off the disk too.
  */
 export async function stripSessionTaskTexts(
   sessionHandle: string,
   workspace?: string,
-): Promise<{ stripped: number; skippedRunning: string[] }> {
-  let names: string[];
-  try {
-    names = fs.readdirSync(tasksDir());
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { stripped: 0, skippedRunning: [] };
-    throw err;
-  }
+): Promise<{ stripped: number; skippedRunning: string[]; notStripped: { taskHandle: string; reason: string }[]; erased: boolean }> {
+  await openState();
   const canonicalWorkspace = workspace ? canonicalPath(workspace) : undefined;
-  let stripped = 0;
-  const skippedRunning: string[] = [];
-  for (const name of names) {
-    if (!name.endsWith('.json')) continue;
-    const handle = name.slice(0, -'.json'.length);
-    if (!TASK_HANDLE.test(handle)) continue;
-    let task: DelegationTask | null;
-    try {
-      task = readTask(handle);
-    } catch {
-      continue;
-    }
-    if (!task || task.sessionHandle !== sessionHandle) continue;
-    if (canonicalWorkspace && canonicalPath(task.workspace) !== canonicalWorkspace) continue;
-    if (task.originalTask === undefined && task.messages === undefined && task.queuedMessages === undefined) continue;
-    if (!isTaskFinished(task.state)) {
-      skippedRunning.push(task.taskHandle);
-      continue;
-    }
-    const outcome = await updateTask<'stripped' | 'running' | undefined>(handle, current => {
-      if (!current || current.sessionHandle !== sessionHandle) return { result: undefined };
-      if (canonicalWorkspace && canonicalPath(current.workspace) !== canonicalWorkspace) return { result: undefined };
-      if (current.originalTask === undefined && current.messages === undefined && current.queuedMessages === undefined) {
-        return { result: undefined };
-      }
+  const holdsTexts = (task: ListedTask | null): task is ListedTask =>
+    task !== null &&
+    task.sessionHandle === sessionHandle &&
+    (!canonicalWorkspace || canonicalPath(task.workspace) === canonicalWorkspace) &&
+    (task.originalTask !== undefined || task.messages !== undefined || task.queuedMessages !== undefined);
+  const strip = async (handle: string, read: () => unknown): Promise<'stripped' | 'running' | undefined> => {
+    // Reads of the record itself: an end note can answer for a damaged one, which still has its texts.
+    read();
+    const listed = storedTask(handle, read);
+    if (!holdsTexts(listed)) return undefined;
+    if (!isTaskFinished(asShown(listed).state)) return 'running';
+    state().tasks.read(handle);
+    return updateTask<'stripped' | 'running' | undefined>(handle, current => {
+      if (!current || !holdsTexts(current)) return { result: undefined };
       if (!isTaskFinished(current.state)) return { result: 'running' };
       const { originalTask: _task, messages: _messages, queuedMessages: _queued, nativeSessionId: _native, ...rest } = current;
       return { write: { ...rest, result: withoutNoticeTexts(rest.result) }, result: 'stripped' };
     });
-    if (outcome === 'stripped') stripped++;
-    else if (outcome === 'running') skippedRunning.push(task.taskHandle);
+  };
+  let stripped = 0;
+  const skippedRunning: string[] = [];
+  const notStripped: { taskHandle: string; reason: string }[] = [];
+  for (const { handle, read } of state().tasks.entries({ sessionHandle })) {
+    try {
+      const outcome = await strip(handle, read);
+      if (outcome === 'stripped') stripped++;
+      else if (outcome === 'running') skippedRunning.push(handle);
+    } catch (err) {
+      // Named to the caller, so that one task keeps neither the others nor the checkpoint from being cleaned.
+      notStripped.push({ taskHandle: handle, reason: redactDiagnostic((err as Error).message, 256) });
+    }
   }
-  return { stripped, skippedRunning };
+  return { stripped, skippedRunning, notStripped, erased: await state().eraseRemoved() };
 }
 
 /** The warning in a task's result that names an accepted message the worker never got (#330). */
@@ -475,48 +467,50 @@ function withoutNoticeTexts(result: DelegationTask['result']): DelegationTask['r
 }
 
 /**
- * Forgets a closed session's native id in every task record of its workspace, so no message resumes
- * it (#330). Records of other CoAgent8 sessions count too: a session that expired is continued under
+ * Forgets a closed session's native id in the readable task records of its workspace, so no message
+ * resumes it (#330). Records of other CoAgent8 sessions count too: a session that expired is continued under
  * a new handle with the same native id. A running task stores its id only when it ends, from a
  * session that is then still open.
  * @param nativeSessionId - The id the session record held before the close, if it still existed.
  */
 export async function forgetNativeSession(sessionHandle: string, workspace: string, nativeSessionId?: string | null): Promise<void> {
-  let names: string[];
-  try {
-    names = fs.readdirSync(tasksDir());
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
-    throw err;
-  }
+  await openState();
   const canonicalWorkspace = canonicalPath(workspace);
-  const read = (file: string): DelegationTask | undefined => {
+  /** The record as stored, when it holds a native id of this workspace. */
+  const holder = (read: () => unknown): DelegationTask | undefined => {
     try {
-      const task = JSON.parse(readBoundedFileSync(file, MAX_TASK_BYTES)) as DelegationTask;
+      const task = read() as DelegationTask;
       return task.nativeSessionId !== undefined && canonicalPath(task.workspace) === canonicalWorkspace ? task : undefined;
     } catch {
       return undefined;
     }
   };
-  const files = names.filter(name => name.endsWith('.json') && TASK_HANDLE.test(name.slice(0, -'.json'.length)));
-  const holders = files.flatMap(name => {
-    const file = path.join(tasksDir(), name);
-    const task = read(file);
-    return task ? [{ file, task }] : [];
-  });
-  const closed = new Set(holders.filter(({ task }) => task.sessionHandle === sessionHandle).map(({ task }) => task.nativeSessionId));
+  const holders = (filter: EntryFilter) =>
+    state()
+      .tasks.entries(filter)
+      .flatMap(({ handle, read }) => {
+        const task = holder(read);
+        return task ? [{ handle, task }] : [];
+      });
+  const closed = new Set(
+    holders({ sessionHandle })
+      .filter(({ task }) => task.sessionHandle === sessionHandle)
+      .map(({ task }) => task.nativeSessionId!),
+  );
   if (nativeSessionId) closed.add(nativeSessionId);
-  for (const { file, task } of holders) {
-    if (!closed.has(task.nativeSessionId)) continue;
-    await updateRecord({
-      file,
-      read: () => read(file),
-      change: current => {
-        if (!current || !closed.has(current.nativeSessionId)) return { result: undefined };
-        const { nativeSessionId: _removed, ...rest } = current;
-        return { write: rest, result: undefined };
-      },
-    });
+  for (const id of closed) {
+    for (const { handle, task } of holders({ nativeSessionId: id })) {
+      if (task.nativeSessionId !== id) continue;
+      await updateRecord({
+        place: state().tasks.place(handle),
+        read: () => holder(() => state().tasks.read(handle)),
+        change: current => {
+          if (current?.nativeSessionId !== id) return { result: undefined };
+          const { nativeSessionId: _removed, ...rest } = current;
+          return { write: rest, result: undefined };
+        },
+      });
+    }
   }
 }
 
@@ -529,25 +523,28 @@ interface RequestClaim {
 /**
  * Claims a request id while its task has no record yet, so two identical starts cannot both run.
  * A task's record is written before its turn starts, so a dead owner without one started no turn.
- * Every step runs under the claim's lock: a reader never sees half a claim, and a release or a
+ * Every step keeps other changes of the claim out: a reader never sees half a claim, and a release or a
  * takeover removes only the claim it read.
  * @returns Gives the claim up; idempotent, and it never rejects: the claim then ages out.
  * @throws `SESSION_BUSY` while a live server process holds the claim.
  */
 export async function claimTaskRequest(handle: string): Promise<() => Promise<void>> {
-  const file = `${taskFile(handle)}.starting`;
+  assertTaskHandle(handle);
+  await openState();
+  const { claims } = state();
+  const place = claims.place(handle);
   const token = crypto.randomUUID();
   const readHolder = (): RequestClaim | null => {
     try {
-      return JSON.parse(readBoundedFileSync(file, 1024)) as RequestClaim;
+      return (claims.read(handle) ?? null) as RequestClaim | null;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      // A claim that cannot be read or parsed, also when the system refuses the read, counts as one without an owner.
-      return {};
+      // One that cannot be read or parsed, also when the system refuses the read, counts as one without an owner.
+      if (err instanceof DamagedRecordError) return {};
+      throw err;
     }
   };
   await updateRecord({
-    file,
+    place,
     read: readHolder,
     processes: (holder, answers) => void isClaimHolderAlive(holder?.pid, holder?.identity, answers),
     change: (holder, answers) => {
@@ -562,7 +559,7 @@ export async function claimTaskRequest(handle: string): Promise<() => Promise<vo
     if (released) return;
     released = true;
     try {
-      await updateRecord({ file, read: readHolder, change: holder => ({ remove: holder?.token === token, result: undefined }) });
+      await updateRecord({ place, read: readHolder, change: holder => ({ remove: holder?.token === token, result: undefined }) });
     } catch (err) {
       process.stderr.write(`CoAgent8: the claim on ${handle} was not removed: ${(err as Error).message}\n`);
     }
@@ -672,7 +669,7 @@ function writeEndNote(note: DelegationTask): boolean {
  */
 function readEndNote(handle: string, startedAt?: string): DelegationTask | null {
   const dir = endNotesDir(false);
-  if (!dir || !TASK_HANDLE.test(handle)) return null;
+  if (!dir || !isTaskHandle(handle)) return null;
   try {
     const file = path.join(dir, endNoteName(handle));
     if (Date.now() - fs.statSync(file).mtimeMs >= TASK_RETENTION_MS) return null;
@@ -694,50 +691,41 @@ async function pruneEndNotes(now: number): Promise<void> {
   const dir = endNotesDir(false);
   if (!dir) return;
   // A waiter can name any directory: only files named like a note are removed.
-  const notes = fs.readdirSync(dir).filter(name => END_NOTE_FILE.test(name));
-  await sweepRecords(notes, name => {
+  const notes = fs
+    .readdirSync(dir)
+    .filter(name => END_NOTE_FILE.test(name))
+    .map(name => ({ name }));
+  await sweepRecords(notes, ({ name }) => {
     const file = path.join(dir, name);
     const modified = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
     if (modified !== undefined && now - modified >= TASK_RETENTION_MS) fs.rmSync(file, { force: true });
   });
 }
 
-/** The system's code when it refused to read a record; undefined when the content is what is wrong. */
-export function refusedReadCode(err: unknown): string | undefined {
-  // Our own byte limit: a file over it is no valid record, however often it is read.
-  if (err instanceof ToolError) return undefined;
-  return (err as NodeJS.ErrnoException | undefined)?.code;
-}
-
-/** Whether a parsed record has what tells its state and whose it is. */
+/** Whether a stored value has what tells the state of a task and whose it is. */
 function isTaskShaped(value: unknown): value is DelegationTask {
   const task = value as Partial<DelegationTask> | null;
   return typeof task?.state === 'string' && typeof task.workspace === 'string';
 }
 
 /**
- * Reads a task record with the state it was stored in, or its end note.
- * @throws `PROTOCOL_ERROR` for a record without an end note that is damaged or that the system refuses to
- * read, `INPUT_LIMIT` for a malformed handle.
+ * The task `read` gives, with the state it was stored in, or its end note.
+ * @throws {@link DamagedRecordError} without an end note, and what `read` throws when the store cannot be used.
  */
-function readStoredTask(handle: string): DelegationTask | null {
-  const file = taskFile(handle);
-  let task: DelegationTask;
+function storedTask(handle: string, read: () => unknown): DelegationTask | null {
+  let task: DelegationTask | undefined;
   try {
-    const stored: unknown = JSON.parse(readBoundedFileSync(file, MAX_TASK_BYTES));
-    if (!isTaskShaped(stored)) throw new Error('Not a task record.');
-    task = stored;
+    const value = read();
+    if (value !== undefined && !isTaskShaped(value)) throw new DamagedRecordError(`task record ${handle}`);
+    task = value;
   } catch (err) {
     // The data directory itself may be what failed, so a note can answer for its record.
-    const code = (err as NodeJS.ErrnoException).code;
     const note = readEndNote(handle);
     if (note) return note;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
-    const refused = refusedReadCode(err);
-    throw new ToolError('PROTOCOL_ERROR', `The task record ${handle} ${refused ? `cannot be read (${refused})` : 'is not valid'}.`, {
-      cause: err,
-    });
+    if (!(err instanceof DamagedRecordError)) throw err;
+    throw new DamagedRecordError(`task record ${handle}`, err);
   }
+  if (task === undefined) return readEndNote(handle);
   if (task.state !== 'running') return task;
   const ended = readEndNote(handle, task.startedAt);
   // A note holds no task text ({@link writeEndNote}): the record it answers for still does.
@@ -753,8 +741,13 @@ function readStoredTask(handle: string): DelegationTask | null {
   return task;
 }
 
+function readStoredTask(handle: string): DelegationTask | null {
+  assertTaskHandle(handle);
+  return storedTask(handle, () => state().tasks.read(handle));
+}
+
 /** A stored record as readers see it: a running one of a dead server is `interrupted`. */
-function asShown(task: DelegationTask, answers: ProcessAnswers = askNow): DelegationTask {
+function asShown<T extends ListedTask>(task: T, answers: ProcessAnswers = askNow): T {
   if (task.state !== 'running') return task;
   return recordedProcessAlive(task.serverPid, task.serverIdentity, answers) ? task : { ...task, state: 'interrupted' };
 }
@@ -781,7 +774,7 @@ export function readTaskState(handle: string): TaskState | 'unreadable' | undefi
   try {
     return readTask(handle)?.state;
   } catch (err) {
-    if (errorCodeOf(err) === 'PROTOCOL_ERROR') return 'unreadable';
+    if (err instanceof DamagedRecordError) return 'unreadable';
     throw err;
   }
 }
@@ -864,64 +857,59 @@ export function rateLimitedNotice(task: DelegationTask): string {
   return lines.join('\n');
 }
 
-/** When a file was last written, or undefined when it does not exist. */
-function modifiedMs(file: string): number | undefined {
-  return fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
-}
-
-/** Removes one old task record or claim; see {@link pruneTasks}. */
-async function pruneTaskFile(name: string, now: number): Promise<void> {
-  const file = path.join(tasksDir(), name);
-  const isPast = (modified: number | undefined): modified is number => modified !== undefined && now - modified >= TASK_RETENTION_MS;
-  // Most files are recent: they are told without their lock.
-  if (!isPast(modifiedMs(file))) return;
-  // A claim left by a dead process is taken over by its request; one that never returns ages out.
-  if (name.endsWith('.json.starting')) {
-    await updateRecord({ file, read: () => modifiedMs(file), change: modified => ({ remove: isPast(modified), result: undefined }) });
-    return;
-  }
-  const handle = name.slice(0, -'.json'.length);
-  await updateRecord({
-    file,
-    read: () => ({ modified: modifiedMs(file), task: readStoredTask(handle) }),
-    processes: ({ task }, answers) => void (task && asShown(task, answers)),
-    change: ({ modified, task }, answers) => ({
-      remove: isPast(modified) && task !== null && isTaskPastRetention(asShown(task, answers), modified, now),
-      result: undefined,
-    }),
-  });
-}
-
 /**
- * Removes finished task records past their retention, with old claims and end notes. One that cannot be
- * removed, or that cannot be read and has no end note to tell its state, is named in a warning and stays.
+ * Removes finished task records past their retention, with old claims and end notes. One that alone cannot
+ * be removed, or that cannot be read and has no end note to tell its state, is named in a warning and stays.
  * @param now - Reference time in epoch milliseconds.
- * @throws When the end notes or the records cannot be listed.
+ * @throws When the end notes or the records cannot be listed, or with an error that concerns the whole store.
  */
 export async function pruneTasks(now = Date.now()): Promise<void> {
   try {
     await pruneEndNotes(now);
   } finally {
     // The notes are in another directory: a failure to list them says nothing about the records.
-    let names: string[] = [];
-    try {
-      names = fs.readdirSync(tasksDir());
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-    }
-    const stored = names.filter(
-      name => name.endsWith('.json.starting') || (name.endsWith('.json') && TASK_HANDLE.test(name.slice(0, -'.json'.length))),
-    );
-    await sweepRecords(stored, name => pruneTaskFile(name, now));
+    await pruneStoredTasks(now);
   }
 }
 
-/** Whether a task record whose file is past the retention may go. */
-function isTaskPastRetention(task: DelegationTask, modified: number, now: number): boolean {
+/** Removes old task records and claims; see {@link pruneTasks}. */
+async function pruneStoredTasks(now: number): Promise<void> {
+  await openState();
+  const { tasks, claims, isStoreFailure } = state();
+  const limit = now - TASK_RETENTION_MS;
+  const isPast = (written: number | undefined): written is number => written !== undefined && written <= limit;
+  // A claim left by a dead process is taken over by its request; one that never returns ages out.
+  const removeClaim = ({ handle, place }: { handle: string; place: RecordPlace }) =>
+    updateRecord({
+      place,
+      read: () => claims.writtenAt(handle),
+      change: written => ({ remove: isPast(written), result: undefined }),
+    });
+  const removeTask = ({ handle, place }: { handle: string; place: RecordPlace }) =>
+    updateRecord({
+      place,
+      read: () => ({ written: tasks.writtenAt(handle), task: readStoredTask(handle) }),
+      processes: ({ task }, answers) => void (task && asShown(task, answers)),
+      change: ({ written, task }, answers) => ({
+        remove: isPast(written) && task !== null && isTaskPastRetention(asShown(task, answers), written, now),
+        result: undefined,
+      }),
+    });
+  const old = (table: AgingRecordTable) =>
+    table.writtenUntil(limit).map(handle => {
+      const place = table.place(handle);
+      return { handle, place, name: place.name };
+    });
+  await sweepRecords(old(claims), removeClaim, isStoreFailure);
+  await sweepRecords(old(tasks), removeTask, isStoreFailure);
+}
+
+/** Whether a task record last written before the retention may go. */
+function isTaskPastRetention(task: DelegationTask, written: number, now: number): boolean {
   if (!isTaskFinished(task.state)) return false;
   // Keep a rate_limited task record until its bounded resumeAfter plus the session's idle lifetime (#330).
   if (task.state !== 'rate_limited' || !task.resumeAfter) return true;
   const finishedMs = task.finishedAt ? Date.parse(task.finishedAt) : Number.NaN;
-  const keepUntil = rateLimitRetentionDeadlineMs(Number.isFinite(finishedMs) ? finishedMs : modified, task.resumeAfter);
+  const keepUntil = rateLimitRetentionDeadlineMs(Number.isFinite(finishedMs) ? finishedMs : written, task.resumeAfter);
   return keepUntil === null || now > keepUntil;
 }

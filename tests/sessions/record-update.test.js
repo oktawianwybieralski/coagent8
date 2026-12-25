@@ -4,7 +4,6 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const childProcess = require('node:child_process');
 const fs = require('node:fs');
-const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -17,12 +16,25 @@ delete process.env.coagent8_SESSIONS;
 delete process.env.coagent8_SESSIONS_DIR;
 
 const { updateRecord, recordedProcessAlive } = require('../../src/sessions/record-update.ts');
-const { withFileLock, inProcessLocks } = require('../../src/storage/lock.ts');
 const sessions = require('../../src/sessions/session.ts');
 const tasks = require('../../src/sessions/tasks.ts');
 const roots = require('../../src/sessions/roots.ts');
 const { acquireWriterLease, WRITER_RECORD_FILE, WRITERS_DIRECTORY } = require('../../src/sessions/writer.ts');
-const { sessionRecord, taskRecord, rootRecord, recordFile, storeRecord, storedRecord, editRecord } = require('../helpers/records.cjs');
+const {
+  sessionRecord,
+  taskRecord,
+  rootRecord,
+  storeRecord,
+  storedRecord,
+  editRecord,
+  ageRecord,
+  storedNames,
+  claimOf,
+  holdRecord,
+  interceptWrites,
+  isAnyRecordHeld,
+} = require('../helpers/records.cjs');
+const { holdFile } = require('../helpers/file-records.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
 
@@ -48,7 +60,7 @@ test('no process is asked about and none is started while a record is locked', a
   const locked = [];
   const note = question => {
     asked.push(question);
-    if (leases(tempDir).length) locked.push(`${question} ${new Error().stack.split('\n').slice(3, 7).join(' ')}`);
+    if (leases(tempDir).length || isAnyRecordHeld()) locked.push(`${question} ${new Error().stack.split('\n').slice(3, 7).join(' ')}`);
   };
   const kill = process.kill;
   t.mock.method(process, 'kill', (pid, signal) => {
@@ -86,10 +98,10 @@ test('no process is asked about and none is started while a record is locked', a
     await tasks.releaseTaskContinuation(task.taskHandle, taskHandle('f'));
     await tasks.stripSessionTaskTexts(task.sessionHandle);
     storeRecord(task.taskHandle, task);
-    fs.utimesSync(recordFile(task.taskHandle), LONG_AGO, LONG_AGO);
+    ageRecord(task.taskHandle, LONG_AGO);
     await tasks.pruneTasks();
     assert.equal(storedRecord(task.taskHandle), null);
-    fs.writeFileSync(`${recordFile(task.taskHandle)}.starting`, JSON.stringify({ pid, identity: 'another', token: 'old' }));
+    storeRecord(claimOf(task.taskHandle), { pid, identity: 'another', token: 'old' });
     await (
       await tasks.claimTaskRequest(task.taskHandle)
     )();
@@ -125,21 +137,11 @@ test('no process is asked about and none is started while a record is locked', a
 });
 
 /**
- * Starts `update` while the record is locked, waits until it queues for the lock, so that it has asked
- * its questions, then changes the record before the update gets the lock.
+ * Starts `update` while the record is held, waits until it queues for the record, so that it has asked
+ * its questions, then changes the record before the update gets it.
  */
-async function changedBeforeLock(resource, update, change) {
-  let entered;
-  let leave;
-  const inside = new Promise(resolve => (entered = resolve));
-  const left = new Promise(resolve => (leave = resolve));
-  const holder = withFileLock(resource, async () => {
-    entered();
-    await left;
-  });
-  await inside;
-  const key = path.resolve(resource);
-  const held = inProcessLocks.get(key);
+async function changedBeforeLock(hold, update, change) {
+  const release = await hold();
   let ended = false;
   // Observed at once: a refusal must not count as unhandled while the holder ends.
   const outcome = update()
@@ -149,14 +151,13 @@ async function changedBeforeLock(resource, update, change) {
     )
     .finally(() => (ended = true));
   try {
-    while (inProcessLocks.get(key) === held) {
-      assert.equal(ended, false, 'the update waits for the lock');
+    while (!release.isAwaited()) {
+      assert.equal(ended, false, 'the update waits for the record');
       await new Promise(setImmediate);
     }
     change();
   } finally {
-    leave();
-    await holder;
+    await release();
   }
   return outcome;
 }
@@ -165,7 +166,7 @@ test('an update whose record names another live process by the time it is locked
   const session = sessionRecord();
   storeRecord(session.sessionHandle, session);
   const turn = await changedBeforeLock(
-    recordFile(session.sessionHandle),
+    () => holdRecord(session.sessionHandle),
     () => sessions.acquireSessionTurn(session.sessionHandle),
     () => editRecord(session.sessionHandle, record => Object.assign(record, { state: 'running', activePid: OTHER, turnToken: null })),
   );
@@ -177,26 +178,26 @@ test('an update whose record names another live process by the time it is locked
   storeRecord(root.rootHandle, root);
   const entry = { taskHandle: taskHandle('1'), pid: OTHER, depth: 1, startedAt: new Date().toISOString() };
   const reservation = await changedBeforeLock(
-    recordFile(root.rootHandle),
+    () => holdRecord(root.rootHandle),
     () => roots.reserveRootTask(root.rootHandle, { taskHandle: taskHandle('2') }),
     () => editRecord(root.rootHandle, record => record.tasks.push(entry)),
   );
   assert.equal(reservation.error?.code, 'ROOT_LIMIT');
   assert.equal(storedRecord(root.rootHandle).calls, 0);
 
-  const claim = `${recordFile(taskHandle('4'))}.starting`;
+  const claim = claimOf(taskHandle('4'));
   const start = await changedBeforeLock(
-    claim,
+    () => holdRecord(claim),
     () => tasks.claimTaskRequest(taskHandle('4')),
-    () => fs.writeFileSync(claim, JSON.stringify({ pid: OTHER, token: 'theirs' })),
+    () => storeRecord(claim, { pid: OTHER, token: 'theirs' }),
   );
   assert.equal(start.error?.code, 'SESSION_BUSY');
-  assert.equal(JSON.parse(fs.readFileSync(claim, 'utf8')).token, 'theirs');
+  assert.equal(storedRecord(claim).token, 'theirs');
 
   const gitDir = gitDirectory();
   const writer = path.join(gitDir, WRITER_RECORD_FILE);
   const lease = await changedBeforeLock(
-    writer,
+    () => holdFile(writer),
     () => acquireWriterLease(gitDir),
     () => fs.writeFileSync(writer, JSON.stringify({ pid: OTHER, token: 'theirs', startedAt: 'x' })),
   );
@@ -209,7 +210,7 @@ test('a sweep keeps an old root and an old task that came to life before it lock
   storeRecord(root.rootHandle, root);
   const entry = { taskHandle: taskHandle('1'), pid: OTHER, depth: 1, startedAt: new Date().toISOString() };
   await changedBeforeLock(
-    recordFile(root.rootHandle),
+    () => holdRecord(root.rootHandle),
     () => roots.pruneRoots(),
     () => editRecord(root.rootHandle, record => record.tasks.push(entry)),
   );
@@ -217,14 +218,14 @@ test('a sweep keeps an old root and an old task that came to life before it lock
 
   const task = taskRecord();
   storeRecord(task.taskHandle, task);
-  fs.utimesSync(recordFile(task.taskHandle), LONG_AGO, LONG_AGO);
+  ageRecord(task.taskHandle, LONG_AGO);
   await changedBeforeLock(
-    recordFile(task.taskHandle),
+    () => holdRecord(task.taskHandle),
     () => tasks.pruneTasks(),
     () => {
       editRecord(task.taskHandle, record => Object.assign(record, { state: 'running', serverPid: OTHER, continuedBy: taskHandle('9') }));
       // As old as before, so that what the record says keeps it and not the time of this write.
-      fs.utimesSync(recordFile(task.taskHandle), LONG_AGO, LONG_AGO);
+      ageRecord(task.taskHandle, LONG_AGO);
     },
   );
   assert.equal(storedRecord(task.taskHandle)?.continuedBy, taskHandle('9'));
@@ -263,9 +264,8 @@ for (const [operation, prepare] of [
     'claiming a request',
     () => {
       const handle = taskHandle('7');
-      const file = `${recordFile(handle)}.starting`;
-      const store = pid => fs.writeFileSync(file, JSON.stringify({ pid, token: 'theirs' }));
-      return { file, store, call: () => tasks.claimTaskRequest(handle) };
+      const store = pid => storeRecord(claimOf(handle), { pid, token: 'theirs' });
+      return { stored: () => storedRecord(claimOf(handle)), store, call: () => tasks.claimTaskRequest(handle) };
     },
   ],
   [
@@ -274,12 +274,12 @@ for (const [operation, prepare] of [
       const gitDir = gitDirectory();
       const file = path.join(gitDir, WRITER_RECORD_FILE);
       const store = pid => fs.writeFileSync(file, JSON.stringify({ pid, token: 'theirs', startedAt: 'x' }));
-      return { file, store, call: () => acquireWriterLease(gitDir) };
+      return { stored: () => JSON.parse(fs.readFileSync(file, 'utf8')), store, call: () => acquireWriterLease(gitDir) };
     },
   ],
 ]) {
   test(`${operation} gives up with SESSION_BUSY and nothing changed when its record names another process in every round`, async t => {
-    const { file, store, call } = prepare();
+    const { stored, store, call } = prepare();
     let newest = DEAD;
     store(newest);
     const kill = process.kill;
@@ -290,9 +290,9 @@ for (const [operation, prepare] of [
     });
     await assert.rejects(call(), { code: 'SESSION_BUSY', message: /kept changing.*try again/ });
     assert.equal(newest - DEAD, 64, 'one other process in each round');
-    const left = fs.readFileSync(file, 'utf8');
+    const left = stored();
     store(newest);
-    assert.equal(left, fs.readFileSync(file, 'utf8'), 'no round wrote anything');
+    assert.deepEqual(left, stored(), 'no round wrote anything');
   });
 }
 
@@ -300,14 +300,18 @@ for (const [operation, prepare] of [
 function restlessSession(call) {
   const session = sessionRecord({ state: 'running' });
   const { sessionHandle: handle } = session;
-  return { file: recordFile(handle), store: pid => storeRecord(handle, { ...session, activePid: pid }), call: () => call(handle) };
+  return {
+    stored: () => storedRecord(handle),
+    store: pid => storeRecord(handle, { ...session, activePid: pid }),
+    call: () => call(handle),
+  };
 }
 
 /** A running task whose record can name any process as its server. */
 function restlessTask(call) {
   const task = taskRecord({ state: 'running' });
   const { taskHandle: handle } = task;
-  return { file: recordFile(handle), store: pid => storeRecord(handle, { ...task, serverPid: pid }), call: () => call(handle) };
+  return { stored: () => storedRecord(handle), store: pid => storeRecord(handle, { ...task, serverPid: pid }), call: () => call(handle) };
 }
 
 test('a refusal is thrown after its record is stored, and a change that throws stores nothing', async () => {
@@ -347,24 +351,39 @@ test('one of two claims made at once in this process continues the task', async 
 });
 
 test('a call cancelled while its session is created starts no turn and leaves no session', async () => {
-  const before = fs.readdirSync(sessions.getSessionsDir()).sort();
+  const before = storedNames('sessions');
   const controller = new AbortController();
-  const rename = fsp.rename;
   let writes = 0;
-  fsp.rename = async (from, to) => {
-    if (String(to).startsWith(sessions.getSessionsDir())) {
-      writes++;
-      controller.abort();
-    }
-    return rename(from, to);
-  };
+  const endInterception = interceptWrites(() => {
+    writes++;
+    controller.abort();
+  });
   try {
     await assert.rejects(sessions.acquireAndResolveSession(null, 'codex', tempDir, { abortSignal: controller.signal }), {
       code: 'ABORTED',
     });
   } finally {
-    fsp.rename = rename;
+    endInterception();
   }
   assert.equal(writes, 1, 'the record was created, and no turn was written into it');
-  assert.deepEqual(fs.readdirSync(sessions.getSessionsDir()).sort(), before);
+  assert.deepEqual(storedNames('sessions'), before);
+});
+
+test('a write of a new session that fails once the caller gave up is reported as the end of the call', async () => {
+  const before = storedNames('sessions');
+  const controller = new AbortController();
+  const endInterception = interceptWrites(() => {
+    controller.abort();
+    throw new Error('simulated ENOSPC');
+  });
+  try {
+    await assert.rejects(sessions.acquireAndResolveSession(null, 'codex', tempDir, { abortSignal: controller.signal }), {
+      name: 'ToolError',
+      code: 'ABORTED',
+    });
+    await assert.rejects(sessions.createSession('codex', tempDir), /simulated ENOSPC/);
+  } finally {
+    endInterception();
+  }
+  assert.deepEqual(storedNames('sessions'), before);
 });

@@ -3,9 +3,8 @@
 /**
  * CoAgent8 entry point: command dispatch and MCP stdio server launcher.
  *
- * Dispatches public CLI subcommands (mcp, models, setup, repair, status,
- * cleanup, skills), handles root flags (--help, --version), and provides Option D
- * transport routing for bare and unrecognized invocations.
+ * Dispatches public CLI subcommands, handles root flags (--help, --version), and
+ * provides Option D transport routing for bare and unrecognized invocations.
  *
  * @packageDocumentation
  */
@@ -20,6 +19,7 @@ import { serveStdio } from './mcp/stdio-server.js';
 import { runModelsCli } from './diagnostics/models-cli.js';
 import { runDoctorCli } from './diagnostics/doctor-cli.js';
 import { runSessionCli } from './sessions/session-cli.js';
+import { closeState } from './sessions/state.js';
 import { runWaitCli } from './sessions/wait-cli.js';
 import { runIssueCli } from './diagnostics/issue-cli.js';
 
@@ -226,7 +226,7 @@ async function ensureDirectRuntimeLease(): Promise<void> {
  * @param args - CLI arguments after node/binary.
  * @param streams - Standard I/O streams.
  * @param deps - Injected execution dependencies.
- * @returns Process exit code (0 for success, 2 for syntax/usage error, 1 for domain failure).
+ * @returns Process exit code: 0 for success, 2 for a syntax or usage error, another one for a failure or an interruption.
  */
 export async function runCli(
   args: string[] = process.argv.slice(2),
@@ -292,13 +292,21 @@ export async function runCli(
   // 7. Session command
   if (cmd === 'session') {
     const runSession = deps.runSessionCli ?? runSessionCli;
-    return await runSession(rest, streams.stdout as unknown as NodeJS.WritableStream, streams.stderr as unknown as NodeJS.WritableStream);
+    return await runSession(
+      rest,
+      streams.stdout as unknown as NodeJS.WritableStream,
+      streams.stderr as unknown as NodeJS.WritableStream,
+    ).finally(closeState);
   }
 
   // Blocks until a delegation finishes; a client runs it as a background command.
   if (cmd === 'wait') {
     await ensureDirectRuntimeLease();
-    return await runWaitCli(rest, streams.stdout as unknown as NodeJS.WritableStream, streams.stderr as unknown as NodeJS.WritableStream);
+    return await runWaitCli(
+      rest,
+      streams.stdout as unknown as NodeJS.WritableStream,
+      streams.stderr as unknown as NodeJS.WritableStream,
+    ).finally(closeState);
   }
 
   // 8. Issue command

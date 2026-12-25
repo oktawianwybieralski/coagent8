@@ -10,6 +10,7 @@ import { BRAND } from '../brand.js';
 import { shutdownProcessRunner } from '../execution/process.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { pruneExpiredSessions } from '../sessions/session.js';
+import { closeState, usesDatabase } from '../sessions/state.js';
 import { waitForActiveExecutionTasks } from '../execution/controller.js';
 import { stopActiveDelegations } from '../execution/delegation.js';
 import { settlePriceReads } from '../models/prices.js';
@@ -18,7 +19,7 @@ import { unsupportedNodeReason } from '../contracts/node-requirement.js';
 export interface StdioServerOptions {
   /**
    * Maintenance of stored data, started by the first tool call, so a probe that only lists the
-   * tools changes nothing; shutdown waits for it. Defaults to the session sweep.
+   * tools changes nothing; shutdown waits for it. Defaults to the session sweep where state is in files.
    */
   maintenance?: () => Promise<void>;
 }
@@ -35,7 +36,8 @@ export async function serveStdio(options: StdioServerOptions = {}): Promise<void
     process.exitCode = 1;
     return;
   }
-  const maintenance = options.maintenance ?? (() => pruneExpiredSessions(true));
+  // A tool that needs no state opens no database; the first turn removes expired sessions as well.
+  const maintenance = options.maintenance ?? (usesDatabase() ? async () => {} : () => pruneExpiredSessions(true));
   let backgroundMaintenance: Promise<void> | undefined;
   const server = createServer({
     onToolCall: () => {
@@ -68,6 +70,7 @@ export async function serveStdio(options: StdioServerOptions = {}): Promise<void
         `Warning: MCP server did not close cleanly: ${redactDiagnostic(error instanceof Error ? error.message : String(error))}\n`,
       );
     }
+    closeState();
     process.stdin.destroy();
     process.exit(0);
   };

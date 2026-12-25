@@ -35,10 +35,19 @@ const { claimsOverlap, resolveWriteClaim, readWorkspaceRepository } = require('.
 const { claudeTurnSettings } = require('../../../src/backends/claude/adapter.ts');
 const { awaitBeforeCallSettles } = require('../../helpers/wait.cjs');
 const { deadPid } = require('../../helpers/dead-pid.cjs');
-const { editRecord, recordFile, storeRecord, taskRecord } = require('../../helpers/records.cjs');
 const { superviseChange } = require('../../../src/execution/loop.ts');
 const { ToolError } = require('../../../src/contracts/error.ts');
-const { atomicWrite } = require('../../../src/storage/lock.ts');
+const {
+  ageRecord,
+  claimOf,
+  editRecord,
+  interceptLists,
+  removeRecord,
+  storeRecord,
+  storedHandles,
+  storedRecord,
+  taskRecord,
+} = require('../../helpers/records.cjs');
 
 test.after(async () => {
   await stopActiveDelegations();
@@ -423,6 +432,26 @@ test('a continued session stays under its root, also without naming it', async (
   assert.equal(readRoot(rootHandle).calls, 2);
 });
 
+test('a damaged root refuses no start that names the session or task of another root', async () => {
+  const repo = fixtureRepo();
+  const first = (await handleDelegate(REQUEST, repo, null, null, approve)).structuredContent;
+  await finished(first.taskHandle);
+  const damaged = `root_${'0'.repeat(32)}`;
+  storeRecord(damaged, 'damaged');
+  try {
+    const names = { code: 'PROTOCOL_ERROR', message: new RegExp(damaged) };
+    for (const request of [{ session_handle: first.sessionHandle }, { parent_task: first.taskHandle }]) {
+      const next = await handleDelegate({ ...REQUEST, ...request }, repo, null, null, approve);
+      assert.equal(next.structuredContent.rootHandle, first.rootHandle);
+      await finished(next.structuredContent.taskHandle);
+    }
+    const unknown = createTaskHandle();
+    await assert.rejects(handleDelegate({ ...REQUEST, parent_task: unknown }, repo, null, null, approve), names);
+  } finally {
+    removeRecord(damaged);
+  }
+});
+
 test('a root cancelled from another server process stops the worker there', async () => {
   const repo = fixtureRepo();
   const worker = await runningWorker(repo, { scope: ['a'] });
@@ -443,27 +472,25 @@ test('a root cancelled from another server process stops the worker there', asyn
 test('a worker whose root can no longer be read is stopped', async () => {
   const repo = fixtureRepo();
   const worker = await runningWorker(repo, { scope: ['a'] });
-  fs.rmSync(path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${worker.rootHandle}.json`));
+  removeRecord(worker.rootHandle);
   assert.equal((await finished(worker.taskHandle)).state, 'cancelled');
 });
 
 test("a cancellation just before the turn prevents it, and a task never outlives its root's time", async () => {
   const root = await createRoot();
   await reserveRootTask(root.rootHandle, { taskHandle: `task_${'1'.repeat(32)}` });
-  const file = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${root.rootHandle}.json`);
-  const edit = change => atomicWrite(file, JSON.stringify({ ...readRoot(root.rootHandle), ...change }));
-  await edit({ state: 'cancelled' });
+  const edit = change => storeRecord(root.rootHandle, { ...readRoot(root.rootHandle), ...change });
+  edit({ state: 'cancelled' });
   await assert.rejects(bindRootTask(root.rootHandle, `task_${'1'.repeat(32)}`, 'syn_sess_x'), code('ABORTED'));
   await assert.rejects(reserveRootCall(root.rootHandle), code('ABORTED'));
-  await edit({ state: 'open' });
-  await atomicWrite(file, JSON.stringify(spent(readRoot(root.rootHandle), -1)));
+  edit({ state: 'open' });
+  storeRecord(root.rootHandle, spent(readRoot(root.rootHandle), -1));
   await assert.rejects(reserveRootTask(root.rootHandle, { taskHandle: `task_${'2'.repeat(32)}` }), code('ROOT_LIMIT'));
   await assert.rejects(reserveRootCall(root.rootHandle), code('ROOT_LIMIT'));
 
   const repo = fixtureRepo();
   const joined = await createRoot();
-  const joinedFile = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${joined.rootHandle}.json`);
-  await atomicWrite(joinedFile, JSON.stringify(spent(joined, 2500)));
+  storeRecord(joined.rootHandle, spent(joined, 2500));
   process.env.CODEX_FIXTURE_MODE = 'interruptible';
   process.env.CODEX_FIXTURE_WRITES = JSON.stringify({});
   let started;
@@ -483,18 +510,14 @@ test("a cancellation just before the turn prevents it, and a task never outlives
 
 test('a root counts running time, not idle time, and a continued session may finish in the grace (#228)', async () => {
   const root = await createRoot({ maxMinutes: 10, graceMinutes: 5 });
-  const file = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${root.rootHandle}.json`);
   const at = minutesAgo => new Date(Date.now() - minutesAgo * 60_000).toISOString();
   const ended = (n, from, to) => ({ taskHandle: `task_${String(n).repeat(32)}`, pid: 1, depth: 1, startedAt: at(from), endedAt: at(to) });
   // Created five hours ago; 4 + 4 minutes of work two hours apart, and two tasks side by side that count once.
-  await atomicWrite(
-    file,
-    JSON.stringify({
-      ...root,
-      createdAt: at(300),
-      tasks: [ended(4, 300, 296), { ...ended(5, 180, 176), sessionHandle: 'syn_sess_old' }, ended(6, 179, 177)],
-    }),
-  );
+  storeRecord(root.rootHandle, {
+    ...root,
+    createdAt: at(300),
+    tasks: [ended(4, 300, 296), { ...ended(5, 180, 176), sessionHandle: 'syn_sess_old' }, ended(6, 179, 177)],
+  });
   assert.equal(Math.round(rootRunningMs(readRoot(root.rootHandle)) / 60_000), 8);
   const first = await reserveRootTask(root.rootHandle, { taskHandle: `task_${'7'.repeat(32)}` });
   assert.ok(Math.abs(first.deadlineMs - (Date.now() + 2 * 60_000)) < 5000, 'a new task gets what is left of the limit');
@@ -506,12 +529,12 @@ test('a root counts running time, not idle time, and a continued session may fin
   const dead = deadPid();
   const record = readRoot(root.rootHandle);
   record.tasks.push({ taskHandle: `task_${'8'.repeat(32)}`, pid: dead, depth: 1, startedAt: at(100), seenAt: at(99) });
-  await atomicWrite(file, JSON.stringify(record));
+  storeRecord(root.rootHandle, record);
   assert.equal(Math.round(rootRunningMs(readRoot(root.rootHandle)) / 60_000), 9);
 
   // Out of the limit: a new task is refused and told how to go on; a continuation runs in the grace.
   const usedMinutes = rootRunningMs(readRoot(root.rootHandle)) / 60_000;
-  await atomicWrite(file, JSON.stringify(spent(readRoot(root.rootHandle), 0, 10.5 - usedMinutes)));
+  storeRecord(root.rootHandle, spent(readRoot(root.rootHandle), 0, 10.5 - usedMinutes));
   const refused = await reserveRootTask(root.rootHandle, { taskHandle: `task_${'9'.repeat(32)}` }).catch(err => err);
   assert.equal(refused.code, 'ROOT_LIMIT');
   assert.ok(
@@ -530,7 +553,7 @@ test('a root counts running time, not idle time, and a continued session may fin
   await endRootTask(root.rootHandle, continued);
 
   // Past the grace too: the continuation is refused and told to start over.
-  await atomicWrite(file, JSON.stringify(spent(readRoot(root.rootHandle), 0, 20)));
+  storeRecord(root.rootHandle, spent(readRoot(root.rootHandle), 0, 20));
   const late = await reserveRootTask(root.rootHandle, { taskHandle: `task_${'b'.repeat(32)}`, continues: 'syn_sess_old' }).catch(
     err => err,
   );
@@ -540,8 +563,7 @@ test('a root counts running time, not idle time, and a continued session may fin
 
   // Without a grace: the refusal names graceMinutes 0, so a continuation would get no more minutes.
   const graceless = await createRoot({ maxMinutes: 10, graceMinutes: 0 });
-  const gracelessFile = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${graceless.rootHandle}.json`);
-  await atomicWrite(gracelessFile, JSON.stringify(spent(graceless, -1)));
+  storeRecord(graceless.rootHandle, spent(graceless, -1));
   const none = await reserveRootTask(graceless.rootHandle, { taskHandle: `task_${'d'.repeat(32)}` }).catch(err => err);
   assert.equal(none.code, 'ROOT_LIMIT');
   assert.ok(none.message.includes('used its 10 minutes of running time (counted while its tasks run, not between calls)'), none.message);
@@ -550,8 +572,7 @@ test('a root counts running time, not idle time, and a continued session may fin
 
   // Past the grace too: a new task is not told to continue a session, which would be refused as well.
   const used = await createRoot({ maxMinutes: 10, graceMinutes: 5 });
-  const usedFile = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${used.rootHandle}.json`);
-  await atomicWrite(usedFile, JSON.stringify(spent(used, 0, 16)));
+  storeRecord(used.rootHandle, spent(used, 0, 16));
   const over = await reserveRootTask(used.rootHandle, { taskHandle: `task_${'e'.repeat(32)}` }).catch(err => err);
   assert.equal(over.code, 'ROOT_LIMIT');
   assert.ok(over.message.includes('used its 10 minutes of running time and the 5 more minutes a continued session gets'), over.message);
@@ -560,9 +581,8 @@ test('a root counts running time, not idle time, and a continued session may fin
 
   // A record from before #228 has no grace stored and a deadline nobody reads.
   const legacy = await createRoot();
-  const legacyFile = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${legacy.rootHandle}.json`);
   const { graceMinutes: _omitted, ...oldLimits } = legacy.limits;
-  await atomicWrite(legacyFile, JSON.stringify({ ...legacy, limits: oldLimits, createdAt: at(1000), deadlineAt: at(760) }));
+  storeRecord(legacy.rootHandle, { ...legacy, limits: oldLimits, createdAt: at(1000), deadlineAt: at(760) });
   await reserveRootTask(legacy.rootHandle, { taskHandle: `task_${'c'.repeat(32)}` });
   const report = await handleSession({ action: 'root', root_handle: legacy.rootHandle });
   assert.ok(report.content[0].text.includes('running time: 0 of 240 minutes, 60 more for a continued session'), report.content[0].text);
@@ -669,7 +689,7 @@ test('after the clock is set back, later work counts at its real length and is r
     const first = `task_${'a'.repeat(32)}`;
     await reserveRootTask(root.rootHandle, { taskHandle: first });
     const { hostClock: _reading, ...unread } = readRoot(root.rootHandle);
-    await atomicWrite(path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${root.rootHandle}.json`), JSON.stringify(unread));
+    storeRecord(root.rootHandle, unread);
     const startedAt = Date.parse(readRoot(root.rootHandle).tasks.at(-1).startedAt);
     shift += 50_000;
     shift -= 3600_000;
@@ -688,11 +708,10 @@ test('after the clock is set back, later work counts at its real length and is r
 
   // A record from before the offset, its times an hour ahead of the clock, starts the offset at 0.
   const old = await createRoot({ maxMinutes: 10 });
-  const oldFile = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${old.rootHandle}.json`);
   const ahead = minutes => new Date(Date.now() + minutes * 60_000).toISOString();
   const past = { taskHandle: `task_${'4'.repeat(32)}`, pid: 1, depth: 1, startedAt: ahead(59), endedAt: ahead(60) };
   const { clockOffsetMs: _none, ...oldRecord } = { ...old, tasks: [past] };
-  await atomicWrite(oldFile, JSON.stringify(oldRecord));
+  storeRecord(old.rootHandle, oldRecord);
   assert.equal(readRoot(old.rootHandle).clockOffsetMs, undefined);
   assert.ok(Math.abs(rootRunningMs(readRoot(old.rootHandle)) - 60_000) < 1000, 'an old record counts as before');
   const next = await reserveRootTask(old.rootHandle, { taskHandle: `task_${'5'.repeat(32)}` });
@@ -713,13 +732,12 @@ test('a reservation that reached no turn is refunded; a task of a dead server st
   assert.ok(readRoot(root.rootHandle).refundedMs >= 0, 'the time it took still counts');
 
   await reserveRootTask(root.rootHandle, { taskHandle: handle });
-  const file = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${root.rootHandle}.json`);
   await touchRootTask(root.rootHandle);
   const record = readRoot(root.rootHandle);
   // What the last write counted: the running task up to that write.
   const usedWhileRunning = rootRunningMs(record, Date.parse(record.tasks.at(-1).seenAt));
   record.tasks.at(-1).pid = deadPid();
-  await atomicWrite(file, JSON.stringify(record));
+  storeRecord(root.rootHandle, record);
   assert.ok(rootRunningMs(readRoot(root.rootHandle)) >= usedWhileRunning, 'what a write counted stays counted after the server dies');
   await reserveRootTask(root.rootHandle, { taskHandle: `task_${'4'.repeat(32)}` });
   assert.equal(readRoot(root.rootHandle).calls, 2, 'the charge of the dead one stays');
@@ -728,7 +746,7 @@ test('a reservation that reached no turn is refunded; a task of a dead server st
   const ahead = readRoot(root.rootHandle);
   const later = new Date(Date.now() + 10 * 60_000).toISOString();
   ahead.tasks.at(-1).seenAt = later;
-  await atomicWrite(file, JSON.stringify(ahead));
+  storeRecord(root.rootHandle, ahead);
   await reserveRootCall(root.rootHandle).catch(() => undefined);
   assert.equal(
     Date.parse(readRoot(root.rootHandle).tasks.at(-1).seenAt) - Date.parse(later),
@@ -745,7 +763,7 @@ test('a reservation that reached no turn is refunded; a task of a dead server st
 
   // A refused change still records what it counted for the running task.
   const before = readRoot(root.rootHandle).tasks.at(-1).seenAt;
-  await atomicWrite(file, JSON.stringify(spent(readRoot(root.rootHandle), -60_000)));
+  storeRecord(root.rootHandle, spent(readRoot(root.rootHandle), -60_000));
   await delay(20);
   await assert.rejects(reserveRootTask(root.rootHandle, { taskHandle: `task_${'6'.repeat(32)}` }), code('ROOT_LIMIT'));
   assert.notEqual(readRoot(root.rootHandle).tasks.at(-1).seenAt, before);
@@ -822,10 +840,9 @@ test('a worker that may outlive its dead server still counts as running', async 
   await bindRootTask(root.rootHandle, handle, 'syn_sess_gone', { file: writer, token: 'old' });
   const dead = deadPid();
   fs.writeFileSync(writer, JSON.stringify({ pid: dead, token: 'old', startedAt: 'x', starting: true }));
-  const file = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${root.rootHandle}.json`);
   const record = readRoot(root.rootHandle);
   record.tasks[0].pid = dead;
-  await atomicWrite(file, JSON.stringify(record));
+  storeRecord(root.rootHandle, record);
   await assert.rejects(reserveRootTask(root.rootHandle, { taskHandle: `task_${'a'.repeat(32)}` }), code('ROOT_LIMIT'));
   const cancelledLater = readRoot(root.rootHandle);
   assert.equal(cancelledLater.calls, 1);
@@ -908,19 +925,18 @@ test('a claim on a request id of a dead process is taken over; a live one holds;
   await assert.rejects(claimTaskRequest(handle), code('SESSION_BUSY'));
   await release();
   await release();
-  const file = path.join(process.env.coagent8_DIR, 'delegations', `${handle}.json.starting`);
-  assert.equal(fs.existsSync(file), false);
-  const dead = deadPid();
-  fs.writeFileSync(file, JSON.stringify({ pid: dead, token: 'old' }));
+  const claim = claimOf(handle);
+  assert.equal(storedRecord(claim), null);
+  storeRecord(claim, { pid: deadPid(), token: 'old' });
   await (
     await claimTaskRequest(handle)
   )();
-  fs.writeFileSync(file, '{ damaged');
+  storeRecord(claim, '{ damaged');
   const taken = await claimTaskRequest(handle);
-  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, token: 'another' }));
+  storeRecord(claim, { pid: process.pid, token: 'another' });
   await taken();
-  assert.ok(fs.existsSync(file), "another call's claim stays");
-  fs.rmSync(file);
+  assert.ok(storedRecord(claim), "another call's claim stays");
+  removeRecord(claim);
 });
 
 test('claims of a request id in other server processes exclude each other', async () => {
@@ -970,8 +986,7 @@ test('an overlapping start is refused before the check form, and a form counts a
   await handleCancelSession({ root_handle: worker.rootHandle });
 
   const root = await createRoot();
-  const file = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${root.rootHandle}.json`);
-  await atomicWrite(file, JSON.stringify(spent(root, 1500)));
+  storeRecord(root.rootHandle, spent(root, 1500));
   process.env.CODEX_FIXTURE_MODE = 'interruptible';
   const started = Date.now();
   await assert.rejects(
@@ -1127,16 +1142,14 @@ test('continuing an old idle root via root_handle or session_handle is not defea
   const first = await handleDelegate({ ...REQUEST, scope: ['a'] }, repo, null, null, approve);
   const firstDone = await finish(first);
   const rootHandle = first.structuredContent.rootHandle;
-  const rootFile = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${rootHandle}.json`);
 
   // Create an unrelated old idle root so we prove pruning still removes unselected old idle roots.
   const unrelated = await createRoot();
-  const unrelatedFile = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${unrelated.rootHandle}.json`);
   const eightDaysAgo = new Date(Date.now() - 8 * 24 * 3600_000).toISOString();
-  await atomicWrite(unrelatedFile, JSON.stringify({ ...unrelated, createdAt: eightDaysAgo }));
+  storeRecord(unrelated.rootHandle, { ...unrelated, createdAt: eightDaysAgo });
 
   // Age the idle target root past retention (7 days), then join it explicitly via root_handle.
-  await atomicWrite(rootFile, JSON.stringify({ ...readRoot(rootHandle), createdAt: eightDaysAgo }));
+  storeRecord(rootHandle, { ...readRoot(rootHandle), createdAt: eightDaysAgo });
   const byRoot = await handleDelegate({ ...REQUEST, scope: ['a'], root_handle: rootHandle }, repo, null, null, approve);
   assert.equal(byRoot.structuredContent.rootHandle, rootHandle);
   await finish(byRoot);
@@ -1144,62 +1157,60 @@ test('continuing an old idle root via root_handle or session_handle is not defea
   assert.equal(readRoot(unrelated.rootHandle), null, 'unrelated old idle root is still pruned');
 
   // Keep it aged past retention and idle, then continue via session_handle without passing root_handle.
-  await atomicWrite(rootFile, JSON.stringify({ ...readRoot(rootHandle), createdAt: eightDaysAgo }));
+  storeRecord(rootHandle, { ...readRoot(rootHandle), createdAt: eightDaysAgo });
   const bySession = await handleDelegate({ ...REQUEST, scope: ['a'], session_handle: firstDone.sessionHandle }, repo, null, null, approve);
   assert.equal(bySession.structuredContent.rootHandle, rootHandle);
   await finish(bySession);
   assert.equal(readRoot(rootHandle).tasks.at(-1).continuation, true);
 });
 
-/** Stores an old finished task and an old root without tasks, and returns their files. */
+const LONG_AGO = new Date(Date.now() - 30 * 24 * 3600_000);
+
+/** Stores an old finished task and an old root without tasks, and returns their handles. */
 async function oldRecords() {
-  const longAgo = new Date(Date.now() - 30 * 24 * 3600_000);
-  const at = longAgo.toISOString();
+  const at = LONG_AGO.toISOString();
   // Listed after the damaged record of the test.
-  const taskHandle = `task_${'f'.repeat(32)}`;
-  const task = recordFile(taskHandle);
-  storeRecord(taskHandle, taskRecord({ taskHandle, workspace: tempDir, startedAt: at, finishedAt: at }));
-  fs.utimesSync(task, longAgo, longAgo);
-  const created = await createRoot();
-  const root = recordFile(created.rootHandle);
-  editRecord(created.rootHandle, record => (record.createdAt = at));
-  return { task, root, longAgo };
+  const task = `task_${'f'.repeat(32)}`;
+  storeRecord(task, taskRecord({ taskHandle: task, workspace: tempDir, startedAt: at, finishedAt: at }));
+  ageRecord(task, LONG_AGO);
+  const { rootHandle: root } = await createRoot();
+  editRecord(root, record => (record.createdAt = at));
+  return { task, root };
 }
+
+const isStored = handle => storedHandles(handle.startsWith('root_') ? 'roots' : 'tasks').includes(handle);
 
 test('starting a task beside a damaged task record removes the old task and the old root (#412)', async () => {
   const repo = fixtureRepo();
-  const { task, root, longAgo } = await oldRecords();
-  const damagedHandle = `task_${'0'.repeat(32)}`;
-  const damaged = recordFile(damagedHandle);
-  storeRecord(damagedHandle, '{"schemaVersion":1,"ta');
-  fs.utimesSync(damaged, longAgo, longAgo);
+  const { task, root } = await oldRecords();
+  const damaged = `task_${'0'.repeat(32)}`;
+  storeRecord(damaged, '{"schemaVersion":1,"ta');
+  ageRecord(damaged, LONG_AGO);
   try {
     const started = await handleDelegate({ ...REQUEST, scope: ['a'] }, repo, null, null, approve);
-    assert.deepEqual([task, root, damaged].map(fs.existsSync), [false, false, true]);
+    assert.deepEqual([task, root, damaged].map(isStored), [false, false, true]);
     await finished(started.structuredContent.taskHandle);
   } finally {
-    fs.rmSync(damaged, { force: true });
+    removeRecord(damaged);
   }
 });
 
 for (const failing of ['task', 'root']) {
-  test(`a failed sweep of old ${failing}s stops neither the other sweep nor the new task (#412)`, async t => {
+  test(`a failed sweep of old ${failing}s stops neither the other sweep nor the new task (#412)`, async () => {
     const repo = fixtureRepo();
     const old = await oldRecords();
-    const { readdirSync } = fs;
     let failed = 0;
-    const { mock } = t.mock.method(fs, 'readdirSync', (dir, ...rest) => {
-      if (dir !== path.dirname(old[failing]) || failed++) return readdirSync(dir, ...rest);
-      throw Object.assign(new Error('fixture EIO'), { code: 'EIO' });
+    const endInterception = interceptLists(`${failing}s`, () => {
+      if (!failed++) throw Object.assign(new Error('fixture EIO'), { code: 'EIO' });
     });
     try {
       const started = await handleDelegate({ ...REQUEST, scope: ['a'] }, repo, null, null, approve);
       assert.ok(failed, 'the sweep failed');
-      assert.deepEqual([fs.existsSync(old.task), fs.existsSync(old.root)], [failing === 'task', failing === 'root']);
+      assert.deepEqual([isStored(old.task), isStored(old.root)], [failing === 'task', failing === 'root']);
       await finished(started.structuredContent.taskHandle);
     } finally {
-      mock.restore();
-      for (const file of [old.task, old.root]) fs.rmSync(file, { force: true });
+      endInterception();
+      for (const handle of [old.task, old.root]) if (isStored(handle)) removeRecord(handle);
     }
   });
 }

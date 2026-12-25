@@ -2,7 +2,7 @@
  * Root records of delegated work (#159, #161): one budget and one cancellation for the tasks of a root.
  *
  * @remarks
- * Every reservation runs under the record's file lock, so server processes sharing a data directory
+ * Every reservation keeps other changes of the record out, so server processes sharing a data directory
  * cannot pass a limit together. A root of another data directory does not exist here and is refused.
  * The limits come from the user's configuration when the root is created; a calling agent cannot
  * raise them. A call is charged when it is reserved and refunded only when this process knows that
@@ -28,20 +28,17 @@
  * @packageDocumentation
  */
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import { ToolError } from '../contracts/index.js';
 import { DEFAULT_ROOT_LIMITS, ROOT_LIMIT_BOUNDS, type RootLimits } from '../contracts/execution.js';
 import { getConfigFile } from '../config.js';
-import { getDataDir } from '../paths.js';
 import { redactDiagnostic } from '../security/redaction.js';
-import { atomicWrite } from '../storage/lock.js';
-import { readBoundedFileSync } from '../storage/read.js';
 import { ownProcessIdentity } from './activity.js';
 import { hostClockElapsedMs, readHostClock, type HostClockReading } from './host-clock.js';
+import { isRootHandle } from './identity.js';
+import { DamagedRecordError, type StoredEntry } from './record-store.js';
 import { eachRecord, sweepRecords } from './record-sweep.js';
 import { askNow, recordedProcessAlive, updateRecord, type ProcessAnswers } from './record-update.js';
-import { refusedReadCode } from './tasks.js';
+import { isStateOpen, openState, state } from './state.js';
 import { writerMayStillRun } from './writer.js';
 
 /** One task of a root. */
@@ -87,9 +84,6 @@ export interface RootRecord {
   tasks: RootTask[];
 }
 
-const ROOT_HANDLE = /^root_[a-f0-9]{32}$/;
-/** Fits `ROOT_LIMIT_BOUNDS.maxCalls` entries with the longest paths; bounds reading a damaged file. */
-const MAX_ROOT_BYTES = 8 * 1024 * 1024;
 /** How often a running task's server reads its root, for a cancellation by another server process. */
 export const ROOT_WATCH_MS = 1000;
 /** Watch ticks between the notes a task's server writes that the task runs. */
@@ -99,32 +93,28 @@ const ROOT_SEEN_INTERVAL_MS = ROOT_WATCH_MS * ROOT_SEEN_TICKS;
 /** Roots without a running task older than this are removed when a task starts. */
 const ROOT_RETENTION_MS = 7 * 24 * 3600 * 1000;
 
-function rootsDir(): string {
-  return path.join(getDataDir(), 'delegations', 'roots');
+function assertRootHandle(handle: string): void {
+  if (!isRootHandle(handle)) throw new ToolError('INPUT_LIMIT', 'Invalid root handle.');
 }
 
-function rootFile(handle: string): string {
-  if (!ROOT_HANDLE.test(handle)) throw new ToolError('INPUT_LIMIT', 'Invalid root handle.');
-  return path.join(rootsDir(), `${handle}.json`);
-}
-
-function parseRoot(file: string): RootRecord | null {
-  let record: Partial<RootRecord> | null;
+/**
+ * The root `read` gives, or null when there is none.
+ * @throws {@link DamagedRecordError}, and what `read` throws when the store cannot be used.
+ */
+function toRoot(handle: string, read: () => unknown): RootRecord | null {
+  const what = () => `root record ${state().roots.place(handle).name}`;
+  let record: Partial<RootRecord> | null | undefined;
   try {
-    record = JSON.parse(readBoundedFileSync(file, MAX_ROOT_BYTES)) as Partial<RootRecord> | null;
+    record = read() as Partial<RootRecord> | null | undefined;
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    const refused = refusedReadCode(err);
-    throw new ToolError(
-      'PROTOCOL_ERROR',
-      `The root record ${path.basename(file)} ${refused ? `cannot be read (${refused})` : 'is not valid'}.`,
-      { cause: err },
-    );
+    if (!(err instanceof DamagedRecordError)) throw err;
+    throw new DamagedRecordError(what(), err);
   }
+  if (record === undefined) return null;
   if (
     !record ||
     record.schemaVersion !== 1 ||
-    record.rootHandle !== path.basename(file, '.json') ||
+    record.rootHandle !== handle ||
     typeof record.createdAt !== 'string' ||
     !Number.isFinite(Date.parse(record.createdAt)) ||
     !Array.isArray(record.tasks) ||
@@ -132,7 +122,7 @@ function parseRoot(file: string): RootRecord | null {
     typeof record.calls !== 'number' ||
     !record.limits
   ) {
-    throw new ToolError('PROTOCOL_ERROR', `The root record ${path.basename(file)} is not valid.`);
+    throw new DamagedRecordError(what());
   }
   return record as RootRecord;
 }
@@ -144,7 +134,8 @@ function parseRoot(file: string): RootRecord | null {
  * or that the system refuses to read.
  */
 export function readRoot(handle: string): RootRecord | null {
-  return parseRoot(rootFile(handle));
+  assertRootHandle(handle);
+  return toRoot(handle, () => state().roots.read(handle));
 }
 
 /** Whether the server process of a task lives; only that process can stop or end the task. */
@@ -191,7 +182,8 @@ export async function createRoot(limits: Partial<RootLimits> = {}): Promise<Root
     calls: 0,
     tasks: [],
   };
-  await atomicWrite(rootFile(record.rootHandle), JSON.stringify(record));
+  await openState();
+  await state().roots.write(record.rootHandle, record);
   return record;
 }
 
@@ -214,10 +206,12 @@ async function updateRoot<T>(
   change: (record: RootRecord, now: number, answers: ProcessAnswers) => T,
   measured?: RootTaskElapsed,
 ): Promise<T> {
-  const file = rootFile(handle);
+  assertRootHandle(handle);
+  // No wait when it is open: the questions are then asked before anything else can run.
+  if (!isStateOpen()) await openState();
   return updateRecord<RootRecord | null, RootRecord, T>({
-    file,
-    read: () => parseRoot(file),
+    place: state().roots.place(handle),
+    read: () => readRoot(handle),
     processes: (record, answers) => void (record && runningTasks(record, answers)),
     change: (record, answers) => {
       if (!record) throw new ToolError('SESSION_INVALID', `No root ${handle} in this data directory.`);
@@ -226,12 +220,12 @@ async function updateRoot<T>(
       // A refused change still records what it counted, so a crash right after cannot give that time back.
       const counted = structuredClone(record);
       try {
-        return { result: change(record, now, answers), write: record };
+        const result = change(record, now, answers);
+        return { result, write: sealed(record) };
       } catch (err) {
-        return { refusal: err as Error, write: counted };
+        return { refusal: err as Error, write: sealed(counted) };
       }
     },
-    serialize: serializeRoot,
   });
 }
 
@@ -258,10 +252,10 @@ function recordDigest(record: RootRecord): string {
   return crypto.createHash('sha256').update(JSON.stringify(content)).digest('hex');
 }
 
-/** The record as it is written, its reading bound to this content. */
-function serializeRoot(record: RootRecord): string {
+/** The record ready to be written, its reading bound to this content. */
+function sealed(record: RootRecord): RootRecord {
   if (record.hostClock) record.hostClock.recordDigest = recordDigest(record);
-  return JSON.stringify(record);
+  return record;
 }
 
 /**
@@ -618,23 +612,14 @@ export function cancelRoot(handle: string): Promise<RootRecord> {
 }
 
 /** Removes a root that no task used; the time of refunded reservations goes with it. */
-export function removeUnusedRoot(handle: string): Promise<void> {
-  const file = rootFile(handle);
+export async function removeUnusedRoot(handle: string): Promise<void> {
+  assertRootHandle(handle);
+  await openState();
   return updateRecord({
-    file,
-    read: () => parseRoot(file),
+    place: state().roots.place(handle),
+    read: () => readRoot(handle),
     change: record => ({ remove: record?.tasks.length === 0, result: undefined }),
   });
-}
-
-/** The file names of the stored roots; none when no root was ever stored. */
-function rootNames(): string[] {
-  try {
-    return fs.readdirSync(rootsDir()).filter(name => name.endsWith('.json') && ROOT_HANDLE.test(name.slice(0, -'.json'.length)));
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw err;
-  }
 }
 
 /**
@@ -644,28 +629,29 @@ function rootNames(): string[] {
  */
 function findRoot(sought: string, holds: (task: RootTask) => boolean): RootRecord | null {
   let found: RootRecord | null = null;
-  const unread = eachRecord(rootNames(), name => {
+  const { roots } = state();
+  const unread = eachRecord(roots.entries(), ({ handle, read }) => {
     if (found) return;
-    const root = parseRoot(path.join(rootsDir(), name));
+    const root = toRoot(handle, read);
     if (root?.tasks.some(holds)) found = root;
   });
   if (found || !unread.length) return found;
   // Severe on purpose: one unread root refuses this lookup of each session or task without a readable root until
   // it can be read or the user acts. Taking it for no root would start work outside its limits.
-  const refused = unread.filter(({ error }) => refusedReadCode(error.cause)).map(({ name }) => name);
+  const refused = unread.filter(({ error }) => error instanceof DamagedRecordError && error.refusedCode).map(({ name }) => name);
   const damaged = unread.filter(({ name }) => !refused.includes(name)).map(({ name }) => name);
   const advice = [
     // The file of a refused read can be healthy, so only the damaged ones are named for deletion.
     ...(refused.length
       ? [`The system refused to read ${refused.join(', ')}: try again shortly, or check the permissions of the file.`]
       : []),
-    ...(damaged.length
+    ...(damaged.length && roots.directory
       ? [
-          `If the work of a damaged root is no longer needed, delete its file (${damaged.join(', ')}) in ${redactDiagnostic(rootsDir())} and try again.`,
+          `If the work of a damaged root is no longer needed, delete its file (${damaged.join(', ')}) in ${redactDiagnostic(roots.directory())} and try again.`,
         ]
       : []),
-    'Or start a new task without session_handle and parent_task, restating the work.',
   ];
+  advice.push(`${advice.length ? 'Or start' : 'Start'} a new task without session_handle and parent_task, restating the work.`);
   throw new ToolError(
     'PROTOCOL_ERROR',
     `${unread.map(({ error }) => error.message).join(' ')} The root of ${sought} could be ${unread.length > 1 ? 'one of these' : 'this one'}, and its limits would then be passed. ${advice.join(' ')}`,
@@ -689,23 +675,26 @@ export function findRootOfTask(taskHandle: string): RootRecord | null {
 }
 
 /**
- * Removes roots past their retention that no running task uses. One that cannot be read or removed is
- * named in a warning and stays.
+ * Removes roots past their retention that no running task uses. One that alone cannot be read or removed
+ * is named in a warning and stays.
  * @param now - Reference time in epoch milliseconds.
  * @param keep - Root handle to spare, such as one the caller is about to reserve.
+ * @throws When the roots cannot be listed, or with an error that concerns the whole store.
  */
 export async function pruneRoots(now = Date.now(), keep?: string): Promise<void> {
+  await openState();
+  const { roots, isStoreFailure } = state();
   const isPast = (root: RootRecord | null): root is RootRecord =>
     root !== null && root.rootHandle !== keep && now - Date.parse(root.createdAt) >= ROOT_RETENTION_MS;
-  await sweepRecords(rootNames(), async name => {
-    const file = path.join(rootsDir(), name);
+  const removeIfPast = async ({ handle, read }: StoredEntry) => {
     // Most roots are recent: they are told without their lock.
-    if (!isPast(parseRoot(file))) return;
+    if (!isPast(toRoot(handle, read))) return;
     await updateRecord({
-      file,
-      read: () => parseRoot(file),
+      place: roots.place(handle),
+      read: () => readRoot(handle),
       processes: (root, answers) => void (root && runningTasks(root, answers)),
       change: (root, answers) => ({ remove: isPast(root) && !runningTasks(root, answers).length, result: undefined }),
     });
-  });
+  };
+  await sweepRecords(roots.entries(), removeIfPast, isStoreFailure);
 }

@@ -8,6 +8,7 @@
  * @packageDocumentation
  */
 import { redactDiagnostic } from '../security/redaction.js';
+import { openState } from './state.js';
 import { finishedTaskText, isTaskFinished, readTask } from './tasks.js';
 
 const USAGE = 'Usage: coagent8 wait <task_handle> [--data-dir <dir>] [--notes-dir <dir>] [--timeout-ms <ms>]';
@@ -39,7 +40,7 @@ export async function runWaitCli(
       return 2;
     }
     if (arg === '--data-dir') {
-      // The waiter reads the server's store, whatever environment the client's shell passes.
+      // The waiter reads the server's data directory, whatever environment the client's shell passes.
       process.env.coagent8_DIR = args[++i];
     } else if (arg === '--notes-dir') {
       process.env.coagent8_END_NOTES_DIR = args[++i];
@@ -62,6 +63,8 @@ export async function runWaitCli(
   }
   const deadline = Date.now() + timeoutMs;
   try {
+    // A failure is thrown by the read, unless an end note answers for the task.
+    await openState({ readOnly: true }).catch(() => undefined);
     for (;;) {
       const task = readTask(handle);
       if (!task) {

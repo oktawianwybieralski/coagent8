@@ -4,11 +4,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { once } = require('node:events');
-const { fork } = require('node:child_process');
 
 const { DATABASE_FILE, openDatabase } = require('../../src/storage/database.ts');
 const { SCHEMA_STEPS } = require('../../src/storage/schema.ts');
+const { startWorker, startWorkers } = require('../helpers/worker.cjs');
 
 const WORKER = path.join(__dirname, '..', 'fixtures', 'storage', 'database-worker.cjs');
 const WRITERS = 8;
@@ -18,56 +17,6 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8 database-'));
 test.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 const dataDirectory = () => path.join(fs.mkdtempSync(path.join(root, 'case-')), 'data');
 
-async function startWorker(t) {
-  const child = fork(WORKER, { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true });
-  const exited = once(child, 'exit');
-  let stdout = '';
-  let stderr = '';
-  let onOutput = () => {};
-  child.stdout.setEncoding('utf8').on('data', text => {
-    stdout += text;
-    onOutput();
-  });
-  child.stderr.setEncoding('utf8').on('data', text => (stderr += text));
-  const kill = async () => {
-    child.kill('SIGKILL');
-    await exited;
-  };
-  t.after(kill);
-
-  const reply = async () => {
-    const answer = await Promise.race([
-      once(child, 'message').then(([message]) => message),
-      exited.then(([code, signal]) => ({ error: `the worker ended (${code ?? signal}): ${stderr}` })),
-    ]);
-    if (answer.error) throw new Error(answer.error);
-    return answer.result;
-  };
-  await reply();
-  return {
-    kill,
-    stdout: () => stdout,
-    call(command, rest = {}) {
-      const answer = reply();
-      child.send({ command, ...rest });
-      return answer;
-    },
-    /** Starts a command that never answers and waits until its output satisfies `ready`. */
-    async runUntil(command, rest, ready) {
-      const seen = new Promise(resolve => {
-        onOutput = () => ready(stdout) && resolve();
-      });
-      child.send({ command, ...rest });
-      const failed = reply().then(result => {
-        throw new Error(`${command} ended with ${JSON.stringify(result)}`);
-      });
-      failed.catch(() => {}); // After `seen` the worker is killed, which ends this wait too.
-      await Promise.race([seen, failed]);
-    },
-  };
-}
-
-const startWorkers = (t, count) => Promise.all(Array.from({ length: count }, () => startWorker(t)));
 const isHanging = output => output.includes('hanging');
 const count = (database, table) => database.read(prepare => prepare(`SELECT count(*) AS n FROM ${table}`).get().n);
 
@@ -82,7 +31,7 @@ const unpaired = database =>
 const integrity = database => database.read(prepare => prepare('PRAGMA integrity_check').get().integrity_check);
 
 test('eight processes lose no write and do not pass a limit together', async t => {
-  const workers = await startWorkers(t, WRITERS);
+  const workers = await startWorkers(t, WORKER, WRITERS);
   for (let round = 1; round <= 3; round++) {
     const dataDir = dataDirectory();
     const limit = 6000;
@@ -114,7 +63,7 @@ test('eight processes lose no write and do not pass a limit together', async t =
 });
 
 test('processes that open a new data directory at once share one complete database', async t => {
-  const workers = await startWorkers(t, WRITERS);
+  const workers = await startWorkers(t, WORKER, WRITERS);
   for (let round = 0; round < 20; round++) {
     const dataDir = dataDirectory();
     await Promise.all(workers.map(worker => worker.call('open', { dataDir })));
@@ -140,7 +89,7 @@ test('a process killed inside a transaction leaves nothing of it and holds no lo
   const database = await openDatabase(dataDir);
   t.after(() => database.close());
   for (let round = 0; round < 8; round++) {
-    const worker = await startWorker(t);
+    const worker = await startWorker(t, WORKER);
     await worker.call('open', { dataDir });
     await worker.runUntil('writeAndHang', { name: `k${round}` }, isHanging);
     await assert.rejects(
@@ -158,7 +107,7 @@ test('a process killed inside a transaction leaves nothing of it and holds no lo
 test('processes killed while they write lose no acknowledged commit', async t => {
   const dataDir = dataDirectory();
   for (let round = 0; round < 8; round++) {
-    const [first, second] = await startWorkers(t, 2);
+    const [first, second] = await startWorkers(t, WORKER, 2);
     const wanted = 20 + round * 7;
     const enough = output => output.split('\n').length > wanted;
     await Promise.all([first, second].map(worker => worker.call('open', { dataDir })));
@@ -191,7 +140,7 @@ test('a schema step interrupted by a kill is applied whole by the next process',
   for (let round = 0; round < 4; round++) {
     const dataDir = dataDirectory();
     (await openDatabase(dataDir)).close();
-    const worker = await startWorker(t);
+    const worker = await startWorker(t, WORKER);
     await worker.runUntil('upgradeAndHang', { dataDir, version: 1001 }, isHanging);
     await worker.kill();
 
@@ -209,7 +158,7 @@ test('a schema step interrupted by a kill is applied whole by the next process',
 
 test('a process killed while it creates the database leaves no database, and the next one cleans up', async t => {
   const dataDir = dataDirectory();
-  const worker = await startWorker(t);
+  const worker = await startWorker(t, WORKER);
   await worker.runUntil('upgradeAndHang', { dataDir, version: 1001 }, isHanging);
   assert.equal(fs.existsSync(path.join(dataDir, DATABASE_FILE)), false);
   await worker.kill();

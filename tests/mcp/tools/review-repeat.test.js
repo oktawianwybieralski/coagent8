@@ -14,16 +14,10 @@ const { adapterRegistry } = require('../../../src/backends/registry.ts');
 const { handleReview } = require('../../../src/mcp/tools/review.tool.ts');
 const { handleSession } = require('../../../src/mcp/tools/session.tool.ts');
 const { saveConfig } = require('../../../src/config.ts');
-const {
-  createSession,
-  updateSession,
-  getSession,
-  acquireSessionTurn,
-  releaseSessionTurn,
-  getSessionsDir,
-} = require('../../../src/sessions/session.ts');
+const { createSession, updateSession, getSession, acquireSessionTurn, releaseSessionTurn } = require('../../../src/sessions/session.ts');
 const { ToolError } = require('../../../src/contracts/index.ts');
 const { readResult } = require('../../helpers/result.cjs');
+const { interceptLists } = require('../../helpers/records.cjs');
 const original = { agy: adapterRegistry.agy, codex: adapterRegistry.codex };
 test.after(() => {
   Object.assign(adapterRegistry, original);
@@ -218,15 +212,12 @@ test('an unreadable sessions directory is reported and the review runs', async t
   const turns = installReviewers();
   await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
   await handleReview('review', {}, repo, null, null, approve);
-  const sessionsDir = path.resolve(getSessionsDir());
-  const readdirSync = fs.readdirSync;
-  t.mock.method(fs, 'readdirSync', function (dir, ...rest) {
-    if (path.resolve(String(dir)) === sessionsDir)
-      throw Object.assign(new Error(`EACCES: simulated, scandir '${dir}'`), { code: 'EACCES' });
-    return readdirSync.call(this, dir, ...rest);
+  const endIntercept = interceptLists('sessions', () => {
+    throw Object.assign(new Error('EACCES: simulated'), { code: 'EACCES' });
   });
+  t.after(endIntercept);
   const result = readResult(await handleReview('review', {}, repo, null, null, approve));
-  t.mock.restoreAll();
+  endIntercept();
   assert.equal(turns.agy, 2, 'never a silent pass: the review ran');
   assert.ok(
     result.warnings.some(warning => /^Repeat-review check unavailable, so this review ran: .*EACCES/.test(warning)),
