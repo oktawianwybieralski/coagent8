@@ -293,6 +293,9 @@ check the generated report for private data before submitting it.
   updates need only VS Code's own restart and no CLI chat configuration update.
 - **Restart Extensions** restarts every extension: VS Code has no way to restart
   only the vendor chat extensions.
+- After **Install from VSIX**, VS Code's own notice "Please restart extensions to
+  enable it" stays when you use **Restart Extensions** in the Extensions view instead
+  of its button. It is then out of date: dismiss it.
 - On a remote extension host (SSH, WSL) the CoAgent8 commands are not
   available; run `npx -y coagent8 status` (or `setup`, `repair`, `skills`,
   `cleanup`, or `coagent8 ...` when installed globally) in that machine's
