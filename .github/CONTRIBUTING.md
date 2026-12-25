@@ -29,7 +29,7 @@ reports.
 
 ## Local development
 
-Use Node.js 24.11+ or 26+. In your checkout, install dependencies and build:
+Use Node.js 24.15+ or 26+. In your checkout, install dependencies and build:
 
 ```bash
 npm ci

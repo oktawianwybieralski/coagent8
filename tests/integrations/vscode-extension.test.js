@@ -1,4 +1,5 @@
 const { test } = require('node:test');
+const { oldNodeOptions, registerOnOldNode, REFUSAL } = require('../helpers/old-node.cjs');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -1174,6 +1175,20 @@ test('activation migrates legacy CLI registration, then newer real bundle update
   );
 });
 
+/** A bundle that answers the probe as a CoAgent8 server does; `marker` sets its digest. */
+function respondingBundle(marker) {
+  return [
+    `// ${marker}`,
+    "const rl = require('node:readline').createInterface({ input: process.stdin });",
+    "rl.on('line', line => {",
+    '  if (!line.trim()) return;',
+    '  const msg = JSON.parse(line);',
+    "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
+    "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
+    '});',
+  ].join('\n');
+}
+
 test('activation probes candidate before switching pointer and preserves incumbent on failure', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-ext-probe-fail-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -1197,7 +1212,7 @@ test('activation probes candidate before switching pointer and preserves incumbe
     runtimeBundle: 'process.exit(1);',
     registrations: { codex: 'owned', claude: 'owned', agy: 'owned' },
   });
-  assert.deepEqual(broken.errors, []);
+  assert.deepEqual(broken.errors, ['CoAgent8: Probe process exited before completion.'], 'the unchanged entry is explained');
   const after = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
   assert.equal(after.version, '0.7.0');
   assert.equal(after.digest, incumbent.digest, 'incumbent pointer kept when candidate probe fails');
@@ -3278,7 +3293,7 @@ test('the profile mcp.json entry starts the bundled server, follows configuratio
     fs.rmSync(root, { recursive: true, force: true });
   });
   fs.mkdirSync(path.join(root, 'dist'));
-  fs.writeFileSync(path.join(root, 'dist/index.cjs'), 'fixture bundle');
+  fs.writeFileSync(path.join(root, 'dist/index.cjs'), respondingBundle('fixture bundle'));
   const storage = path.join(root, 'User/globalStorage/okidev.coagent8-mcp');
   const workspaceState = new Map();
   const context = {
@@ -3317,7 +3332,7 @@ test('the profile mcp.json entry starts the bundled server, follows configuratio
     definition.args[0].startsWith(path.join(storage, 'runtime')),
     'a copy in global storage outlives the extension folder of an update',
   );
-  assert.equal(fs.readFileSync(definition.args[0], 'utf8'), 'fixture bundle');
+  assert.equal(fs.readFileSync(definition.args[0], 'utf8'), respondingBundle('fixture bundle'));
   assert.deepEqual(JSON.parse(definition.env.coagent8_EXTENSION_PATHS), {});
   assert.equal(definition.env.coagent8_DIR, storage, 'runtime data lives in storage VS Code deletes on uninstall');
   assert.equal(
@@ -3325,7 +3340,7 @@ test('the profile mcp.json entry starts the bundled server, follows configuratio
     path.resolve(process.env.coagent8_CONFIG || path.join(os.homedir(), '.coagent8', 'config.json')),
     'the configuration file is shared with the CLI and other hosts',
   );
-  nodePath = ' C:\Program Files\nodejs\node.exe ';
+  nodePath = ` ${process.execPath} `;
   await configurationListener(affects('coagent8.nodePath'));
   assert.equal(changes, 1);
   assert.equal(entry().command, nodePath.trim());
@@ -3337,8 +3352,8 @@ test('the profile mcp.json entry starts the bundled server, follows configuratio
   assert.equal(changes, 1);
   nodePath = ' ';
   await configurationListener(affects('coagent8.nodePath'));
-  assert.match(errors.at(-1), /Node.js 24\+/);
-  assert.equal(entry().command, 'C:\Program Files\nodejs\node.exe', 'an invalid setting leaves the working entry');
+  assert.match(errors.at(-1), /Node\.js 24\.15\+/);
+  assert.equal(entry().command, process.execPath, 'an invalid setting leaves the working entry');
   nodePath = 'node';
   extensionPath = path.join(root, 'custom extension root', 'openai-current');
   await extensionListener();
@@ -3368,7 +3383,7 @@ test('the profile mcp.json entry starts the bundled server, follows configuratio
     'only user values; a workspace cannot change backends or models',
   );
   const firstCopy = entry().args[0];
-  fs.writeFileSync(path.join(root, 'dist/index.cjs'), 'changed bundle, same package version');
+  fs.writeFileSync(path.join(root, 'dist/index.cjs'), respondingBundle('changed bundle, same package version'));
   await extensionListener();
   assert.notEqual(entry().args[0], firstCopy, 'a replacement development VSIX starts a new copy despite unchanged SemVer');
   assert.equal(fs.existsSync(firstCopy), false);
@@ -3402,7 +3417,7 @@ test('the profile mcp.json entry starts the bundled server, follows configuratio
   );
   assert.equal(fallback.args[1], 'mcp');
   assert.ok(fallback.version.startsWith(require('../../package.json').version + '#'));
-  fs.writeFileSync(path.join(root, 'dist/index.cjs'), 'another bundle');
+  fs.writeFileSync(path.join(root, 'dist/index.cjs'), respondingBundle('another bundle'));
   await extensionListener();
   assert.equal(provider.provideMcpServerDefinitions()[0].version, fallback.version, 'failed sync keeps previous serving build');
   fs.rmSync(path.join(root, 'home/.coagent8/vscode-mcp.json'));
@@ -4952,8 +4967,8 @@ test('recheck before changed.fire() defers restart if a task starts during runti
 });
 
 test('remote window defers changed.fire() on changed bundle while a CoAgent8 task is running (#295)', async () => {
-  const bundleV1 = '// remote-build-1\n';
-  const bundleV2 = '// remote-build-2\n';
+  const bundleV1 = respondingBundle('remote-build-1');
+  const bundleV2 = respondingBundle('remote-build-2');
 
   let defChangesWhileRunning;
   const result = await runExtension({
@@ -5122,8 +5137,8 @@ test('stale window config refresh never overwrites mcp.json after another window
 
 test('remote window provider serves cached servingBundle digest while task defers switch (#295)', async () => {
   const { createHash } = require('node:crypto');
-  const bundleV1 = '// remote-provider-1\n';
-  const bundleV2 = '// remote-provider-2\n';
+  const bundleV1 = respondingBundle('remote-provider-1');
+  const bundleV2 = respondingBundle('remote-provider-2');
   const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
   const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
 
@@ -5260,8 +5275,8 @@ test('activation updates mcp.json after runtimeInstall selects a new equal-versi
 
 test('remote window provider starts from immutable storage copy, not mutable dist/index.cjs (#295)', async () => {
   const { createHash } = require('node:crypto');
-  const bundleV1 = '// remote-immutable-1\n';
-  const bundleV2 = '// remote-immutable-2\n';
+  const bundleV1 = respondingBundle('remote-immutable-1');
+  const bundleV2 = respondingBundle('remote-immutable-2');
   const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
 
   let defWhileV1;
@@ -5287,8 +5302,8 @@ test('remote window provider starts from immutable storage copy, not mutable dis
 
 test('remote window copies and verifies job helper beside immutable storage runtime copy (#295)', async () => {
   const { createHash } = require('node:crypto');
-  const bundleV1 = '// remote-helper-1\n';
-  const bundleV2 = '// remote-helper-2\n';
+  const bundleV1 = respondingBundle('remote-helper-1');
+  const bundleV2 = respondingBundle('remote-helper-2');
   const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
   const helperBytes = Buffer.from('fixture-job-helper-binary');
 
@@ -5503,4 +5518,88 @@ test('two extensions-change events in a row during a running task write nothing 
   assert.equal(mcpPathsWhileRunning.codex, undefined, 'second event did not write new client path to mcp.json while task ran');
   assert.ok(result.definitionChanges >= 1, 'definition change fired after task finished');
   assert.ok(mcpPathsAfterFinish.codex, 'mcp.json updated with new client path after task finished');
+});
+
+for (const remoteName of [undefined, 'ssh-remote']) {
+  test(`an installed VSIX that the Node.js refuses leaves the ${remoteName ? 'remote' : 'local'} entry and says why once`, async t => {
+    const bundle = fs.readFileSync(path.resolve(__dirname, '../../dist/index.cjs'), 'utf8');
+    const saved = process.env.NODE_OPTIONS;
+    const restore = () => {
+      if (saved === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = saved;
+    };
+    t.after(restore);
+    let before;
+    let after;
+    let changes;
+    const result = await runExtension({
+      activationOnly: true,
+      remoteName,
+      runtimeBundle: bundle,
+      onAfterActivate: async ({ extensionRoot, fireExtensionsChange, getDefinitionChanges }) => {
+        const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+        before = fs.readFileSync(mcpFile, 'utf8');
+        const changed = getDefinitionChanges();
+        fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundle + '\n// update\n');
+        process.env.NODE_OPTIONS = oldNodeOptions(saved);
+        try {
+          await fireExtensionsChange();
+        } finally {
+          restore();
+        }
+        after = fs.readFileSync(mcpFile, 'utf8');
+        changes = getDefinitionChanges() - changed;
+      },
+    });
+    assert.equal(after, before);
+    assert.equal(changes, 0, 'VS Code is not told to restart the server');
+    assert.equal(result.errors.length, 1, JSON.stringify(result.errors));
+    assert.match(result.errors[0], REFUSAL);
+  });
+}
+
+test('activation reports an unsupported Node.js once, and a later change of the setting reports it again', async t => {
+  const saved = process.env.NODE_OPTIONS;
+  t.after(() => {
+    if (saved === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = saved;
+  });
+  process.env.NODE_OPTIONS = oldNodeOptions(saved);
+  const result = await runExtension({
+    activationOnly: true,
+    nodePath: process.execPath,
+    runtimeBundle: fs.readFileSync(path.resolve(__dirname, '../../dist/index.cjs'), 'utf8'),
+    onAfterActivate: async ({ fireConfigurationChange, whenIdle }) => {
+      await whenIdle();
+      await fireConfigurationChange('coagent8.nodePath');
+    },
+  });
+  assert.equal(result.errors.length, 2, JSON.stringify(result.errors));
+  for (const error of result.errors) assert.match(error, REFUSAL);
+});
+
+test('activation keeps the runtime while a CLI chat registration names a Node.js the update refuses', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-stranded-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const { installAndSelectVerifiedRuntime, readRuntimePointer, coagentRootForHome } = require('../../src/integrations/runtime-manager.ts');
+  const root = coagentRootForHome(home);
+  const older = path.join(home, 'older.cjs');
+  fs.writeFileSync(older, respondingBundle('older'));
+  const incumbent = await installAndSelectVerifiedRuntime({ home, runtimeSource: older, version: '0.7.0' });
+  registerOnOldNode(home, 'claude', path.join(root, 'runtime', 'current', 'index.cjs'));
+
+  const result = await runExtension({
+    home,
+    activationOnly: true,
+    nodePath: process.execPath,
+    extensionVersion: '0.9.0',
+    runtimeBundle: fs.readFileSync(path.resolve(__dirname, '../../dist/index.cjs'), 'utf8'),
+    onAfterActivate: ({ whenIdle }) => whenIdle(),
+  });
+
+  assert.equal(readRuntimePointer(root, 'current').digest, incumbent.digest);
+  assert.equal(result.errors.length, 1, JSON.stringify(result.errors));
+  assert.match(result.errors[0], /registration of claude would stop starting/);
+  assert.match(result.errors[0], REFUSAL);
+  assert.match(result.errors[0], /coagent8 setup/);
 });

@@ -41,7 +41,7 @@ flowchart LR
 
 | Owner | Responsibility |
 | --- | --- |
-| src/index.ts, src/mcp/stdio-server.ts | Entry dispatch, stdio transport, maintenance and shutdown |
+| src/index.ts, src/mcp/stdio-server.ts | Entry dispatch, stdio transport, Node.js requirement, maintenance and shutdown |
 | src/mcp/server.ts | Seven tools, strict arguments, client roots, human elicitation, workspace resources |
 | src/mcp/tools/, src/mcp/result.ts | Task prompts, management and transport result formatting |
 | src/execution/ | Turn lifecycle, routing, model selection and consent orchestration |
@@ -858,6 +858,29 @@ only the fields setup writes; a data directory in VS Code global storage
 gone is replaced without the checks that protect a working connection.
 Status reads registration files without running every registered host's doctor.
 
+CoAgent8 needs Node.js 24.15.0 or newer with SQLite 3.51.3 or newer (#378): earlier
+SQLite releases can corrupt a database that several connections write
+([WAL](https://www.sqlite.org/wal.html)). One function,
+`src/execution/runtime/node-requirement.ts`, reads `process.versions`, which loads no
+`node:sqlite`. The stdio server refuses before it connects; `setup`, `repair` and
+`doctor` on the command line refuse the Node.js that runs them. A probe starts the
+candidate with the Node.js that would run it and relays the server's refusal line, so a
+runtime pointer, a host registration and the VS Code entry stay as they were. A probe
+only initializes and lists tools; the session sweep starts with the first tool call, so
+a probe of a runtime with this requirement changes no stored data.
+
+Registrations that start the stable launcher each name their own Node.js, so a probe
+with the caller's Node.js says nothing about the others. Before the pointer moves, the
+one publication path (`selectVerifiedRuntimeCopyLocked`) starts the candidate with the
+command of each such owned registration wherever it differs from the probed one. A
+registration blocks the move only when the candidate refuses its Node.js and the current
+runtime starts with it, which also leaves a rollback to a runtime without the
+requirement open. Explicit `setup` and `repair` first replace such a registration with
+the candidate entry, and replace a selected client's non-newer owned entry that the
+current runtime already refuses. The extension's unattended migration replaces neither.
+The check before the pointer moves leaves out manual registrations; `setup` and `repair`
+probe them and leave them unchanged.
+
 VS Code lists only `mcp.json` entries and gallery installs as installed MCP
 servers; a definition provider's server appears only under "Extensions" in the
 Agent Customizations editor (source of 1.141, 2026-10-11). The extension
@@ -874,7 +897,9 @@ never replaced by an older one, nor its runtime copy deleted, so windows running
 different builds or environments never rewrite it in turn. Each synchronization
 and the uninstall cleanup run under one lease in `~/.coagent8`, so copying a
 runtime, writing the entry and record, and pruning copies are one step and no
-window prunes a copy another is registering. Ownership is the digest in
+window prunes a copy another is registering. An entry that would start another
+Node.js or runtime copy is written only after that server started and listed its
+tools; otherwise the entry stays and VS Code shows the reason. Ownership is the digest in
 `~/.coagent8/vscode-mcp.json`; only when no record exists does that copy's path
 shape identify the entry. Every write, the first included, records the new digest
 as pending before it writes the entry, so an interrupted write leaves either entry
@@ -892,8 +917,9 @@ window then says once per workspace that VS Code lists CoAgent8 twice. The defin
 fallback when the entry cannot be kept and steps aside while any `mcp.json`
 entry or a removal provides CoAgent8. **Manage Coding CLIs** (CLIMGMT-001) lists the three CLIs; each CLI's
 menu handles its installations, installation, login, registration, skills and
-removal of what CoAgent8 installed, and reopens with fresh checks after each
-action. `listInstallations` finds installations without starting them: the vendor
+removal of what CoAgent8 installed, and reopens with fresh checks after an
+action that does not close it. `listInstallations` finds installations without
+starting them: the vendor
 extension's copy, each PATH folder, the official installers' folders in the user
 profile and the configured file; it never scans the disk. `checkExecutable` accepts
 a chosen file only as a compatible CLI of its client before the selection is
@@ -915,8 +941,9 @@ after five seconds, so it waits at most 1.5 s for the profile lease a window
 holds and as long for the setup lease of a running setup; what a lease still
 held protects stays, the hook reports it, and the rest of the cleanup runs. Native lifecycle acceptance remains. Sources compare by real path, so an installer link to the
 extension copy is that copy. Standalone removal deletes installer links, never
-their targets' other files, then emptied installer folders and their user PATH
-entries, keeping the registry value's type and unexpanded variables. An extension
+their targets' other files, then, on Windows, emptied installer folders and their
+user PATH entries, keeping the registry value's type and unexpanded variables. An
+extension
 removal opens the extension's page (`extension.open`),
 where the native Uninstall and Restart Extensions apply it to every host; no
 public command does that restart, and a developer extension-host restart does not

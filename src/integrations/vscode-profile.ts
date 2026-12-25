@@ -11,9 +11,9 @@
  *
  * Ownership is recorded in `~/.coagent8/vscode-mcp.json`, which survives the uninstall: the
  * `vscode:uninstall` hook removes each entry of its own VS Code installation that is still
- * exactly as written. Other installations (Stable, Insiders) share the file and keep theirs. An entry the
- * user edited or wrote is theirs and is never changed; an entry the user removed is not
- * added again until they ask for it.
+ * exactly as written. Other installations (Stable, Insiders) share the file and keep theirs. An
+ * entry that does not match its record or, without a record, lacks the extension's shape is the
+ * user's and is never changed; an entry the user removed is not added again until they ask for it.
  *
  * @packageDocumentation
  */
@@ -25,6 +25,7 @@ import {
   cleanupUnreferencedRuntimes,
   coagentRootForHome,
   markRuntimeLeaseCapable,
+  probeRuntime,
   readRuntimePointer,
   resolveRuntimeNamespace,
 } from './runtime-manager.js';
@@ -65,6 +66,8 @@ type RegistrationRecord = Record<
   }
 >;
 
+/** How long a window waits for the lease: another one may be starting a server under it. */
+const SYNC_LOCK_TIMEOUT_MS = 60_000;
 const FORMATTING = { insertSpaces: true, tabSize: 2 };
 const RUNTIME_SHAPE = new RegExp(
   `[\\\\/]globalStorage[\\\\/]${EXTENSION_STORAGE_NAME.replace('.', '\\.')}[\\\\/]runtime[\\\\/][a-f0-9]{64}[\\\\/]index\\.cjs$`,
@@ -265,11 +268,14 @@ async function pruneRuntimes(
  * window's workspace registers CoAgent8 (VS Code would list both), and never removed for it:
  * windows of other workspaces would add it back.
  * Runs under the lease of `~/.coagent8` that every window and the uninstall hook share.
+ * An entry that would start another command or runtime is written only after that server
+ * started and listed its tools.
  * @throws When the profile `mcp.json` or the ownership record is malformed or unreadable,
- * when another process keeps changing them, or when the lease is not acquired in time.
+ * when another process keeps changing them, when the lease is not acquired in time, or when
+ * the new server does not start; the entry is unchanged then.
  */
 export async function syncVscodeRegistration(options: VscodeSyncOptions): Promise<VscodeRegistration> {
-  return withFileLock(leaseResource(options.home), async () => {
+  const synchronize = async () => {
     for (let attempt = 0; ; attempt++) {
       try {
         return await syncOnce(options);
@@ -279,7 +285,8 @@ export async function syncVscodeRegistration(options: VscodeSyncOptions): Promis
         throw error;
       }
     }
-  });
+  };
+  return withFileLock(leaseResource(options.home), synchronize, SYNC_LOCK_TIMEOUT_MS);
 }
 /** Inputs of {@link syncVscodeRegistration}. */
 export interface VscodeSyncOptions {
@@ -307,8 +314,12 @@ export interface VscodeSyncOptions {
   onCleanupWarning?: (warning: string) => void;
   /** Optional lock wait bound (ms) for post-registration runtime pruning. */
   cleanupTimeoutMs?: number;
-  /** Optional precondition evaluated under the profile lock immediately before writing `mcp.json`. */
+  /** Optional precondition evaluated under the profile lock immediately before the entry is added or replaced. */
   beforeWrite?: () => boolean | Promise<boolean>;
+  /** The environment VS Code starts the server in, without the entry's own; defaults to this process's. */
+  env?: NodeJS.ProcessEnv;
+  /** Starts the server before its entry is written and throws when it does not work; defaults to {@link probeRuntime}. */
+  probe?: typeof probeRuntime;
 }
 async function syncOnce({
   storagePath,
@@ -324,6 +335,8 @@ async function syncOnce({
   onCleanupWarning,
   cleanupTimeoutMs,
   beforeWrite,
+  env = process.env,
+  probe = probeRuntime,
 }: VscodeSyncOptions): Promise<VscodeRegistration> {
   const file = profileMcpFile(storagePath);
   const { text: recordText, record } = readRecord(home);
@@ -379,6 +392,11 @@ async function syncOnce({
     }
     await pruneRuntimes(storagePath, home, runtime, { cleanupTimeoutMs, onCleanupWarning });
     return 'current';
+  }
+  // A change of the environment alone starts the same program, which needs no new proof.
+  const started = current === undefined ? undefined : object(current);
+  if (started?.command !== desired.command || (started.args as unknown[] | undefined)?.[0] !== runtime) {
+    await probe({ command: desired.command, args: desired.args, env: desired.env }, env, home);
   }
   if (beforeWrite && !(await beforeWrite())) return 'deferred';
   const base = text ?? '{}\n';

@@ -165,6 +165,9 @@ test('STARTUP-001 & SHUTDOWN: graceful shutdown cleanly awaits pending backgroun
     clientInfo: { name: 'ShutdownClient', version: '1.0' },
   });
   c.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+  await c.request('tools/list', {});
+  assert.equal(fs.existsSync(gateFile + '.started'), false, 'connecting and listing tools starts no maintenance');
+  await c.request('tools/call', { name: 'session', arguments: { action: 'list' } });
 
   // Synchronize with maintenance start signal: wait until gate.started exists
   const waitStarted = Date.now();

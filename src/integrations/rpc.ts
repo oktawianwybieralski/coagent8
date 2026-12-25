@@ -21,8 +21,9 @@ export function object(value: unknown): Record<string, unknown> {
  * @param command - Executable or supported shim; no command text is parsed by a shell.
  * @param args - Host/server arguments, without credentials in diagnostics.
  * @param operation - Requests to issue after process startup.
- * @param options - Effective local environment, working directory, request deadline, and `onEnded`,
- * which gets the started process's PID after teardown only when its exit was observed; it must not throw.
+ * @param options - Effective local environment, working directory, request deadline, `onEnded`,
+ * which gets the started process's PID after teardown only when its exit was observed and must not
+ * throw, and `explain`, which reads a failed process's own reason from its standard error.
  * @returns The operation result after owned process cleanup.
  * @throws On malformed output, request deadline, process failure, or protocol errors.
  */
@@ -33,7 +34,13 @@ export async function withStdioRpc<T>(
     request: (method: string, params: unknown) => Promise<unknown>;
     notify: (method: string, params?: unknown) => void;
   }) => Promise<T>,
-  options: { env?: NodeJS.ProcessEnv; cwd?: string; timeoutMs?: number; onEnded?: (pid: number) => void } = {},
+  options: {
+    env?: NodeJS.ProcessEnv;
+    cwd?: string;
+    timeoutMs?: number;
+    onEnded?: (pid: number) => void;
+    explain?: (stderr: string) => string | undefined;
+  } = {},
 ): Promise<T> {
   const resolved = resolveCliCommand(command, options);
   const proc = launch(
@@ -76,7 +83,10 @@ export async function withStdioRpc<T>(
       fail('Malformed or oversized probe output.');
     }
   });
+  let diagnostics = '';
+  const closed = new Promise<void>(resolve => proc.once('close', () => resolve()));
   proc.stderr.on('data', (chunk: Buffer) => {
+    if (diagnostics.length < 4096) diagnostics += chunk.toString('utf8');
     bytes += chunk.length;
     if (bytes > 512 * 1024) fail('Probe output exceeds the byte limit.');
   });
@@ -97,7 +107,18 @@ export async function withStdioRpc<T>(
     if (failure) throw failure;
     proc.stdin.write(JSON.stringify(value) + '\n');
   };
+  /** The process's own reason, which says more than a protocol failure after its end. */
+  const explained = async (cause: unknown): Promise<unknown> => {
+    if (!options.explain) return cause;
+    // The exit is reported before the last of standard error is read.
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([closed, new Promise<void>(resolve => (timer = setTimeout(resolve, 1_000)))]);
+    clearTimeout(timer);
+    const reason = options.explain(diagnostics);
+    return reason ? new Error(reason) : cause;
+  };
   let result: T;
+  let failed: { error: unknown } | undefined;
   try {
     result = await operation({
       request(method, params) {
@@ -118,6 +139,8 @@ export async function withStdioRpc<T>(
         send({ jsonrpc: '2.0', method, params });
       },
     });
+  } catch (error) {
+    failed = { error };
   } finally {
     clearTimeout(deadline);
     closing = true;
@@ -140,6 +163,6 @@ export async function withStdioRpc<T>(
       fail('Malformed probe output.');
     }
   }
-  if (failure) throw failure;
-  return result;
+  if (failed || failure) throw await explained(failed ? failed.error : failure);
+  return result!;
 }

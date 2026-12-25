@@ -19,13 +19,28 @@ import path from 'node:path';
 import { BRAND } from '../brand.js';
 import { resolveCliCommand } from '../execution/cli-resolver.js';
 import { redactDiagnostic } from '../security/redaction.js';
+import { findNodeRefusal } from '../execution/runtime/node-requirement.js';
 import { LockTimeoutError, withFileLock } from '../storage/lock.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { object, withStdioRpc } from './rpc.js';
 import { copyJobHelperBeside, removeRuntimeDirectory } from './runtime-files.js';
 import { compareSemver, isDevSemver, parseSemver, type RuntimeNamespace } from './runtime-version.js';
 import { SETUP_CLIENTS, type SetupClient } from './setup-clients.js';
-import { classifyRuntimePath, configPath, document, json, read, servers } from './setup-storage.js';
+import {
+  classifyRuntimePath,
+  configPath,
+  document,
+  entryOwnership,
+  extractRuntimePath,
+  hash,
+  json,
+  read,
+  readSelection,
+  registration,
+  servers,
+  type Registration,
+  type Selection,
+} from './setup-storage.js';
 
 const SHA256_HEX = /^[a-f0-9]{64}$/;
 const POINTER_LIMIT = 64 * 1024;
@@ -138,6 +153,18 @@ export interface VerifiedRuntimeInstallOptions extends RuntimeInstallOptions {
   cwd?: string;
   /** Additional environment variables injected into the probed runtime (e.g. `coagent8_CONFIG`). */
   probeEnv?: Record<string, string>;
+  /**
+   * Rewrites registrations that the pointer move would stop; only explicit setup and repair pass
+   * it. The pointer stays unless every one of them then starts with the new runtime.
+   */
+  replaceRegistrations?: (stranded: StrandedRegistration[]) => Promise<void>;
+}
+
+/** An owned client registration whose own Node.js runs the current runtime and is refused by the new one. */
+export interface StrandedRegistration {
+  client: SetupClient;
+  /** The refusal of the new runtime, naming the found and the required versions. */
+  reason: string;
 }
 
 /** Result returned by {@link installAndSelectVerifiedRuntime}, including discovered tool names when probed. */
@@ -1124,6 +1151,7 @@ function removeProbeLease(runtime: { leasesDir: string; digest: string }, pid: n
 /**
  * Initializes a registered runtime and reads its tool catalog without claiming native host discovery.
  * @remarks After the probe's confirmed end, the runtime lease it wrote is removed.
+ * @throws With the runtime's own reason when it refuses the Node.js that starts it.
  */
 export async function probeRuntime(
   entry: { command: string; args: string[]; env?: Record<string, string> },
@@ -1156,8 +1184,44 @@ export async function probeRuntime(
     {
       env: { ...env, ...entry.env },
       cwd,
+      explain: findNodeRefusal,
       onEnded: runtime && (pid => removeProbeLease(runtime, pid, startedAt, Date.now())),
     },
+  );
+}
+
+/** The registrations setup owns that start the stable launcher, with the Node.js each one names. */
+function ownedLauncherRegistrations(
+  home: string,
+  env: NodeJS.ProcessEnv,
+  namespace: RuntimeNamespace,
+): Array<{ client: SetupClient; entry: Registration; prefix: string[] }> {
+  const root = coagentRootForHome(home);
+  let saved: Selection = { clients: [], owned: {}, origin: {}, skills: {}, skillOrigin: {} };
+  try {
+    saved = readSelection(path.join(root, 'setup.json'));
+  } catch {
+    // Without a readable record only an entry's shape can show that setup wrote it.
+  }
+  const launcher = stableLauncherPath(root, namespace);
+  return SETUP_CLIENTS.flatMap(client =>
+    [...new Set([configPath(client, home, env), configPath(client, home, {})])].flatMap(file => {
+      try {
+        const text = read(file);
+        const raw = text === null ? undefined : servers(client, document(client, text)).coagent8;
+        if (raw === undefined) return [];
+        const entry = registration(raw);
+        // A recorded entry keeps the launcher arguments of its own Node.js.
+        const recorded = saved.owned[client] === hash(JSON.stringify(raw)) ? entry.args.slice(0, -2) : undefined;
+        const runtime = extractRuntimePath(entry, root, recorded);
+        if (!runtime || path.relative(runtime, launcher) !== '') return [];
+        if (!entryOwnership(client, raw, saved, root, undefined, recorded).owned) return [];
+        return [{ client, entry, prefix: recorded ?? [] }];
+      } catch {
+        // An entry that is disabled or in a file setup cannot read is left out: it cannot be judged.
+        return [];
+      }
+    }),
   );
 }
 
@@ -1193,6 +1257,7 @@ async function selectVerifiedRuntimeCopyLocked(
     env?: NodeJS.ProcessEnv;
     cwd?: string;
     probeEnv?: Record<string, string>;
+    replaceRegistrations?: VerifiedRuntimeInstallOptions['replaceRegistrations'];
   },
 ): Promise<VerifiedRuntimeInstallResult> {
   const root = coagentRootForHome(options.home);
@@ -1291,10 +1356,51 @@ async function selectVerifiedRuntimeCopyLocked(
         cwd,
       );
 
+    // A launcher registration can name a Node.js other than the caller's, so the probes above say
+    // nothing about it. It counts only when the candidate refuses its Node.js and the current
+    // runtime starts with it.
+    const findStranded = async (incumbent: string): Promise<StrandedRegistration[]> => {
+      const others = ownedLauncherRegistrations(options.home, env, namespace).filter(
+        ({ entry, prefix }) => entry.command !== node.command || prefix.join('\0') !== node.argsPrefix.join('\0'),
+      );
+      const found = await Promise.all(
+        others.map(async ({ client, entry, prefix }) => {
+          const start = (runtime: string) => probeRuntime({ ...entry, args: [...prefix, runtime, 'mcp'] }, env, cwd);
+          const reason = await start(copy.runtimePath).then(
+            () => undefined,
+            (error: unknown) => (error instanceof Error ? findNodeRefusal(error.message) : undefined),
+          );
+          if (!reason) return [];
+          return start(incumbent).then(
+            () => [{ client, reason }],
+            () => [],
+          );
+        }),
+      );
+      return found.flat();
+    };
+    const keepRegistrationsStarting = async (): Promise<void> => {
+      const incumbent = resolveStableTarget(root, namespace);
+      if (!incumbent?.exists || incumbent.digest === copy.digest) return;
+      let stranded = await findStranded(incumbent.targetPath);
+      if (stranded.length && options.replaceRegistrations) {
+        await options.replaceRegistrations(stranded);
+        stranded = await findStranded(incumbent.targetPath);
+      }
+      if (!stranded.length) return;
+      const clients = [...new Set(stranded.map(item => item.client))].join(' and ');
+      const reasons = [...new Set(stranded.map(item => item.reason))].join(' ');
+      throw new Error(
+        `Kept the current CoAgent8 runtime, or the registration of ${clients} would stop starting. ${reasons} ` +
+          'Update the Node.js that registration names, or run `npx -y coagent8 setup`.',
+      );
+    };
+
     if (initialPlan.nextPointer) {
       await probeCandidate();
       candidateProbed = true;
       tools = await probeLauncher(initialPlan.result.launcherPath, true);
+      await keepRegistrationsStarting();
       probedStageKey = pointerStageKey(initialPlan.nextPointer);
     } else {
       tools = await probeLauncher(initialPlan.result.launcherPath, false);
@@ -1369,6 +1475,7 @@ async function selectVerifiedRuntimeCopyLocked(
           candidateProbed = true;
         }
         tools = await probeLauncher(pendingStagedLauncher, true);
+        await keepRegistrationsStarting();
       } else if (pendingIncumbentLauncher) {
         tools = await probeLauncher(pendingIncumbentLauncher, false);
       }

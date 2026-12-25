@@ -324,6 +324,8 @@ test('while setup holds its lease, the vscode:uninstall hook reports the registr
   assert.deepEqual(output.profiles, [], 'the profile cleanup result is still reported');
   assert.ok(parse(fs.readFileSync(p.files.claude, 'utf8')).mcpServers.coagent8, 'no registration is removed without the lease');
 });
+/** The bundles of the uninstall tests are markers that cannot run; the probe has tests of its own. */
+const skipProbe = async () => [];
 test('the vscode:uninstall hook removes the profile entries of its own installation only', async t => {
   const { syncVscodeRegistration } = require('../../src/integrations/vscode-profile.ts');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8 hook installations '));
@@ -334,7 +336,15 @@ test('the vscode:uninstall hook removes the profile entries of its own installat
     const storagePath = path.join(home, 'AppData', 'Roaming', product, 'User', 'globalStorage', 'okidev.coagent8-mcp');
     const installation = path.join(home, product === 'Code' ? '.vscode' : '.vscode-insiders', 'extensions');
     assert.equal(
-      await syncVscodeRegistration({ storagePath, bundle, server: { command: 'node', env: {} }, home, installation, version: '0.6.0' }),
+      await syncVscodeRegistration({
+        storagePath,
+        bundle,
+        server: { command: 'node', env: {} },
+        home,
+        installation,
+        version: '0.6.0',
+        probe: skipProbe,
+      }),
       'registered',
     );
     return path.join(home, 'AppData', 'Roaming', product, 'User', 'mcp.json');
@@ -371,6 +381,7 @@ test('the uninstall recognizes its installation recorded through a link under it
       home,
       installation: linked,
       version: '0.6.0',
+      probe: skipProbe,
     }),
     'registered',
   );
@@ -388,7 +399,15 @@ test('an installation folder that cannot be resolved does not stop the uninstall
     fs.mkdirSync(installation, { recursive: true });
     const storagePath = path.join(home, 'AppData', 'Roaming', product, 'User', 'globalStorage', 'okidev.coagent8-mcp');
     assert.equal(
-      await syncVscodeRegistration({ storagePath, bundle, server: { command: 'node', env: {} }, home, installation, version: '0.6.0' }),
+      await syncVscodeRegistration({
+        storagePath,
+        bundle,
+        server: { command: 'node', env: {} },
+        home,
+        installation,
+        version: '0.6.0',
+        probe: skipProbe,
+      }),
       'registered',
     );
     return path.join(home, 'AppData', 'Roaming', product, 'User', 'mcp.json');

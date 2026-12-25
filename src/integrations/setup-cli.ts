@@ -13,6 +13,7 @@ import {
 import { type RuntimeNamespace } from './runtime-version.js';
 import { manageSkills, skillSelectionForAction } from './skill-management.js';
 import { redactDiagnostic } from '../security/redaction.js';
+import { unsupportedNodeReason } from '../execution/runtime/node-requirement.js';
 
 function resolveSkillsDir(): string {
   const beside = path.resolve(__dirname, 'skills');
@@ -142,6 +143,9 @@ export async function runSetupCli(args: string[]): Promise<boolean> {
     throw new Error('Invalid setup arguments.');
   const clients = selection?.slice('--clients='.length).split(',');
   if (clients && !clients.every(client => SETUP_CLIENTS.includes(client as SetupClient))) throw new Error('Unknown setup client.');
+  // Refused before anything is written. The probe of the runtime checks the Node.js it is registered with.
+  const refusal = args[0] === 'setup' || args[0] === 'repair' ? unsupportedNodeReason() : undefined;
+  if (refusal) throw new Error(refusal);
   if (args[0] === 'cleanup') {
     const preview = await cleanupClients({ clients: clients as SetupClient[] | undefined, apply: apply?.slice('--apply='.length) });
     process.stdout.write(JSON.stringify(preview, null, 2) + '\n');

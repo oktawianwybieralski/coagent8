@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { parse } = require('jsonc-parser');
+const { oldNodeOptions, REFUSAL } = require('../helpers/old-node.cjs');
 const {
   hasManualVscodeRegistration,
   profileMcpFile,
@@ -28,8 +29,9 @@ function profile(t, { product = 'Code', home: sharedHome } = {}) {
   const home = sharedHome ?? path.join(root, 'home');
   const file = profileMcpFile(storagePath);
   const server = { command: 'node', env: { coagent8_DIR: storagePath, coagent8_EDITOR_SETTINGS: '{}' } };
+  // The bundles here are markers that cannot run; the probe has tests of its own.
   const sync = (overrides = {}) =>
-    syncVscodeRegistration({ storagePath, bundle, server, home, installation, version: '0.6.0', ...overrides });
+    syncVscodeRegistration({ storagePath, bundle, server, home, installation, version: '0.6.0', probe: async () => [], ...overrides });
   const entries = () => parse(fs.readFileSync(file, 'utf8')).servers;
   const remove = () => removeVscodeRegistrations(home, installation, 5000);
   return { root, storagePath, bundle, home, installation, file, server, sync, entries, remove };
@@ -671,4 +673,36 @@ test('syncVscodeRegistration reads selected pointer inside the lock when selecte
   // Stale window omits selectedDigest; syncOnce reads pointer.json inside the lock and keeps V2.
   assert.equal(await p.sync({ version: pkgVersion }), 'current');
   assert.deepEqual(p.entries()[VSCODE_SERVER_NAME].args, switchedArgs);
+});
+
+test('an entry is not rewritten for a runtime or Node.js that the probe refuses', async t => {
+  const p = profile(t);
+  const bundle = fs.readFileSync(path.resolve(__dirname, '../../dist/index.cjs'), 'utf8');
+  fs.writeFileSync(p.bundle, bundle);
+  const env = { ...process.env, NODE_OPTIONS: oldNodeOptions() };
+  // The real probe, with the Node.js that runs the tests.
+  const server = { command: process.execPath, env: { coagent8_DIR: p.storagePath } };
+  const real = overrides => p.sync({ probe: undefined, server, ...overrides });
+  const record = path.join(p.home, '.coagent8', 'vscode-mcp.json');
+
+  await assert.rejects(real({ env }), REFUSAL);
+  assert.equal(fs.existsSync(p.file), false, 'a first registration writes no entry');
+  assert.equal(fs.existsSync(record), false);
+
+  assert.equal(await real(), 'registered');
+  const text = fs.readFileSync(p.file, 'utf8');
+  const recorded = fs.readFileSync(record, 'utf8');
+  const runtime = p.entries()[VSCODE_SERVER_NAME].args[0];
+
+  fs.writeFileSync(p.bundle, bundle + '\n// update\n');
+  await assert.rejects(real({ env }), REFUSAL);
+  // Another Node.js for the same runtime is a switch too.
+  fs.writeFileSync(p.bundle, bundle);
+  await assert.rejects(real({ env, server: { ...server, command: 'node' } }), REFUSAL);
+  assert.equal(fs.readFileSync(p.file, 'utf8'), text);
+  assert.equal(fs.readFileSync(record, 'utf8'), recorded);
+  assert.equal(fs.existsSync(runtime), true, 'the working copy stays');
+
+  // Only the environment differs: the same program starts, so nothing is probed.
+  assert.equal(await real({ env, server: { ...server, env: { ...server.env, coagent8_EDITOR_SETTINGS: '{}' } } }), 'registered');
 });
