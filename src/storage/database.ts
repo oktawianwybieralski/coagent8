@@ -380,7 +380,7 @@ export class Database {
    * @typeParam T - Result of the read.
    * @param fn - Reads through the statements of `prepare`; synchronous, and runs at most once.
    * @returns The result of `fn`.
-   * @throws {@link LockTimeoutError} when the recovery took longer.
+   * @throws `LockTimeoutError` when the recovery took longer.
    * @throws DatabaseError when the database cannot be used.
    */
   readNow<T>(fn: (prepare: Prepare) => T): T {

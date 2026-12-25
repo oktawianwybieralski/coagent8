@@ -338,7 +338,7 @@ export async function releaseTaskContinuation(taskHandle: string, successorHandl
 }
 
 /** A task record of a list, which need not have its result. */
-type ListedTask = Omit<DelegationTask, 'result'>;
+export type ListedTask = Omit<DelegationTask, 'result'>;
 
 /** The task records as readers see them, without the damaged ones. */
 function shownTasks(filter?: EntryFilter): ListedTask[] {

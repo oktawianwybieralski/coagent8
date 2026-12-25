@@ -12,13 +12,13 @@ export interface RecordFailure {
 }
 
 /** A record as a message names it. */
-type Named = { readonly name: string };
+export type NamedRecord = { readonly name: string };
 
 /**
  * Runs `step` for each record, whatever happened to the ones before it.
  * @returns The records whose step threw, in order.
  */
-export function eachRecord<R extends Named>(records: readonly R[], step: (record: R) => void): RecordFailure[] {
+export function eachRecord<R extends NamedRecord>(records: readonly R[], step: (record: R) => void): RecordFailure[] {
   const failures: RecordFailure[] = [];
   for (const record of records) {
     try {
@@ -36,7 +36,7 @@ export function eachRecord<R extends Named>(records: readonly R[], step: (record
  * @returns Once each removal ended; a removal that throws or rejects does not reject it.
  * @throws The first error for which `endsSweep` returns true; the records after it are not tried.
  */
-export async function sweepRecords<R extends Named>(
+export async function sweepRecords<R extends NamedRecord>(
   records: readonly R[],
   remove: (record: R) => void | Promise<void>,
   endsSweep: (err: unknown) => boolean = () => false,
