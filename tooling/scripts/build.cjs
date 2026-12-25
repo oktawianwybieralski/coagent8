@@ -44,7 +44,7 @@ function writeNotices(packageDirs) {
 }
 
 /**
- * Takes the helpers built by tooling/scripts/build-job-helper.cjs into dist/ and returns their SHA-256
+ * Takes the helpers staged in .artifacts/job-helper/ into dist/ and returns their SHA-256
  * digests per architecture, which the bundle embeds and checks before it launches one.
  */
 function stageJobHelpers() {

@@ -1,0 +1,10 @@
+{
+  "version": "0.8.2",
+  "sourceTree": "1dc5140f512a0119c33be14dbf8f888052b77b93",
+  "tarball": "https://registry.npmjs.org/coagent8/-/coagent8-0.8.2.tgz",
+  "tarballSha256": "0505c5f7322cb0f7c38702c2ad993e1141a4fdcaaf54253af01d49f3e803bdd4",
+  "sha256": {
+    "x64": "7add25ce05bd75466487af25d59469635cb9522d8755d2e63a04e28cb76329cd",
+    "arm64": "d41848a65842d8099601de03cf8a07d0a128f66fbfa415b3c9f62fd754d70382"
+  }
+}

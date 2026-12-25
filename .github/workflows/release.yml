@@ -18,8 +18,9 @@ permissions:
   attestations: write
 
 jobs:
-  # WINDOWS-001d: the package carries the Windows job helper for both architectures. Each
-  # build runs twice and must match byte for byte. The draft job embeds their digests.
+  # WINDOWS-001d: the package carries the Windows job helper for both architectures. While its
+  # source is unchanged they are the recorded published files, checked by SHA-256; a changed
+  # source is built twice and must match byte for byte (#411). The draft job embeds their digests.
   job-helper:
     name: Build the Windows job helper
     runs-on: windows-latest
@@ -29,10 +30,8 @@ jobs:
       - name: Checkout tagged commit
         uses: actions/checkout@v4
 
-      - name: Build reproducible helpers
-        run: |
-          node tooling/scripts/build-job-helper.cjs --arch x64 --verify
-          node tooling/scripts/build-job-helper.cjs --arch arm64 --verify
+      - name: Stage the helpers
+        run: node tooling/scripts/stage-job-helper.cjs
 
       - name: Keep the helpers for the draft job
         uses: actions/upload-artifact@v4

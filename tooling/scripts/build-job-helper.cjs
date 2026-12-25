@@ -4,10 +4,10 @@
 //   node tooling/scripts/build-job-helper.cjs [--arch x64|arm64] [--target <triple>] [--verify]
 //
 // --target replaces the MSVC target, for a machine without the MSVC linker; such a build is for
-// local use only, because releases build the MSVC targets.
+// local use only, because releases carry MSVC builds.
 //
 // --verify builds twice in different target directories and fails unless both binaries are
-// byte-identical, so the digest in a release can be checked by building the same commit again.
+// byte-identical. That holds on one machine; a build of the same source on another one had other bytes (#411).
 
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');

@@ -85,4 +85,7 @@ owning documentation when behavior or contracts change.
 
 On Windows, every role and the test runner need the job helper. Install Rust, then run
 `cargo build --release --examples --bins` in `native/coagent8-job`. A package built on your
-machine carries a helper only after `node tooling/scripts/build-job-helper.cjs`.
+machine carries a helper only after `node tooling/scripts/build-job-helper.cjs` (your own
+build) or `node tooling/scripts/stage-job-helper.cjs`, which CI and the release run: while
+the helper's source is unchanged it downloads the published files recorded in
+`native/coagent8-job.recorded.json`, otherwise it builds both architectures twice.

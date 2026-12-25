@@ -2015,10 +2015,21 @@ Cargo output of a source checkout, identified by this project's `package.json` n
 the helper's `Cargo.toml`. Nothing outside the package is searched: from an installed
 bundle the parent of the package is `node_modules`, where anyone's executable could lie.
 
-**Package.** CI builds the helper for `x64` and `arm64` with a pinned compiler and without a
-link timestamp, twice, and fails unless both builds match byte for byte. The npm tarball
-and the VSIX carry them in `dist/win32-<arch>/`. The bundle embeds their SHA-256 digests
-and checks the helper before every launch, so a changed binary is refused, also while the
+**Package.** CI and the release take the helper for `x64` and `arm64` from
+`tooling/scripts/stage-job-helper.cjs`. While the Git tree of `native/coagent8-job` is the one in
+[`native/coagent8-job.recorded.json`](../native/coagent8-job.recorded.json) and has no
+uncommitted or untracked file, these are the files of the published package recorded there, 0.8.2,
+checked against its SHA-256 digests; a failed download or a wrong digest fails the job and nothing
+is built. Later builds of the same source with the same pinned compiler had other bytes, and
+Microsoft Defender removed the x64 file of one (owner decision 2026-12-25, #411). A changed source
+is built with a pinned compiler and without a link timestamp, twice per architecture, and the job
+fails unless both builds match byte for byte. To check the helper of a release from 0.8.4 on, compare
+the SHA-256 of `dist/win32-<arch>/coagent8-job.exe` in its package with the record at its tag. For a
+changed source and for earlier releases, compare it with the digest in the log of the release job that
+built it; the provenance of the package (`gh attestation verify`) names the workflow run.
+
+The npm tarball and the VSIX carry the helpers in `dist/win32-<arch>/`. The bundle embeds their
+SHA-256 digests and checks the helper before every launch, so a changed binary is refused, also while the
 server runs. A change between the check and the spawn remains possible, because Node can
 only start a program by its path. Setup copies the machine's helper beside every runtime copy
 of the bundle, because clients start those copies, and replaces a copy that differs. A helper
