@@ -188,7 +188,7 @@ export function isSessionActive(handle: string): boolean {
 }
 
 /**
- * Where the writing server keeps sessions and tasks. A record without it, as 0.8.2 and 0.8.3 write it,
+ * Where the writing server keeps sessions and tasks. A record without it, from an earlier 0.8 server,
  * means `files-0.8`: servers of a later format need not wait for each other while the data is migrated
  * (#379).
  */
@@ -354,7 +354,7 @@ function isNamedServerAlive(name: string): boolean {
  *
  * @param dataDir - CoAgent8 data directory to inspect; defaults to {@link getDataDir}.
  * @returns True when at least one activity record reports `active > 0` for a live process, or cannot
- * be read while the process its name gives lives: nothing else shows that server's work (#379).
+ * be read while the process its name gives lives: this check reads no other record of that work (#379).
  */
 export function hasActiveServerCalls(dataDir = getDataDir()): boolean {
   const dir = activityDirForDataDir(dataDir);

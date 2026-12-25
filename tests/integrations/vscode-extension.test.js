@@ -29,7 +29,7 @@ function affects(...changed) {
   };
 }
 
-/** An activity record as a 0.8 server writes it, for this live process. */
+/** An activity record for this live process, with no process identity and no `storage`. */
 function activityRecord() {
   return { pid: process.pid, identity: null, active: 1, updatedAt: Date.now() };
 }

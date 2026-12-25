@@ -1353,13 +1353,14 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
    - Each VS Code window tracks its own serving bundle and digest (used by `syncProfile` and
      `provideMcpServerDefinitions` so config refreshes during a wait never restart the server
      early). When `vscode.extensions.onDidChange` sees an on-disk digest differing from the
-     window's serving digest (and not previously refused for the current pin state), it polls
-     until no activity file (below) shows work in either data directory (showing one notice when the
-     wait starts), adopts
-     the shared pointer if another window already switched or otherwise verifies and selects
-     the new runtime, re-checks for tasks right before firing the MCP definition change, and
-     notifies the user with the build version and 8-hex digest (`#295`). Unchanged bundles
-     fire no runtime definition change. Extension hosts and servers from older builds cannot
+     window's serving digest (in a local window, also not previously refused for the current pin
+     state), it polls until no activity file (below) shows work in either data directory (showing
+     one notice when the wait starts). A local window then adopts the shared pointer if another
+     window already switched or otherwise verifies and selects the new runtime, re-checks for
+     tasks right before firing the MCP definition change, and notifies the user with the build
+     version and 8-hex digest (`#295`). A remote window instead copies the bundle into its
+     storage, re-checks and fires the change, with no pointer and without that notice. Unchanged
+     bundles fire no runtime definition change. Extension hosts and servers from older builds cannot
      run the new switch handler, so the first upgrade to this build still needs one reload.
      `doctor` (`scope: "health"`) reports the startup-cached running build as `<version> (<8-hex>)`.
 3. **One-time migration and update behavior**:
@@ -1383,9 +1384,10 @@ Each server writes its own for every admitted `tools/call` and background task a
 none is left. Its fields are `pid`, `identity` (null when the system does not tell), `active` (the
 count), `updatedAt` and `storage`, the format the server keeps sessions and tasks in (`files-0.8`; a
 record without it means the same). A call that can start a turn is refused when the file cannot be
-written. Before the VS Code extension switches the runtime it decides from these files alone, in its
-storage and in `~/.coagent8`; a file it cannot read counts as work while the process its name gives
-lives. Servers before 0.8.2 write none, so their running work is not seen.
+written. Before the VS Code extension writes its `mcp.json` entry for a switched runtime and fires the
+change that makes VS Code restart the server, it decides from these files alone, in its storage and in
+`~/.coagent8`; a file it cannot read counts as work while the process its name gives lives. Servers
+before 0.8.2 write none, so their running work is not seen.
 
 #### Owned-entry migration semantics
 

@@ -17,7 +17,8 @@ function extensionVersion(manifestVersion, serverVersion) {
 }
 
 /**
- * The esbuild options of the two bundles the VSIX runs, also used by the test of what they load.
+ * The esbuild options of the two bundles this script builds for the VSIX, also used by the test of
+ * what they load.
  * @param root - The repository root.
  * @param output - The staging directory.
  */
