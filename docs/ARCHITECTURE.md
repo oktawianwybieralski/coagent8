@@ -2024,8 +2024,11 @@ ends or across a switch to seeding). Native-session continuations pass the task'
 and explicit effort whenever they differ from the session's (and avoid inheriting a later
 turn's session effort when the task had none). When the session record has expired or is gone,
 another record continues the CLI's session through the task's `nativeSessionId`: the live one that
-already holds that id (`SESSION_BUSY` while its turn runs), otherwise a new one. Messages sent at once share
-that record, also between servers, so its turn lease lets one turn at a time run in the CLI's session. The
+already holds that id (`SESSION_BUSY` while its turn runs), otherwise a new one. While no live one is found
+and the system refuses to read a session record, which could be it, the look is repeated for about a second;
+then the message is refused with a `PROTOCOL_ERROR` that names the record, and nothing starts. A record with damaged
+content is skipped. Messages sent at once share that record, also between servers, so its turn lease
+lets one turn at a time run in the CLI's session. The
 server that created the record closes it when its own last start ends and no turn was ever started in it,
 by any server. Another server can still be starting in it then, for example at its consent form: that
 message runs no turn and fails with `SESSION_BUSY` and the advice to send it again, which continues the

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   SessionRecord,
   SessionResult,
@@ -24,7 +25,7 @@ import { sanitizeHandle } from './identity.js';
 import { redactDiagnostic } from '../security/index.js';
 import { getSessionsDir, isProcessAlive, isRecordedProcessAlive, ownProcessIdentity, getSessionFilePath } from './activity.js';
 import { DamagedRecordError, type StoredEntry } from './record-store.js';
-import { sweepRecords } from './record-sweep.js';
+import { eachRecord, sweepRecords, type RecordFailure } from './record-sweep.js';
 import { askNow, recordedProcessAlive, updateRecord, type ProcessAnswers, type RecordChange, type RecordWait } from './record-update.js';
 import { openState, state } from './state.js';
 
@@ -381,14 +382,41 @@ export async function createSession(
   return s;
 }
 
+/** How long a look for a live session is repeated while a record cannot be read, and the pause between. */
+const UNREAD_RETRY_MS = 1000;
+const UNREAD_PAUSE_MS = 25;
+
+/** The valid records for which `matches` is true, and those that could not be read, each of which can be one as well. */
+function findSessions(matches: (s: SessionRecord) => boolean): { found: SessionRecord[]; unread: RecordFailure[] } {
+  const found: SessionRecord[] = [];
+  const failures = eachRecord(state().sessions.entries(), ({ handle, read }) => {
+    const s = parseSession(read(), handle);
+    if (s && matches(s)) found.push(s);
+  });
+  // Nobody can continue a record whose content is damaged.
+  const unread = failures.filter(({ error }) => !(error instanceof DamagedRecordError) || error.refusedCode !== undefined);
+  return { found, unread };
+}
+
+/** Refuses to take sessions that cannot be read for none: a second turn could then run in the same CLI session. */
+function unreadSessions(unread: readonly RecordFailure[]): ToolError {
+  return new ToolError(
+    'PROTOCOL_ERROR',
+    `${unread.map(({ error }) => error.message).join(' ')} ${unread.length > 1 ? 'One of these session records' : 'This session record'} could be the live one of the CLI session to continue, so nothing was started. Try again shortly, or check the permissions of the file.`,
+    { cause: unread[0].error },
+  );
+}
+
 /**
  * The record under which a `delegate` turn continues a CLI's own session: a live one of that session, or
  * a new one when there is none. The look and the creation are one change, so servers that call this at
- * once get the same record, and its turn lease keeps their turns apart.
+ * once get the same record, and its turn lease keeps their turns apart. While none is found and a record
+ * cannot be read, the look is repeated for a short time, without the lock in between.
  * @param nativeSessionId - The CLI's id of its session.
  * @param known - What a new record says of that session from its first write on.
  * @returns The record, one with a running turn first, and whether this call created it.
- * @throws What {@link updateRecord} throws; nothing is stored then.
+ * @throws What {@link updateRecord} throws, and `PROTOCOL_ERROR` when a record that could be the live one
+ * stays unreadable; nothing is stored then.
  */
 export async function continueNativeSession(
   backend: string,
@@ -401,22 +429,28 @@ export async function continueNativeSession(
   const complete = parseSession({ ...fresh, ...known }, sessionHandle);
   if (!complete) throw new Error('Invalid native session.');
   await openState();
-  const { sessions } = state();
-  return updateRecord<SessionRecord[], SessionRecord, { session: SessionRecord; created: boolean }>({
-    place: sessions.place(sessionHandle, JSON.stringify([backend, complete.workspace, nativeSessionId])),
-    read: () =>
-      sessions.entries().flatMap(({ handle, read }) => {
-        const s = toSession(handle, read);
-        return s && s.threadId === nativeSessionId && s.backend === backend && canonicalPath(s.workspace) === complete.workspace ? [s] : [];
-      }),
-    // Asked whatever the time says: a record can pass its lifetime before `change` judges it.
-    processes: (found, answers) => found.forEach(s => active(s, answers)),
-    change: (found, answers) => {
-      const live = found.filter(s => isUsable(s, answers));
-      const session = live.find(s => active(s, answers)) ?? live[0];
-      return session ? { result: { session, created: false } } : { write: complete, result: { session: complete, created: true } };
-    },
-  });
+  const isOfNative = (s: SessionRecord) =>
+    s.threadId === nativeSessionId && s.backend === backend && canonicalPath(s.workspace) === complete.workspace;
+  type Look = { session: SessionRecord; created: boolean } | { unread: RecordFailure[] };
+  const retryUntil = performance.now() + UNREAD_RETRY_MS;
+  for (;;) {
+    const look = await updateRecord<ReturnType<typeof findSessions>, SessionRecord, Look>({
+      place: state().sessions.place(sessionHandle, JSON.stringify([backend, complete.workspace, nativeSessionId])),
+      read: () => findSessions(isOfNative),
+      // Asked whatever the time says: a record can pass its lifetime before `change` judges it.
+      processes: ({ found }, answers) => found.forEach(s => active(s, answers)),
+      change: ({ found, unread }, answers) => {
+        const live = found.filter(s => isUsable(s, answers));
+        const session = live.find(s => active(s, answers)) ?? live[0];
+        if (session) return { result: { session, created: false } };
+        if (unread.length) return { result: { unread } };
+        return { write: complete, result: { session: complete, created: true } };
+      },
+    });
+    if ('session' in look) return look;
+    if (performance.now() >= retryUntil) throw unreadSessions(look.unread);
+    await delay(UNREAD_PAUSE_MS);
+  }
 }
 
 /** Removes the record of a session whose first turn did not start. */
