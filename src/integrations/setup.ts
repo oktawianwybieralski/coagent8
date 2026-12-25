@@ -65,7 +65,7 @@ import {
   type Registration,
   type RegistrationOrigin,
 } from './setup-storage.js';
-import { findNodeRefusal } from '../execution/runtime/node-requirement.js';
+import { findNodeRefusal } from '../contracts/node-requirement.js';
 export { extractRuntimePath } from './setup-storage.js';
 import { inspectCli, type CliReadiness } from './cli-readiness.js';
 import { assertSkillRoot, describeSkills, readSkillCatalog, type SkillPackage, type SkillStatus } from './skills.js';

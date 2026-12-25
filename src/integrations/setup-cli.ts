@@ -13,7 +13,7 @@ import {
 import { type RuntimeNamespace } from './runtime-version.js';
 import { manageSkills, skillSelectionForAction } from './skill-management.js';
 import { redactDiagnostic } from '../security/redaction.js';
-import { unsupportedNodeReason } from '../execution/runtime/node-requirement.js';
+import { unsupportedNodeReason } from '../contracts/node-requirement.js';
 
 function resolveSkillsDir(): string {
   const beside = path.resolve(__dirname, 'skills');

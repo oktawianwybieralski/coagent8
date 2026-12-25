@@ -625,6 +625,7 @@ async function runExtension({
     setInterval,
     clearInterval,
     setImmediate,
+    performance,
     require(name) {
       if (name === 'vscode') return vscode;
       if (name === 'node:fs/promises' && onBeforeSkillApply) {
@@ -3286,6 +3287,7 @@ test('the profile mcp.json entry starts the bundled server, follows configuratio
     setInterval,
     clearInterval,
     setImmediate,
+    performance,
     require(name) {
       return name === 'vscode' ? vscode : require(name);
     },

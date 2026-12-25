@@ -16,7 +16,7 @@ matrix is:
 * **Operating Systems:** Ubuntu (`ubuntu-latest`), macOS (`macos-latest`), Windows (`windows-latest`).
 * **Node.js Versions:** Node 24.x (LTS) and Node 26.x. The minimum supported
   version is 24.15.0 with SQLite 3.51.3 (`engines` in `package.json` and
-  `src/execution/runtime/node-requirement.ts`); older releases are not
+  `src/contracts/node-requirement.ts`); older releases are not
   supported. Building a checkout requires the same Node (or Node 26+).
 
 ---

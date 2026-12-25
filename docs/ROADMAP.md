@@ -269,7 +269,7 @@ and the delivery records removed on 2026-11-05 are at [`7eec83a`](https://github
 there is no other archive. Do not add a document that an issue or a PR can
 hold.
 
-Deferred unless justified: SQLite/transcript database, persistent daemon,
+Deferred unless justified: persistent daemon,
 arbitrary third-party skill registry, private provider hub, binary prompt
 encoding and broad UI/TUI expansion. Host execution needs the user's explicit
 consent; no role runs on the host without it.

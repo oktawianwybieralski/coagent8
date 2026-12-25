@@ -55,7 +55,7 @@ import {
   type VscodeRegistration,
   type VscodeServer,
 } from '../../../src/integrations/vscode-profile.js';
-import { findNodeRefusal } from '../../../src/execution/runtime/node-requirement.js';
+import { findNodeRefusal } from '../../../src/contracts/node-requirement.js';
 import { clearCliResolverCache } from '../../../src/execution/cli-resolver.js';
 import { EDITOR_SETTINGS, EDITOR_SETTINGS_ENV } from '../../../src/config-overrides.js';
 import { VSCODE_EXTENSION_EXECUTABLE } from '../../../src/backends/executable.js';

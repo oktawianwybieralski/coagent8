@@ -6,12 +6,12 @@
  * - **Atomic `.lease` Protocol**: A lease is written to a temporary file and published with
  *   `link`, which fails when the lease exists. A lease is therefore never observable empty.
  * - **Ownership Tokens**: Every lease file contains `{ token: UUID, pid: number, createdAt: number }`.
- *   Token checks ensure a process releases or reclaims only the lease it genuinely owns.
+ *   Token checks ensure a process releases only its own lease and reclaims only the one it judged stale.
  * - **Renewal**: The holder renews the lease's modification time every `LEASE_RENEW_MS`.
  * - **Stale Reclamation**: A lease is stale when its owner PID is dead, when it was not renewed
  *   for `LEASE_MAX_AGE_MS` (a reused PID cannot keep a dead owner's lease alive), or when it is
  *   unreadable and older than `UNREADABLE_LEASE_GRACE_MS`. Reclamation renames the lease aside,
- *   confirms it is the one judged stale and otherwise restores it.
+ *   confirms it is the one judged stale and otherwise restores it, unless a newer lease exists by then.
  * - **In-Process Queue Serialization**: Serializes async operations targeting the same canonical
  *   resource path within the Node runtime using promise chaining, preventing unnecessary OS filesystem thrashing.
  *
@@ -75,7 +75,7 @@ function isStale(lease: { owner: LeaseOwner | null; mtimeMs: number }, now = Dat
  * @param pid - Process identifier to probe.
  * @returns True if the process exists (or access is restricted by EPERM), false if ESRCH.
  */
-function alive(pid: number): boolean {
+export function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
@@ -119,7 +119,7 @@ export async function atomicWrite(file: string, text: string): Promise<void> {
   }
 }
 
-/** The lease of a resource stayed held by another owner for the whole timeout. */
+/** A wait for local storage reached its timeout. */
 export class LockTimeoutError extends Error {
   constructor() {
     super('Timed out waiting for local storage lock.');
@@ -225,6 +225,47 @@ function parseFileLockOptions(options?: number | AbortSignal | FileLockOptions |
   return { timeoutMs: 5000 };
 }
 
+/** The bounds of one wait for local storage: its deadline and the reasons to give it up. */
+export interface StorageWait {
+  /** Longest duration of the wait in milliseconds. */
+  timeoutMs: number;
+  /** @returns The milliseconds left of `timeoutMs` since the bounds were read; negative when it passed. */
+  remainingMs(): number;
+  /** Aborts when the caller cancels or the budget ends; null when neither can happen. */
+  signal: AbortSignal | null;
+  /** @throws ToolError when the caller cancelled or the budget expired. */
+  throwIfCancelled(): void;
+  /** @returns The error of a wait that reached `timeoutMs`. */
+  expired(): Error;
+}
+
+/**
+ * Reads the bounds of a wait from the options a storage call takes.
+ * @param options - Timeout in milliseconds, cancellation signal, options object, or read context.
+ * @returns The bounds; the wait has not been checked for cancellation yet.
+ */
+export function storageWait(options?: number | AbortSignal | FileLockOptions | BackendReadContext): StorageWait {
+  const { timeoutMs, abortSignal, budget, budgetBound } = parseFileLockOptions(options);
+  const signal = combineSignals(abortSignal, budget?.executionSignal);
+  const deadline = performance.now() + timeoutMs;
+  return {
+    timeoutMs,
+    remainingMs: () => deadline - performance.now(),
+    signal,
+    throwIfCancelled() {
+      if (signal?.aborted) throw toAbortError(signal.reason, budget);
+      if (budget && (budget.isCallerAborted() || budget.isExecutionExpired() || budget.isTimedOut())) {
+        throw toAbortError(budget.abortReason(), budget);
+      }
+    },
+    // A wait the budget bounds ends at the budget's deadline. The two are timed separately, so the
+    // budget can still report a fraction of a millisecond left: the expiry is reported as the
+    // budget's, not as a lock timeout.
+    expired: () =>
+      budgetBound ? new ToolError('TIMEOUT', 'Execution budget expired while waiting for storage lock.') : new LockTimeoutError(),
+  };
+}
+
 /**
  * Publishes a complete lease file, or reports that a lease already exists.
  * @returns True when this call created the lease.
@@ -294,27 +335,12 @@ export async function withFileLock<T>(
   fn: () => Promise<T>,
   timeoutMsOrOptions: number | AbortSignal | FileLockOptions | BackendReadContext = 5000,
 ): Promise<T> {
-  const {
-    timeoutMs: effectiveTimeoutMs,
-    abortSignal: callerSignal,
-    budget,
-    context,
-    budgetBound,
-  } = parseFileLockOptions(timeoutMsOrOptions);
-  // A wait the budget bounds ends at the budget's deadline. The wait is timed by the wall clock and
-  // the budget by a monotonic one, so the budget can still report a fraction of a millisecond left:
-  // the expiry is reported as the budget's, not as a lock timeout.
-  const waitExpired = () =>
-    budgetBound ? new ToolError('TIMEOUT', 'Execution budget expired while waiting for storage lock.') : new LockTimeoutError();
-  const effectiveSignal = combineSignals(callerSignal, budget?.executionSignal);
+  const { budget } = parseFileLockOptions(timeoutMsOrOptions);
+  const wait = storageWait(timeoutMsOrOptions);
+  const { timeoutMs: effectiveTimeoutMs, signal: effectiveSignal } = wait;
 
   // Pre-flight check: if already cancelled or budget expired, reject immediately without entering queue or touching disk
-  if (effectiveSignal?.aborted) {
-    throw toAbortError(effectiveSignal.reason, budget);
-  }
-  if (budget && (budget.isCallerAborted() || budget.isExecutionExpired() || budget.isTimedOut())) {
-    throw toAbortError(budget.abortReason(), budget);
-  }
+  wait.throwIfCancelled();
 
   const canonical = path.resolve(resource);
   const started = Date.now();
@@ -349,7 +375,7 @@ export async function withFileLock<T>(
     const queueTimeout = Math.max(1, effectiveTimeoutMs - (Date.now() - started));
     let timerHandle: NodeJS.Timeout | null = null;
     const timer = new Promise<never>((_, reject) => {
-      timerHandle = setTimeout(() => reject(waitExpired()), queueTimeout);
+      timerHandle = setTimeout(() => reject(wait.expired()), queueTimeout);
     });
 
     let abortListener: (() => void) | null = null;
@@ -383,12 +409,7 @@ export async function withFileLock<T>(
     let collisionAttempt = 0;
     await fs.mkdir(path.dirname(leaseFile), { recursive: true, mode: 0o700 });
     for (;;) {
-      if (effectiveSignal?.aborted) {
-        throw toAbortError(effectiveSignal.reason, budget);
-      }
-      if (budget && (budget.isCallerAborted() || budget.isExecutionExpired() || budget.isTimedOut())) {
-        throw toAbortError(budget.abortReason(), budget);
-      }
+      wait.throwIfCancelled();
 
       if (await publishLease(leaseFile, leasePayload)) break;
       const lease = await inspectLease(leaseFile);
@@ -396,7 +417,7 @@ export async function withFileLock<T>(
 
       const elapsed = Date.now() - started;
       if (elapsed >= effectiveTimeoutMs) {
-        throw waitExpired();
+        throw wait.expired();
       }
       // Jittered exponential backoff: 5ms -> 10ms -> 25ms -> 50ms, mitigating NTFS lock contention
       const baseDelay = 5;
@@ -421,12 +442,7 @@ export async function withFileLock<T>(
     }
 
     owned = true;
-    if (effectiveSignal?.aborted) {
-      throw toAbortError(effectiveSignal.reason, budget);
-    }
-    if (budget && (budget.isCallerAborted() || budget.isExecutionExpired() || budget.isTimedOut())) {
-      throw toAbortError(budget.abortReason(), budget);
-    }
+    wait.throwIfCancelled();
 
     renewal = setInterval(() => {
       const now = new Date();
