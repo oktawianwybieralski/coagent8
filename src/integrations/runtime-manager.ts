@@ -19,7 +19,7 @@ import path from 'node:path';
 import { BRAND } from '../brand.js';
 import { resolveCliCommand } from '../execution/cli-resolver.js';
 import { redactDiagnostic } from '../security/redaction.js';
-import { findNodeRefusal } from '../execution/runtime/node-requirement.js';
+import { findNodeRefusal } from '../contracts/node-requirement.js';
 import { LockTimeoutError, withFileLock } from '../storage/lock.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { object, withStdioRpc } from './rpc.js';

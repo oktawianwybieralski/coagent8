@@ -3,8 +3,9 @@
 /**
  * A process that uses the database of a data directory and is driven over the Node.js IPC channel:
  * one message in, `{ command, ...arguments }`, one message out, `{ result }` or `{ error }`.
- * The commands that end in `AndHang` stop the process inside a transaction, so that a test can kill
- * it at a known point; they report on stdout, because IPC needs the event loop.
+ * `writeUntilKilled` and the commands that end in `AndHang` run until a test kills the process, and
+ * report on stdout. The latter stop inside a transaction, so that the kill meets a known point;
+ * there IPC cannot report, because it needs the event loop.
  */
 require('tsx/cjs');
 const fs = require('node:fs');

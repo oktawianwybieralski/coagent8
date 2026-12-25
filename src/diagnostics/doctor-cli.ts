@@ -9,7 +9,7 @@
  */
 import { PROVIDERS, type ProviderId } from '../contracts/index.js';
 import { redactDiagnostic, redactDiagnosticData } from '../security/redaction.js';
-import { unsupportedNodeReason } from '../execution/runtime/node-requirement.js';
+import { unsupportedNodeReason } from '../contracts/node-requirement.js';
 import { DOCTOR_SUMMARY_MAX_BYTES, formatDoctorSummary, formatModelSummary, runDoctor, runModelReport } from './doctor.js';
 
 const USAGE = 'Usage: coagent8 doctor [--scope models|health] [--backend codex|claude|agy] [--json]';

@@ -91,7 +91,7 @@ test('a new database has the schema, its version and the settings of the contrac
   assert.deepEqual(await keys(await open(dataDir)), ['kept']);
 });
 
-test('generated columns follow the record and their queries use the indexes', async () => {
+test('generated columns follow the record, and queries on tasks and history use the indexes', async () => {
   const database = await open(dataDirectory());
   await database.transact(prepare => {
     prepare('INSERT INTO sessions (handle, record) VALUES (?, ?)').run('s1', JSON.stringify({ workspace: '/a' }));
@@ -283,7 +283,7 @@ test('commits keep the log short', async () => {
   assert.ok(fs.statSync(`${fileOf(dataDir)}-wal`).size <= 8 * 1024 * 1024);
 });
 
-test('a full disk rolls the transaction back and the database stays usable', async () => {
+test('a reached page limit reports a full disk, rolls the transaction back and leaves the database usable', async () => {
   const database = await open(dataDirectory());
   await put(database, 'before');
   const pages = await pragma(database, 'page_count');
@@ -610,7 +610,7 @@ test('errors of the file system and of SQLite have a defined form', () => {
   assert.equal(toDatabaseError(other, file), other);
 });
 
-test('a directory on a network file system is refused', async t => {
+test('a local directory passes, a macOS mount list is parsed, and a UNC path where there is one is refused', async t => {
   assert.equal(await networkFilesystem(root, storageWait()), null);
   const mounts = [
     '/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)',

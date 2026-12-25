@@ -3,14 +3,15 @@
  * server processes read and write at the same time.
  *
  * @remarks
- * - **Opening** checks the SQLite version, the file system, the owner of the file and its schema
- *   version. A database that fails a check is left as it is, and a lost one is not replaced.
+ * - **Opening** checks the SQLite version, the file system, which program the file belongs to and its
+ *   schema version. A database that fails a check is left as it is, and a lost one whose `-wal` file
+ *   is still there is not replaced.
  * - **Creation** builds the whole database under a temporary name and publishes it with `link`, so
  *   the file is never visible half made, and one of several creators wins.
  * - **Waiting** for another process never blocks the event loop: the busy timeout of SQLite is 0,
  *   and a busy step is repeated asynchronously.
  * - **Loading**: `node:sqlite` is loaded when a database is opened, not with this module, because
- *   older supported Node.js releases warn about it or have an unsafe SQLite.
+ *   server start and the VS Code extension bundle, which contains storage code, must not load it (#379).
  *
  * @packageDocumentation
  */
@@ -22,6 +23,7 @@ import path from 'node:path';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { setImmediate as nextLoop, setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { MIN_SQLITE_VERSION, isOlderVersion } from '../contracts/node-requirement.js';
 import {
   DatabaseError,
   corruptDatabase,
@@ -49,11 +51,6 @@ import { APPLICATION_ID, RETIRED_VERSION, SCHEMA_STEPS, schemaMajor, type Schema
 export const DATABASE_FILE = 'coagent8.db';
 
 /**
- * The first release line in which two connections that write or checkpoint at once cannot corrupt a
- * database in WAL mode. 3.44.6 and 3.50.7 have the fix too, but are not accepted, to keep one minimum.
- */
-const SAFE_SQLITE = [3, 51, 3];
-/**
  * How long a busy step is repeated in every turn of the event loop before it waits for timers.
  * Transactions take well under this, and a timer alone costs a multiple of them (on Windows 11
  * with eight writers it cut the commits to about a seventh).
@@ -66,7 +63,7 @@ const SPIN_MS = 10;
 const RESPIN_MS = 2;
 /** Longest pause between two attempts after that; the pause is random, so waiters do not move in step. */
 const MAX_PAUSE_MS = 10;
-/** Pages in the log from which a commit empties it, as SQLite does by default. */
+/** Pages in the log from which a commit tries to empty it, as SQLite does by default; more after a busy attempt. */
 const CHECKPOINT_PAGES = 1000;
 /** Size to which SQLite cuts a longer log when it starts it again. */
 const LOG_LIMIT_BYTES = 8 * 1024 * 1024;
@@ -85,8 +82,9 @@ const TEMPORARY_SUFFIX = /^(\d+)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:-
 const SPACE_PROBE_BYTES = 64 * 1024;
 
 /**
- * Gives a statement that is compiled once per connection. It works only while the transaction
- * runs; later, for example after an `await`, calling it or asking its iterator for a row throws.
+ * Gives a statement that is compiled once per connection. It works only while a transaction of
+ * that connection is open; with none, for example after an `await`, calling it or asking its
+ * iterator for a row throws.
  */
 export type Prepare = (sql: string) => StatementSync;
 
@@ -100,11 +98,9 @@ export interface OpenDatabaseOptions extends FileLockOptions {
   steps?: readonly SchemaStep[];
 }
 
-/** @throws DatabaseError `unsupported-node` unless `version` is SQLite 3.51.3 or newer. */
+/** @throws DatabaseError `unsupported-node` unless `version` is SQLite {@link MIN_SQLITE_VERSION} or newer. */
 export function assertSafeSqlite(version: string | undefined): void {
-  const parts = (version ?? '').split('.').map(Number);
-  const difference = SAFE_SQLITE.map((wanted, index) => (parts[index] ?? 0) - wanted).find(value => value !== 0) ?? 0;
-  if (!(difference >= 0)) throw unsupportedNode(version);
+  if (isOlderVersion(version, MIN_SQLITE_VERSION)) throw unsupportedNode(version);
 }
 
 const BUSY = Symbol('busy');
@@ -307,7 +303,7 @@ export class Database {
       this.#checkpointAt = busy ? log + CHECKPOINT_PAGES : CHECKPOINT_PAGES;
     } catch {
       // The commit stands. As in SQLite's own automatic checkpoint, a failure here is not one of the
-      // transaction: the content stays in the log, and a lasting cause fails the next write.
+      // transaction: the content stays in the log.
     }
   }
 
@@ -446,8 +442,9 @@ const temporaryName = (file: string) => `${temporaryPrefix(file)}${process.pid}-
 
 /**
  * Removes a temporary file with its side files, as far as that is possible.
- * @remarks It never fails: what is left is no error of the call, and a later opening removes it. On
- * Windows a program that has the name open, such as a virus scanner, can prevent the removal.
+ * @remarks It never fails: what is left is no error of the call, and a later opening for writing
+ * removes it under the conditions of {@link removeLeftovers}. On Windows a program that has the name
+ * open, such as a virus scanner, can prevent the removal.
  */
 async function removeTemporary(file: string, attempts: number): Promise<void> {
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
@@ -464,7 +461,7 @@ async function removeTemporary(file: string, attempts: number): Promise<void> {
 
 /**
  * Removes what earlier processes left, as far as that is possible: old files of dead ones, and
- * other names of the database itself, which would keep its content after the user deletes it.
+ * temporary names of the database itself, which would keep its content after the user deletes it.
  */
 async function removeLeftovers(file: string, database: BigIntStats): Promise<void> {
   const prefix = path.basename(temporaryPrefix(file));
@@ -542,7 +539,8 @@ export async function openDatabase(dataDir: string, options: OpenDatabaseOptions
   const target = steps[steps.length - 1].version;
 
   wait.throwIfCancelled();
-  // Before the first file is created: an unsafe SQLite must not leave anything behind.
+  // Before the directory is created, as far as `process.versions` tells; a loaded SQLite that
+  // differs from it is found only by a connection.
   assertSafeSqlite(process.versions.sqlite);
   try {
     if (create && !readOnly) await fs.mkdir(directory, { recursive: true, mode: 0o700 });

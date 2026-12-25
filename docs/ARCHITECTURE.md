@@ -805,12 +805,14 @@ checkpoint, since SQLite ignores a failure of the one at closing, and only then 
 file is published with `link`: no process sees half of it, and one of several
 creators wins. A temporary name that cannot be removed fails nothing; each opening
 for writing removes those of dead processes after 10 minutes (a process in another
-container looks dead) and other names of the database itself. A process must not read or copy the file itself while it has it open: on POSIX, closing
-any descriptor of it drops the locks.
+container looks dead) and temporary names of the database itself. A process must not
+read or copy the file itself while it has it open: on POSIX, closing any descriptor
+of it drops the locks.
 
 **Identity.** On POSIX a file can be moved, deleted or replaced while it is open, and
-SQLite would go on confirming commits to the old one. Every transaction and
-checkpoint therefore compares device and inode of the path with those at opening.
+SQLite would go on confirming commits to the old one. Every transaction and call of
+`checkpoint` therefore compares device and inode of the path with those at opening;
+the emptying of the log after a commit does not compare again.
 Windows refuses to move or delete a database that SQLite has open.
 
 | Setting | Why |
@@ -820,14 +822,16 @@ Windows refuses to move or delete a database that SQLite has open.
 | `synchronous=NORMAL` | No disk sync at most commits. A killed process loses nothing; a power loss can lose the last commits but does not corrupt. |
 | `secure_delete=ON` | Deleted content is overwritten. |
 | `trusted_schema=OFF` | A changed file cannot make the schema call unsafe functions. |
-| `wal_autocheckpoint=0`, `journal_size_limit` 8 MiB | A commit that finds 1000 pages in the log empties it with `RESTART`. SQLite's own checkpoint rarely finishes under constant writes from several processes. |
+| `wal_autocheckpoint=0`, `journal_size_limit` 8 MiB | A commit that finds 1000 pages in the log tries to empty it with `RESTART`; after a busy attempt, the next one waits for 1000 more pages. SQLite's own checkpoint rarely finishes under constant writes from several processes. |
 | `busy_timeout=0` | SQLite would block the event loop while it waits. |
 
 **Transactions.** `transact` runs a synchronous function between `BEGIN IMMEDIATE`
 and `COMMIT`; `read` gives one consistent state, also on a read-only connection. The
-statements a function gets work only until its transaction ends.
+statements a function gets throw when no transaction is open; a kept one works again
+while a later transaction of the connection runs.
 Busy steps are repeated at every turn of the event loop for 10 ms, then after
-random pauses of 1 to 10 ms, each followed by 2 ms of such turns. The wait takes the
+random pauses of 1 to 10 ms, each followed by 2 ms of such turns; `checkpoint` only
+pauses, because a reader can take long. The wait takes the
 options of the file lock and ends with its errors: `LockTimeoutError`, `ABORTED`,
 `TIMEOUT`; a call has one deadline for all its waits. A disk sync during a checkpoint
 still blocks the event loop for as long as the disk takes: with eight constant writers
@@ -835,8 +839,8 @@ on Windows, more than 100 ms in some runs. `checkpoint` returns true only when t
 is empty, so that deleted content is gone; it returns false while another connection
 still reads.
 
-**Versions.** The module accepts only SQLite 3.51.3 or newer, because earlier releases
-can corrupt a database that several connections write
+**Versions.** The module accepts only SQLite 3.51.3 or newer, because earlier releases,
+apart from some patch releases, can corrupt a database that several connections write
 (https://www.sqlite.org/wal.html). 3.44.6 and 3.50.7 contain the fix too, but are
 refused, to keep one minimum.
 `application_id` marks the file; `user_version` is major x 1000 + minor, and -1 means
@@ -844,17 +848,18 @@ retired by an export. A minor step only adds. Each step is one transaction, and
 every transaction checks the version again, so an open connection notices a change.
 
 **Failures.** `DatabaseError.failure` names the reason, the message what to do. The
-file is left as it is, and a lost one is not replaced. Content that cannot be
-interpreted is `PROTOCOL_ERROR`, everything else `PROCESS_ERROR`. SQLite reports a used
-up quota, and a full disk while it extends `-shm`, as a general I/O error; writing a
-small temporary file then tells whether space is missing.
+file is left as it is, and a lost one whose `-wal` file is still there is not
+replaced. Content that cannot be interpreted is `PROTOCOL_ERROR`, everything else
+`PROCESS_ERROR`. SQLite reports a used up quota, and a full disk while it extends
+`-shm`, as a general I/O error; writing a small temporary file then tells whether
+space is missing.
 
 | Failure | Cause |
 | --- | --- |
 | `corrupt`, `foreign` | Damaged or empty file; database of another program |
 | `newer`, `older`, `retired` | Higher major version; schema a read-only connection cannot update; version -1 |
 | `missing` | No database where none may be created, a log without its database, or a file moved, deleted or replaced while open |
-| `read-only`, `full`, `unavailable` | No write permission; full disk or used up quota; any other I/O error |
+| `read-only`, `full`, `unavailable` | No write permission; full disk or used up quota; any other I/O error, a path that is not a file, a failed list of mounts |
 | `network` | UNC path or mapped drive (Windows), NFS, SMB, 9p (also `/mnt/c` in WSL), AFS, Ceph, Coda or NCP (Linux), a mount without the flag `local` (macOS). FUSE mounts such as sshfs are not recognized on Linux. |
 | `unsupported-node` | The SQLite of this Node.js is older than 3.51.3 |
 
@@ -947,10 +952,10 @@ only the fields setup writes; a data directory in VS Code global storage
 gone is replaced without the checks that protect a working connection.
 Status reads registration files without running every registered host's doctor.
 
-CoAgent8 needs Node.js 24.15.0 or newer with SQLite 3.51.3 or newer (#378): earlier
+CoAgent8 needs Node.js 24.15.0 or newer with SQLite 3.51.3 or newer (#378): most earlier
 SQLite releases can corrupt a database that several connections write
 ([WAL](https://www.sqlite.org/wal.html)). One function,
-`src/execution/runtime/node-requirement.ts`, reads `process.versions`, which loads no
+`src/contracts/node-requirement.ts`, reads `process.versions`, which loads no
 `node:sqlite`. The stdio server refuses before it connects; `setup`, `repair` and
 `doctor` on the command line refuse the Node.js that runs them. A probe starts the
 candidate with the Node.js that would run it and relays the server's refusal line, so a

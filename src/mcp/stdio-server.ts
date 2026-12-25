@@ -13,7 +13,7 @@ import { pruneExpiredSessions } from '../sessions/session.js';
 import { waitForActiveExecutionTasks } from '../execution/controller.js';
 import { stopActiveDelegations } from '../execution/delegation.js';
 import { settlePriceReads } from '../models/prices.js';
-import { unsupportedNodeReason } from '../execution/runtime/node-requirement.js';
+import { unsupportedNodeReason } from '../contracts/node-requirement.js';
 
 export interface StdioServerOptions {
   /**

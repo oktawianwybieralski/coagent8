@@ -2,13 +2,14 @@
  * Failures of the SQLite database, each with a text that says what the user can do.
  *
  * @remarks
- * The texts name the full path. Whoever shows an error to a user redacts it, as for every
- * other error.
+ * A text that names the database gives its full path. Whoever shows an error to a user redacts
+ * it, as for every other error.
  *
  * @packageDocumentation
  */
 
 import { ToolError, type ErrorCode } from '../contracts/error.js';
+import { MIN_NODE_VERSION, MIN_SQLITE_VERSION } from '../contracts/node-requirement.js';
 
 /** Why the database cannot be used. */
 export type DatabaseFailure =
@@ -126,15 +127,15 @@ export function networkDatabase(file: string, filesystem: string): DatabaseError
   );
 }
 
-/** The SQLite of this Node.js can corrupt a database that several processes write. */
+/** The SQLite of this Node.js is older than the accepted minimum. */
 export function unsupportedNode(sqliteVersion: string | undefined): DatabaseError {
   return new DatabaseError(
     'unsupported-node',
-    `CoAgent8 needs SQLite 3.51.3 or newer to store its data safely, and Node.js ${process.versions.node} has ${sqliteVersion ?? 'none'}. Install Node.js 24.15.0 or newer, or 26, and restart the MCP client.`,
+    `CoAgent8 needs SQLite ${MIN_SQLITE_VERSION} or newer to store its data safely, and Node.js ${process.versions.node} has ${sqliteVersion ?? 'none'}. Install Node.js ${MIN_NODE_VERSION} or newer with SQLite ${MIN_SQLITE_VERSION} or newer, and restart the MCP client.`,
   );
 }
 
-/** The operating system refused access for another reason. */
+/** Access failed in a way that no other failure names; `detail` says how. */
 export function unavailableDatabase(file: string, detail: string, cause?: unknown): DatabaseError {
   return new DatabaseError(
     'unavailable',
@@ -171,8 +172,8 @@ export function isNoSpace(err: unknown): boolean {
  * Gives an error of SQLite or the file system its defined form.
  * @param err - The thrown value.
  * @param file - The database file.
- * @returns A {@link DatabaseError}, or `err` itself when it is no failure of the database: an
- * error of the caller, or a statement that SQLite refuses.
+ * @returns A {@link DatabaseError} for a file system error and for the SQLite result codes mapped
+ * here; otherwise `err` itself, such as any other SQLite error or an error of the caller.
  */
 export function toDatabaseError(err: unknown, file: string): unknown {
   if (isSqliteError(err)) {
