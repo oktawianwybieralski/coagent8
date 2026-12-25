@@ -857,7 +857,7 @@ test('a call limit holds across server processes', async () => {
   const script = index => `require('tsx/cjs');
     require(${JSON.stringify(path.resolve(__dirname, '../../../src/sessions/roots.ts'))})
       .reserveRootTask(${JSON.stringify(root.rootHandle)}, { taskHandle: 'task_${String(index).repeat(32)}' })
-      .then(() => console.log('reserved'), err => console.log(err.code))
+      .then(() => console.log('reserved'), err => console.log(err.code ?? err.message))
       .finally(() => process.stdin.destroy());`;
   const answers = await Promise.all(
     [5, 6, 7, 8].map(
