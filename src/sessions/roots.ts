@@ -97,34 +97,38 @@ function assertRootHandle(handle: string): void {
   if (!isRootHandle(handle)) throw new ToolError('INPUT_LIMIT', 'Invalid root handle.');
 }
 
+/** Whether a stored value is a root of this handle. */
+export function isRootShaped(value: unknown, handle: string): value is RootRecord {
+  if (!value) return false;
+  const record = value as Partial<RootRecord>;
+  return (
+    record.schemaVersion === 1 &&
+    record.rootHandle === handle &&
+    typeof record.createdAt === 'string' &&
+    Number.isFinite(Date.parse(record.createdAt)) &&
+    Array.isArray(record.tasks) &&
+    record.tasks.every(task => typeof task?.taskHandle === 'string') &&
+    typeof record.calls === 'number' &&
+    Boolean(record.limits)
+  );
+}
+
 /**
  * The root `read` gives, or null when there is none.
  * @throws {@link DamagedRecordError}, and what `read` throws when the store cannot be used.
  */
 function toRoot(handle: string, read: () => unknown): RootRecord | null {
   const what = () => `root record ${state().roots.place(handle).name}`;
-  let record: Partial<RootRecord> | null | undefined;
+  let record: unknown;
   try {
-    record = read() as Partial<RootRecord> | null | undefined;
+    record = read();
   } catch (err) {
     if (!(err instanceof DamagedRecordError)) throw err;
     throw new DamagedRecordError(what(), err);
   }
   if (record === undefined) return null;
-  if (
-    !record ||
-    record.schemaVersion !== 1 ||
-    record.rootHandle !== handle ||
-    typeof record.createdAt !== 'string' ||
-    !Number.isFinite(Date.parse(record.createdAt)) ||
-    !Array.isArray(record.tasks) ||
-    !record.tasks.every(task => typeof task?.taskHandle === 'string') ||
-    typeof record.calls !== 'number' ||
-    !record.limits
-  ) {
-    throw new DamagedRecordError(what());
-  }
-  return record as RootRecord;
+  if (!isRootShaped(record, handle)) throw new DamagedRecordError(what());
+  return record;
 }
 
 /**

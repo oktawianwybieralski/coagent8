@@ -841,6 +841,24 @@ A test file runs on both stores when `tests/sqlite/` has a file of the same path
 and loads it; `tests/helpers/records.cjs` reads and changes stored records
 and histories in either one.
 
+### Reading the 0.8 files for the migration
+
+Nothing uses this yet (#383). `readLegacyState` (`src/sessions/migration/legacy.ts`) reads the folders `sessions`,
+`delegations` and `history` that 0.8 writes, each given as a path, since they can have other names by then. It
+gives the records, then the histories, one after another with the time of the last write, and changes
+nothing on the disk: it takes no lock, cuts no torn line and keeps no cache, so nobody may write there meanwhile.
+
+- A record is given as it is stored, checked by the validator of its owner; an expired one is given too.
+- A history is what the file store would load. Where that fails on a damaged file, the other file of the
+  history is used if it is whole, and otherwise the events before the damaged line of the log.
+- Each file that is not taken over as it is comes as a finding with its name and the reason: damaged, torn,
+  gone, a claim, a lock, a temporary file or an unknown name. A damaged record has its handle there.
+- A file that the system refuses to read is no finding: it is tried again for 2 s, and then the reading ends with
+  an error that names it.
+
+`tests/fixtures/migration/` holds what the published 0.8.3 and 0.8.4 stored with the fixture CLIs, and the
+script that records it. The time of each file is part of the data, because it decides which file of a history is newer.
+
 ### History
 
 Archive writes are best-effort. Initial/periodic/final failures warn and preserve

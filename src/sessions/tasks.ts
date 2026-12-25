@@ -702,7 +702,7 @@ async function pruneEndNotes(now: number): Promise<void> {
 }
 
 /** Whether a stored value has what tells the state of a task and whose it is. */
-function isTaskShaped(value: unknown): value is DelegationTask {
+export function isTaskShaped(value: unknown): value is DelegationTask {
   const task = value as Partial<DelegationTask> | null;
   return typeof task?.state === 'string' && typeof task.workspace === 'string';
 }
