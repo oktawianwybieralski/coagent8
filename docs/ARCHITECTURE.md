@@ -2023,10 +2023,10 @@ checked against its SHA-256 digests; a failed download or a wrong digest fails t
 is built. Later builds of the same source with the same pinned compiler had other bytes, and
 Microsoft Defender removed the x64 file of one (owner decision 2026-12-25, #411). A changed source
 is built with a pinned compiler and without a link timestamp, twice per architecture, and the job
-fails unless both builds match byte for byte. To check the helper of a release, compare the
-SHA-256 of `dist/win32-<arch>/coagent8-job.exe` in its package with the record at its tag. For a
-changed source, compare it with the digest in the log of the release job that built it; the
-provenance of the package (`gh attestation verify`) names the workflow run.
+fails unless both builds match byte for byte. To check the helper of a release from 0.8.4 on, compare
+the SHA-256 of `dist/win32-<arch>/coagent8-job.exe` in its package with the record at its tag. For a
+changed source and for earlier releases, compare it with the digest in the log of the release job that
+built it; the provenance of the package (`gh attestation verify`) names the workflow run.
 
 The npm tarball and the VSIX carry the helpers in `dist/win32-<arch>/`. The bundle embeds their
 SHA-256 digests and checks the helper before every launch, so a changed binary is refused, also while the

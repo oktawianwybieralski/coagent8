@@ -81,7 +81,7 @@ async function stage(root, { respond = () => new Response(TARBALL), ...options }
 }
 
 const staged = (root, arch) => path.join(root, '.artifacts', 'job-helper', `win32-${arch}`, 'coagent8-job.exe');
-const nothingStaged = root => assert.equal(fs.existsSync(path.join(root, '.artifacts')), false);
+const nothingStaged = root => assert.equal(fs.existsSync(path.join(root, '.artifacts', 'job-helper')), false);
 
 test('an unchanged source takes both recorded files and builds nothing', async t => {
   const { root, write } = checkout(t);
@@ -158,7 +158,8 @@ for (const [name, overrides, options, expected] of [
   ],
 ]) {
   test(`${name} fails, stages nothing and never builds`, async t => {
-    const { root } = checkout(t, overrides);
+    const { root, write } = checkout(t, overrides);
+    write('.artifacts/job-helper/win32-x64/coagent8-job.exe', 'staged by an earlier run');
     const { calls, run } = await stage(root, options);
     await assert.rejects(run, expected);
     assert.deepEqual(calls.built, []);

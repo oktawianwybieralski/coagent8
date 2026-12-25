@@ -101,6 +101,9 @@ async function stageJobHelper({
 } = {}) {
   const record = JSON.parse(fs.readFileSync(path.join(root, RECORD), 'utf8'));
   const change = sourceChange(root, record.sourceTree);
+  const staging = path.join(root, '.artifacts', 'job-helper');
+  // A later package build takes whatever is staged, so a failure must not leave files of an earlier run.
+  fs.rmSync(staging, { recursive: true, force: true });
   if (change) {
     log(`Job helper source changed: ${change}. Building ${ARCHITECTURES.join(' and ')} twice each and comparing the two builds.`);
     for (const arch of ARCHITECTURES) await build(arch);
@@ -109,7 +112,7 @@ async function stageJobHelper({
   }
   log(`Job helper source unchanged (tree ${record.sourceTree}): taking the recorded files of coagent8 ${record.version}.`);
   for (const { arch, bytes } of await recordedHelpers(record, { fetchFn, timeoutMs, maxBytes })) {
-    const output = path.join(root, '.artifacts', 'job-helper', `win32-${arch}`, 'coagent8-job.exe');
+    const output = path.join(staging, `win32-${arch}`, 'coagent8-job.exe');
     fs.mkdirSync(path.dirname(output), { recursive: true });
     fs.writeFileSync(output, bytes);
     log(`Job helper ${arch}: ${path.relative(root, output)} (sha256 ${record.sha256[arch]})`);
