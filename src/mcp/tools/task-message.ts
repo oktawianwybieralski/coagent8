@@ -203,7 +203,8 @@ export async function handleSendTaskMessage(
   }
 
   const nativeKey = `${prev.backend}\n${canonicalPath(verifiedWorkspace)}\n${prev.nativeSessionId}`;
-  // From the end of this wait to the entry below nothing awaits, so two messages never both miss the other's record.
+  // From the end of this wait to the entry below nothing awaits, so two messages to this server process
+  // never both miss the other's record.
   for (let start = nativeSessionStarts.get(nativeKey); start; start = nativeSessionStarts.get(nativeKey)) {
     // Its failure is reported to its own caller.
     await start.catch(() => undefined);
@@ -212,7 +213,8 @@ export async function handleSendTaskMessage(
   const recordState = prev.sessionHandle ? unavailableSessionState(prev.sessionHandle, verifiedWorkspace) : undefined;
   const nativeSessionId = recordState === 'closed' || recordState === 'invalidated' ? undefined : prev.nativeSessionId;
   let existingSession = prev.sessionHandle ? getSession(prev.sessionHandle, { backend: prev.backend, workspace: verifiedWorkspace }) : null;
-  // One CLI session has one live record, so two tasks that shared it never run in it at once.
+  // Reusing a live record of the CLI's session lets its turn refuse a second run; another server process
+  // can still create a second record at the same time.
   if (!existingSession && nativeSessionId) {
     existingSession =
       listSessions(verifiedWorkspace).find(session => session.backend === prev.backend && session.threadId === nativeSessionId) ?? null;

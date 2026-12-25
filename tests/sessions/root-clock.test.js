@@ -194,7 +194,7 @@ for (const [refusal, limits, call] of [
     await assert.rejects(call(root), { code: 'ROOT_LIMIT' });
     const { calls, tasks } = storedRecord(root.rootHandle);
     assert.deepEqual([calls, tasks.map(task => task.taskHandle)], [1, [A]], 'nothing of the refused change is stored');
-    // No process has this PID: what only the running task would still count is gone.
+    // The task's server is taken for dead, as the test relies on no process having this PID.
     rewrite(root, record => (record.tasks[0].pid = 2 ** 22 + 1));
     clock.run(50_000);
     assert.equal(used(root), 50_000);

@@ -17,7 +17,7 @@ delete process.env.coagent8_SESSIONS;
 delete process.env.coagent8_SESSIONS_DIR;
 
 const { updateRecord, recordedProcessAlive } = require('../../src/sessions/record-update.ts');
-const { withFileLock } = require('../../src/storage/lock.ts');
+const { withFileLock, inProcessLocks } = require('../../src/storage/lock.ts');
 const sessions = require('../../src/sessions/session.ts');
 const tasks = require('../../src/sessions/tasks.ts');
 const roots = require('../../src/sessions/roots.ts');
@@ -29,7 +29,7 @@ test.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 
 const DAY = 24 * 3600_000;
 const LONG_AGO = new Date(Date.now() - 30 * DAY);
 const taskHandle = digit => `task_${digit.repeat(32)}`;
-/** A PID above every system's limit, so no process has it. */
+/** The tests rely on no process having this PID. */
 const DEAD = 2 ** 22 + 1;
 /** Another process that lives as long as this test: the runner that started it. */
 const OTHER = process.ppid;
@@ -63,7 +63,7 @@ test('no process is asked about and none is started while a record is locked', a
 
   const old = LONG_AGO.toISOString();
   for (const pid of [DEAD, OTHER]) {
-    // An identity the process does not have: its system is asked for the real one, past the cache too.
+    // An identity the process does not have: for the live one the system is asked for the real one, past the cache too.
     const owner = { activePid: pid, activePidIdentity: 'another', activeTurnAt: 1, turnToken: null, state: 'running' };
     const session = sessionRecord(owner);
     storeRecord(session.sessionHandle, session);
@@ -125,8 +125,8 @@ test('no process is asked about and none is started while a record is locked', a
 });
 
 /**
- * Starts `update` while the record is locked, so that it has asked its questions, then changes the
- * record before the update gets the lock.
+ * Starts `update` while the record is locked, waits until it queues for the lock, so that it has asked
+ * its questions, then changes the record before the update gets the lock.
  */
 async function changedBeforeLock(resource, update, change) {
   let entered;
@@ -136,17 +136,28 @@ async function changedBeforeLock(resource, update, change) {
   const holder = withFileLock(resource, async () => {
     entered();
     await left;
-    change();
   });
   await inside;
-  const updating = update();
+  const key = path.resolve(resource);
+  const held = inProcessLocks.get(key);
+  let ended = false;
   // Observed at once: a refusal must not count as unhandled while the holder ends.
-  const outcome = updating.then(
-    value => ({ value }),
-    error => ({ error }),
-  );
-  leave();
-  await holder;
+  const outcome = update()
+    .then(
+      value => ({ value }),
+      error => ({ error }),
+    )
+    .finally(() => (ended = true));
+  try {
+    while (inProcessLocks.get(key) === held) {
+      assert.equal(ended, false, 'the update waits for the lock');
+      await new Promise(setImmediate);
+    }
+    change();
+  } finally {
+    leave();
+    await holder;
+  }
   return outcome;
 }
 
@@ -210,7 +221,11 @@ test('a sweep keeps an old root and an old task that came to life before it lock
   await changedBeforeLock(
     recordFile(task.taskHandle),
     () => tasks.pruneTasks(),
-    () => editRecord(task.taskHandle, record => (record.continuedBy = taskHandle('9'))),
+    () => {
+      editRecord(task.taskHandle, record => Object.assign(record, { state: 'running', serverPid: OTHER, continuedBy: taskHandle('9') }));
+      // As old as before, so that what the record says keeps it and not the time of this write.
+      fs.utimesSync(recordFile(task.taskHandle), LONG_AGO, LONG_AGO);
+    },
   );
   assert.equal(storedRecord(task.taskHandle)?.continuedBy, taskHandle('9'));
 });

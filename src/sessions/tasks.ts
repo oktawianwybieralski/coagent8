@@ -3,8 +3,8 @@
  *
  * @remarks
  * A record is written before a waiter can see the worker finish, so a wake-up finds the
- * complete result, or the note that it could not be stored. It outlives the MCP request, not the
- * server: a running record whose server process is gone reads as `interrupted`.
+ * complete result, or the note that it could not be stored. The work outlives the MCP request, not the
+ * server; the record stays, and a running one whose server process is gone reads as `interrupted`.
  *
  * @packageDocumentation
  */
@@ -542,7 +542,7 @@ export async function claimTaskRequest(handle: string): Promise<() => Promise<vo
       return JSON.parse(readBoundedFileSync(file, 1024)) as RequestClaim;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      // Written atomically under this lock, so unreadable means damaged, and nobody can own it.
+      // A claim that cannot be read or parsed, also when the system refuses the read, counts as one without an owner.
       return {};
     }
   };

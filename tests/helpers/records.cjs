@@ -6,7 +6,7 @@ const { randomBytes } = require('node:crypto');
 
 /**
  * Stored session, task and root records of the test's data directory: complete ones to store, and
- * changes of a stored one as another server would leave it. Only this file knows where they are kept.
+ * changes of a stored one as another server would leave it.
  */
 
 const id = bytes => randomBytes(bytes).toString('hex');

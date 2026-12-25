@@ -352,7 +352,7 @@ export async function createSession(
   return s;
 }
 
-/** Removes the record of a session whose first turn did not start; nobody else knows its handle. */
+/** Removes the record of a session whose first turn did not start. */
 async function discardNewSession(handle: string): Promise<void> {
   try {
     await fsp.rm(getSessionFilePath(handle)!, { force: true });

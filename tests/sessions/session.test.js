@@ -298,7 +298,7 @@ test('active session turn is strictly immune from TTL expiration while executing
   // Now that turn is released (IDLE), backdate lastUsedAt to 3 hours ago
   editRecord(sess.sessionHandle, record => (record.lastUsedAt = threeHoursAgo));
 
-  // Now that it is idle, getSession strictly expires and cleans it up
+  // Now that it is idle, getSession no longer returns it; the sweep removes its file
   const expired = getSession(sess.sessionHandle);
   assert.equal(expired, null, 'Idle session older than 2 hours should expire');
   await pruneExpiredSessions(true);

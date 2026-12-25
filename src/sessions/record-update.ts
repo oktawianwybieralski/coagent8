@@ -43,7 +43,7 @@ export type RecordChange<W, T> = {
   write?: W;
   /** Removes the record instead. */
   remove?: boolean;
-  /** Runs once the effect is stored and before the lock is released, for what this process remembers of the record. */
+  /** Runs once the effect is stored and before the lock is released, for what must follow it under that lock. */
   stored?: () => void;
 } & (
   | { result: T }

@@ -764,18 +764,18 @@ through one operation, `updateRecord` (`src/sessions/record-update.ts`, #380), a
 old ones. It asks whether the processes a record names still run before it takes the record's lock, because
 the answer can start a program on Windows and macOS (#417). Under the lock a synchronous function decides on
 the record as it is then, with those answers alone. When the record names a process (PID and identity) that
-was not asked about, nothing is written and the update starts over, at most 64 times before it fails with
+was not asked about, nothing is written and the update starts over; after 64 attempts in all it fails with
 `SESSION_BUSY` and the advice to try again. A refusal can store
 what it counted before it is thrown, as a refused root call does. A new record, a running task's own
 record and its end are written without a condition, by the one call or server that owns them, and a new
-session whose first turn did not start is removed by the call that created it.
+session whose turn could not be acquired is removed by the call that created it.
 On Linux and macOS the holder of a writer record also rewrites it without the lock just before and
 after it starts a worker process (`writeState` in `src/sessions/writer.ts`): synchronously, after
 checking that the record still has its token, and by a rename, so a reader sees the old or the new
 record. No other call replaces or removes the record while the process it names lives and its writer has
 not ended, and the holder stops these rewrites before its own release changes the record. When the
 rewrite before a start fails, the worker is not started; when the one after it fails, the record keeps
-its mark of a starting worker until a later write, and that mark refuses a takeover.
+its mark of a starting worker until a later write or the release, and that mark refuses a takeover.
 
 Archive writes are best-effort. Initial/periodic/final failures warn and preserve
 execution/answer; coagent8_HISTORY=off suppresses new archives only. Session acquisition
@@ -2186,10 +2186,10 @@ task record (`<data>/delegations/`) stores the result before the writer is relea
 final after the release, so a woken caller can delegate again at once. A `request_id` reused for
 another request is refused, the root and parent included in what it stands for. A task of a dead server reads `interrupted` with a warning, because
 on POSIX its process group normally ends some seconds after the server and a process outside that group can stay (#186); the writer record stores those groups
-and is not taken over while one lives, so a second delegation cannot overlap a worker still in its group. A Codex scope reaching a folder that does not inherit the workspace's permissions is refused before the
-turn on Windows, because Codex's grant stops above it (#127). A worker
-starts only after that mark is stored, and a crash or a failed later write leaves it, which refuses
-takeover until the user deletes the record (#108). A final state the data directory refuses is left as a short note in a directory of the user's under the
+and is not taken over while one lives, so a second delegation cannot overlap a worker still in its group. A worker
+starts only after a mark of a starting worker is stored. A crash can leave that mark, which refuses
+takeover until the user deletes the record (#108); after a failed later write it stays only until a later
+write or the release. A final state the data directory refuses is left as a short note in a directory of the user's under the
 temporary directory, which readers check, so a waiter learns the end (#121). Records store the process's identity beside the PID (boot id and start ticks on Linux, the system's start
 time elsewhere), so a reused PID does not look like the server; when the system does not tell it, the
 PID alone decides, which can only make a record look busy (#122). A server reads its own identity before it

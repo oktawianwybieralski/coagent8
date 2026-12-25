@@ -13,7 +13,7 @@
  * paths others held during its run. A record whose server process is gone is taken over, unless a
  * worker start was not finished or a POSIX process group of its worker still lives: that group normally
  * ends some seconds after its server (#186), and until then it could still write. A random token names
- * the owning call, so a release never removes another call's record.
+ * the owning call, so a release never takes another call's record for its own.
  *
  * @packageDocumentation
  */
