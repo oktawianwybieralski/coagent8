@@ -168,9 +168,11 @@ for (const [name, overrides, options, expected] of [
 }
 
 test('a checkout in which Git cannot answer fails instead of choosing a way', async t => {
-  const { root } = checkout(t);
+  const { root, write } = checkout(t);
+  write('.artifacts/job-helper/win32-x64/coagent8-job.exe', 'staged by an earlier run');
   fs.rmSync(path.join(root, '.git'), { recursive: true, force: true, maxRetries: 5 });
   const { calls, run } = await stage(root);
   await assert.rejects(run, /git/i);
   assert.deepEqual([calls.built, calls.fetched], [[], []]);
+  nothingStaged(root);
 });

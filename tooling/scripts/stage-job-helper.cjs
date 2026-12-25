@@ -99,11 +99,11 @@ async function stageJobHelper({
   timeoutMs = DOWNLOAD_TIMEOUT_MS,
   maxBytes = MAX_DOWNLOAD_BYTES,
 } = {}) {
+  const staging = path.join(root, '.artifacts', 'job-helper');
+  // First, so that no failure leaves files of an earlier run: a package build takes whatever is staged.
+  fs.rmSync(staging, { recursive: true, force: true });
   const record = JSON.parse(fs.readFileSync(path.join(root, RECORD), 'utf8'));
   const change = sourceChange(root, record.sourceTree);
-  const staging = path.join(root, '.artifacts', 'job-helper');
-  // A later package build takes whatever is staged, so a failure must not leave files of an earlier run.
-  fs.rmSync(staging, { recursive: true, force: true });
   if (change) {
     log(`Job helper source changed: ${change}. Building ${ARCHITECTURES.join(' and ')} twice each and comparing the two builds.`);
     for (const arch of ARCHITECTURES) await build(arch);
