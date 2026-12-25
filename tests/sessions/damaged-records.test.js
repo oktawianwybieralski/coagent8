@@ -180,7 +180,7 @@ test('the sweep of old roots names each damaged one once, leaves it and removes 
   assertNamedOnce(warnings, damaged);
 });
 
-test('a sweep ends with an error that is not about one damaged record', async () => {
+test('the sweep of old roots fails when the roots cannot be listed', async () => {
   const old = rootRecord({ createdAt: LONG_AGO.toISOString() });
   storeRecord(old.rootHandle, old);
   const end = interceptLists('roots', () => {

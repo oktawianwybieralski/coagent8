@@ -34,11 +34,11 @@ export class DatabaseError extends ToolError {
 /** A log belongs to one file: next to another copy SQLite would write it into that copy. */
 const MOVE_AWAY = 'move the file away together with its -wal and -shm files';
 
-/** The file is damaged; nothing was changed in it. */
+/** The file is damaged; it is neither repaired nor replaced. */
 export function corruptDatabase(file: string, cause?: unknown): DatabaseError {
   return new DatabaseError(
     'corrupt',
-    `The CoAgent8 database "${file}" is damaged. It was left as it is. Close every MCP client that runs CoAgent8, then ${MOVE_AWAY}. After that, copy a backup to its place, or start with empty data.`,
+    `The CoAgent8 database "${file}" is damaged. CoAgent8 did not repair or replace it. Close every MCP client that runs CoAgent8, then ${MOVE_AWAY}. After that, copy a backup to its place, or start with empty data.`,
     { cause },
   );
 }
@@ -47,7 +47,7 @@ export function corruptDatabase(file: string, cause?: unknown): DatabaseError {
 export function foreignDatabase(file: string): DatabaseError {
   return new DatabaseError(
     'foreign',
-    `"${file}" is not a CoAgent8 database. It was left as it is. Move it to another place, or set coagent8_DIR to another data directory.`,
+    `"${file}" is not a CoAgent8 database. CoAgent8 did not replace it. Move it to another place, or set coagent8_DIR to another data directory.`,
   );
 }
 

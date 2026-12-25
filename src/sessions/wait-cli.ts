@@ -40,7 +40,7 @@ export async function runWaitCli(
       return 2;
     }
     if (arg === '--data-dir') {
-      // The waiter reads the server's store, whatever environment the client's shell passes.
+      // The waiter reads the server's data directory, whatever environment the client's shell passes.
       process.env.coagent8_DIR = args[++i];
     } else if (arg === '--notes-dir') {
       process.env.coagent8_END_NOTES_DIR = args[++i];

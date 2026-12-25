@@ -12,6 +12,8 @@ const { DATABASE_FILE } = require('../../src/storage/database.ts');
 const { closeState, openState, state, usesDatabase } = require('../../src/sessions/state.ts');
 const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
 const { cancelTaskHandle, captureDelegation, startBackgroundTask } = require('../../src/execution/delegation.ts');
+const { runTask } = require('../../src/execution/task.ts');
+const { adapterRegistry } = require('../../src/backends/registry.ts');
 const {
   acquireAndResolveSession,
   createSession,
@@ -105,6 +107,32 @@ test('a database that cannot be used stays a failure until the cause is gone', a
   }
   await openState();
   assert.equal(getSession(sessionHandle).sessionHandle, sessionHandle);
+});
+
+test('state that cannot be used refuses a turn with its own error, not with a warning about the sweep', async t => {
+  let turns = 0;
+  t.mock.property(adapterRegistry, 'agy', {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, version: 'fixture', config: { defaultModel: 'fixture-model' } }),
+    execute: async () => {
+      turns++;
+      return { status: 'completed', isError: false, output: 'the answer', truncated: false };
+    },
+  });
+  fs.writeFileSync(databaseFile(), 'damaged');
+  const warnings = output();
+  const { mock } = t.mock.method(process.stderr, 'write', warnings.write);
+  try {
+    const request = { prompt: 'p', publicInput: 'p', args: { backend: 'agy' }, cwd: process.env.coagent8_DIR };
+    // Without the server, which opens the state before it: here the turn itself does.
+    await assert.rejects(runTask('consult', request), { name: 'DatabaseError', failure: 'corrupt' });
+  } finally {
+    mock.restore();
+  }
+  assert.doesNotMatch(warnings.text(), /did not finish/);
+  assert.equal(turns, 0);
+  assert.equal(fs.readFileSync(databaseFile(), 'utf8'), 'damaged');
 });
 
 test('open state keeps no process alive', () => {
@@ -209,7 +237,7 @@ test('wait opens the database only to read, and an end note answers when it cann
   fs.writeFileSync(databaseFile(), 'damaged');
   const refused = await wait(task.taskHandle);
   assert.equal(refused.code, 1);
-  assert.match(refused.err, /is damaged\. It was left as it is/);
+  assert.match(refused.err, /is damaged\. CoAgent8 did not repair or replace it\./);
   const answered = await wait(noted.taskHandle);
   assert.match(answered.out, /could not be stored/);
   assert.equal(fs.readFileSync(databaseFile(), 'utf8'), 'damaged');

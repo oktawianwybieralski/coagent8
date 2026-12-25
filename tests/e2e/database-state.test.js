@@ -58,7 +58,7 @@ async function directoryWithDatabase() {
   return dataDir;
 }
 
-/** Asserts that each call that needs state is refused with this text, and that nothing else happens. */
+/** Asserts that a turn, a list and a resource are refused with this text, that no turn starts, and that `doctor` works. */
 async function assertRefusal(server, code, text) {
   const turn = await server.consult();
   for (const answer of [await server.call('session', { action: 'list', workspace_path: root }), turn]) {
@@ -94,11 +94,11 @@ test('the server loads and creates the database at the first call that needs sta
   await second.end();
 });
 
-test('a damaged database is reported at the first state call and left as it is', async t => {
+test('a damaged database is reported at the first state call and not changed', async t => {
   const dataDir = newDirectory();
   fs.writeFileSync(fileOf(dataDir), 'not a database');
   const server = await serve(t, dataDir);
-  await assertRefusal(server, 'PROTOCOL_ERROR', /is damaged\. It was left as it is/);
+  await assertRefusal(server, 'PROTOCOL_ERROR', /is damaged\. CoAgent8 did not repair or replace it\./);
   await server.end();
   assert.equal(fs.readFileSync(fileOf(dataDir), 'utf8'), 'not a database');
   assert.equal(fs.existsSync(path.join(dataDir, 'sessions')), false, 'no session went to files instead');

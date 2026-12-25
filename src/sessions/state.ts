@@ -4,8 +4,8 @@
  *
  * @remarks
  * Users keep state in files until their data is migrated (#383). The database is chosen only with
- * `COAGENT8_TEST_STATE=sqlite` inside the hermetic test environment, so that no user can split their
- * state by setting a variable. The choice is made once for each data directory.
+ * `COAGENT8_TEST_STATE=sqlite` inside the hermetic test environment, so that this variable alone
+ * cannot split the state of a user. The choice is made once for each data directory.
  *
  * @packageDocumentation
  */
@@ -30,8 +30,7 @@ export function isStateOpen(): boolean {
 }
 
 /**
- * Opens the state of the current data directory; a later call finds it open. Whatever reads or
- * changes state awaits this first.
+ * Opens the state of the current data directory for {@link state}; a later call finds it open.
  * @param options - `readOnly` for a process that only reads: it creates nothing.
  * @throws DatabaseError when the database cannot be used; the next call tries again.
  */
@@ -56,7 +55,7 @@ export async function openState(options: { readOnly?: boolean } = {}): Promise<v
 
 /**
  * The open state of the current data directory.
- * @throws What {@link openState} threw when it failed, or an error when nothing opened it.
+ * @throws What {@link openState} threw when it failed, or an error when the database was not opened.
  */
 export function state(): StateStore {
   const dataDir = getDataDir();
@@ -70,7 +69,7 @@ export function state(): StateStore {
   return known.store;
 }
 
-/** Closes the state of every data directory; the next call opens it again. */
+/** Closes the state of every data directory; {@link openState} opens it again. */
 export function closeState(): void {
   for (const known of opened.values()) if ('store' in known) known.store.close();
   opened.clear();

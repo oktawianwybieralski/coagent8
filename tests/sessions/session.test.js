@@ -626,7 +626,7 @@ test('AUDIT-001-A08: a failed initial publication returns no handle, acquires no
   const { createSession: create, acquireAndResolveSession: acquire, listSessions: list } = require('../../src/sessions/session.ts');
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-a08-'));
   const before = storedNames('sessions');
-  // Fail the step that publishes a new session for good (EPERM is retried).
+  // Fail the write of a new session with an error that is not retried.
   const endInterception = interceptWrites(() => {
     throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
   });

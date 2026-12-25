@@ -60,7 +60,7 @@ module.exports = {
       return;
     }
     const { result, ...rest } = typeof record === 'string' ? {} : record;
-    // The generated columns refuse text that is not JSON, so a damaged record is JSON of another form.
+    // A table with a column generated from the record refuses text that is not JSON, so that becomes a JSON string.
     const text = typeof record !== 'string' ? JSON.stringify(rest) : isJson(record) ? record : JSON.stringify(record);
     insert(table, {
       handle: key,

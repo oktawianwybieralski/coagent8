@@ -450,7 +450,7 @@ test('a reached page limit reports a full disk, rolls the transaction back and l
   assert.deepEqual(await keys(database), ['before', 'later']);
 });
 
-test('a damaged database is refused and left as it is', async () => {
+test('a damaged database is refused', async () => {
   const dataDir = dataDirectory();
   const first = await open(dataDir);
   await put(first, 'a', 'x'.repeat(100000));
@@ -459,7 +459,7 @@ test('a damaged database is refused and left as it is', async () => {
   const damaged = isRefusal(
     'corrupt',
     'PROTOCOL_ERROR',
-    /is damaged\. It was left as it is.*move the file away together with its -wal and -shm files\. After that, copy a backup/,
+    /is damaged\. CoAgent8 did not repair or replace it\..*move the file away together with its -wal and -shm files\. After that, copy a backup/,
   );
   for (const content of [Buffer.alloc(0), Buffer.from('not a database'), Buffer.alloc(8192, 65), good.subarray(0, 8192)]) {
     fs.writeFileSync(fileOf(dataDir), content);

@@ -39,6 +39,7 @@ import { redactDiagnostic } from '../security/index.js';
 import { parseResumeAfter, resumeAfterLimit } from '../backends/rate-limit.js';
 import { beginServerActivity, isRecordedProcessAlive, ownProcessIdentity } from '../sessions/activity.js';
 import { cancelSession, getSession } from '../sessions/session.js';
+import { sweepAsHousekeeping } from '../sessions/record-sweep.js';
 import { acquireWriterLease } from '../sessions/writer.js';
 import { createExecutionBudget } from './runtime/budget.js';
 import { truncateToByteLength } from './runtime/stream.js';
@@ -1085,17 +1086,8 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
 
   try {
     const joined = requestedRoot(start);
-    // Old records are housekeeping: neither a new task nor the other sweep depends on removing them.
-    for (const [kind, sweep] of [
-      ['tasks', () => pruneTasks()],
-      ['roots', () => pruneRoots(undefined, joined ?? undefined)],
-    ] as const) {
-      try {
-        await sweep();
-      } catch (err) {
-        process.stderr.write(`CoAgent8: the removal of old ${kind} did not finish: ${redactDiagnostic((err as Error).message, 512)}\n`);
-      }
-    }
+    await sweepAsHousekeeping('tasks', () => pruneTasks());
+    await sweepAsHousekeeping('roots', () => pruneRoots(undefined, joined ?? undefined));
     const clock = start.options.clock ?? (() => performance.now());
     const rootHandle = joined ?? (await createRoot(start.root?.limits)).rootHandle;
     const giveUpNewRoot = async () => {

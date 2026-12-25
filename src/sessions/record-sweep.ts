@@ -52,3 +52,16 @@ export async function sweepRecords<R extends NamedRecord>(
     }
   }
 }
+
+/**
+ * Runs a removal of old records as housekeeping: what the caller does next does not depend on it.
+ * @param kind - Names the records in the warning, such as `tasks`.
+ * @returns Once the removal ended; its failure is a warning.
+ */
+export async function sweepAsHousekeeping(kind: string, sweep: () => Promise<void>): Promise<void> {
+  try {
+    await sweep();
+  } catch (err) {
+    process.stderr.write(`CoAgent8: the removal of old ${kind} did not finish: ${redactDiagnostic((err as Error).message, 512)}\n`);
+  }
+}

@@ -789,36 +789,36 @@ Sessions, tasks, roots and the claims on a request id have two stores behind the
   migrated (#383), which removes it.
 - **SQLite** (`database-store.ts`, next section): one row for each record. It is chosen only
   when `COAGENT8_TEST_STATE=sqlite` and the marker of the test environment,
-  `COAGENT8_TEST_ENVIRONMENT`, are both set. The variable alone changes nothing, so nobody can
-  split their state in two.
+  `COAGENT8_TEST_ENVIRONMENT`, are both set. The variable alone changes nothing, so it cannot
+  split the state of a user in two.
 
-A store keeps a record as it is given and does not judge it: the module that owns the record
-validates what it reads, and one damaged record does not affect the others (#412). An error tells
-damaged content from a file the system refused to read, whose record can be healthy. A list leaves
-such a record out. A sweep of expired sessions, old tasks or old roots awaits one removal after another
-(`src/sessions/record-sweep.ts`, #449); it names a task or root that is damaged, or any record whose removal
-failed, in a warning, leaves it in place and goes on. Only an error that concerns the whole database, such as a used
-up wait for other writers, ends it, since each further removal would meet it too. Closing with
-`delete_history` names the tasks whose texts it could not remove, and is then an error. The lookup of the
-root of a session or task returns a healthy match; without one it fails while any root cannot be read,
-because that root could be the one and its limits would be passed. Reads are
-synchronous. `updateRecord` works on a `RecordPlace`, which runs the decision under the lock
-of the file or inside `transact`; a refusal commits what it counted before it is thrown. A place can
-name a group, for a new record whose creation depends on others: the file store then takes a lock that
-the group shares, while a transaction keeps every other change out anyway.
+The module that owns a record validates what it reads; a store refuses at most what it cannot keep or
+interpret, and one damaged record does not affect the others (#412). An error tells damaged content from a
+file the system refused to read, whose record can be healthy. A list leaves out a record that it cannot
+read, unless an end note answers for it. A sweep of expired sessions, old tasks or old roots awaits one
+removal after another (`src/sessions/record-sweep.ts`, #449); it names a task or root that is damaged, or
+any record whose removal failed, in a warning, leaves it in place and goes on. Only an error that concerns
+the whole database, such as a used up wait for other writers, ends it, since each further removal would
+meet it too; the turn or task that started the sweep goes on with a warning. Closing with `delete_history`
+names the tasks for which the removal of texts failed, and is then an error. The lookup of the root of a
+session or task returns a healthy match; without one it fails while any root cannot be read, because that
+root could be the one and its limits would be passed. Reads are synchronous. `updateRecord` works on a
+`RecordPlace`, which runs the decision under the lock of the file or inside `transact`; a refusal commits
+what it counted before it is thrown. A place can name a group, for a new record whose creation depends on
+others: the file store then takes a lock that the group shares, while a transaction keeps every other
+change out anyway.
 
-`openState()` is the only way to the database; files need no opening. The server awaits it once in each call of a tool other
-than `doctor` and `issue`, and in resource requests: after the arguments are checked and before a
-consent form, a turn or any other effect. Neither the server start nor these two tools
-load `node:sqlite`. A database that cannot be used therefore fails the call with its
-`DatabaseError`; nothing is written to files instead, and the next call tries again, so
-after a failed opening a repaired database needs no restart. Once open, the database stays
-open until the process ends: when its file is moved, deleted or replaced, which only POSIX
-allows, every call fails until the same file is back or the server is restarted.
-`coagent8 session list` opens the state in the same way.
-`coagent8 wait` opens it read-only, creates nothing, and reports a failure unless an end
-note answers for the task. The shutdown of the server and the end of both commands
-close it; an open one keeps no process alive.
+`openState()` is the only way to the database; files need no opening. The server awaits it in each call of
+a tool other than `doctor` and `issue`, after the arguments are checked and before a consent form or a
+turn, and at the start of a request that lists or reads resources. Neither the server start nor these two
+tools load `node:sqlite`. A database that cannot be used therefore fails the call with its
+`DatabaseError`; nothing is written to files instead, and the next call tries again, so after a failed
+opening a repaired database needs no restart. Once open, the database stays open until the process ends:
+when its file is moved, deleted or replaced, which only POSIX allows, each read and change of the state
+fails until the same file is back or the server is restarted. `coagent8 session list` opens the state in
+the same way. `coagent8 wait` opens it read-only, creates nothing, and reports a failure unless an end
+note answers for the task. The shutdown of the server and the end of both commands close it; an open one
+keeps no process alive.
 
 In the database store:
 
@@ -839,9 +839,8 @@ profiles, the runtime, the writer record in the Git directory, the activity of s
 notes, and the history until #382. `activity.ts`, which the VS Code extension uses,
 imports no database.
 
-Tests of the state run on both stores: a file under `tests/sqlite/` switches the store and
-loads the test file of the same path, and `tests/helpers/records.cjs` reads and changes
-stored records in either one.
+A test file runs on both stores when `tests/sqlite/` has a file of the same path, which switches the store
+and loads it; `tests/helpers/records.cjs` reads and changes stored records in either one.
 
 Archive writes are best-effort. Initial/periodic/final failures warn and preserve
 execution/answer; coagent8_HISTORY=off suppresses new archives only. Session acquisition
@@ -920,7 +919,7 @@ retired by an export. A minor step only adds. Each step is one transaction, and
 every transaction checks the version again, so an open connection notices a change.
 
 **Failures.** `DatabaseError.failure` names the reason, the message what to do. The
-file is left as it is, and a lost one whose `-wal` file is still there is not
+file is neither repaired nor replaced, and a lost one whose `-wal` file is still there is not
 replaced. Content that cannot be interpreted is `PROTOCOL_ERROR`, everything else
 `PROCESS_ERROR`. SQLite reports a used up quota, and a full disk while it extends
 `-shm`, as a general I/O error; writing a small temporary file then tells whether
@@ -2041,7 +2040,7 @@ again, or the line that earlier ones no longer apply. A synchronous turn leaves 
 instructions that only it delivered are not in the carried hash; once the session record has expired,
 a later change back to the earlier ones may not be sent again.
 Closing a session
-removes that id from every task record of the workspace. When the earlier session cannot be continued
+removes that id from the readable task records of the workspace. When the earlier session cannot be continued
 (closed, invalidated or without a native session id), `send` seeds a fresh session on the
 same backend, model, effort and price limit with the original task, earlier messages, scope,
 checks, the new message and a notice to inspect the work tree with `git status` and `git diff`

@@ -7,7 +7,7 @@
 
 export { canonicalPath } from '../workspace/identity.js';
 
-/** Validates a public session handle before it becomes a storage filename. */
+/** Validates a public session handle before it names a stored record. */
 export function sanitizeHandle(handle?: string | null): string | null {
   return typeof handle === 'string' && /^syn_sess_[A-Za-z0-9_-]{6,80}$/.test(handle) ? handle : null;
 }

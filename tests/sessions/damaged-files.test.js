@@ -164,7 +164,7 @@ function refuseRead(dir, handle) {
 }
 const REFUSED = /cannot be read \((EISDIR|EPERM|EACCES)\)\./;
 
-/** The message of the refused lookup of a session that no readable root holds. */
+/** The message of the refused lookup of a session or task that no readable root holds. */
 function refusalOf(find, value) {
   let message;
   assert.throws(

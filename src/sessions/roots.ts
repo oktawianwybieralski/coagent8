@@ -675,10 +675,11 @@ export function findRootOfTask(taskHandle: string): RootRecord | null {
 }
 
 /**
- * Removes roots past their retention that no running task uses. One that cannot be read or removed is
- * named in a warning and stays.
+ * Removes roots past their retention that no running task uses. One that alone cannot be read or removed
+ * is named in a warning and stays.
  * @param now - Reference time in epoch milliseconds.
  * @param keep - Root handle to spare, such as one the caller is about to reserve.
+ * @throws When the roots cannot be listed, or with an error that concerns the whole store.
  */
 export async function pruneRoots(now = Date.now(), keep?: string): Promise<void> {
   await openState();

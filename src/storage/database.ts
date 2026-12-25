@@ -4,12 +4,12 @@
  *
  * @remarks
  * - **Opening** checks the SQLite version, the file system, which program the file belongs to and its
- *   schema version. A database that fails a check is left as it is, and a lost one whose `-wal` file
- *   is still there is not replaced.
+ *   schema version. A database that fails a check is neither repaired nor replaced, and a lost one
+ *   whose `-wal` file is still there is not replaced.
  * - **Creation** builds the whole database under a temporary name and publishes it with `link`, so
  *   the file is never visible half made, and one of several creators wins.
- * - **Waiting** for another process never blocks the event loop: the busy timeout of SQLite is 0,
- *   and a busy step is repeated asynchronously.
+ * - **Waiting**: the busy timeout of SQLite is 0, so that an asynchronous call can repeat a busy step
+ *   without blocking the event loop.
  * - **Loading**: `node:sqlite` is loaded when a database is opened, not with this module, because
  *   server start and the VS Code extension bundle, which contains storage code, must not load it (#379).
  *
@@ -91,7 +91,7 @@ const SPACE_PROBE_BYTES = 64 * 1024;
 /**
  * Gives a statement that is compiled once per connection. It works only while a transaction of
  * that connection is open; with none, for example after an `await`, calling it throws. An iterator
- * ends with the transaction it was made in, read to the end or not; asking it for a row later throws.
+ * ends with the transaction it was made in; asking an unfinished one for a row later throws.
  */
 export type Prepare = (sql: string) => StatementSync;
 

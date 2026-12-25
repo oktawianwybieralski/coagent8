@@ -19,7 +19,7 @@ import { unsupportedNodeReason } from '../contracts/node-requirement.js';
 export interface StdioServerOptions {
   /**
    * Maintenance of stored data, started by the first tool call, so a probe that only lists the
-   * tools changes nothing; shutdown waits for it. Defaults to the session sweep.
+   * tools changes nothing; shutdown waits for it. Defaults to the session sweep where state is in files.
    */
   maintenance?: () => Promise<void>;
 }

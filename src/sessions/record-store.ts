@@ -2,8 +2,8 @@
  * What sessions, tasks and roots need from the place their records are kept in.
  *
  * @remarks
- * A record is JSON. A store keeps it as it is given and gives it back unjudged: whoever owns the
- * record validates it. Reads are synchronous, because decisions between two awaits rest on them.
+ * A record is a JSON object. Whoever owns it validates it: a store refuses at most what it cannot
+ * keep or interpret. Reads are synchronous, because decisions between two awaits rest on them.
  *
  * @packageDocumentation
  */
@@ -35,7 +35,7 @@ export class DamagedRecordError extends ToolError {
   }
 }
 
-/** A record of a list; `read` interprets it, and gives undefined when it is gone by then. */
+/** A record of a list. `read` gives it as it was listed or as it is by then: undefined when it is gone. */
 export interface StoredEntry {
   handle: string;
   /** Names the record in a message, like {@link RecordPlace.name}. */
@@ -45,8 +45,8 @@ export interface StoredEntry {
 }
 
 /**
- * Narrows a list to records with these values. A store may ignore it, so the caller compares as well. A
- * damaged record can be of any session, so `sessionHandle` does not leave it out.
+ * Narrows a list to records with these values. A store may ignore it, so the caller compares as well.
+ * `sessionHandle` does not leave out a damaged record whose session cannot be told.
  */
 export interface EntryFilter {
   sessionHandle?: string;
@@ -61,7 +61,8 @@ export interface RecordTable {
   has(handle: string): boolean;
   /**
    * The stored value, or undefined when there is none.
-   * @throws {@link DamagedRecordError} for this record alone; another error when the store cannot be used.
+   * @throws {@link DamagedRecordError} when this record cannot be read or interpreted; another error is
+   * about the store, where the store can tell.
    */
   read(handle: string): unknown;
   /** All records. The result of a task can be missing: a list does not need it. */

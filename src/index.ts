@@ -3,9 +3,8 @@
 /**
  * CoAgent8 entry point: command dispatch and MCP stdio server launcher.
  *
- * Dispatches public CLI subcommands (mcp, models, setup, repair, status,
- * cleanup, skills), handles root flags (--help, --version), and provides Option D
- * transport routing for bare and unrecognized invocations.
+ * Dispatches public CLI subcommands, handles root flags (--help, --version), and
+ * provides Option D transport routing for bare and unrecognized invocations.
  *
  * @packageDocumentation
  */
@@ -227,7 +226,7 @@ async function ensureDirectRuntimeLease(): Promise<void> {
  * @param args - CLI arguments after node/binary.
  * @param streams - Standard I/O streams.
  * @param deps - Injected execution dependencies.
- * @returns Process exit code (0 for success, 2 for syntax/usage error, 1 for domain failure).
+ * @returns Process exit code: 0 for success, 2 for a syntax or usage error, another one for a failure or an interruption.
  */
 export async function runCli(
   args: string[] = process.argv.slice(2),

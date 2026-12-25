@@ -51,7 +51,7 @@ const commands = {
       reserved.push(taskHandle);
     }
   },
-  /** Ends its tasks one after another, so that every write changes the one of another process. */
+  /** Ends its tasks one after another, each with a write of its own. */
   async endAll({ rootHandle, tasks }) {
     for (const task of tasks) await endRootTask(rootHandle, task);
   },

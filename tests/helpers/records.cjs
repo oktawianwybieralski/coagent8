@@ -66,7 +66,7 @@ function rootRecord(overrides = {}) {
 const kept = () =>
   require('../../src/sessions/state.ts').usesDatabase() ? require('./database-records.cjs') : require('./file-records.cjs');
 
-/** Stores a record, or exactly this text for a damaged one. */
+/** Stores a record, or a damaged one made from a text. */
 const storeRecord = (handle, record) => kept().storeRecord(handle, record);
 
 /** The record as stored, without what a reader derives from it; null when there is none. */
@@ -85,7 +85,7 @@ function editRecord(handle, change) {
 /** Removes a record without the code under test. */
 const removeRecord = handle => kept().removeRecord(handle);
 
-/** Makes a record, or a claim, look as if it was last written at this date. */
+/** Makes a task, a root or a claim look as if it was last written at this date. */
 const ageRecord = (handle, date) => kept().ageRecord(handle, date);
 
 /** The handles of all stored records of a kind: `sessions`, `tasks` or `roots`. */

@@ -340,7 +340,7 @@ export async function releaseTaskContinuation(taskHandle: string, successorHandl
 /** A task record of a list, which need not have its result. */
 export type ListedTask = Omit<DelegationTask, 'result'>;
 
-/** The task records as readers see them, without the damaged ones. */
+/** The task records as readers see them, without those that {@link storedTask} refuses. */
 function shownTasks(filter?: EntryFilter): ListedTask[] {
   return state()
     .tasks.entries(filter)
@@ -409,8 +409,8 @@ export function nativeSessionTasks(backend: string, workspace: string, nativeSes
  * `sessionHandle` (and `workspace` when given), regardless of `coagent8_HISTORY` (#330).
  * Reports any matching task handles that were skipped because the task is still running (for
  * example a looped task between turns whose session is idle).
- * @returns Count of stripped records, handles of skipped running tasks, why each other task may still have
- * its texts (a damaged one also when its session is not known), and whether what was removed, now or
+ * @returns Count of stripped records, handles of skipped running tasks, the tasks for which this failed and
+ * why (a damaged one also when its session is not known), and whether what was removed, now or
  * earlier, is off the disk too.
  */
 export async function stripSessionTaskTexts(
@@ -467,8 +467,8 @@ function withoutNoticeTexts(result: DelegationTask['result']): DelegationTask['r
 }
 
 /**
- * Forgets a closed session's native id in every task record of its workspace, so no message resumes
- * it (#330). Records of other CoAgent8 sessions count too: a session that expired is continued under
+ * Forgets a closed session's native id in the readable task records of its workspace, so no message
+ * resumes it (#330). Records of other CoAgent8 sessions count too: a session that expired is continued under
  * a new handle with the same native id. A running task stores its id only when it ends, from a
  * session that is then still open.
  * @param nativeSessionId - The id the session record held before the close, if it still existed.
@@ -858,10 +858,10 @@ export function rateLimitedNotice(task: DelegationTask): string {
 }
 
 /**
- * Removes finished task records past their retention, with old claims and end notes. One that cannot be
- * removed, or that cannot be read and has no end note to tell its state, is named in a warning and stays.
+ * Removes finished task records past their retention, with old claims and end notes. One that alone cannot
+ * be removed, or that cannot be read and has no end note to tell its state, is named in a warning and stays.
  * @param now - Reference time in epoch milliseconds.
- * @throws When the end notes or the records cannot be listed.
+ * @throws When the end notes or the records cannot be listed, or with an error that concerns the whole store.
  */
 export async function pruneTasks(now = Date.now()): Promise<void> {
   try {

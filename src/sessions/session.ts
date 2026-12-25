@@ -271,7 +271,8 @@ export function assertSessionNotExpired(
 
 /**
  * Reports a failed write as the end of its wait, when the caller gave up or its budget expired.
- * @throws ToolError `ABORTED` or `TIMEOUT` in that case; otherwise it returns, and `err` says what failed.
+ * @throws ToolError `TIMEOUT` when the budget expired; otherwise `err` when it is a ToolError, and
+ * `ABORTED` when the caller gave up. It returns in other cases, and for `options` that are a number or missing.
  */
 function throwIfWaitEnded(err: unknown, options?: RecordWait): void {
   if (options === undefined || typeof options === 'number') return;
@@ -765,7 +766,7 @@ export function listSessions(workspace: string): SessionRecord[] {
  * Finds the most recent completed review with this identity among the live sessions of one
  * workspace and backend (`AX-007c`).
  * @returns The session handle, stored outcome and whether the session can continue, or null when none matches.
- * @throws When the sessions directory cannot be read; an unreadable record counts as absent.
+ * @throws When the sessions cannot be listed; an unreadable record counts as absent.
  */
 export function findCompletedReview(
   workspace: string,
@@ -821,7 +822,7 @@ async function sweepExpiredSessions(): Promise<void> {
   };
   await sweepRecords(sessions.entries(), removeIfExpired, isStoreFailure);
 }
-/** History keeps the events of a session whose turn runs; without an answer it keeps them too. */
+/** History keeps the events of a session whose turn runs, or when the store fails; a record that cannot be read counts as idle. */
 setSessionActivityChecker(handle => {
   try {
     const raw = state().sessions.read(handle) as Partial<SessionRecord> | null | undefined;

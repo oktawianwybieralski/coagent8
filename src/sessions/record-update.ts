@@ -43,7 +43,7 @@ export type RecordChange<W, T> = {
   write?: W;
   /** Removes the record instead. */
   remove?: boolean;
-  /** Runs once the effect is stored and before the lock is released, for what must follow it under that lock. */
+  /** Runs once the effect is stored, before another change of the record by this process; it must not throw. */
   stored?: () => void;
 } & (
   | { result: T }
@@ -101,8 +101,8 @@ export type RecordUpdate<R, W extends object, T> = ({ file: string; lock?: strin
 };
 
 /**
- * How often one update may try. A lost round means that someone else's change came in between, and the
- * most processes that can join one record at once are those of a root with all its places taken.
+ * How often one update may try: the most tasks that a root can run at once. Nothing bounds how many
+ * processes join a record, so an update can use them up and fail.
  */
 const MAX_ROUNDS = ROOT_LIMIT_BOUNDS.maxConcurrent;
 

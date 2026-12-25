@@ -137,7 +137,6 @@ test('no process is asked about and none is started while a record is locked', a
 });
 
 /**
-/**
  * Starts `update` while the record is held, waits until it queues for the record, so that it has asked
  * its questions, then changes the record before the update gets it.
  */
