@@ -145,7 +145,7 @@ export function unavailableDatabase(file: string, detail: string, cause?: unknow
 }
 
 /** An error `node:sqlite` raises for a SQLite result code. */
-interface SqliteError extends Error {
+export interface SqliteError extends Error {
   /** The extended result code; its low byte is the primary one (https://www.sqlite.org/rescode.html). */
   errcode: number;
 }

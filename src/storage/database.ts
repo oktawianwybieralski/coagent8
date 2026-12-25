@@ -207,7 +207,7 @@ function emptyLog(connection: DatabaseSync, wait: StorageWait, check: () => void
 }
 
 /** What a connection verifies again after it was opened. */
-interface DatabaseCheck {
+export interface DatabaseCheck {
   /** Refuses a file that is no longer the one at its path. */
   inPlace(): void;
   /** Does that and refuses a version this code cannot use; returns the version. */
@@ -275,7 +275,7 @@ export class Database {
    * most once; when it throws, nothing is changed.
    * @param options - Bounds of the wait for other writers (default: 5000 ms).
    * @returns The result of `fn`, after the commit.
-   * @throws {@link LockTimeoutError} when other writers held the database for the whole timeout.
+   * @throws `LockTimeoutError` when other writers held the database for the whole timeout.
    * @throws ToolError `ABORTED` or `TIMEOUT` when the wait is cancelled or its budget expires.
    * @throws DatabaseError when the database cannot be used.
    */
@@ -529,7 +529,7 @@ async function createDatabase(file: string, steps: readonly SchemaStep[], wait: 
  * @param options - Access, creation and the bounds of the wait for other processes (default: 5000 ms).
  * @returns The open database; the caller closes it.
  * @throws DatabaseError when the database cannot be used; its `failure` names the reason.
- * @throws {@link LockTimeoutError}, or ToolError `ABORTED` or `TIMEOUT`, when the wait ends first.
+ * @throws `LockTimeoutError`, or ToolError `ABORTED` or `TIMEOUT`, when the wait ends first.
  */
 export async function openDatabase(dataDir: string, options: OpenDatabaseOptions = {}): Promise<Database> {
   const { readOnly = false, create = !readOnly, steps = SCHEMA_STEPS } = options;
