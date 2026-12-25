@@ -6,9 +6,13 @@
  */
 require('tsx/cjs');
 const { randomBytes } = require('node:crypto');
+const fs = require('node:fs');
+const { setTimeout: delay } = require('node:timers/promises');
+const { handleSession } = require('../../../src/mcp/tools/session.tool.ts');
 const { endRootTask, reserveRootTask } = require('../../../src/sessions/roots.ts');
 const { acquireSessionTurn, releaseSessionTurn } = require('../../../src/sessions/session.ts');
 const { closeState, openState } = require('../../../src/sessions/state.ts');
+const { isTaskFinished, readTask } = require('../../../src/sessions/tasks.ts');
 const { runWaitCli } = require('../../../src/sessions/wait-cli.ts');
 
 /** The running `wait` command: its exit code and output. */
@@ -50,6 +54,31 @@ const commands = {
   /** Ends its tasks one after another, so that every write changes the one of another process. */
   async endAll({ rootHandle, tasks }) {
     for (const task of tasks) await endRootTask(rootHandle, task);
+  },
+  /**
+   * Sends a message to a task and answers with the started task, or with the refusal.
+   * @param at - When to send, in epoch milliseconds, so that several processes do it at once.
+   * @param form - A file that the consent form creates; the form is approved once the file is gone.
+   * @param turnScript - The script of the CLI fixture for the turns this process starts from now on.
+   */
+  async send({ taskHandle, workspace, at = 0, form, turnScript }) {
+    if (turnScript) process.env.CODEX_FIXTURE_TURN_SCRIPT = turnScript;
+    const askConsent = async () => {
+      fs.writeFileSync(form, '');
+      while (fs.existsSync(form)) await delay(5);
+      return { approved: true, remember: false };
+    };
+    await delay(Math.max(0, at - Date.now()));
+    try {
+      const answer = await handleSession({ action: 'send', task_handle: taskHandle, message: 'Go on' }, workspace, { askConsent });
+      return { task: answer.structuredContent?.taskHandle, text: answer.content[0].text };
+    } catch (err) {
+      return { code: err.code, message: err.message };
+    }
+  },
+  async endOfTask({ taskHandle }) {
+    while (!isTaskFinished(readTask(taskHandle).state)) await delay(10);
+    return readTask(taskHandle);
   },
   async takeTurn({ sessionHandle }) {
     return (await acquireSessionTurn(sessionHandle)).ok;

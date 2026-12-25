@@ -768,7 +768,9 @@ was not asked about, nothing is written and the update starts over; after 64 att
 `SESSION_BUSY` and the advice to try again. A refusal can store
 what it counted before it is thrown, as a refused root call does. A new record, a running task's own
 record and its end are written without a condition, by the one call or server that owns them, and a new
-session whose turn could not be acquired is removed by the call that created it.
+session whose turn could not be acquired is removed by the call that created it. The exception is a new
+session record that continues a CLI's own session: `continueNativeSession` looks for a live record of that
+session and creates one in the same update, so servers that do it at once get one record.
 On Linux and macOS the holder of a writer record also rewrites it without the lock just before and
 after it starts a worker process (`writeState` in `src/sessions/writer.ts`): synchronously, after
 checking that the record still has its token, and by a rename, so a reader sees the old or the new
@@ -793,15 +795,17 @@ Sessions, tasks, roots and the claims on a request id have two stores behind the
 A store keeps a record as it is given and does not judge it: the module that owns the record
 validates what it reads, and one damaged record does not affect the others (#412). An error tells
 damaged content from a file the system refused to read, whose record can be healthy. A list leaves
-such a record out. A sweep of old tasks or roots awaits one removal after another
-(`src/sessions/record-sweep.ts`, #449); it names a record that is damaged, or whose removal failed, in a
-warning, leaves it in place and goes on. Only an error that concerns the whole database, such as a used
+such a record out. A sweep of expired sessions, old tasks or old roots awaits one removal after another
+(`src/sessions/record-sweep.ts`, #449); it names a task or root that is damaged, or any record whose removal
+failed, in a warning, leaves it in place and goes on. Only an error that concerns the whole database, such as a used
 up wait for other writers, ends it, since each further removal would meet it too. Closing with
 `delete_history` names the tasks whose texts it could not remove, and is then an error. The lookup of the
 root of a session or task returns a healthy match; without one it fails while any root cannot be read,
 because that root could be the one and its limits would be passed. Reads are
 synchronous. `updateRecord` works on a `RecordPlace`, which runs the decision under the lock
-of the file or inside `transact`; a refusal commits what it counted before it is thrown.
+of the file or inside `transact`; a refusal commits what it counted before it is thrown. A place can
+name a group, for a new record whose creation depends on others: the file store then takes a lock that
+the group shares, while a transaction keeps every other change out anyway.
 
 `openState()` is the only way to the database; files need no opening. The server awaits it once in each call of a tool other
 than `doctor` and `issue`, and in resource requests: after the arguments are checked and before a
@@ -2021,7 +2025,13 @@ ends or across a switch to seeding). Native-session continuations pass the task'
 and explicit effort whenever they differ from the session's (and avoid inheriting a later
 turn's session effort when the task had none). When the session record has expired or is gone,
 another record continues the CLI's session through the task's `nativeSessionId`: the live one that
-already holds that id (`SESSION_BUSY` while its turn runs), otherwise a new one. A new record takes
+already holds that id (`SESSION_BUSY` while its turn runs), otherwise a new one. Messages sent at once share
+that record, also between servers, so its turn lease lets one turn at a time run in the CLI's session. The
+server that created the record closes it when its own last start ends and no turn was ever started in it,
+by any server. Another server can still be starting in it then, for example at its consent form: that
+message runs no turn and fails with `SESSION_BUSY` and the advice to send it again, which continues the
+CLI's session under a new record. Within one server such a start counts, so the record stays open for it.
+A new record is complete from its first write. It takes
 `projectInstructionsHash` from the most recently finished `delegate` task record of the same
 `nativeSessionId`, backend and workspace, whatever its session handle (#363); an interrupted record,
 which has no `nativeSessionId`, counts through its session handle or the task it continues. A hash or

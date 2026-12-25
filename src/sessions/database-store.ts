@@ -119,6 +119,7 @@ function databaseTable(database: OpenDatabase, { table, toColumns, toRecord, lis
     },
     write: (handle, record, options) => database.transact(prepare => store(prepare, handle, record), options),
     remove: handle => database.transact(prepare => remove(prepare, handle)),
+    // A transaction keeps out every other change, so a group needs nothing more.
     place: handle => ({
       name: handle,
       apply<C extends RecordChange<object, unknown>>(decide: () => C | undefined, options?: Parameters<typeof database.transact>[1]) {

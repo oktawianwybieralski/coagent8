@@ -23,7 +23,8 @@ import { canonicalPath } from '../workspace/identity.js';
 import { sanitizeHandle } from './identity.js';
 import { redactDiagnostic } from '../security/index.js';
 import { getSessionsDir, isProcessAlive, isRecordedProcessAlive, ownProcessIdentity, getSessionFilePath } from './activity.js';
-import { DamagedRecordError } from './record-store.js';
+import { DamagedRecordError, type StoredEntry } from './record-store.js';
+import { sweepRecords } from './record-sweep.js';
 import { askNow, recordedProcessAlive, updateRecord, type ProcessAnswers, type RecordChange, type RecordWait } from './record-update.js';
 import { openState, state } from './state.js';
 
@@ -320,28 +321,24 @@ export function roleProfile(role: TaskRole): ExecutionProfile {
   return role === 'delegate' ? 'workspace-write' : 'read-only';
 }
 
-/**
- * Creates a session record.
- * @param options - Bounds and cancels the wait for the store.
- * @returns The record, once it is stored: a turn needs it to exist.
- * @throws ToolError `ABORTED` or `TIMEOUT` when the wait was cancelled or its budget expired; nothing is stored then.
- */
-export async function createSession(
-  backend: string,
-  workspace = process.cwd(),
-  threadId: string | null = null,
-  profile: ExecutionProfile = 'read-only',
-  role?: TaskRole,
-  options?: RecordWait,
-): Promise<SessionRecord> {
+/** What a new session record starts with; the rest of a record is the same for each. */
+interface NewSession {
+  backend: string;
+  workspace: string;
+  threadId: string | null;
+  profile: ExecutionProfile;
+  role?: TaskRole;
+}
+
+/** A complete record under a new handle, not stored yet. */
+function newSessionRecord({ backend, workspace, threadId, profile, role }: NewSession): SessionRecord {
   if (!PROVIDERS.includes(backend as (typeof PROVIDERS)[number])) throw new Error('Invalid session provider.');
   if (role && roleProfile(role) !== profile) throw new Error(`A ${role} session cannot run ${profile}.`);
-  const handle = `syn_sess_${crypto.randomBytes(12).toString('hex')}`,
-    now = new Date().toISOString();
+  const now = new Date().toISOString();
   // The profile is written with the record, before any turn starts, and never updated.
-  const s: SessionRecord = {
+  return {
     schemaVersion: 2,
-    sessionHandle: handle,
+    sessionHandle: `syn_sess_${crypto.randomBytes(12).toString('hex')}`,
     backend,
     workspace: canonicalPath(workspace),
     threadId,
@@ -356,14 +353,69 @@ export async function createSession(
     ...(role ? { role } : {}),
     ...(process.env.CLAUDE_CODE_SESSION_ID ? { callerSession: process.env.CLAUDE_CODE_SESSION_ID } : {}),
   };
+}
+
+/**
+ * Creates a session record.
+ * @param options - Bounds and cancels the wait for the store.
+ * @returns The record, once it is stored: a turn needs it to exist.
+ * @throws ToolError `ABORTED` or `TIMEOUT` when the wait was cancelled or its budget expired; nothing is stored then.
+ */
+export async function createSession(
+  backend: string,
+  workspace = process.cwd(),
+  threadId: string | null = null,
+  profile: ExecutionProfile = 'read-only',
+  role?: TaskRole,
+  options?: RecordWait,
+): Promise<SessionRecord> {
+  const s = newSessionRecord({ backend, workspace, threadId, profile, role });
   await openState();
   try {
-    await state().sessions.write(handle, s, options);
+    await state().sessions.write(s.sessionHandle, s, options);
   } catch (err) {
     throwIfWaitEnded(err, options);
     throw err;
   }
   return s;
+}
+
+/**
+ * The record under which a `delegate` turn continues a CLI's own session: a live one of that session, or
+ * a new one when there is none. The look and the creation are one change, so servers that call this at
+ * once get the same record, and its turn lease keeps their turns apart.
+ * @param nativeSessionId - The CLI's id of its session.
+ * @param known - What a new record says of that session from its first write on.
+ * @returns The record, one with a running turn first, and whether this call created it.
+ * @throws What {@link updateRecord} throws; nothing is stored then.
+ */
+export async function continueNativeSession(
+  backend: string,
+  workspace: string,
+  nativeSessionId: string,
+  known: Pick<Partial<SessionRecord>, 'model' | 'projectInstructionsHash'> = {},
+): Promise<{ session: SessionRecord; created: boolean }> {
+  const fresh = newSessionRecord({ backend, workspace, threadId: nativeSessionId, profile: 'workspace-write', role: 'delegate' });
+  const { sessionHandle } = fresh;
+  const complete = parseSession({ ...fresh, ...known }, sessionHandle);
+  if (!complete) throw new Error('Invalid native session.');
+  await openState();
+  const { sessions } = state();
+  return updateRecord<SessionRecord[], SessionRecord, { session: SessionRecord; created: boolean }>({
+    place: sessions.place(sessionHandle, JSON.stringify([backend, complete.workspace, nativeSessionId])),
+    read: () =>
+      sessions.entries().flatMap(({ handle, read }) => {
+        const s = toSession(handle, read);
+        return s && s.threadId === nativeSessionId && s.backend === backend && canonicalPath(s.workspace) === complete.workspace ? [s] : [];
+      }),
+    // Asked whatever the time says: a record can pass its lifetime before `change` judges it.
+    processes: (found, answers) => found.forEach(s => active(s, answers)),
+    change: (found, answers) => {
+      const live = found.filter(s => isUsable(s, answers));
+      const session = live.find(s => active(s, answers)) ?? live[0];
+      return session ? { result: { session, created: false } } : { write: complete, result: { session: complete, created: true } };
+    },
+  });
 }
 
 /** Removes the record of a session whose first turn did not start. */
@@ -506,15 +558,19 @@ export async function updateSession(
 /**
  * Closes an idle session and sweeps the expired histories.
  * @param options - `keepHistory` spares the history of this session in that sweep, for a caller that
- * removes it next and reports what it removed.
- * @returns False when the session is unknown or already closed.
+ * removes it next and reports what it removed. `onlyUnused` leaves a session in which a turn was started.
+ * @returns False when the session is unknown or already closed, or was left.
  * @throws When the session is busy, belongs to another workspace, kept changing or its lock stays held.
  */
-export async function closeSession(handle: string, workspace?: string, options: { keepHistory?: boolean } = {}): Promise<boolean> {
+export async function closeSession(
+  handle: string,
+  workspace?: string,
+  options: { keepHistory?: boolean; onlyUnused?: boolean } = {},
+): Promise<boolean> {
   const locked = await changeSession<boolean>(handle, (s, answers) => {
     if (!s) return { result: false };
     if (workspace && canonicalPath(s.workspace) !== canonicalPath(workspace)) throw new Error('Session workspace mismatch.');
-    if (s.state === 'closed') return { result: false };
+    if (s.state === 'closed' || (options.onlyUnused && (s.turnCount ?? 0) > 0)) return { result: false };
     if (active(s, answers)) throw new Error('Cannot close session: busy executing another turn.');
     s.state = 'closed';
     s.threadId = null;
@@ -747,16 +803,23 @@ export function findCompletedReview(
   return found;
 }
 
+/** @throws When the sessions cannot be listed, or with an error that concerns the whole store. */
 async function sweepExpiredSessions(): Promise<void> {
-  for (const { handle, read } of state().sessions.entries()) {
+  const { sessions, isStoreFailure } = state();
+  const removeIfExpired = async ({ handle, read }: StoredEntry) => {
     const seen = toSession(handle, read);
-    if (!seen || !isSessionIdleExpired(seen)) continue;
-    await changeSession<void>(handle, (s, answers) =>
-      s && isSessionIdleExpired(s, answers)
-        ? { remove: true, result: undefined, stored: () => invalidateHistoryCache(handle) }
-        : { result: undefined },
-    );
-  }
+    if (!seen || !isSessionIdleExpired(seen)) return;
+    await updateRecord({
+      place: sessions.place(handle),
+      read: () => readRecord(handle),
+      processes: (s, answers) => void (s && active(s, answers)),
+      change: (s, answers) =>
+        s && isSessionIdleExpired(s, answers)
+          ? { remove: true, result: undefined, stored: () => invalidateHistoryCache(handle) }
+          : { result: undefined },
+    });
+  };
+  await sweepRecords(sessions.entries(), removeIfExpired, isStoreFailure);
 }
 /** History keeps the events of a session whose turn runs; without an answer it keeps them too. */
 setSessionActivityChecker(handle => {

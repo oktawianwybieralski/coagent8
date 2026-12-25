@@ -12,12 +12,18 @@ const { DATABASE_FILE } = require('../../src/storage/database.ts');
 const { closeState, openState, state, usesDatabase } = require('../../src/sessions/state.ts');
 const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
 const { cancelTaskHandle, captureDelegation, startBackgroundTask } = require('../../src/execution/delegation.ts');
-const { acquireAndResolveSession, createSession, getSession, listSessions } = require('../../src/sessions/session.ts');
+const {
+  acquireAndResolveSession,
+  createSession,
+  getSession,
+  listSessions,
+  pruneExpiredSessions,
+} = require('../../src/sessions/session.ts');
 const { findRootOfSession, pruneRoots } = require('../../src/sessions/roots.ts');
 const { createTaskHandle, pruneTasks, readTask, writeFinalTask, writeTask } = require('../../src/sessions/tasks.ts');
 const { runWaitCli } = require('../../src/sessions/wait-cli.ts');
 const { handleSession } = require('../../src/mcp/tools/session.tool.ts');
-const { ageRecord, rootRecord, storeRecord, storedHandles, taskRecord } = require('../helpers/records.cjs');
+const { ageRecord, rootRecord, sessionRecord, storeRecord, storedHandles, taskRecord } = require('../helpers/records.cjs');
 
 const environment = { ...process.env };
 test.beforeEach(() => {
@@ -238,6 +244,15 @@ for (const [kind, sweep, storeOld] of [
       const root = rootRecord({ rootHandle: `root_${digit.repeat(32)}`, createdAt: LONG_AGO.toISOString() });
       storeRecord(root.rootHandle, root);
       return root.rootHandle;
+    },
+  ],
+  [
+    'sessions',
+    () => pruneExpiredSessions(true),
+    digit => {
+      const session = sessionRecord({ sessionHandle: `syn_sess_${digit.repeat(24)}`, lastUsedAt: LONG_AGO.toISOString() });
+      storeRecord(session.sessionHandle, session);
+      return session.sessionHandle;
     },
   ],
 ]) {

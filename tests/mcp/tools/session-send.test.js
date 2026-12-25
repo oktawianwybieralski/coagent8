@@ -727,66 +727,39 @@ test('a message sent while the unused new record is being closed continues under
   }
 });
 
-/**
- * Lets the next new session record be stored and fails later writes of it, as a full disk does.
- * @param failures - How many of them fail.
- */
-function failWritesAfterCreation(t, failures) {
-  const before = storedHandles('sessions');
-  let created;
-  let failed = 0;
+test('a new record is complete from its first write; when that fails, a waiting message continues under a complete one', async t => {
+  const { first, second, lease, send, created } = await expiredSessionWithBusyPath(['b.ts', 'b.ts']);
+  const projectInstructionsHash = 'a'.repeat(64);
+  for (const task of [first, second]) editRecord(task.taskHandle, record => Object.assign(record, { projectInstructionsHash }));
+  const written = [];
   t.after(
     interceptWrites(handle => {
-      if (!created && handle.startsWith('syn_sess_') && !before.includes(handle)) created = handle;
-      else if (handle === created && failed < failures) {
-        failed++;
-        throw Object.assign(new Error(`ENOSPC: failed write ${failed}`), { code: 'ENOSPC' });
-      }
+      if (!handle.startsWith('syn_sess_')) return;
+      written.push(handle);
+      if (written.length === 1) throw Object.assign(new Error('ENOSPC: failed write'), { code: 'ENOSPC' });
     }),
   );
-  return () => failed;
-}
-
-test('a new record that could not be completed is closed, and a waiting message continues under a complete one', async t => {
-  const { first, second, lease, send, created } = await expiredSessionWithBusyPath(['b.ts', 'b.ts']);
   try {
-    const projectInstructionsHash = 'a'.repeat(64);
-    for (const task of [first, second]) editRecord(task.taskHandle, record => Object.assign(record, { projectInstructionsHash }));
-    const failed = failWritesAfterCreation(t, 1);
-    let records;
-    // The first message creates the record, the second one waits for it.
+    let atForm;
     const [creator, waiting] = await Promise.allSettled([
       send(first, approve.askConsent),
       send(second, async () => {
-        records = created().map(storedRecord);
+        atForm = { written: [...written], records: created().map(storedRecord) };
         return { approved: true, remember: false };
       }),
     ]);
-    assert.equal(failed(), 1);
-    assert.match(String(creator.reason), /ENOSPC: failed write 1/);
+    assert.match(String(creator.reason), /ENOSPC: failed write/);
     assert.equal(waiting.status, 'fulfilled', String(waiting.reason));
     const task = await finished(waiting.value.structuredContent.taskHandle);
     assert.equal(task.state, 'completed');
     // Read at the consent form: the turn itself changes the record.
-    const used = records.find(record => record.sessionHandle === task.sessionHandle);
-    assert.equal(used.model, MODEL);
-    assert.equal(used.projectInstructionsHash, projectInstructionsHash);
-    assert.equal(used.threadId, first.nativeSessionId);
-    assert.deepEqual(
-      records.filter(record => record !== used).map(record => record.state),
-      ['closed'],
-    );
-  } finally {
-    await lease.release();
-  }
-});
-
-test('a message whose new record can be neither completed nor closed is refused with the first error', async t => {
-  const { first, lease, send } = await expiredSessionWithBusyPath(['b.ts', 'b.ts']);
-  try {
-    const failed = failWritesAfterCreation(t, 2);
-    await assert.rejects(send(first, approve.askConsent), /ENOSPC: failed write 1/);
-    assert.equal(failed(), 2, 'the close was tried');
+    const [record, ...others] = atForm.records;
+    assert.deepEqual(others, [], 'the failed write left no record');
+    assert.deepEqual(atForm.written, [written[0], record.sessionHandle], 'one write made the record');
+    assert.equal(record.sessionHandle, task.sessionHandle);
+    assert.equal(record.model, MODEL);
+    assert.equal(record.projectInstructionsHash, projectInstructionsHash);
+    assert.equal(record.threadId, first.nativeSessionId);
   } finally {
     await lease.release();
   }

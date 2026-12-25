@@ -4,6 +4,7 @@
  *
  * @packageDocumentation
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -29,6 +30,9 @@ interface FileTable {
 
 function fileTable({ directory, extension, isHandle, limit, absent = ['ENOENT'] }: FileTable): AgingRecordTable {
   const fileOf = (handle: string) => path.join(directory(), `${handle}${extension}`);
+  /** A group can hold any text, also a path, so its lock is named by a digest. */
+  const groupLock = (group: string) =>
+    path.join(directory(), `group-${crypto.createHash('sha256').update(group).digest('hex').slice(0, 32)}`);
   const writtenAt = (handle: string) => fs.statSync(fileOf(handle), { throwIfNoEntry: false })?.mtimeMs;
   const handles = () => {
     let names: string[];
@@ -65,7 +69,7 @@ function fileTable({ directory, extension, isHandle, limit, absent = ['ENOENT'] 
     entries: () => handles().map(handle => ({ handle, name: `${handle}${extension}`, read: () => read(handle) })),
     write: (handle, record) => atomicWrite(fileOf(handle), JSON.stringify(record)),
     remove: handle => fsp.rm(fileOf(handle), { force: true }),
-    place: handle => filePlace(fileOf(handle)),
+    place: (handle, group) => filePlace(fileOf(handle), group === undefined ? undefined : groupLock(group)),
     writtenAt,
     writtenUntil: time => handles().filter(handle => isWrittenUntil(handle, time)),
   };

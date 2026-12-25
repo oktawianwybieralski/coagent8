@@ -73,8 +73,12 @@ export interface RecordTable {
   write(handle: string, record: object, options?: RecordWait): Promise<void>;
   /** Removes a record nobody else knows of. */
   remove(handle: string): Promise<void>;
-  /** The record's place for a change that depends on what is stored. */
-  place(handle: string): RecordPlace;
+  /**
+   * The record's place for a change that depends on what is stored.
+   * @param group - Keeps out every other change with this group instead of the changes of this record, so
+   * that a decision to create a record can rest on others of the table. Only for a handle nobody else knows.
+   */
+  place(handle: string, group?: string): RecordPlace;
 }
 
 /** Records that are kept for a time after their last write. */
