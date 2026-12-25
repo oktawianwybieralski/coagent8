@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { tornTailOffset } = require('../../src/sessions/history/writer.ts');
+const { tornTailOffset } = require('../../src/sessions/history/file-reader.ts');
 
 // AUDIT-001-A16-A18: the torn-tail check reads the log backward in 8 KiB blocks instead of
 // the whole log. The former whole-file algorithm is the oracle: same truncation for every log.

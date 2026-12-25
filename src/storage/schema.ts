@@ -73,8 +73,11 @@ CREATE TABLE request_claims (
 ) STRICT;
 
 -- No foreign key to sessions: the history outlives the session record.
+-- A history that is being removed has no handle: it is gone for readers at once, and its content is
+-- deleted in steps. A new history of the same session gets an id of its own.
 CREATE TABLE history_sessions (
-  handle TEXT PRIMARY KEY NOT NULL,
+  id INTEGER PRIMARY KEY,
+  handle TEXT UNIQUE,
   workspace TEXT NOT NULL,
   next_sequence INTEGER NOT NULL,
   revision TEXT NOT NULL,
@@ -83,19 +86,33 @@ CREATE TABLE history_sessions (
 ) STRICT;
 CREATE INDEX history_sessions_updated_at ON history_sessions (updated_at);
 
+-- item_id is the message or the tool call an event belongs to. The body has no value of a column.
 CREATE TABLE history_events (
-  id INTEGER PRIMARY KEY,
-  handle TEXT NOT NULL,
+  history_id INTEGER NOT NULL,
   seq INTEGER NOT NULL,
   turn_id TEXT NOT NULL,
   type TEXT NOT NULL,
   at TEXT NOT NULL,
-  tool_id TEXT,
-  body TEXT NOT NULL
+  item_id TEXT,
+  body TEXT NOT NULL,
+  PRIMARY KEY (history_id, seq)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX history_events_at ON history_events (history_id, at);
+-- The events that a later one of their turn can continue or replace. The type is in the key although
+-- there are two: without it, the planner searches the primary key for the whole history.
+CREATE INDEX history_events_merged ON history_events (history_id, turn_id, type, item_id)
+  WHERE type IN ('assistant_message', 'turn_finished');
+
+-- The text of a message in the parts it was streamed in, each the content of a JSON string. In one
+-- column, every part would write the whole message again.
+CREATE TABLE history_texts (
+  id INTEGER PRIMARY KEY,
+  history_id INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  part INTEGER NOT NULL,
+  text TEXT NOT NULL
 ) STRICT;
-CREATE UNIQUE INDEX history_events_handle_seq ON history_events (handle, seq);
-CREATE INDEX history_events_handle_at ON history_events (handle, at);
-CREATE INDEX history_events_tool ON history_events (handle, tool_id) WHERE tool_id IS NOT NULL;
+CREATE UNIQUE INDEX history_texts_part ON history_texts (history_id, seq, part);
 `;
 
 /** The steps in ascending order of `version`; the last one is the schema this code writes. */

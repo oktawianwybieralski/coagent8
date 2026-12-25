@@ -1,5 +1,5 @@
 /**
- * Session history capacity accounting, directory retention, and eviction.
+ * Capacity accounting, retention, and eviction of the history files.
  *
  * @remarks
  * Enforces the 100 MiB global storage bound across sessions (`TOTAL_LIMIT`),
@@ -14,37 +14,10 @@ import path from 'node:path';
 import { withFileLock, atomicWrite, LockTimeoutError, type FileLockOptions } from '../../storage/lock.js';
 import { readBoundedFile } from '../../storage/read.js';
 import { sanitizeHandle } from '../identity.js';
-import { TOTAL_LIMIT, getHistoryDir, statIfExists, sizeIfExists } from './types.js';
+import { RETENTION_MS, TOTAL_LIMIT, statIfExists, sizeIfExists } from './types.js';
+import { invalidateHistoryCache } from './file-reader.js';
 import { isSessionActive, ownProcessIdentity } from '../activity.js';
-import type { SessionActivityChecker } from '../activity.js';
 import type { BackendReadContext } from '../../contracts/index.js';
-
-let activityChecker: SessionActivityChecker = isSessionActive;
-
-/**
- * Installs a custom activity checker for determining whether a session is busy.
- *
- * @param checker - Predicate returning true when a session has an active running turn.
- */
-export function setSessionActivityChecker(checker: SessionActivityChecker): void {
-  activityChecker = checker;
-}
-
-/** Whether a live session record names a running turn for this handle. */
-export function sessionMayBeActive(handle: string): boolean {
-  return activityChecker(handle);
-}
-
-let onSessionEvicted: ((handle: string) => void) | null = null;
-
-/**
- * Registers an invalidation callback invoked when an inactive session is evicted.
- *
- * @param fn - Callback receiving the evicted session handle.
- */
-export function setHistoryEvictionCallback(fn: (handle: string) => void): void {
-  onSessionEvicted = fn;
-}
 
 /**
  * Reads the cached directory total from `.capacity.meta`.
@@ -130,7 +103,7 @@ export async function evictOldestSessions(dir: string, neededBytes: number, acti
 
   const candidates: Array<{ handle: string; mtimeMs: number; totalBytes: number }> = [];
   for (const h of handles) {
-    if (sessionMayBeActive(h)) continue;
+    if (isSessionActive(h)) continue;
 
     const jsonFile = path.join(dir, `${h}.json`);
     const logFile = path.join(dir, `${h}.jsonl`);
@@ -158,16 +131,14 @@ export async function evictOldestSessions(dir: string, neededBytes: number, acti
       await withFileLock(
         path.join(dir, `${candidate.handle}.lock`),
         async () => {
-          if (sessionMayBeActive(candidate.handle)) return;
+          if (isSessionActive(candidate.handle)) return;
           let b = 0;
           for (const file of [path.join(dir, `${candidate.handle}.json`), path.join(dir, `${candidate.handle}.jsonl`)]) {
             const size = await sizeIfExists(file);
             await fs.rm(file, { force: true });
             b += size;
           }
-          if (onSessionEvicted) {
-            onSessionEvicted(candidate.handle);
-          }
+          invalidateHistoryCache(candidate.handle);
           freed += b;
         },
         1,
@@ -181,8 +152,13 @@ export async function evictOldestSessions(dir: string, neededBytes: number, acti
   return freed;
 }
 
-/** Internal directory pruning implementation executed under directory lock. */
-export async function pruneHistoryDirectoryInternal(dir: string, extraBytes = 0, activeHandle = ''): Promise<number> {
+/**
+ * Removes files older than 7 days, and the oldest sessions over the total limit. The caller holds the
+ * lock of the directory.
+ * @returns The bytes left.
+ * @throws When the limit is still exceeded.
+ */
+export async function pruneHistoryFiles(dir: string, activeHandle = ''): Promise<number> {
   const metaFile = path.join(dir, '.capacity.meta');
   await fs.rm(metaFile, { force: true });
   let total = 0;
@@ -192,13 +168,13 @@ export async function pruneHistoryDirectoryInternal(dir: string, extraBytes = 0,
       const file = path.join(dir, name);
       try {
         const stat = await fs.stat(file);
-        if (Date.now() - stat.mtimeMs > 7 * 24 * 3600 * 1000) {
+        if (Date.now() - stat.mtimeMs > RETENTION_MS) {
           const sessionHandle = name.replace(/\.jsonl?$/, '');
           if (sessionHandle === activeHandle) {
             total += stat.size;
             continue;
           }
-          if (sessionMayBeActive(sessionHandle)) {
+          if (isSessionActive(sessionHandle)) {
             total += stat.size;
             continue;
           }
@@ -207,7 +183,7 @@ export async function pruneHistoryDirectoryInternal(dir: string, extraBytes = 0,
               path.join(dir, `${sessionHandle}.lock`),
               async () => {
                 // A turn can have started since the check above.
-                if (sessionMayBeActive(sessionHandle)) total += stat.size;
+                if (isSessionActive(sessionHandle)) total += stat.size;
                 else await fs.rm(file, { force: true });
               },
               1,
@@ -228,42 +204,16 @@ export async function pruneHistoryDirectoryInternal(dir: string, extraBytes = 0,
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
 
-  if (total + extraBytes > TOTAL_LIMIT) {
-    const needed = total + extraBytes - TOTAL_LIMIT;
-    const freed = await evictOldestSessions(dir, needed, activeHandle);
+  if (total > TOTAL_LIMIT) {
+    const freed = await evictOldestSessions(dir, total - TOTAL_LIMIT, activeHandle);
     total = Math.max(0, total - freed);
   }
 
   await writeCapacityMeta(metaFile, total);
-  if (total + extraBytes > TOTAL_LIMIT) {
+  if (total > TOTAL_LIMIT) {
     throw new Error('History total limit reached.');
   }
   return total;
-}
-
-/**
- * Sweeps the history directory, removing sessions older than 7 days and checking
- * the total byte limit under an exclusive directory file lock.
- *
- * @remarks
- * Runs also while `coagent8_HISTORY=off`, which stops new archives only (#422). A missing history
- * directory stays missing.
- *
- * @param extraBytes - Expected additional bytes to allocate in the current write.
- * @param options - Bounds of the wait for the directory lock.
- * @param activeHandle - Session whose files stay whatever their age.
- * @returns Total storage bytes currently occupied after pruning.
- */
-export async function pruneHistoryDirectory(
-  extraBytes = 0,
-  options?: number | AbortSignal | FileLockOptions | BackendReadContext,
-  activeHandle = '',
-): Promise<number> {
-  const dir = getHistoryDir();
-  if (!(await statIfExists(dir))) return 0;
-  // The sweep asks which sessions are active while it holds the lock (#417).
-  ownProcessIdentity();
-  return withFileLock(path.join(dir, '.capacity.lock'), () => pruneHistoryDirectoryInternal(dir, extraBytes, activeHandle), options);
 }
 
 /**

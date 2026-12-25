@@ -15,11 +15,18 @@ type BackwardCursorPosition = { handle: string; before: number; offset?: number 
 type CursorPosition = ForwardCursorPosition | BackwardCursorPosition;
 type TextPaginatedEvent = Extract<PaginatedHistoryEvent, { type: 'user_message' | 'assistant_message' }>;
 
-type ParsedCursor =
-  | { direction: 'forward'; after: number; offset: number; revision: string }
-  | { direction: 'backward'; before: number; offset: number; revision: string };
+type PagePosition =
+  | { direction: 'forward'; after: number; offset: number; revision?: string }
+  /** Without `before`, the page begins at the latest event. */
+  | { direction: 'backward'; before?: number; offset: number; revision?: string };
 
-function decodeHistoryCursor(cursor: string, handle: string): ParsedCursor {
+/**
+ * What a page may contain, for a store that reads only this. With an `offset`, a backward page begins
+ * inside the message at `before`.
+ */
+export type HistoryPageRange = PagePosition & { limit: number; messagesOnly: boolean; since?: string };
+
+function decodeHistoryCursor(cursor: string, handle: string): PagePosition {
   if (cursor.length > 512) throw new Error('Invalid history cursor.');
   let parsed: unknown;
   try {
@@ -77,13 +84,33 @@ export function isBackwardHistoryCursor(cursor?: string): boolean {
 }
 
 /**
+ * Checks what a caller asks for and gives the range of the page.
+ * @throws On malformed cursor, a cursor of the other direction, invalid edge, time or page size.
+ */
+export function historyPageRange(handle: string, cursor?: string, limit = 50, options: HistoryPageOptions = {}): HistoryPageRange {
+  const { from, messagesOnly = false, since } = options;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('History limit must be 1..100.');
+  if (from !== undefined && from !== 'start' && from !== 'end') throw new Error('History from must be "start" or "end".');
+  if (since !== undefined && !Number.isFinite(Date.parse(since))) throw new Error('History since must be a time.');
+  const wanted = from === 'end' ? 'backward' : 'forward';
+  let position: PagePosition = wanted === 'backward' ? { direction: wanted, offset: 0 } : { direction: wanted, after: 0, offset: 0 };
+  if (cursor) {
+    position = decodeHistoryCursor(cursor, handle);
+    if (from !== undefined && position.direction !== wanted) throw new Error('Invalid history cursor.');
+  }
+  // Stored times have this form, so they can be compared as text.
+  return { ...position, limit, messagesOnly, ...(since === undefined ? {} : { since: new Date(since).toISOString() }) };
+}
+
+/**
  * Renders a bounded page of public events without reading or writing storage.
  *
- * @param h - Validated snapshot whose ownership has already been checked.
+ * @param h - Validated snapshot whose ownership has already been checked. It needs only the events of
+ * the page's {@link HistoryPageRange} up to one after the page, which shows that there is another one.
  * @param handle - Exact session handle bound into continuation cursors.
  * @param cursor - Optional revision-bound base64url cursor, at most 512 characters.
  * @param limit - Maximum events, 1..100; defaults to 50.
- * @param options - Optional paging edge (`start` or `end`) and message-only filtering.
+ * @param options - Optional paging edge (`start` or `end`) and filters, which each page of a walk repeats.
  * @returns Events (oldest first), safe UTF-8 fragments, and an opaque continuation cursor.
  * @throws On malformed cursor, changed revision, invalid edge, or invalid page size.
  * @remarks
@@ -94,35 +121,23 @@ export function isBackwardHistoryCursor(cursor?: string): boolean {
  * byte `offset` for message fragments), so sequence gaps do not affect pagination.
  */
 export function paginateHistory(h: History, handle: string, cursor?: string, limit = 50, options?: HistoryPageOptions): HistoryPage {
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('History limit must be 1..100.');
-  if (options?.from !== undefined && options.from !== 'start' && options.from !== 'end') {
-    throw new Error('History from must be "start" or "end".');
+  const range = historyPageRange(handle, cursor, limit, options);
+  if (range.revision !== undefined && range.revision !== h.revision) {
+    throw new Error(
+      'HISTORY_CHANGED: Conversation updated during pagination; restart without a cursor to read the current canonical messages.',
+    );
   }
-
-  let parsedCursor: ParsedCursor | null = null;
-  if (cursor) {
-    parsedCursor = decodeHistoryCursor(cursor, handle);
-    if (options?.from === 'end' && parsedCursor.direction !== 'backward') throw new Error('Invalid history cursor.');
-    if (options?.from === 'start' && parsedCursor.direction !== 'forward') throw new Error('Invalid history cursor.');
-    if (parsedCursor.revision !== h.revision) {
-      throw new Error(
-        'HISTORY_CHANGED: Conversation updated during pagination; restart without a cursor to read the current canonical messages.',
-      );
-    }
-  }
-
-  const direction = parsedCursor ? parsedCursor.direction : options?.from === 'end' ? 'backward' : 'forward';
-  const sourceEvents = options?.messagesOnly ? h.events.filter(e => e.type === 'user_message' || e.type === 'assistant_message') : h.events;
-
-  if (direction === 'backward') {
-    const before = parsedCursor?.direction === 'backward' ? parsedCursor.before : undefined;
-    const offset = parsedCursor?.direction === 'backward' ? parsedCursor.offset : 0;
-    return paginateBackward(sourceEvents, h.revision, handle, before, offset, limit);
-  }
-
-  const after = parsedCursor?.direction === 'forward' ? parsedCursor.after : 0;
-  const offset = parsedCursor?.direction === 'forward' ? parsedCursor.offset : 0;
-  return paginateForward(sourceEvents, h.revision, handle, after, offset, limit);
+  const { messagesOnly, since } = range;
+  const sourceEvents =
+    messagesOnly || since !== undefined
+      ? h.events.filter(
+          e =>
+            (!messagesOnly || e.type === 'user_message' || e.type === 'assistant_message') && (since === undefined || e.timestamp >= since),
+        )
+      : h.events;
+  return range.direction === 'backward'
+    ? paginateBackward(sourceEvents, h.revision, handle, range.before, range.offset, limit)
+    : paginateForward(sourceEvents, h.revision, handle, range.after, range.offset, limit);
 }
 
 function serializedEventBytes(

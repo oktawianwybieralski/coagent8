@@ -3,8 +3,8 @@
 const { randomBytes } = require('node:crypto');
 
 /**
- * Stored session, task and root records of the test's data directory: complete ones to store, and
- * changes of a stored one as another server would leave it, in the store the test runs on.
+ * Stored session, task and root records and histories of the test's data directory: complete ones to
+ * store, and changes of a stored one as another server would leave it, in the store the test runs on.
  */
 
 const id = bytes => randomBytes(bytes).toString('hex');
@@ -129,6 +129,22 @@ const isAnyRecordHeld = () => kept().isAnyRecordHeld();
 
 /** The file of a record, for a test of the file store alone. */
 const recordFile = handle => require('./file-records.cjs').recordFile(handle);
+/** Everything stored of a session's history, as text; empty when there is none. */
+const storedHistoryText = handle => kept().storedHistoryText(handle);
+
+/** Stores a history of this size, last written at this date, without events a reader could use. */
+const storeHistory = (handle, bytes, date = new Date()) => kept().storeHistory(handle, bytes, date);
+
+const hasHistory = handle => kept().hasHistory(handle);
+
+/** Removes a history without the code under test. */
+const removeHistory = handle => kept().removeHistory(handle);
+
+/** Makes a history look as if it was last written at this date. */
+const ageHistory = (handle, date) => kept().ageHistory(handle, date);
+
+/** Gives the first event an identifier that no writer accepts, so that reading this event fails. */
+const damageFirstEvent = handle => kept().damageFirstEvent(handle);
 
 module.exports = {
   recordFile,
@@ -149,4 +165,10 @@ module.exports = {
   interceptLists,
   breakStore,
   isAnyRecordHeld,
+  storedHistoryText,
+  storeHistory,
+  hasHistory,
+  removeHistory,
+  ageHistory,
+  damageFirstEvent,
 };

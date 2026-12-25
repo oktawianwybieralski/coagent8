@@ -285,6 +285,6 @@ test('a slow identity read does not keep the history capacity lock', async () =>
     `const file = ${JSON.stringify(session)};
      const record = JSON.parse(fs.readFileSync(file, 'utf8'));
      fs.writeFileSync(file, JSON.stringify({ ...record, activePid: process.pid, activePidIdentity: 'of an earlier process' }));
-     await require(${source('sessions/history/retention.ts')}).pruneHistoryDirectory();`,
+     await require(${source('sessions/history/removal.ts')}).pruneHistoryDirectory();`,
   );
 });

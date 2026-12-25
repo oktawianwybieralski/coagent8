@@ -727,16 +727,11 @@ two hours, rate-limited ones two hours after their reset time, counted up to 8 d
 seven days. No implicit auto-resume or ephemeral mode exists. Close retains history
 unless delete_history is requested. Expired archives are removed by the first history
 flush of a turn and by the close of an open session, with coagent8_HISTORY=off too
-(#422). delete_history needs no loadable history (#421): the owner is read from the
-log's header line, the snapshot and the session record. Any of them naming another
-workspace refuses; when none is readable, nothing is removed and the error names the
-files that stay. A file that names the owner goes after one that does not, and stays
-when that one cannot be removed, so a retry still finds the owner. Files are removed
-and taken off the total under the capacity lock, inside the session's history lock, so
-no sweep counts in between. The sweep of a close with delete_history leaves the
+(#422). delete_history needs no loadable history (#421): the owner is what the stored
+history and the session record name, and one of them naming another workspace refuses. The sweep of a close with delete_history leaves the
 history of that session to this removal, so the answer says that it was removed. A
 failed history removal does not keep the stored task texts, and the answer reports
-both. A sweep or a removal never creates a missing history directory.
+both.
 `projectInstructionsHash` on the session record keeps the SHA-256 of the project
 instructions the session's native thread holds (absent = none, a value that no text
 has = not known; #335). With `wanted` (hash of current non-empty instructions, else
@@ -781,11 +776,11 @@ its mark of a starting worker until a later write or the release, and that mark 
 
 ### Where the state is kept
 
-Sessions, tasks, roots and the claims on a request id have two stores behind the interface of
-`src/sessions/record-store.ts` (#381). `state.ts` chooses one for each data directory, once:
+Sessions, tasks, roots, the claims on a request id (#381) and the history (#382) have two stores
+behind the interface of `src/sessions/record-store.ts`. `state.ts` chooses one for each data directory, once:
 
 - **Files** (`file-store.ts`): one JSON file and one lock for each record, in `sessions/`,
-  `delegations/` and `delegations/roots/`. Every user has this store until their data is
+  `delegations/` and `delegations/roots/`, and the history in `history/`. Every user has this store until their data is
   migrated (#383), which removes it.
 - **SQLite** (`database-store.ts`, next section): one row for each record. It is chosen only
   when `COAGENT8_TEST_STATE=sqlite` and the marker of the test environment,
@@ -802,8 +797,9 @@ the whole database, such as a used up wait for other writers, ends it, since eac
 meet it too; the turn or task that started the sweep goes on with a warning. Closing with `delete_history`
 names the tasks for which the removal of texts failed, and is then an error. The lookup of the root of a
 session or task returns a healthy match; without one it fails while any root cannot be read, because that
-root could be the one and its limits would be passed. Reads are synchronous. `updateRecord` works on a
-`RecordPlace`, which runs the decision under the lock of the file or inside `transact`; a refusal commits
+root could be the one and its limits would be passed. Records are read synchronously. The
+[history](#history) differs in both: its stores validate each event they return, and its reads are
+asynchronous. `updateRecord` works on a `RecordPlace`, which runs the decision under the lock of the file or inside `transact`; a refusal commits
 what it counted before it is thrown. A place can name a group, for a new record whose creation depends on
 others: the file store then takes a lock that the group shares, while a transaction keeps every other
 change out anyway.
@@ -815,7 +811,7 @@ tools load `node:sqlite`. A database that cannot be used therefore fails the cal
 `DatabaseError`; nothing is written to files instead, and the next call tries again, so after a failed
 opening a repaired database needs no restart. Once open, the database stays open until the process ends:
 when its file is moved, deleted or replaced, which only POSIX allows, each read and change of the state
-fails until the same file is back or the server is restarted. `coagent8 session list` opens the state in
+fails until the same file is back or the server is restarted. `coagent8 session` opens the state in
 the same way. `coagent8 wait` opens it read-only, creates nothing, and reports a failure unless an end
 note answers for the task. The shutdown of the server and the end of both commands close it; an open one
 keeps no process alive.
@@ -830,36 +826,81 @@ In the database store:
   longer ends with the short note of `writeFinalTask`;
 - `coagent8_SESSIONS_DIR` has no effect.
 
-Closing a session with `delete_history` ends with a checkpoint, so that the removed texts are
-neither in the database nor in its log. When another process still reads after 5 s, the
+Closing a session with `delete_history` ends with a checkpoint, so that the removed history and task
+texts are neither in the database nor in its log. When another process still reads after 5 s, the
 answer says that they can still be on the disk and that the same call removes them.
 
 These stay files in both cases: `config.json`, models, prices, quota, setup records, project
-profiles, the runtime, the writer record in the Git directory, the activity of servers, end
-notes, and the history until #382. `activity.ts`, which the VS Code extension uses,
+profiles, the runtime, the writer record in the Git directory, the activity of servers and end
+notes. `activity.ts`, which the VS Code extension uses,
 imports no database.
 
 A test file runs on both stores when `tests/sqlite/` has a file of the same path, which switches the store
-and loads it; `tests/helpers/records.cjs` reads and changes stored records in either one.
+and loads it; `tests/helpers/records.cjs` reads and changes stored records
+and histories in either one.
+
+### History
 
 Archive writes are best-effort. Initial/periodic/final failures warn and preserve
 execution/answer; coagent8_HISTORY=off suppresses new archives only. Session acquisition
 and turn leases remain required; lease release failure is SESSION_INVALID.
 Post-turn metadata failure preserves output but disables continuation.
 
-Append-only coalesced .jsonl deltas and atomic .json snapshots preserve legacy
-reads, repair torn tails under lock and buffer split credential tails. Private
-reasoning/raw tool stdout/stderr are excluded. Bounds: 10 MiB per session,
+Private reasoning/raw tool stdout/stderr are excluded. Bounds: 10 MiB per session,
 100 MiB accounted global archive, 100 events/240 KiB per history page (`from: "start"` forward or `"end"` backward); UTF-8-safe
 fragments and revision-bound cursors (HISTORY_CHANGED on intervening writes).
-Evict oldest inactive whole archives, protect active turns. Every write reserves
+Both limits hold before a write. To make room, whole histories are removed, the oldest first, but never
+one whose session has a running turn; those older than 7 days go at the first flush of a turn and when an
+open session is closed.
+
+`history/writer.ts` combines and redacts the events of a turn, `history/store.ts` is the interface of
+the two stores, and `history/reader.ts` and `removal.ts` are what the rest of the program calls. For the same
+turns both stores give the same events, sequences, pages and cursors: a streamed part continues its message, and
+a complete message replaces what was streamed of it, at the position of the first part.
+The server stores what a turn did every 250 ms, in one append or transaction. A killed server loses at most this
+interval, and what the redaction held back at the end of a streamed message.
+
+A finish of a tool ends every start of its id in the turn, and of the starts without a finish the latest one is the
+running tool. No tool runs in a turn that has a `turn_finished`, whatever was stored after it.
+
+The functions below exist for the tools of #388; no tool uses the last three yet.
+
+| Question | Function | Read from the database |
+| --- | --- | --- |
+| Latest events | `sessionHistory` with `from: "end"` | The events of the page and one more; with `messagesOnly` also the events between them |
+| Events since a time | `sessionHistory` with `since` | The same, from the first event of that time on, and the entries since then in the index of the times |
+| Running tool | `runningTool` | Back from the latest event to the start of the tool, at most the latest turn |
+| Export as JSON Lines | `exportHistory` | Everything; as `history/<handle>.jsonl` it is a history that 0.8 reads |
+
+**Files.** Append-only coalesced .jsonl deltas and atomic .json snapshots preserve legacy
+reads and repair torn tails under lock. Every write reserves
 capacity first; atomic replacement temporarily holds both old and temporary files,
-so accounted capacity is not an instantaneous physical disk ceiling.
+so accounted capacity is not an instantaneous physical disk ceiling. Each read loads the whole history, from
+a cache while the files are unchanged.
+For a removal on request the owner is read from the log's header line and the snapshot; when neither these
+nor the session record can say it, nothing is removed and the error names the files that stay. A file that
+names the owner goes after one that does not, and stays when that one cannot be removed, so a retry still
+finds the owner. Files are removed and taken off the total under the capacity lock, inside the session's
+history lock, so no sweep counts in between. A sweep or a removal never creates a missing history directory.
+Sweeps ask whether a turn runs while they hold these locks; only the server's own identity is read before
+(#417). The migration (#383) removes this store.
+
+**Database.** `history_sessions` has a row for each history, `history_events` one for each event, and
+`history_texts` one for each part of a message: with the text in one column, every part would write the
+whole message again (1 GiB of log for a message of 1 MiB, measured). `bytes` counts the events as lines of
+the .jsonl log, so the limit of a session is reached at the same event as in files (the header of the log
+aside), and the database takes about as much space as is counted. There are no snapshots, so the total limit
+holds up to twice as many events.
+
+A removal has two parts. One transaction takes the handle from the history, so no reader sees it any more; its content is then
+deleted in transactions of about 10 ms, with turns of the event loop in between, and the freed pages go back to
+the file system. What a crash leaves in between is deleted by the next removal or the next turn.
+A sweep takes each history away through `updateRecord`, so whether a turn runs is asked before the transaction
+and compared in it. A history whose session keeps beginning new turns meanwhile stays.
 
 ## SQLite database
 
-**No user has it yet**: [the state](#where-the-state-is-kept) is in it only in tests, and the
-history follows (#382). `src/storage/database.ts` opens the database, `schema.ts` holds its
+**No user has it yet**: [the state](#where-the-state-is-kept) is in it only in tests. `src/storage/database.ts` opens the database, `schema.ts` holds its
 tables. `storage/index.ts` does not export them, and `node:sqlite` is loaded when a
 database is opened, never at server start or in the VS Code extension.
 

@@ -83,7 +83,7 @@ test('a new database has the schema, its version and the settings of the contrac
       .all()
       .map(row => row.name),
   );
-  assert.deepEqual(tables, ['history_events', 'history_sessions', 'meta', 'request_claims', 'roots', 'sessions', 'tasks']);
+  assert.deepEqual(tables, ['history_events', 'history_sessions', 'history_texts', 'meta', 'request_claims', 'roots', 'sessions', 'tasks']);
 
   await put(database, 'kept');
   database.close();
@@ -104,10 +104,43 @@ test('generated columns follow the record, and queries on tasks and history use 
   for (const [query, index] of [
     ["SELECT handle FROM tasks WHERE session_handle = 's1'", 'tasks_session_handle'],
     ["SELECT handle FROM tasks WHERE native_session_id = 'n'", 'tasks_native_session_id'],
-    ["SELECT body FROM history_events WHERE handle = 's1' AND seq > 4 ORDER BY seq", 'history_events_handle_seq'],
-    ["SELECT body FROM history_events WHERE handle = 's1' AND tool_id = 'x'", 'history_events_tool'],
   ]) {
     assert.match((await one(`EXPLAIN QUERY PLAN ${query}`)).detail, new RegExp(index));
+  }
+});
+
+test('the queries of the history use its indexes', async () => {
+  const database = await open(dataDirectory());
+  const since = 'SELECT min(seq) FROM history_events WHERE history_id = ? AND at >= ?';
+  const merged = "SELECT seq FROM history_events WHERE type IN ('assistant_message', 'turn_finished') AND type = ?";
+  for (const [query, ...plan] of [
+    [since, 'SEARCH history_events USING COVERING INDEX history_events_at (history_id=? AND at>?)'],
+    [
+      `SELECT body FROM history_events e WHERE history_id = ? AND seq >= max(?, (${since})) ORDER BY seq`,
+      'SEARCH e USING PRIMARY KEY (history_id=? AND seq>?)',
+      'SCALAR SUBQUERY 1',
+      'SEARCH history_events USING COVERING INDEX history_events_at (history_id=? AND at>?)',
+    ],
+    ['SELECT body FROM history_events WHERE history_id = ? ORDER BY seq DESC', 'SEARCH history_events USING PRIMARY KEY (history_id=?)'],
+    [
+      `${merged} AND history_id = ? AND turn_id = ? AND item_id IS ?`,
+      'SEARCH history_events USING COVERING INDEX history_events_merged (history_id=? AND turn_id=? AND type=? AND item_id=?)',
+    ],
+    [
+      "SELECT group_concat(text, '' ORDER BY part) FROM history_texts WHERE history_id = ? AND seq = ?",
+      'USE TEMP B-TREE FOR group_concat(ORDER BY)',
+      'SEARCH history_texts USING INDEX history_texts_part (history_id=? AND seq=?)',
+    ],
+    [
+      'SELECT * FROM history_sessions WHERE updated_at <= ? ORDER BY updated_at',
+      'SEARCH history_sessions USING INDEX history_sessions_updated_at (updated_at<?)',
+    ],
+  ]) {
+    const steps = await database.read(prepare => prepare(`EXPLAIN QUERY PLAN ${query}`).all());
+    assert.deepEqual(
+      steps.map(step => step.detail),
+      plan,
+    );
   }
 });
 

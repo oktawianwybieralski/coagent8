@@ -17,61 +17,14 @@ const {
   createHistoryWriter,
   sessionHistory,
   getHistory,
-  getHistoryDir,
   clearHistoryCache,
   invalidateHistoryCache,
   deleteHistory,
-  pruneHistoryDirectory,
-  setSessionActivityChecker,
 } = require('../../src/sessions/history/index.ts');
-const { isSessionActive } = require('../../src/sessions/activity.ts');
 const { createSession, closeSession } = require('../../src/sessions/session.ts');
+const { ageHistory, damageFirstEvent, hasHistory, storedHistoryText } = require('../helpers/records.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
-
-test('streamed 60 KiB answer in 40-byte deltas persists within a factor of <= 3x (AUD-P0-3 remediation)', async () => {
-  const sess = await createSession('agy', tempDir);
-  const turnId = randomUUID();
-  const writer = createHistoryWriter(sess.sessionHandle, tempDir, 'agy', turnId);
-
-  writer.accept({ type: 'turn_started' });
-  writer.accept({ type: 'user_message', text: 'Prompt requesting 60 KiB response' });
-  await writer.flush();
-
-  const chunkSize = 40;
-  const targetBytes = 60 * 1024;
-  const chunkText = '0123456789abcdefghijklmnopqrstuvwxyzABC\n'; // 40 bytes
-  const totalChunks = targetBytes / chunkSize;
-
-  // Stream in 40-byte deltas with periodic flushes (simulating 250ms streaming intervals)
-  for (let i = 0; i < totalChunks; i++) {
-    writer.accept({ type: 'assistant_delta', messageId: 'm1', text: chunkText });
-    if (i % 10 === 0) {
-      await writer.flush();
-    }
-  }
-  writer.accept({ type: 'turn_finished', status: 'completed' });
-  await writer.flush();
-
-  const logFile = path.join(getHistoryDir(), `${sess.sessionHandle}.jsonl`);
-  const jsonFile = path.join(getHistoryDir(), `${sess.sessionHandle}.json`);
-  const logBytes = fs.statSync(logFile).size;
-  const jsonBytes = fs.statSync(jsonFile).size;
-  const totalPersistedBytes = logBytes + jsonBytes;
-  const ratio = totalPersistedBytes / targetBytes;
-
-  // Audit measured 6.55 MiB (112x). We assert <= 3x.
-  assert.ok(
-    ratio <= 3.0,
-    `Persisted bytes ratio ${ratio.toFixed(2)}x (${totalPersistedBytes} bytes for ${targetBytes} answer) must be <= 3.0x`,
-  );
-
-  const history = await getHistory(sess.sessionHandle);
-  assert.ok(history, 'History must be loadable');
-  const msg = history.events.find(e => e.type === 'assistant_message');
-  assert.ok(msg);
-  assert.equal(Buffer.byteLength(msg.text, 'utf8'), targetBytes);
-});
 
 test('split credentials across multiple streaming deltas and flushes never reach disk unredacted', async () => {
   const sess = await createSession('agy', tempDir);
@@ -148,45 +101,29 @@ test('split credentials across multiple streaming deltas and flushes never reach
   writer.accept({ type: 'turn_finished', status: 'completed' });
   await writer.flush();
 
-  const logFile = path.join(getHistoryDir(), `${sess.sessionHandle}.jsonl`);
-  const jsonFile = path.join(getHistoryDir(), `${sess.sessionHandle}.json`);
-  const rawLog = fs.readFileSync(logFile, 'utf8');
-  const rawJson = fs.readFileSync(jsonFile, 'utf8');
+  const stored = storedHistoryText(sess.sessionHandle);
 
-  // Verify the raw .jsonl and .json files NEVER contain unredacted secrets
-  assert.ok(!rawLog.includes(secretGhp), '.jsonl must never contain raw unredacted ghp token');
-  assert.ok(!rawLog.includes(secretSk), '.jsonl must never contain raw unredacted sk token');
-  assert.ok(!rawLog.includes(rawPassword), '.jsonl must never contain raw unredacted URL password');
-  assert.ok(!rawLog.includes('hunter2sec'), '.jsonl must never contain partial unredacted URL password');
-  assert.ok(!rawLog.includes(dotToken), '.jsonl must never contain raw unredacted dot-prefixed token');
-  assert.ok(!rawLog.includes('ghp_ABCDEFGHIJKLMN'), '.jsonl must never contain partial unredacted dot-prefixed token');
-  assert.ok(!rawLog.includes(secretAws), '.jsonl must never contain raw unredacted aws token');
-  assert.ok(!rawLog.includes('AKIAIOSF'), '.jsonl must never contain partial unredacted aws token');
-  assert.ok(!rawLog.includes(secretJwt), '.jsonl must never contain raw unredacted JWT');
-  assert.ok(!rawLog.includes('eyJhbGciOiJIUzI1Ni'), '.jsonl must never contain partial unredacted JWT header');
-  assert.ok(!rawLog.includes(secretSlack), '.jsonl must never contain raw unredacted Slack token');
-  assert.ok(!rawLog.includes(`${SLACK_BOT}12345`), '.jsonl must never contain partial unredacted Slack token');
-
-  assert.ok(!rawJson.includes(secretGhp), '.json must never contain raw unredacted ghp token');
-  assert.ok(!rawJson.includes(secretSk), '.json must never contain raw unredacted sk token');
-  assert.ok(!rawJson.includes(rawPassword), '.json must never contain raw unredacted URL password');
-  assert.ok(!rawJson.includes('hunter2sec'), '.json must never contain partial unredacted URL password');
-  assert.ok(!rawJson.includes(dotToken), '.json must never contain raw unredacted dot-prefixed token');
-  assert.ok(!rawJson.includes('ghp_ABCDEFGHIJKLMN'), '.json must never contain partial unredacted dot-prefixed token');
-  assert.ok(!rawJson.includes(secretAws), '.json must never contain raw unredacted aws token');
-  assert.ok(!rawJson.includes('AKIAIOSF'), '.json must never contain partial unredacted aws token');
-  assert.ok(!rawJson.includes(secretJwt), '.json must never contain raw unredacted JWT');
-  assert.ok(!rawJson.includes('eyJhbGciOiJIUzI1Ni'), '.json must never contain partial unredacted JWT header');
-  assert.ok(!rawJson.includes(secretSlack), '.json must never contain raw unredacted Slack token');
-  assert.ok(!rawJson.includes(`${SLACK_BOT}12345`), '.json must never contain partial unredacted Slack token');
+  // Verify that what is stored NEVER contains unredacted secrets
+  assert.ok(!stored.includes(secretGhp), 'the store must never contain raw unredacted ghp token');
+  assert.ok(!stored.includes(secretSk), 'the store must never contain raw unredacted sk token');
+  assert.ok(!stored.includes(rawPassword), 'the store must never contain raw unredacted URL password');
+  assert.ok(!stored.includes('hunter2sec'), 'the store must never contain partial unredacted URL password');
+  assert.ok(!stored.includes(dotToken), 'the store must never contain raw unredacted dot-prefixed token');
+  assert.ok(!stored.includes('ghp_ABCDEFGHIJKLMN'), 'the store must never contain partial unredacted dot-prefixed token');
+  assert.ok(!stored.includes(secretAws), 'the store must never contain raw unredacted aws token');
+  assert.ok(!stored.includes('AKIAIOSF'), 'the store must never contain partial unredacted aws token');
+  assert.ok(!stored.includes(secretJwt), 'the store must never contain raw unredacted JWT');
+  assert.ok(!stored.includes('eyJhbGciOiJIUzI1Ni'), 'the store must never contain partial unredacted JWT header');
+  assert.ok(!stored.includes(secretSlack), 'the store must never contain raw unredacted Slack token');
+  assert.ok(!stored.includes(`${SLACK_BOT}12345`), 'the store must never contain partial unredacted Slack token');
 
   // Verify redacted token presence
-  assert.ok(rawLog.includes('ghp_***[REDACTED]***'), '.jsonl must contain redacted ghp token');
-  assert.ok(rawLog.includes('sk-***[REDACTED]***'), '.jsonl must contain redacted sk token');
-  assert.ok(rawLog.includes('bob:***[REDACTED]***@host'), '.jsonl must contain redacted URL credentials');
-  assert.ok(rawLog.includes('AKIA***[REDACTED]***'), '.jsonl must contain redacted aws token');
-  assert.ok(rawLog.includes('eyJ***[REDACTED]***'), '.jsonl must contain redacted JWT');
-  assert.ok(rawLog.includes('xox-***[REDACTED]***'), '.jsonl must contain redacted Slack token');
+  assert.ok(stored.includes('ghp_***[REDACTED]***'), 'the store must contain redacted ghp token');
+  assert.ok(stored.includes('sk-***[REDACTED]***'), 'the store must contain redacted sk token');
+  assert.ok(stored.includes('bob:***[REDACTED]***@host'), 'the store must contain redacted URL credentials');
+  assert.ok(stored.includes('AKIA***[REDACTED]***'), 'the store must contain redacted aws token');
+  assert.ok(stored.includes('eyJ***[REDACTED]***'), 'the store must contain redacted JWT');
+  assert.ok(stored.includes('xox-***[REDACTED]***'), 'the store must contain redacted Slack token');
 
   const history = await getHistory(sess.sessionHandle);
   assert.ok(history);
@@ -213,16 +150,19 @@ test('streaming delta ending in potential secret prefix is held back until turn_
   writer.accept({ type: 'assistant_delta', messageId: 'm1', text: 'Connecting with id AKI' });
   await writer.flush();
 
-  const logFile = path.join(getHistoryDir(), `${sess.sessionHandle}.jsonl`);
-  const rawLogAfterFirstFlush = fs.readFileSync(logFile, 'utf8');
-  assert.ok(!rawLogAfterFirstFlush.includes('AKI'), 'Potential secret prefix AKI must be held back from disk on intermediate flush');
+  assert.ok(
+    !storedHistoryText(sess.sessionHandle).includes('id AKI'),
+    'Potential secret prefix AKI must be held back from disk on intermediate flush',
+  );
 
   // Now flush turn_finished alone without any new deltas: rawAssembled sweep must commit held-back tail
   writer.accept({ type: 'turn_finished', status: 'completed' });
   await writer.flush();
 
-  const rawLogAfterFinish = fs.readFileSync(logFile, 'utf8');
-  assert.ok(rawLogAfterFinish.includes('AKI'), 'Held-back prefix is committed by rawAssembled sweep when turn finishes');
+  assert.ok(
+    storedHistoryText(sess.sessionHandle).includes('AKI'),
+    'Held-back prefix is committed by rawAssembled sweep when turn finishes',
+  );
 
   const history = await getHistory(sess.sessionHandle);
   assert.ok(history);
@@ -233,8 +173,6 @@ test('streaming delta ending in potential secret prefix is held back until turn_
 
 test('resuming a session older than 7 days succeeds without lock timeout deadlock', async () => {
   const sess = await createSession('agy', tempDir);
-  const logFile = path.join(getHistoryDir(), `${sess.sessionHandle}.jsonl`);
-  const jsonFile = path.join(getHistoryDir(), `${sess.sessionHandle}.json`);
 
   // Write initial turn
   const writer1 = createHistoryWriter(sess.sessionHandle, tempDir, 'agy', randomUUID());
@@ -244,12 +182,8 @@ test('resuming a session older than 7 days succeeds without lock timeout deadloc
   writer1.accept({ type: 'turn_finished', status: 'completed' });
   await writer1.flush();
 
-  // Age the history files past 7 days (e.g. 10 days ago)
-  const tenDaysAgo = new Date(Date.now() - 10 * 24 * 3600 * 1000);
-  fs.utimesSync(logFile, tenDaysAgo, tenDaysAgo);
-  if (fs.existsSync(jsonFile)) {
-    fs.utimesSync(jsonFile, tenDaysAgo, tenDaysAgo);
-  }
+  // Age the history past 7 days (e.g. 10 days ago)
+  ageHistory(sess.sessionHandle, new Date(Date.now() - 10 * 24 * 3600 * 1000));
 
   // Resume the session with a new turn
   const writer2 = createHistoryWriter(sess.sessionHandle, tempDir, 'agy', randomUUID());
@@ -266,105 +200,6 @@ test('resuming a session older than 7 days succeeds without lock timeout deadloc
   const messages = history.events.filter(e => e.type === 'assistant_message');
   assert.equal(messages.length, 2);
   assert.equal(messages[1].text, 'Response 2');
-});
-
-test('legacy snapshot-repeating format loads, paginates and resumes cleanly', async () => {
-  const sess = await createSession('agy', tempDir);
-  const logFile = path.join(getHistoryDir(), `${sess.sessionHandle}.jsonl`);
-
-  // Write a legacy format log where assistant_message full snapshots are repeated
-  const { canonicalPath } = require('../../src/sessions/identity.ts');
-  const lines = [
-    JSON.stringify({
-      _type: 'header',
-      schemaVersion: 1,
-      sessionHandle: sess.sessionHandle,
-      workspace: canonicalPath(tempDir),
-      createdAt: new Date().toISOString(),
-      nextSequence: 1,
-    }),
-    JSON.stringify({
-      schemaVersion: 1,
-      eventId: randomUUID(),
-      sequence: 1,
-      timestamp: new Date().toISOString(),
-      sessionHandle: sess.sessionHandle,
-      turnId: 'turn-1',
-      provider: 'agy',
-      type: 'turn_started',
-    }),
-    JSON.stringify({
-      schemaVersion: 1,
-      eventId: randomUUID(),
-      sequence: 2,
-      timestamp: new Date().toISOString(),
-      sessionHandle: sess.sessionHandle,
-      turnId: 'turn-1',
-      provider: 'agy',
-      type: 'user_message',
-      text: 'Legacy prompt',
-    }),
-    JSON.stringify({
-      schemaVersion: 1,
-      eventId: randomUUID(),
-      sequence: 3,
-      timestamp: new Date().toISOString(),
-      sessionHandle: sess.sessionHandle,
-      turnId: 'turn-1',
-      provider: 'agy',
-      type: 'assistant_message',
-      messageId: 'm1',
-      text: 'Partial 1',
-    }),
-    JSON.stringify({
-      schemaVersion: 1,
-      eventId: randomUUID(),
-      sequence: 4,
-      timestamp: new Date().toISOString(),
-      sessionHandle: sess.sessionHandle,
-      turnId: 'turn-1',
-      provider: 'agy',
-      type: 'assistant_message',
-      messageId: 'm1',
-      text: 'Partial 1 + Partial 2',
-    }),
-    JSON.stringify({
-      schemaVersion: 1,
-      eventId: randomUUID(),
-      sequence: 5,
-      timestamp: new Date().toISOString(),
-      sessionHandle: sess.sessionHandle,
-      turnId: 'turn-1',
-      provider: 'agy',
-      type: 'assistant_message',
-      messageId: 'm1',
-      text: 'Final complete message',
-    }),
-    JSON.stringify({
-      schemaVersion: 1,
-      eventId: randomUUID(),
-      sequence: 6,
-      timestamp: new Date().toISOString(),
-      sessionHandle: sess.sessionHandle,
-      turnId: 'turn-1',
-      provider: 'agy',
-      type: 'turn_finished',
-      status: 'completed',
-    }),
-  ];
-  fs.mkdirSync(path.dirname(logFile), { recursive: true });
-  fs.writeFileSync(logFile, lines.join('\n') + '\n', 'utf8');
-
-  // Verify load and pagination
-  const history = await getHistory(sess.sessionHandle);
-  assert.ok(history, 'Legacy log must load successfully');
-  const messages = history.events.filter(e => e.type === 'assistant_message');
-  assert.equal(messages.length, 1, 'Repeated snapshots must coalesce to single final message');
-  assert.equal(messages[0].text, 'Final complete message');
-
-  const page = await sessionHistory(sess.sessionHandle, tempDir);
-  assert.equal(page.events.filter(e => e.type === 'assistant_message').length, 1);
-  assert.equal(page.events.find(e => e.type === 'assistant_message').text, 'Final complete message');
 });
 
 test('capacity limits are strictly enforced during append-only writes', async () => {
@@ -417,106 +252,6 @@ test('pagination is deterministically indexed by event sequence', async () => {
   const page3 = await sessionHistory(sess.sessionHandle, tempDir, page2.nextCursor, 3);
   assert.equal(page3.events.length, 2);
   assert.equal(page3.nextCursor, null, 'No next cursor on final page');
-});
-
-test('streaming deltas do not trigger monolithic .json snapshot rewrite', async () => {
-  const sess = await createSession('agy', tempDir);
-  const jsonFile = path.join(getHistoryDir(), `${sess.sessionHandle}.json`);
-  const logFile = path.join(getHistoryDir(), `${sess.sessionHandle}.jsonl`);
-
-  const writer = createHistoryWriter(sess.sessionHandle, tempDir, 'agy', randomUUID());
-  writer.accept({ type: 'turn_started' });
-  writer.accept({ type: 'user_message', text: 'Prompt' });
-  await writer.flush();
-
-  assert.ok(fs.existsSync(jsonFile), 'Initial user message should materialize .json');
-  const jsonStatBefore = fs.statSync(jsonFile);
-
-  // Rapid streaming chunks
-  await new Promise(r => setTimeout(r, 20));
-  for (let i = 1; i <= 5; i++) {
-    writer.accept({ type: 'assistant_delta', messageId: 'm1', text: `delta-${i} ` });
-    await writer.flush();
-  }
-
-  // Verify that during streaming deltas, .json was NOT rewritten
-  const jsonStatAfter = fs.statSync(jsonFile);
-  assert.equal(jsonStatAfter.mtimeMs, jsonStatBefore.mtimeMs, 'JSON snapshot must not be rewritten during streaming deltas');
-
-  // But .jsonl MUST have grown with O(1) appends
-  assert.ok(fs.existsSync(logFile));
-  const logContent = fs.readFileSync(logFile, 'utf8');
-  assert.ok(logContent.includes('delta-5'), 'Log file must have received streaming deltas');
-
-  // Once turn finishes, .json snapshot is materialized
-  await new Promise(r => setTimeout(r, 20));
-  writer.accept({ type: 'assistant_message', messageId: 'm1', text: 'Complete answer' });
-  writer.accept({ type: 'turn_finished', status: 'completed' });
-  await writer.flush();
-
-  const jsonStatFinal = fs.statSync(jsonFile);
-  assert.ok(jsonStatFinal.mtimeMs > jsonStatBefore.mtimeMs, 'Final snapshot materialized on turn finish');
-  const finalJson = JSON.parse(fs.readFileSync(jsonFile, 'utf8'));
-  assert.equal(finalJson.events.at(-1).type, 'turn_finished');
-});
-
-test('sessionHistory cleanly ignores corrupted trailing JSONL line from unexpected process crash', async () => {
-  const handle = 'syn_sess_' + randomUUID().replace(/-/g, '').slice(0, 16);
-  const historyDir = getHistoryDir(tempDir);
-  fs.mkdirSync(historyDir, { recursive: true });
-  const file = path.join(historyDir, `${handle}.jsonl`);
-
-  const turnId = randomUUID();
-  const writer = createHistoryWriter(handle, tempDir, 'agy', turnId);
-  writer.accept({ type: 'turn_started' });
-  writer.accept({ type: 'user_message', text: 'Check system health' });
-  writer.accept({ type: 'assistant_message', messageId: 'msg-1', text: 'System is healthy and responsive.' });
-  await writer.flush();
-
-  // Append an abruptly truncated / partial record mimicking process crash mid-write
-  fs.appendFileSync(file, '\n{"eventId":"abruptly_truncated_record_mid_write","sessionHandle":"' + handle, 'utf8');
-
-  // sessionHistory must parse valid events without throwing or failing
-  const history = await sessionHistory(handle, tempDir);
-  assert.equal(history.sessionHandle, handle);
-  assert.equal(history.events.length, 3);
-  assert.equal(history.events[0].type, 'turn_started');
-  assert.equal(history.events[1].text, 'Check system health');
-  assert.equal(history.events[2].text, 'System is healthy and responsive.');
-
-  // getHistory must also cleanly parse valid events
-  const direct = await getHistory(handle);
-  assert.ok(direct);
-  assert.equal(direct.events.length, 3);
-});
-
-test('subsequent append cleanly starts on newline even if previous process crashed with a torn tail', async () => {
-  const handle = 'syn_sess_' + randomUUID().replace(/-/g, '').slice(0, 16);
-  const historyDir = getHistoryDir(tempDir);
-  fs.mkdirSync(historyDir, { recursive: true });
-  const file = path.join(historyDir, `${handle}.jsonl`);
-
-  const turnId1 = randomUUID();
-  const writer1 = createHistoryWriter(handle, tempDir, 'agy', turnId1);
-  writer1.accept({ type: 'turn_started' });
-  writer1.accept({ type: 'user_message', text: 'First query' });
-  await writer1.flush();
-
-  // Emulate an incomplete write that terminated without newline
-  fs.appendFileSync(file, '{"eventId":"torn_event_without_newline"', 'utf8');
-
-  // Next turn writer appends a new batch
-  const turnId2 = randomUUID();
-  const writer2 = createHistoryWriter(handle, tempDir, 'agy', turnId2);
-  writer2.accept({ type: 'turn_started' });
-  writer2.accept({ type: 'user_message', text: 'Second query' });
-  await writer2.flush();
-
-  // The file should cleanly repair the torn tail and include turn 2 events
-  const direct = await getHistory(handle);
-  assert.ok(direct);
-  assert.equal(direct.events.filter(e => e.type === 'user_message').length, 2);
-  assert.equal(direct.events.find(e => e.text === 'Second query')?.text, 'Second query');
 });
 
 test('sessionHistory uses binary search pagination and in-memory cache', async () => {
@@ -625,13 +360,12 @@ test('history reports byte-limit failures, expires old local files and supports 
     writer = createHistoryWriter(old.sessionHandle, tempDir, 'agy', randomUUID());
   writer.accept({ type: 'user_message', text: 'old public' });
   await writer.flush();
-  const file = path.join(tempDir, 'history', old.sessionHandle + '.json');
-  fs.utimesSync(file, new Date(0), new Date(0));
+  ageHistory(old.sessionHandle, new Date(0));
   const fresh = await createSession('agy', tempDir),
     next = createHistoryWriter(fresh.sessionHandle, tempDir, 'agy', randomUUID());
   next.accept({ type: 'turn_started' });
   await next.flush();
-  assert.equal(fs.existsSync(file), false);
+  assert.equal(storedHistoryText(old.sessionHandle), '');
   const full = createHistoryWriter(fresh.sessionHandle, tempDir, 'agy', randomUUID());
   for (let i = 0; i < 10; i++) full.accept({ type: 'assistant_message', messageId: 'large-' + i, text: 'x'.repeat(1024 * 1024) });
   await assert.rejects(full.flush(), /session limit/);
@@ -654,45 +388,21 @@ test('a turn with coagent8_HISTORY=off removes expired histories, not that of it
     const writer = createHistoryWriter(sessionHandle, tempDir, 'agy', randomUUID());
     writer.accept({ type: 'user_message', text: 'stored before' });
     await writer.flush();
-    const files = ['.jsonl', '.json'].map(extension => path.join(getHistoryDir(), sessionHandle + extension));
-    const nineDaysAgo = new Date(Date.now() - 9 * 24 * 3600 * 1000);
-    return { sessionHandle, files, expire: () => files.forEach(file => fs.utimesSync(file, nineDaysAgo, nineDaysAgo)) };
+    return sessionHandle;
   };
   const expired = await archived();
   const resumed = await archived();
-  expired.expire();
-  resumed.expire();
+  for (const handle of [expired, resumed]) ageHistory(handle, new Date(Date.now() - 9 * 24 * 3600 * 1000));
   process.env.coagent8_HISTORY = 'off';
   try {
-    const writer = createHistoryWriter(resumed.sessionHandle, tempDir, 'agy', randomUUID());
+    const writer = createHistoryWriter(resumed, tempDir, 'agy', randomUUID());
     writer.accept({ type: 'turn_started' });
     await writer.flush();
   } finally {
     delete process.env.coagent8_HISTORY;
   }
-  assert.deepEqual(expired.files.map(fs.existsSync), [false, false]);
-  assert.deepEqual(resumed.files.map(fs.existsSync), [true, true]);
-});
-
-test('the sweep keeps the expired history of a session whose turn starts before it holds the lock', async t => {
-  const { sessionHandle } = await createSession('agy', tempDir);
-  const writer = createHistoryWriter(sessionHandle, tempDir, 'agy', randomUUID());
-  writer.accept({ type: 'user_message', text: 'stored before' });
-  await writer.flush();
-  const files = ['.jsonl', '.json'].map(extension => path.join(getHistoryDir(), sessionHandle + extension));
-  const nineDaysAgo = new Date(Date.now() - 9 * 24 * 3600 * 1000);
-  for (const file of files) fs.utimesSync(file, nineDaysAgo, nineDaysAgo);
-  // Idle at the first question, running at each later one: the turn starts right after the first.
-  let asked = 0;
-  setSessionActivityChecker(handle => handle === sessionHandle && ++asked > 1);
-  t.after(() => setSessionActivityChecker(isSessionActive));
-  const total = await pruneHistoryDirectory();
-  assert.deepEqual(files.map(fs.existsSync), [true, true]);
-  const onDisk = fs
-    .readdirSync(getHistoryDir())
-    .filter(name => /^syn_sess_.*\.jsonl?$/.test(name))
-    .reduce((sum, name) => sum + fs.statSync(path.join(getHistoryDir(), name)).size, 0);
-  assert.equal(total, onDisk, 'a file that stays is counted');
+  assert.equal(hasHistory(expired), false);
+  assert.equal(hasHistory(resumed), true);
 });
 
 test('history survives a fresh process and failed turns; duplicate native snapshots are canonical', async () => {
@@ -810,10 +520,7 @@ test('oversized provider metadata cannot hang history pagination', async () => {
   );
   writer.accept({ type: 'assistant_message', messageId: 'safe', text: 'short' });
   await writer.flush();
-  const file = path.join(tempDir, 'history', s.sessionHandle + '.json'),
-    raw = JSON.parse(fs.readFileSync(file));
-  raw.events[0].messageId = 'x'.repeat(300 * 1024);
-  fs.writeFileSync(file, JSON.stringify(raw));
+  damageFirstEvent(s.sessionHandle);
   await assert.rejects(sessionHistory(s.sessionHandle, tempDir), /identifier/);
 });
 

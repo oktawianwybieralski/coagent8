@@ -10,7 +10,8 @@ const fs = require('node:fs');
 const { setTimeout: delay } = require('node:timers/promises');
 const { handleSession } = require('../../../src/mcp/tools/session.tool.ts');
 const { endRootTask, reserveRootTask } = require('../../../src/sessions/roots.ts');
-const { acquireSessionTurn, releaseSessionTurn } = require('../../../src/sessions/session.ts');
+const { createHistoryWriter } = require('../../../src/sessions/history/index.ts');
+const { acquireSessionTurn, createSession, releaseSessionTurn } = require('../../../src/sessions/session.ts');
 const { closeState, openState } = require('../../../src/sessions/state.ts');
 const { isTaskFinished, readTask } = require('../../../src/sessions/tasks.ts');
 const { runWaitCli } = require('../../../src/sessions/wait-cli.ts');
@@ -79,6 +80,22 @@ const commands = {
   async endOfTask({ taskHandle }) {
     while (!isTaskFinished(readTask(taskHandle).state)) await delay(10);
     return readTask(taskHandle);
+  },
+  /** Stores messages of this size in a history of its own until the total limit refuses one. */
+  async fillHistory({ workspace, bytes }) {
+    const { sessionHandle } = await createSession('agy', workspace);
+    // A running turn: no other process may remove the history to make room.
+    await acquireSessionTurn(sessionHandle);
+    const writer = createHistoryWriter(sessionHandle, workspace, 'agy', 'turn');
+    for (let stored = 0; ; stored++) {
+      writer.accept({ type: 'assistant_message', messageId: `m${stored}`, text: 'x'.repeat(bytes) });
+      try {
+        await writer.flush();
+      } catch (err) {
+        if (/total limit/.test(err.message)) return stored;
+        throw err;
+      }
+    }
   },
   async takeTurn({ sessionHandle }) {
     return (await acquireSessionTurn(sessionHandle)).ok;

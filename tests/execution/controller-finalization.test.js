@@ -37,13 +37,8 @@ const {
   releaseSessionTurn,
   cancelSession,
 } = require('../../src/sessions/session.ts');
-const {
-  getHistoryDir,
-  readCapacityMeta,
-  calculateDirectoryBytes,
-  createHistoryWriter,
-  reserveCapacity,
-} = require('../../src/sessions/history/index.ts');
+const { getHistoryDir, createHistoryWriter } = require('../../src/sessions/history/index.ts');
+const { readCapacityMeta, calculateDirectoryBytes, reserveCapacity } = require('../../src/sessions/history/retention.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
 const { saveConfig } = require('../../src/config.ts');
 const { readResult } = require('../helpers/result.cjs');

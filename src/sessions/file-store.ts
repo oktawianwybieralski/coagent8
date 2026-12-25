@@ -1,6 +1,6 @@
 /**
- * State as JSON files, one for each record, each with its own lock. The migration (#383) removes this
- * store.
+ * State as files: one JSON file for each record, with its own lock, and the files of the history. The
+ * migration (#383) removes this store.
  *
  * @packageDocumentation
  */
@@ -11,6 +11,7 @@ import path from 'node:path';
 import { atomicWrite } from '../storage/lock.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { getSessionsDir } from './activity.js';
+import { openFileHistory } from './history/file-store.js';
 import { isRootHandle, isTaskHandle, sanitizeHandle } from './identity.js';
 import { filePlace } from './record-update.js';
 import { DamagedRecordError, type AgingRecordTable, type StateStore } from './record-store.js';
@@ -100,6 +101,7 @@ export function openFileStore(dataDir: string): StateStore {
       limit: MAX_FILE_BYTES,
     }),
     claims: fileTable({ directory: () => delegations, extension: '.json.starting', isHandle: isTaskHandle, limit: 1024 }),
+    history: openFileHistory(),
     eraseRemoved: () => Promise.resolve(true),
     // Each record has a file and a lock of its own.
     isStoreFailure: () => false,

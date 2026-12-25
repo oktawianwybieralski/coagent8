@@ -150,4 +150,39 @@ module.exports = {
         throw err;
       }
     }, 0),
+  storedHistoryText: handle =>
+    connected(connection => {
+      const history = connection.prepare('SELECT * FROM history_sessions WHERE handle = ?').get(handle);
+      if (!history) return '';
+      const rowsOf = table => connection.prepare(`SELECT * FROM ${table} WHERE history_id = ? ORDER BY seq`).all(history.id);
+      return [history, ...rowsOf('history_events'), ...rowsOf('history_texts')].flatMap(row => Object.values(row)).join('\n');
+    }),
+  storeHistory(handle, bytes, date) {
+    insert('history_sessions', {
+      handle,
+      workspace: 'none',
+      next_sequence: 1,
+      revision: 'none',
+      bytes,
+      updated_at: date.getTime(),
+    });
+  },
+  hasHistory: handle =>
+    connected(connection => connection.prepare('SELECT 1 FROM history_sessions WHERE handle = ?').get(handle)) !== undefined,
+  removeHistory(handle) {
+    connected(connection => connection.prepare('DELETE FROM history_sessions WHERE handle = ?').run(handle));
+  },
+  ageHistory(handle, date) {
+    connected(connection => connection.prepare('UPDATE history_sessions SET updated_at = ? WHERE handle = ?').run(date.getTime(), handle));
+  },
+  damageFirstEvent(handle) {
+    connected(connection =>
+      connection
+        .prepare(
+          `UPDATE history_events SET type = 'assistant_message', item_id = ?
+           WHERE history_id = (SELECT id FROM history_sessions WHERE handle = ?) AND seq = 1`,
+        )
+        .run('x'.repeat(300 * 1024), handle),
+    );
+  },
 };

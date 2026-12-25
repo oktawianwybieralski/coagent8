@@ -4,11 +4,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-state-'));
 const { DATABASE_FILE } = require('../../src/storage/database.ts');
+const { createHistoryWriter } = require('../../src/sessions/history/index.ts');
 const { closeState, openState, state, usesDatabase } = require('../../src/sessions/state.ts');
 const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
 const { cancelTaskHandle, captureDelegation, startBackgroundTask } = require('../../src/execution/delegation.ts');
@@ -153,7 +155,7 @@ test('what the VS Code extension asks loads no database', () => {
   assert.deepEqual(JSON.parse(loaded), [0, false], 'activity.ts imports no database module, and the question opens none');
 });
 
-test('closing a session with delete_history leaves its task texts nowhere in the database files', async () => {
+test('closing a session with delete_history leaves its history and task texts nowhere in the database files', async () => {
   await openState();
   const workspace = process.env.coagent8_DIR;
   const reader = new DatabaseSync(databaseFile(), { readOnly: true });
@@ -170,6 +172,10 @@ test('closing a session with delete_history leaves its task texts nowhere in the
         result: { text: 'the answer', isError: false },
       }),
     );
+    const writer = createHistoryWriter(sessionHandle, workspace, 'agy', randomUUID());
+    writer.accept({ type: 'user_message', text: 'PRIVATE_QUESTION' });
+    writer.accept({ type: 'assistant_message', messageId: 'm', text: 'PRIVATE_ANSWER '.repeat(500) });
+    await writer.flush();
     return { sessionHandle, taskHandle };
   };
   const close = async sessionHandle => {
@@ -178,7 +184,7 @@ test('closing a session with delete_history leaves its task texts nowhere in the
   };
   try {
     const first = await finished();
-    assert.equal(stored(), 'PRIVATE_MESSAGE,PRIVATE_TASK');
+    assert.equal(stored(), 'PRIVATE_ANSWER,PRIVATE_MESSAGE,PRIVATE_QUESTION,PRIVATE_TASK');
     assert.doesNotMatch(await close(first.sessionHandle), /can still be in the database files/);
     assert.equal(readTask(first.taskHandle).originalTask, undefined);
     assert.equal(stored(), '');

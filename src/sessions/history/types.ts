@@ -4,20 +4,24 @@
  * @packageDocumentation
  */
 
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getDataDir } from '../../paths.js';
 import { sanitizeHandle } from '../identity.js';
 import { redactDiagnostic, redactCredentialFormats } from '../../security/index.js';
-import type { AdapterEvent, ConversationEvent } from '../../contracts/index.js';
+import type { AdapterEvent, ConversationEvent, ProviderId } from '../../contracts/index.js';
 import { validEventIdentifier, PROVIDERS, ERROR_CODES } from '../../contracts/index.js';
 import type { TokenUsage } from '../../contracts/index.js';
 
 /** Maximum byte capacity for a single session's history log (10 MiB). */
 export const SESSION_LIMIT = 10 * 1024 * 1024;
 
-/** Global maximum storage capacity for all session history files combined (100 MiB). */
+/** Maximum of what is accounted for all histories together (100 MiB). */
 export const TOTAL_LIMIT = 100 * 1024 * 1024;
+
+/** How long a history is kept after its last event. */
+export const RETENTION_MS = 7 * 24 * 3600 * 1000;
 
 /** Edge from which history pagination begins when no cursor is supplied. */
 export type HistoryPageFrom = 'start' | 'end';
@@ -28,6 +32,11 @@ export interface HistoryPageOptions {
   from?: HistoryPageFrom;
   /** When true, restrict events to `user_message` and `assistant_message` before slicing a page. */
   messagesOnly?: boolean;
+  /**
+   * Restrict events to those with this time or a later one. A streamed message keeps the time of its
+   * first part until the backend sends it whole.
+   */
+  since?: string;
 }
 
 /** Byte-range metadata attached when an oversized message is split across history pages. */
@@ -105,6 +114,14 @@ export function logFileFor(handle: string): string {
   return path.join(getHistoryDir(), `${handle}.jsonl`);
 }
 
+/** The turn whose events are stored. */
+export interface HistoryTurn {
+  handle: string;
+  workspace: string;
+  provider: ProviderId;
+  turnId: string;
+}
+
 /** Validates that an incoming event conforms to the strict conversation event contract. */
 export function validateEvent(event: AdapterEvent): void {
   if (event.nativeEventId != null && !validEventIdentifier(event.nativeEventId)) {
@@ -147,6 +164,27 @@ export function validateEvent(event: AdapterEvent): void {
     default:
       throw new Error('Invalid public event type.');
   }
+}
+
+/** Bound of an event besides the text of its message. */
+const MAX_METADATA_BYTES = 8192;
+
+/** Checks an event read from storage, which another program may have changed. */
+export function validateStoredEvent(e: ConversationEvent, handle: string): void {
+  validateEvent(e);
+  if (
+    e.schemaVersion !== 1 ||
+    e.sessionHandle !== handle ||
+    !Number.isSafeInteger(e.sequence) ||
+    typeof e.eventId !== 'string' ||
+    typeof e.turnId !== 'string' ||
+    !Number.isFinite(Date.parse(e.timestamp))
+  )
+    throw new Error('Invalid history event.');
+  if (Buffer.byteLength(JSON.stringify('text' in e ? { ...e, text: '' } : e)) > MAX_METADATA_BYTES)
+    throw new Error('History event metadata exceeds storage limit.');
+  if (!validEventIdentifier(e.eventId) || !validEventIdentifier(e.turnId) || !PROVIDERS.includes(e.provider))
+    throw new Error('Invalid history event metadata.');
 }
 
 const USAGE_COUNTS = [
@@ -199,6 +237,20 @@ export function sanitize(event: AdapterEvent): AdapterEvent {
     case 'turn_finished':
       return { type: event.type, status: event.status, ...(event.usage && validUsage(event.usage) ? { usage: { ...event.usage } } : {}) };
   }
+}
+
+/** Numbers and dates an event of a turn, in the form it is stored and returned in. */
+export function toConversationEvent(event: AdapterEvent, { handle, provider, turnId }: HistoryTurn, sequence: number): ConversationEvent {
+  return {
+    ...event,
+    schemaVersion: 1,
+    eventId: randomUUID(),
+    sequence,
+    timestamp: new Date().toISOString(),
+    sessionHandle: handle,
+    turnId,
+    provider,
+  };
 }
 
 /** Deep clones a single conversation event. */

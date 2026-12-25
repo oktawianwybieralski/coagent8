@@ -1,5 +1,5 @@
 /**
- * What sessions, tasks and roots need from the place their records are kept in.
+ * What sessions, tasks, roots and histories need from the place they are kept in.
  *
  * @remarks
  * A record is a JSON object. Whoever owns it validates it: a store refuses at most what it cannot
@@ -8,6 +8,7 @@
  * @packageDocumentation
  */
 import { ToolError } from '../contracts/error.js';
+import type { HistoryStore } from './history/store.js';
 import type { RecordPlace, RecordWait } from './record-update.js';
 
 /** The system's code when it refused a read; undefined when the content is what is wrong. */
@@ -100,6 +101,8 @@ export interface StateStore {
   readonly roots: RecordTable;
   /** Claims on a request id, by the handle of the task it stands for. */
   readonly claims: AgingRecordTable;
+  /** The events of the sessions' turns. */
+  readonly history: HistoryStore;
   /**
    * Makes sure that content removed by earlier changes is not left on the disk.
    * @returns False when another process still kept it in use at the end of the wait.

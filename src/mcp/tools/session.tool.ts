@@ -17,6 +17,8 @@ import {
   type HistoryPageFrom,
   type PaginatedHistoryEvent,
 } from '../../sessions/history/index.js';
+import type { ToolStarted } from '../../sessions/history/store.js';
+import { unfinishedTool } from '../../sessions/history/unfinished-tool.js';
 import { resolveWorkspacePath } from '../../workspace/workspace.js';
 import { ToolError } from '../../contracts/index.js';
 import { DEFAULT_ROOT_LIMITS } from '../../contracts/execution.js';
@@ -211,7 +213,6 @@ const PROGRESS_TEXT_CHARS = 400;
 const PROGRESS_LISTED_FILES = 30;
 
 type Unavailable = 'unavailable';
-type ToolStart = Extract<PaginatedHistoryEvent, { type: 'tool_started' }>;
 
 /** One history event in a task's progress. */
 export interface ProgressEvent {
@@ -322,19 +323,13 @@ async function scanLatestEvents(task: DelegationTask): Promise<{ events: Paginat
  * @param complete - Whether the scan reached the start of the history.
  * @returns The tool, null when none runs, or `unavailable` when the scan cannot tell.
  */
-function runningTool(events: readonly PaginatedHistoryEvent[], complete: boolean): ToolStart | null | Unavailable {
+function runningTool(events: readonly PaginatedHistoryEvent[], complete: boolean): ToolStarted | null | Unavailable {
   const latest = events.at(-1);
   if (!latest) return complete ? null : 'unavailable';
   const turn = events.filter(e => e.turnId === latest.turnId);
   if (turn.some(e => e.type === 'turn_finished')) return null;
-  const open = new Map<string, ToolStart>();
-  let unmatched = false;
-  for (const e of turn) {
-    if (e.type === 'tool_started') open.set(e.toolId, e);
-    else if (e.type === 'tool_finished' && !open.delete(e.toolId)) unmatched = true;
-  }
-  const last = [...open.values()].at(-1);
-  if (last) return last;
+  const { tool, unmatched } = unfinishedTool(turn);
+  if (tool) return tool;
   const wholeTurn = complete || turn[0]!.type === 'turn_started' || events[0]!.turnId !== latest.turnId;
   return wholeTurn && !unmatched ? null : 'unavailable';
 }
@@ -579,10 +574,10 @@ export async function handleCancelSession(args: {
 }
 
 /**
- * Closes a session and, with `delete_history`, removes its history files and stored task texts.
+ * Closes a session and, with `delete_history`, removes its history and stored task texts.
  * @remarks The two removals are independent: a failure of one does not keep what the other removes.
  * @returns What was and what was not removed; `isError` when a requested removal failed, also for a
- * damaged task record that may be one of this session. The texts of a running task, and removed ones that
+ * damaged task record that may be one of this session. The texts of a running task, and removed content that
  * another process keeps in the database files, are named without it.
  * @throws When the handle is missing or invalid, the session is busy, its record names another
  * workspace, or its lock stays held: the session is then not closed. Also when the CLI's session id
@@ -620,7 +615,7 @@ export async function handleCloseSession(args: ToolArguments, workspace = resolv
       }
       if (!erased) {
         text +=
-          ' The removed task text can still be in the database files on the disk, because another process was reading them. Close with delete_history again to remove it.';
+          ' The removed history and task texts can still be in the database files on the disk, because another process was reading them. Close with delete_history again to remove them.';
       }
     } catch (err) {
       failed = true;

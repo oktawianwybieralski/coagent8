@@ -11,9 +11,20 @@ process.env.coagent8_DIR = tempDir;
 const { adapterRegistry } = require('../../src/backends/registry.ts');
 const { executeTask } = require('../../src/execution/controller.ts');
 const { getHistoryDir } = require('../../src/sessions/history/index.ts');
-const { getSessionFilePath } = require('../../src/sessions/session.ts');
+const { openState, state, usesDatabase } = require('../../src/sessions/state.ts');
 const { saveConfig } = require('../../src/config.ts');
 const { readResult } = require('../helpers/result.cjs');
+const {
+  editRecord,
+  hasHistory,
+  removeHistory,
+  removeRecord,
+  sessionRecord,
+  storeHistory,
+  storeRecord,
+  storedHandles,
+  storedHistoryText,
+} = require('../helpers/records.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
@@ -42,21 +53,9 @@ test('full archive never blocks CLI launch, returns successful answer with histo
 
   try {
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
-    const historyDir = getHistoryDir();
-    fs.mkdirSync(historyDir, { recursive: true });
-
-    // Pre-fill history directory above TOTAL_LIMIT (100 MiB) with sessions younger than 7 days
-    const now = Date.now();
-    for (let i = 0; i < 11; i++) {
-      const dummyHandle = `syn_sess_dummy000000000000000${i.toString(16)}`;
-      const dummyFile = path.join(historyDir, `${dummyHandle}.jsonl`);
-      const fd = fs.openSync(dummyFile, 'w');
-      fs.ftruncateSync(fd, 10 * 1024 * 1024); // 10 MiB each = 110 MiB total
-      fs.closeSync(fd);
-      // Give each dummy file an older mtime (dummy 0 is oldest, dummy 10 is newest)
-      const mtime = new Date(now - (11 - i) * 60 * 1000);
-      fs.utimesSync(dummyFile, mtime, mtime);
-    }
+    // More than the total limit (100 MiB), all younger than 7 days; dummy 0 is the oldest
+    const dummies = Array.from({ length: 11 }, (_, i) => `syn_sess_dummy000000000000000${i.toString(16)}`);
+    dummies.forEach((handle, i) => storeHistory(handle, 10 * 1024 * 1024, new Date(Date.now() - (11 - i) * 60 * 1000)));
 
     const res = await executeTask('User prompt', 'Public question', { backend: 'agy' }, tempDir);
 
@@ -67,11 +66,53 @@ test('full archive never blocks CLI launch, returns successful answer with histo
     assert.ok(res.result.output.startsWith('Secured answer from backend'));
     assert.equal(readResult(res).answer, 'Secured answer from backend');
     assert.equal(readResult(res).historyAvailable, true, 'History must be available after LRU eviction');
-    const remaining = fs.readdirSync(historyDir).filter(f => f.startsWith('syn_sess_dummy'));
-    assert.ok(remaining.length < 11, 'LRU retention must have evicted oldest dummy sessions');
-    assert.ok(!remaining.includes('syn_sess_dummy0000000000000000.jsonl'), 'Oldest dummy session must be evicted');
+    assert.deepEqual(
+      dummies.filter(handle => !hasHistory(handle)),
+      dummies.slice(0, 2),
+      'only the oldest ones were removed: one for the limit, one for the room this turn needs',
+    );
   } finally {
     adapterRegistry.agy = original;
+  }
+});
+
+test('a history that cannot be stored is a warning, and the answer is kept', async () => {
+  const original = adapterRegistry.agy;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, version: 'fixture', config: { defaultModel: 'fixture-model' } }),
+    execute: async () => ({
+      status: 'completed',
+      isError: false,
+      output: 'The answer',
+      nativeSessionId: randomUUID(),
+      truncated: false,
+      continuationAvailable: true,
+    }),
+  };
+  // The histories of sessions whose turn runs are kept, so there is no room for another one.
+  const running = Array.from({ length: 10 }, () => sessionRecord({ state: 'running', activePid: process.pid, turnToken: randomUUID() }));
+  try {
+    await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+    await openState();
+    for (const record of running) {
+      storeRecord(record.sessionHandle, record);
+      storeHistory(record.sessionHandle, 10 * 1024 * 1024);
+    }
+    const res = await executeTask('Prompt', 'Public question', { backend: 'agy' }, tempDir);
+    const result = readResult(res);
+    assert.equal(res.isError, false);
+    assert.equal(result.answer, 'The answer');
+    assert.equal(result.continuationAvailable, true);
+    assert.equal(result.historyAvailable, false);
+    assert.deepEqual(result.warnings, ['History not saved: History total limit reached.']);
+  } finally {
+    adapterRegistry.agy = original;
+    for (const { sessionHandle } of running) {
+      removeRecord(sessionHandle);
+      removeHistory(sessionHandle);
+    }
   }
 });
 
@@ -158,19 +199,11 @@ test('lease failure returns fail-closed SESSION_INVALID error (AUD-P0-3 lease in
     probe: async () => ({ installed: true, version: 'fixture', config: { defaultModel: 'fixture-model' } }),
     execute: async (_prompt, _options) => {
       // Simulate external concurrent process or file mutation invalidating the turn lease
-      // We mutate all active session files in sessions dir to have a mismatched turnToken
-      const sessionsDir = path.join(tempDir, 'sessions');
-      if (fs.existsSync(sessionsDir)) {
-        for (const file of fs.readdirSync(sessionsDir)) {
-          if (file.endsWith('.json')) {
-            const filePath = path.join(sessionsDir, file);
-            try {
-              const record = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-              record.turnToken = 'different-token-causing-lease-mismatch';
-              fs.writeFileSync(filePath, JSON.stringify(record));
-            } catch {}
-          }
-        }
+      // Every stored session gets a mismatched turnToken
+      for (const handle of storedHandles('sessions')) {
+        editRecord(handle, record => {
+          record.turnToken = randomUUID();
+        });
       }
       return {
         status: 'completed',
@@ -199,8 +232,6 @@ test('lease failure returns fail-closed SESSION_INVALID error (AUD-P0-3 lease in
 test('a failed sweep with coagent8_HISTORY=off only warns on stderr and is no history error of the turn', async t => {
   const original = adapterRegistry.agy;
   const historyMode = process.env.coagent8_HISTORY;
-  const previousDir = process.env.coagent8_DIR;
-  const isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-failed-sweep-'));
   adapterRegistry.agy = {
     id: 'agy',
     name: 'fixture',
@@ -209,20 +240,25 @@ test('a failed sweep with coagent8_HISTORY=off only warns on stderr and is no hi
   };
   try {
     process.env.coagent8_HISTORY = 'off';
-    process.env.coagent8_DIR = isolatedDir;
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
-    const historyDir = getHistoryDir();
-    fs.mkdirSync(historyDir, { recursive: true });
-    const fsp = require('node:fs/promises');
-    const { readdir } = fsp;
-    t.mock.method(fsp, 'readdir', async (dir, ...rest) => {
-      if (dir === historyDir) throw Object.assign(new Error('fixture EIO'), { code: 'EIO' });
-      return readdir(dir, ...rest);
-    });
+    const failure = Object.assign(new Error('fixture EIO'), { code: 'EIO' });
+    if (usesDatabase()) {
+      await openState();
+      t.mock.method(state().history, 'prune', async () => Promise.reject(failure));
+    } else {
+      const historyDir = getHistoryDir();
+      fs.mkdirSync(historyDir, { recursive: true });
+      const fsp = require('node:fs/promises');
+      const { readdir } = fsp;
+      t.mock.method(fsp, 'readdir', async (dir, ...rest) => {
+        if (dir === historyDir) throw failure;
+        return readdir(dir, ...rest);
+      });
+    }
     let stderr = '';
     t.mock.method(process.stderr, 'write', chunk => ((stderr += chunk), true));
 
-    const res = await executeTask('Prompt', 'Public question', { backend: 'agy' }, isolatedDir);
+    const res = await executeTask('Prompt', 'Public question', { backend: 'agy' }, tempDir);
     t.mock.restoreAll();
 
     assert.equal(stderr.split('history pruning failed: fixture EIO').length - 1, 1, stderr);
@@ -234,17 +270,13 @@ test('a failed sweep with coagent8_HISTORY=off only warns on stderr and is no hi
     adapterRegistry.agy = original;
     if (historyMode === undefined) delete process.env.coagent8_HISTORY;
     else process.env.coagent8_HISTORY = historyMode;
-    process.env.coagent8_DIR = previousDir;
-    fs.rmSync(isolatedDir, { recursive: true, force: true });
   }
 });
 
-test('history disabled (coagent8_HISTORY=off) creates no history files', async () => {
+test('history disabled (coagent8_HISTORY=off) stores no history', async () => {
   const original = adapterRegistry.agy;
   const prevHistoryEnv = process.env.coagent8_HISTORY;
   process.env.coagent8_HISTORY = 'off';
-
-  const isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-no-history-'));
 
   adapterRegistry.agy = {
     id: 'agy',
@@ -260,21 +292,15 @@ test('history disabled (coagent8_HISTORY=off) creates no history files', async (
   };
 
   try {
-    process.env.coagent8_DIR = isolatedDir;
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
 
-    const res = await executeTask('Prompt', 'Public question', { backend: 'agy' }, isolatedDir);
+    const res = await executeTask('Prompt', 'Public question', { backend: 'agy' }, tempDir);
 
     assert.equal(res.isError, false);
     assert.ok(res.result.output.startsWith('No history answer'));
     assert.equal(readResult(res).historyAvailable, false);
 
-    // Verify history directory does not exist or has no json/jsonl files
-    const historyDir = path.join(isolatedDir, 'history');
-    if (fs.existsSync(historyDir)) {
-      const files = fs.readdirSync(historyDir).filter(f => f.endsWith('.json') || f.endsWith('.jsonl'));
-      assert.equal(files.length, 0, 'No history files should be created when coagent8_HISTORY=off');
-    }
+    assert.equal(storedHistoryText(readResult(res).sessionHandle), '');
   } finally {
     adapterRegistry.agy = original;
     if (prevHistoryEnv !== undefined) {
@@ -282,8 +308,6 @@ test('history disabled (coagent8_HISTORY=off) creates no history files', async (
     } else {
       delete process.env.coagent8_HISTORY;
     }
-    process.env.coagent8_DIR = tempDir;
-    fs.rmSync(isolatedDir, { recursive: true, force: true });
   }
 });
 
