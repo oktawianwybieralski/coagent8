@@ -23,6 +23,7 @@ const {
   damageFirstEvent,
   hasHistory,
   isAnyRecordHeld,
+  removeHistory,
   sessionRecord,
   storeHistory,
   storeRecord,
@@ -444,6 +445,79 @@ test('a removal on request refuses another workspace, damaged content or not, an
   }
   assert.equal(await state().eraseRemoved(), true);
   assert.equal(occurrences('MARKER'), 0, 'the next try deleted the rest');
+});
+
+/** What another server can have done with a history that this one has chosen for removal. */
+const REMOVED_MEANWHILE = {
+  removed: handle => removeHistory(handle),
+  'began to remove': handle => {
+    const connection = new DatabaseSync(databaseFile());
+    connection.prepare('UPDATE history_sessions SET handle = NULL, removed_handle = handle WHERE handle = ?').run(handle);
+    connection.close();
+  },
+  'removed and began again': async handle => {
+    removeHistory(handle);
+    await state().history.appender(turn(handle))([text('m', 'NEW')], false);
+  },
+};
+
+for (const [what, removeMeanwhile] of Object.entries(REMOVED_MEANWHILE)) {
+  for (const hasSecond of [true, false]) {
+    test(`a chosen history that another server ${what} makes the room, ${hasSecond ? 'and the next one stays' : 'also as the only one'}`, async t => {
+      const database = await openDatabase(process.env.coagent8_DIR);
+      t.after(() => database.close());
+      const [writing, busy, first, second] = [newHandle(), newHandle(), newHandle(), newHandle()];
+      const size = 1024 * 1024;
+      // The other server acts when the turn of the first history is asked about, before the transaction that would remove it.
+      let meanwhile;
+      const { transact } = Database.prototype;
+      t.mock.method(Database.prototype, 'transact', async function (...args) {
+        if (this === database) await meanwhile;
+        return transact.apply(this, args);
+      });
+      const read = handle => {
+        if (handle === first) meanwhile ??= Promise.resolve(removeMeanwhile(first));
+        // The turn of `busy` runs, so nobody removes its history.
+        return { activePid: handle === busy ? process.pid : null };
+      };
+      const append = openDatabaseHistory(database, { read }).appender(turn(writing));
+      await append([text('m0', 'x')], false);
+      storeHistory(busy, TOTAL_LIMIT - (hasSecond ? 2 : 1) * size - 2000, new Date(Date.now() - 3000));
+      storeHistory(first, size, new Date(Date.now() - 2000));
+      if (hasSecond) storeHistory(second, size, new Date(Date.now() - 1000));
+      await append([text('m1', 'x'.repeat(10_000))], false);
+      assert.ok(meanwhile, 'the first history was chosen');
+      assert.equal(hasHistory(second), hasSecond);
+      assert.equal(hasHistory(busy), true);
+      assert.equal(hasHistory(first), what === 'removed and began again');
+    });
+  }
+}
+
+test('a removal whose freed space cannot be given back is complete, and the next one gives it back', async t => {
+  const { history } = state();
+  const handle = newHandle();
+  await history.appender(turn(handle))([text('m', 'MARKER '.repeat(100_000))], false);
+  const ask = sql => {
+    const connection = new DatabaseSync(databaseFile());
+    try {
+      return Object.values(connection.prepare(sql).get())[0];
+    } finally {
+      connection.close();
+    }
+  };
+  const { transact } = Database.prototype;
+  t.mock.method(Database.prototype, 'transact', function (...args) {
+    if (ask('SELECT count(*) FROM history_sessions') === 0) throw new LockTimeoutError();
+    return transact.apply(this, args);
+  });
+  assert.deepEqual(await history.remove(handle, root), [handle]);
+  t.mock.restoreAll();
+  assert.equal(await state().eraseRemoved(), true);
+  assert.equal(occurrences('MARKER'), 0);
+  assert.ok(ask('PRAGMA freelist_count') > 100);
+  assert.deepEqual(await history.remove(newHandle(), root), []);
+  assert.equal(ask('PRAGMA freelist_count'), 0);
 });
 
 test('a history that is written after it was chosen for removal is kept', async () => {

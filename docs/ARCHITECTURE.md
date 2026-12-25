@@ -893,9 +893,11 @@ aside). There are no snapshots, so the total limit holds up to twice as many eve
 
 A removal has two parts. One transaction moves the handle of the history to `removed_handle`, so no reader sees it any more; its content is then
 deleted in transactions of about 10 ms, with turns of the event loop in between, and the freed pages go back to
-the file system. What a crash leaves in between is deleted by the next removal or the next turn.
+the file system. What a crash leaves in between is deleted by the next removal or the next turn, which also return
+pages that are still free. A removal on request is complete once the content is deleted, whether or not its pages could be returned.
 A sweep takes each history away through `updateRecord`, so whether a turn runs is asked before the transaction
-and compared in it. A history whose session keeps beginning new turns meanwhile stays.
+and compared in it. A history whose session keeps beginning new turns meanwhile stays. A removal that makes room also
+checks in its transaction that room is still missing, so servers at the limit do not each remove a history for the same room.
 
 ## SQLite database
 

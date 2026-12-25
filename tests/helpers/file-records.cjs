@@ -46,6 +46,7 @@ async function holdFile(file) {
   };
   return Object.assign(release, { isAwaited: () => inProcessLocks.get(key) !== queueEnd });
 }
+
 /** The files of a history that exist: the log and the snapshot. */
 const historyFiles = handle =>
   ['.jsonl', '.json'].map(extension => path.join(process.env.coagent8_DIR, 'history', `${handle}${extension}`)).filter(fs.existsSync);

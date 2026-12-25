@@ -129,6 +129,7 @@ const isAnyRecordHeld = () => kept().isAnyRecordHeld();
 
 /** The file of a record, for a test of the file store alone. */
 const recordFile = handle => require('./file-records.cjs').recordFile(handle);
+
 /** Everything stored of a session's history, as text; empty when there is none. */
 const storedHistoryText = handle => kept().storedHistoryText(handle);
 

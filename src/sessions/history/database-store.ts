@@ -28,6 +28,8 @@ const STEP_MS = 10;
 const EVENTS_PER_DELETE = 100;
 /** Pages given back to the file system by one step. */
 const PAGES_PER_STEP = 256;
+/** How often a write makes room before it is refused, since another process can use the room up first. */
+const MAX_ROOM_ATTEMPTS = 100;
 
 interface SessionRow {
   id: number;
@@ -50,12 +52,16 @@ const hide = (prepare: Prepare, handle: string) =>
 
 const storedBytes = (prepare: Prepare) => prepare('SELECT coalesce(sum(bytes), 0) AS bytes FROM history_sessions').get()!.bytes as number;
 
+/** What is stored once the content of removed histories is deleted. */
+const readableBytes = (prepare: Prepare) =>
+  prepare('SELECT coalesce(sum(bytes), 0) AS bytes FROM history_sessions WHERE handle IS NOT NULL').get()!.bytes as number;
+
 /**
  * Stores the events of a turn and accounts for them as for lines of a log, so that a message that was
  * streamed and then sent whole counts twice, as in the files.
- * @returns False, with nothing stored, when they do not fit into the total limit.
+ * @returns 0, or with nothing stored the bytes to account for when they do not fit into the total limit.
  */
-function storeEvents(prepare: Prepare, turn: HistoryTurn, owner: string, events: AdapterEvent[]): boolean {
+function storeEvents(prepare: Prepare, turn: HistoryTurn, owner: string, events: AdapterEvent[]): number {
   const session = sessionRow(prepare, turn.handle);
   if (session && session.workspace !== owner) throw new Error('History workspace mismatch.');
   let sequence = session?.next_sequence ?? 1;
@@ -63,7 +69,7 @@ function storeEvents(prepare: Prepare, turn: HistoryTurn, owner: string, events:
   const added = stored.reduce((sum, event) => sum + Buffer.byteLength(JSON.stringify(event)) + 1, 0);
   const bytes = (session?.bytes ?? 0) + added;
   if (bytes > SESSION_LIMIT) throw new Error('History session limit reached.');
-  if (storedBytes(prepare) + added > TOTAL_LIMIT) return false;
+  if (storedBytes(prepare) + added > TOTAL_LIMIT) return added;
   const { id } = prepare(
     `INSERT INTO history_sessions (handle, workspace, next_sequence, revision, bytes, updated_at) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT (handle) DO UPDATE SET next_sequence = excluded.next_sequence, revision = excluded.revision,
@@ -71,7 +77,7 @@ function storeEvents(prepare: Prepare, turn: HistoryTurn, owner: string, events:
      RETURNING id`,
   ).get(turn.handle, owner, sequence, randomUUID(), bytes, Date.now())!;
   for (const event of stored) storeEvent(prepare, id as number, event);
-  return true;
+  return 0;
 }
 
 /** The process a session record names for its running turn. */
@@ -96,13 +102,10 @@ export function openDatabaseHistory(database: Database, sessions: RecordTable): 
     while (await database.transact(step, wait)) await nextLoop();
   }
 
-  /**
-   * Deletes the content of removed histories.
-   * @returns Whether there was any.
-   */
-  async function deleteRemoved(wait?: RecordWait): Promise<boolean> {
+  /** Deletes the content of removed histories. */
+  async function deleteRemoved(wait?: RecordWait): Promise<void> {
     const next = (prepare: Prepare) => prepare('SELECT id FROM history_sessions WHERE handle IS NULL LIMIT 1').get()?.id as number;
-    if (database.readNow(next) === undefined) return false;
+    if (database.readNow(next) === undefined) return;
     await inSteps(prepare => {
       const until = performance.now() + STEP_MS;
       const id = next(prepare);
@@ -114,13 +117,17 @@ export function openDatabaseHistory(database: Database, sessions: RecordTable): 
       do {
         if (!texts.run(id).changes && !events.run(id, id, EVENTS_PER_DELETE).changes) {
           prepare('DELETE FROM history_sessions WHERE id = ?').run(id);
-          break;
+          return next(prepare) !== undefined;
         }
       } while (performance.now() < until);
       return true;
     }, wait);
+  }
+
+  /** Gives the free pages of the database back to the file system. */
+  async function returnFreePages(wait?: RecordWait): Promise<void> {
+    if (!database.readNow(prepare => prepare('PRAGMA freelist_count').get()?.freelist_count)) return;
     await inSteps(prepare => prepare(`PRAGMA incremental_vacuum(${PAGES_PER_STEP})`).all().length === PAGES_PER_STEP, wait);
-    return true;
   }
 
   /** The place of a history for a change that can only take it away from readers; its content stays until {@link deleteRemoved}. */
@@ -140,10 +147,13 @@ export function openDatabaseHistory(database: Database, sessions: RecordTable): 
     },
   });
 
-  /** Takes a history away from readers, unless it was written since it was listed or its session has a running turn. */
-  async function removeIdle({ handle, updated_at }: SessionRow, wait?: RecordWait): Promise<boolean> {
+  /**
+   * Takes a history away from readers, unless it was written since it was listed or its session has a running turn.
+   * @param isNeeded - Asked in the transaction, so that no other process can have made the removal needless.
+   */
+  async function removeIdle({ handle, updated_at }: SessionRow, wait?: RecordWait, isNeeded = () => true): Promise<void> {
     try {
-      return await updateRecord({
+      await updateRecord({
         place: historyPlace(handle),
         read: () => ({
           turn: turnProcess(sessions, handle),
@@ -153,14 +163,13 @@ export function openDatabaseHistory(database: Database, sessions: RecordTable): 
         processes: ({ turn }, answers) => void recordedProcessAlive(turn.pid, turn.identity, answers),
         change: ({ turn, writtenAt }, answers) => {
           const isIdle = writtenAt === updated_at && !recordedProcessAlive(turn.pid, turn.identity, answers);
-          return { remove: isIdle, result: isIdle };
+          return { remove: isIdle && isNeeded(), result: undefined };
         },
         options: wait,
       });
     } catch (err) {
       // New turns kept beginning in the session, so its history is in use.
-      if (err instanceof ToolError && err.code === 'SESSION_BUSY') return false;
-      throw err;
+      if (!(err instanceof ToolError && err.code === 'SESSION_BUSY')) throw err;
     }
   }
 
@@ -171,25 +180,23 @@ export function openDatabaseHistory(database: Database, sessions: RecordTable): 
     ) as unknown as SessionRow[];
 
   /**
-   * Makes room by removing one history.
-   * @returns False when no other one can be removed.
+   * Removes other histories, the oldest first, until so many bytes more fit into the total limit.
+   * @returns Whether they fit now.
    */
-  async function removeOldest(keep?: string, wait?: RecordWait): Promise<boolean> {
-    if (await deleteRemoved(wait)) return true;
+  async function makeRoom(bytes: number, keep?: string, wait?: RecordWait): Promise<boolean> {
+    const isFull = () => database.readNow(readableBytes) + bytes > TOTAL_LIMIT;
     for (const history of writtenUntil(Date.now())) {
-      if (history.handle === keep || !(await removeIdle(history, wait))) continue;
-      await deleteRemoved(wait);
-      return true;
+      if (!isFull()) break;
+      if (history.handle !== keep) await removeIdle(history, wait, isFull);
     }
-    return false;
+    await deleteRemoved(wait);
+    await returnFreePages(wait);
+    return !isFull();
   }
 
   async function prune(keep?: string, wait?: RecordWait): Promise<void> {
     for (const history of writtenUntil(Date.now() - RETENTION_MS)) if (history.handle !== keep) await removeIdle(history, wait);
-    await deleteRemoved(wait);
-    while (database.readNow(storedBytes) > TOTAL_LIMIT) {
-      if (!(await removeOldest(keep, wait))) throw new Error('History total limit reached.');
-    }
+    if (!(await makeRoom(0, keep, wait))) throw new Error('History total limit reached.');
   }
 
   return {
@@ -225,8 +232,10 @@ export function openDatabaseHistory(database: Database, sessions: RecordTable): 
           hasPruned = true;
           await prune(turn.handle, wait);
         }
-        while (!(await database.transact(prepare => storeEvents(prepare, turn, owner, events), wait))) {
-          if (!(await removeOldest(turn.handle, wait))) throw new Error('History total limit reached.');
+        for (let attempt = 0; ; attempt++) {
+          const bytes = await database.transact(prepare => storeEvents(prepare, turn, owner, events), wait);
+          if (!bytes) return;
+          if (attempt === MAX_ROOM_ATTEMPTS || !(await makeRoom(bytes, turn.handle, wait))) throw new Error('History total limit reached.');
         }
       };
     },
@@ -258,6 +267,8 @@ export function openDatabaseHistory(database: Database, sessions: RecordTable): 
           { cause: err },
         );
       }
+      // The content is deleted and overwritten, so the removal is complete; a later one or a turn returns the pages.
+      await returnFreePages().catch(() => {});
       return isStored ? [handle] : [];
     },
     prune: ({ keep, wait } = {}) => prune(keep, wait),
