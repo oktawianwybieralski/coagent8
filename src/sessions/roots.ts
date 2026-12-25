@@ -204,8 +204,9 @@ export interface RootTaskElapsed {
 }
 
 /**
- * How often one update may try. A lost round means that another server joined the root meanwhile, and
- * this is the highest number of tasks a root can be configured to run at once.
+ * How often one update may try. A round is lost when another server joined the root after the questions,
+ * or when the read before the lock failed. The bound is the highest number of tasks a root can be
+ * configured to run at once.
  */
 const MAX_ROUNDS = ROOT_LIMIT_BOUNDS.maxConcurrent;
 
@@ -248,13 +249,14 @@ function askBeforeLock(file: string): ProcessAnswers {
 }
 
 /**
- * Changes a root under its lock, at one instant of its timeline. When the root names a server that
- * joined after the questions, nothing is written and the update starts over.
+ * Changes a root under its lock, at one instant of its timeline. When the root names a server that was
+ * not asked about before the lock, nothing is written and the update starts over.
  * @param change - Gets the record, now on the root's timeline in epoch milliseconds, and the answers
  * about its servers; it runs once.
  * @param measured - A running task's measured time, which the timeline does not fall behind.
- * @throws `SESSION_BUSY`, with nothing changed, when servers joined in every round: asking under the lock
- * would hold up the others, and a guess could pass a limit or count time that no task ran.
+ * @throws `SESSION_BUSY`, with nothing changed, when the root named a server not asked about in every
+ * round: asking under the lock would hold up the others, and a guess could pass a limit or count time
+ * that no task ran.
  */
 async function updateRoot<T>(
   handle: string,
@@ -287,7 +289,7 @@ async function updateRoot<T>(
       if (!(err instanceof UnansweredQuestion)) throw err;
     }
   }
-  throw new ToolError('SESSION_BUSY', `Root ${handle} was not changed: other servers kept joining it meanwhile; try again.`);
+  throw new ToolError('SESSION_BUSY', `Root ${handle} was not changed: it kept changing meanwhile; try again.`);
 }
 
 /** The latest time a root records, in epoch milliseconds; -Infinity without one. */
@@ -505,7 +507,7 @@ function taskHasSession(task: RootTask, sessionHandle: string): boolean {
  * @returns The task's depth, its parent, named or inherited, its deadline, remaining times, continuation flag,
  * and `accountedAtMs` captured monotonically at the accounting point inside the lock (before the awaited write).
  * @throws `ROOT_LIMIT` at a limit, `ABORTED` for a cancelled root, `SESSION_BUSY` while the same task
- * is reserved or when other servers kept joining the root meanwhile, `INPUT_LIMIT` for a parent
+ * is reserved or when the root kept changing during the call, `INPUT_LIMIT` for a parent
  * outside the root or another than a continued session has, `SESSION_INVALID` without such a root.
  */
 export function reserveRootTask(
