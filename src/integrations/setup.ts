@@ -646,8 +646,10 @@ export function readRegistrations(
 /**
  * Installs missing selected registrations or safely repairs managed entries.
  * @param options - Local boundary, built runtime, explicit or remembered client selections.
- * @returns Per-client evidence and conflicts; a failed client does not hide other results.
- * @throws On setup-state/lock/runtime errors before any client mutation.
+ * @returns Per-client evidence and conflicts. A client that fails its own check is reported as
+ * blocked without hiding the other results; a failed runtime selection throws instead.
+ * @throws On setup-state, lock and runtime errors. A runtime selection can also fail after setup
+ * replaced registrations whose Node.js the new runtime refuses; the error then names them.
  * @remarks
  * Private backups retain original bytes. Existing manual entries and independently
  * changed managed entries are never replaced. An owned entry is updated after the new
@@ -728,8 +730,13 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
       }).catch((error: unknown) => {
         // A replaced entry starts with either runtime; its ownership record must survive.
         if (replaced.size) writeChecked(stateFile, stateBefore, serializeSelection(saved));
-        if (!notReplaced.length) throw error;
-        throw new Error(redactDiagnostic([error instanceof Error ? error.message : 'Setup failed.', ...notReplaced].join(' '), 1024));
+        if (!replaced.size && !notReplaced.length) throw error;
+        const changed = [...replaced.keys()].map(
+          client => `Setup already replaced the ${client} registration, which now starts with a supported Node.js.`,
+        );
+        // The limit cuts the end, so the cause gets only the room that the sentences about changed files leave.
+        const reason = redactDiagnostic(error instanceof Error ? error.message : 'Setup failed.', 1023 - changed.join(' ').length);
+        throw new Error(redactDiagnostic([reason, ...changed, ...notReplaced].join(' '), 1024), { cause: error });
       });
       if (installed.action === 'kept-incumbent' || installed.action === 'downgrade-blocked' || installed.action === 'pinned-blocked') {
         pointerMessage = installed.message;

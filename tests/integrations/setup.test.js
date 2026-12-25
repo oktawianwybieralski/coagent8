@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const {
   setupClients,
   readRegistrations,
@@ -1337,3 +1338,56 @@ test('setup keeps the runtime and says why when it cannot replace a registration
   assert.equal(pointer(), before);
   assert.equal(fs.readFileSync(file, 'utf8'), registered);
 });
+
+for (const [situation, unavailable] of [
+  ['another cannot be replaced', true],
+  ['the runtime selection then fails', false],
+]) {
+  test(`setup says which registration it already replaced when ${situation}`, async t => {
+    const options = profile(t);
+    const root = path.join(options.home, '.coagent8');
+    const launcher = path.join(root, 'runtime/current/index.cjs');
+    const pointerFile = path.join(root, 'runtime/current/pointer.json');
+    const breakPointer = path.join(options.home, 'break-pointer');
+    const older = path.join(options.home, 'older/index.cjs');
+    // An incumbent runtime that, once asked to, leaves a pointer the selection cannot read. Only
+    // the replaced entry starts it through the launcher on a supported Node.js after that.
+    write(
+      older,
+      `const fs = require('node:fs'); if (process.versions.node !== '24.14.1' && fs.existsSync(${JSON.stringify(breakPointer)})) fs.writeFileSync(${JSON.stringify(pointerFile)}, 'broken'); ` +
+        "require('node:readline').createInterface({ input: process.stdin }).on('line', line => { const m = JSON.parse(line); if (m.id) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: m.method === 'initialize' ? { serverInfo: { name: 'coagent8' } } : { tools: [{ name: 'doctor' }] } }) + '\\n'); });",
+    );
+    await setupClients({ ...options, runtimeSource: older, version: '0.8.0' });
+    const claude = registerOnOldNode(options.home, 'claude', launcher);
+    const agy = unavailable ? registerOnOldNode(options.home, 'agy', launcher) : undefined;
+    const agyBefore = agy && fs.readFileSync(agy.file, 'utf8');
+    const pointerBefore = fs.readFileSync(pointerFile, 'utf8');
+    if (unavailable) options.env.AGY_PATH = path.join(options.home, 'missing-cli.cjs');
+    else write(breakPointer, '');
+
+    await assert.rejects(setupClients({ ...options, version: '0.9.0', clients: ['claude'] }), error => {
+      const replaced = 'Setup already replaced the claude registration, which now starts with a supported Node.js.';
+      if (!unavailable) {
+        assert.equal(error.message, `Malformed runtime pointer JSON. ${replaced}`);
+        return true;
+      }
+      assert.match(error.message, /^Kept the current CoAgent8 runtime, or the registration of agy would stop starting\./);
+      assert.ok(
+        error.message.endsWith(
+          ` ${replaced} Setup could not replace the agy registration: Configured client executable cannot be resolved.`,
+        ),
+        error.message,
+      );
+      return true;
+    });
+
+    assert.deepEqual(JSON.parse(fs.readFileSync(claude.file, 'utf8')).mcpServers.coagent8.args, [launcher, 'mcp']);
+    const entry = JSON.parse(fs.readFileSync(claude.file, 'utf8')).mcpServers.coagent8;
+    const { owned } = JSON.parse(fs.readFileSync(path.join(root, 'setup.json'), 'utf8'));
+    assert.equal(owned.claude, createHash('sha256').update(JSON.stringify(entry)).digest('hex'));
+    if (unavailable) {
+      assert.equal(fs.readFileSync(agy.file, 'utf8'), agyBefore);
+      assert.equal(fs.readFileSync(pointerFile, 'utf8'), pointerBefore);
+    }
+  });
+}
