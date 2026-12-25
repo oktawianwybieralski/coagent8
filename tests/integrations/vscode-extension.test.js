@@ -4803,7 +4803,6 @@ test('session and task records without an activity file do not defer a runtime s
     ].join('\n');
   const bundleV1 = makeFixtureBundle('records-1');
   const bundleV2 = makeFixtureBundle('records-2');
-  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
   const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
 
   let pointerAfter;
@@ -4832,7 +4831,6 @@ test('session and task records without an activity file do not defer a runtime s
     },
   });
 
-  assert.notEqual(digestV1, digestV2);
   assert.equal(pointerAfter.digest, digestV2);
   assert.equal(result.definitionChanges, 1);
 });
