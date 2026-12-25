@@ -18,8 +18,16 @@ export const MIN_SQLITE_VERSION = '3.51.3';
 /** How a refusal begins, so a process that probed a runtime can pick its line out of stderr. */
 const REFUSAL_PREFIX = 'Unsupported Node.js:';
 
-const older = (found: string | undefined, required: string): boolean =>
-  !found || found.localeCompare(required, 'en', { numeric: true }) < 0;
+/**
+ * Compares major, minor and patch numbers; a version they cannot be read from counts as older.
+ * No `localeCompare` with `numeric`: its first call costs about 5 ms at every start (measured 2026-12-25).
+ */
+const older = (found: string | undefined, required: string): boolean => {
+  const read = /^(\d+)\.(\d+)\.(\d+)/.exec(found ?? '');
+  if (!read) return true;
+  const [major, minor, patch] = required.split('.').map(Number);
+  return (Number(read[1]) - major || Number(read[2]) - minor || Number(read[3]) - patch) < 0;
+};
 
 /**
  * Why CoAgent8 cannot run on these versions.

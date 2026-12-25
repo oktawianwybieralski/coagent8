@@ -26,6 +26,15 @@ test('the Node.js version and the bundled SQLite version both decide', () => {
     ['25.0.0', '3.50.4', false],
     ['26.0.0', '3.9.0', false],
     ['24.15.0', undefined, false],
+    ['24.9.0', '3.51.3', false],
+    ['24.100.0', '3.51.3', true],
+    ['100.0.0', '3.51.3', true],
+    ['26.0.0', '3.6.0', false],
+    ['26.0.0', '3.100.0', true],
+    ['24.15.0-nightly20261201abcdef', '3.51.3', true],
+    ['24.14.1-nightly20261201abcdef', '3.51.3', false],
+    ['v26.0.0', '3.51.3', false],
+    ['26.0.0', '3.54', false],
   ]) {
     const reason = unsupportedNodeReason({ node, sqlite });
     assert.equal(reason === undefined, supported, `${node} with ${sqlite}: ${reason}`);
