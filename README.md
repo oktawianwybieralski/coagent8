@@ -140,9 +140,10 @@ with several installed (for example through nvm):
   registration of the clients it is run for, and of any other that the new
   runtime would stop, and says so. One of a newer CoAgent8 stays. Adding or
   updating CoAgent8 in a CLI chat from VS Code does the same.
-- A VS Code extension update, rollback, pin, unpin or PATH integration keeps the
-  current runtime while such a registration still works with it. The error names
-  the client and both versions: update that Node.js or run `coagent8 setup`.
+- A VS Code extension update, rollback, pin of another version or PATH integration
+  keeps the current runtime while such a registration still works with it. The
+  error names the client and both versions: update that Node.js or run
+  `coagent8 setup`.
 
 A registration you wrote yourself is never changed, though `setup` and `repair`
 start it to check it. One that runs the newest npm package, or the shared
