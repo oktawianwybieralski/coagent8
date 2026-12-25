@@ -48,7 +48,7 @@ messages to a delegated task (#330), project instructions (#335), the limit of a
 event line (#331, #341) and fixes of reviews and agy turns) is released
 (2026-12-23). It adds features under a patch number, since `0.9.0` is reserved for
 the release candidate. `0.8.4` (milestone `0.8.4`: fixes only, before the features
-of `0.9.0`; owner decision 2026-12-24) is being released from `develop`. Agents
+of `0.9.0`; owner decision 2026-12-24) is released (2026-12-25). Agents
 merge a PR
 when its gate and CI pass and every required reviewer is READY on its head
 ([standing go-ahead](../.agents/project.md#standing-go-aheads) of 2026-11-02);
