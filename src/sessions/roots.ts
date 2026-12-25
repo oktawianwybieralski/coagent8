@@ -146,23 +146,29 @@ export function readRoot(handle: string): RootRecord | null {
   return parseRoot(rootFile(handle));
 }
 
+/** Tells whether the process with this PID and identity lives, see {@link isRecordedProcessAlive}. */
+export type ProcessAnswers = (pid: number, identity: string | undefined) => boolean;
+
+/** Finds an answer out at once, which can start a program: for code that holds no lock (#417). */
+const askNow: ProcessAnswers = (pid, identity) => isRecordedProcessAlive(pid, identity);
+
 /** Whether the server process of a task lives; only that process can stop or end the task. */
-export function isRootTaskServerAlive(task: RootTask): boolean {
-  return isRecordedProcessAlive(task.pid, task.pidIdentity);
+export function isRootTaskServerAlive(task: RootTask, answers: ProcessAnswers = askNow): boolean {
+  return answers(task.pid, task.pidIdentity);
 }
 
 /**
  * Whether a task may still be using its root: not ended, and its server lives or, on POSIX, a worker
  * of its dead server does, normally for the seconds until its guard ends it (#186).
  */
-export function isRootTaskActive(task: RootTask): boolean {
+export function isRootTaskActive(task: RootTask, answers: ProcessAnswers = askNow): boolean {
   if (task.endedAt) return false;
-  return isRootTaskServerAlive(task) || (task.writer ? writerMayStillRun(task.writer.file, task.writer.token) : false);
+  return isRootTaskServerAlive(task, answers) || (task.writer ? writerMayStillRun(task.writer.file, task.writer.token) : false);
 }
 
 /** The tasks using a root's places. */
-export function runningTasks(root: RootRecord): RootTask[] {
-  return root.tasks.filter(task => isRootTaskActive(task));
+export function runningTasks(root: RootRecord, answers: ProcessAnswers = askNow): RootTask[] {
+  return root.tasks.filter(task => isRootTaskActive(task, answers));
 }
 
 /** Whether a task could start now as far as the root's concurrency goes. */
@@ -198,31 +204,90 @@ export interface RootTaskElapsed {
 }
 
 /**
- * Changes a root under its lock, at one instant of its timeline.
- * @param change - Gets the record and now on the root's timeline, in epoch milliseconds.
- * @param measured - A running task's measured time, which the timeline does not fall behind.
+ * How often one update may try. A lost round means that another server joined the root meanwhile, and
+ * this is the highest number of tasks a root can be configured to run at once.
  */
-async function updateRoot<T>(handle: string, change: (record: RootRecord, now: number) => T, measured?: RootTaskElapsed): Promise<T> {
+const MAX_ROUNDS = ROOT_LIMIT_BOUNDS.maxConcurrent;
+
+/** The record names a server that was not asked about before the lock. */
+class UnansweredQuestion extends Error {
+  constructor(pid: number) {
+    super(`Process ${pid} was not asked about before the lock.`);
+    this.name = 'UnansweredQuestion';
+  }
+}
+
+/**
+ * Asks which servers of a root's unfinished tasks live, before the lock: an answer can start a program
+ * that takes longer than other servers wait for the lock (#417).
+ * @returns These answers alone; any other question throws {@link UnansweredQuestion}.
+ */
+function askBeforeLock(file: string): ProcessAnswers {
+  const known = new Map<string, boolean>();
+  const question = (pid: number, identity: string | undefined) => `${pid} ${identity}`;
+  const ask: ProcessAnswers = (pid, identity) => {
+    const answer = known.get(question(pid, identity)) ?? askNow(pid, identity);
+    known.set(question(pid, identity), answer);
+    return answer;
+  };
+  // This server may join the root meanwhile by another call. Its identity, which a change may store, is
+  // read here too: only the first read starts a program.
+  ask(process.pid, ownProcessIdentity());
+  let record: RootRecord | null = null;
+  try {
+    record = parseRoot(file);
+  } catch {
+    // Without the lock a read can meet another process's write; the read under the lock decides.
+  }
+  for (const task of record?.tasks ?? []) if (!task.endedAt) isRootTaskServerAlive(task, ask);
+  return (pid, identity) => {
+    const answer = known.get(question(pid, identity));
+    if (answer === undefined) throw new UnansweredQuestion(pid);
+    return answer;
+  };
+}
+
+/**
+ * Changes a root under its lock, at one instant of its timeline. When the root names a server that
+ * joined after the questions, nothing is written and the update starts over.
+ * @param change - Gets the record, now on the root's timeline in epoch milliseconds, and the answers
+ * about its servers; it runs once.
+ * @param measured - A running task's measured time, which the timeline does not fall behind.
+ * @throws `SESSION_BUSY`, with nothing changed, when servers joined in every round: asking under the lock
+ * would hold up the others, and a guess could pass a limit or count time that no task ran.
+ */
+async function updateRoot<T>(
+  handle: string,
+  change: (record: RootRecord, now: number, answers: ProcessAnswers) => T,
+  measured?: RootTaskElapsed,
+): Promise<T> {
   const file = rootFile(handle);
-  // A first read under the lock could outlast other servers' waits for it (#417).
-  ownProcessIdentity();
-  return withFileLock(file, async () => {
-    const record = parseRoot(file);
-    if (!record) throw new ToolError('SESSION_INVALID', `No root ${handle} in this data directory.`);
-    const now = advanceRootClock(record, measured);
-    noteRunningTasks(record, now);
-    // A refused change still records what it counted, so a crash right after cannot give that time back.
-    const noted = serializeRoot(record);
-    let result: T;
+  for (let round = 0; round < MAX_ROUNDS; round++) {
+    const answers = askBeforeLock(file);
     try {
-      result = change(record, now);
+      return await withFileLock(file, async () => {
+        const record = parseRoot(file);
+        if (!record) throw new ToolError('SESSION_INVALID', `No root ${handle} in this data directory.`);
+        const now = advanceRootClock(record, answers, measured);
+        // Needs the answer for each unfinished task, so a missing one shows here, before the change and a write.
+        noteRunningTasks(record, now, answers);
+        // A refused change still records what it counted, so a crash right after cannot give that time back.
+        const noted = serializeRoot(record);
+        let result: T;
+        try {
+          result = change(record, now, answers);
+        } catch (err) {
+          await atomicWrite(file, noted);
+          throw err;
+        }
+        await atomicWrite(file, serializeRoot(record));
+        return result;
+      });
     } catch (err) {
-      await atomicWrite(file, noted);
-      throw err;
+      if (!(err instanceof UnansweredQuestion)) throw err;
     }
-    await atomicWrite(file, serializeRoot(record));
-    return result;
-  });
+  }
+  throw new ToolError('SESSION_BUSY', `Root ${handle} was not changed: other servers kept joining it meanwhile; try again.`);
 }
 
 /** The latest time a root records, in epoch milliseconds; -Infinity without one. */
@@ -302,11 +367,12 @@ function noteMeasured(record: RootRecord, measured: RootTaskElapsed): void {
  * full note interval after the latest written time and they are noted up to there: at most one interval
  * too many per change, which fails closed. Their measured time, given later, only raises their times
  * further.
+ * @param answers - Which servers live, asked before the lock.
  * @param measured - A running task's measured time; applied after the check, so the drift of a
  * monotonic clock against the wall clock never reads as a clock set back.
  * @returns Now on the root's timeline.
  */
-function advanceRootClock(record: RootRecord, measured?: RootTaskElapsed): number {
+function advanceRootClock(record: RootRecord, answers: ProcessAnswers, measured?: RootTaskElapsed): number {
   const clock = Date.now() + clockOffsetMs(record);
   const written = latestRecordedMs(record);
   const reading = readHostClock();
@@ -318,7 +384,7 @@ function advanceRootClock(record: RootRecord, measured?: RootTaskElapsed): numbe
   // write does not find the clock behind it and charges no note interval.
   if (measured) noteMeasured(record, measured);
   let now = Math.max(clock, measuredNowMs ?? -Infinity, latestRecordedMs(record));
-  if (setBackUnmeasured && record.tasks.some(task => !task.endedAt && isRootTaskActive(task))) {
+  if (setBackUnmeasured && record.tasks.some(task => isRootTaskActive(task, answers))) {
     now = Math.max(now, written + ROOT_SEEN_INTERVAL_MS);
   }
   if (now > clock) record.clockOffsetMs = clockOffsetMs(record) + (now - clock);
@@ -332,8 +398,8 @@ function advanceRootClock(record: RootRecord, measured?: RootTaskElapsed): numbe
  * and after its server dies up to this note.
  * @param now - Now on the root's timeline, never before a recorded time.
  */
-function noteRunningTasks(record: RootRecord, now: number): void {
-  for (const task of record.tasks) if (!task.endedAt && isRootTaskActive(task)) task.seenAt = new Date(now).toISOString();
+function noteRunningTasks(record: RootRecord, now: number, answers: ProcessAnswers): void {
+  for (const task of runningTasks(record, answers)) task.seenAt = new Date(now).toISOString();
 }
 
 /** Minutes a continued session may run beyond `maxMinutes`; records before #228 have the default. */
@@ -345,14 +411,15 @@ export function rootGraceMinutes(root: RootRecord): number {
  * The running time of a root: the union of its tasks' intervals, so idle time between calls does not
  * count and tasks running side by side count once.
  * @param now - Reference time on the root's timeline, in epoch milliseconds; by default its now.
+ * @param answers - Which servers live; by default asked at once, which can start a program.
  * @returns Milliseconds.
  */
-export function rootRunningMs(root: RootRecord, now = rootNow(root)): number {
+export function rootRunningMs(root: RootRecord, now = rootNow(root), answers: ProcessAnswers = askNow): number {
   const intervals = root.tasks
     .map(task => {
       const start = Date.parse(task.startedAt);
       const seen = Date.parse(task.seenAt ?? task.startedAt);
-      const end = task.endedAt ? Date.parse(task.endedAt) : isRootTaskActive(task) ? Math.max(now, seen) : seen;
+      const end = task.endedAt ? Date.parse(task.endedAt) : isRootTaskActive(task, answers) ? Math.max(now, seen) : seen;
       return [start, Math.max(start, end)] as const;
     })
     .filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && end > start)
@@ -393,21 +460,27 @@ export function rootTimeLimitError(record: Pick<RootRecord, 'rootHandle' | 'limi
 /**
  * Refuses a root that is cancelled or out of running time.
  * @param now - Now on the root's timeline.
+ * @param answers - Which servers live, asked before the lock.
  * @param continuation - The task continues a session of this root, which may use the grace minutes.
  * @returns The milliseconds of running time left to it.
  */
-function assertUsable(record: RootRecord, now: number, continuation = false): { remainingMs: number; baseRemainingMs: number } {
+function assertUsable(
+  record: RootRecord,
+  now: number,
+  answers: ProcessAnswers,
+  continuation = false,
+): { remainingMs: number; baseRemainingMs: number } {
   if (record.state === 'cancelled') throw new ToolError('ABORTED', `Root ${record.rootHandle} was cancelled.`);
   const grace = rootGraceMinutes(record);
-  const usedMs = rootRunningMs(record, now);
+  const usedMs = rootRunningMs(record, now, answers);
   const baseRemainingMs = record.limits.maxMinutes * 60_000 - usedMs;
   const remainingMs = baseRemainingMs + (continuation ? grace : 0) * 60_000;
   if (remainingMs > 0) return { remainingMs, baseRemainingMs };
   throw rootTimeLimitError(record, usedMs, continuation);
 }
 
-function assertFreeSlot(record: RootRecord): void {
-  const running = runningTasks(record).length;
+function assertFreeSlot(record: RootRecord, answers: ProcessAnswers): void {
+  const running = runningTasks(record, answers).length;
   if (running >= record.limits.maxConcurrent) {
     throw new ToolError('ROOT_LIMIT', `Root ${record.rootHandle} already runs ${running} tasks, its limit; wait for one to finish.`);
   }
@@ -432,8 +505,8 @@ function taskHasSession(task: RootTask, sessionHandle: string): boolean {
  * @returns The task's depth, its parent, named or inherited, its deadline, remaining times, continuation flag,
  * and `accountedAtMs` captured monotonically at the accounting point inside the lock (before the awaited write).
  * @throws `ROOT_LIMIT` at a limit, `ABORTED` for a cancelled root, `SESSION_BUSY` while the same task
- * is reserved, `INPUT_LIMIT` for a parent outside the root or another than a continued session has,
- * `SESSION_INVALID` without such a root.
+ * is reserved or when other servers kept joining the root meanwhile, `INPUT_LIMIT` for a parent
+ * outside the root or another than a continued session has, `SESSION_INVALID` without such a root.
  */
 export function reserveRootTask(
   handle: string,
@@ -447,17 +520,17 @@ export function reserveRootTask(
   continuation: boolean;
   accountedAtMs: number;
 }> {
-  return updateRoot(handle, (record, now) => {
+  return updateRoot(handle, (record, now, answers) => {
     // A continuation is classified once, here, and its entry keeps the class for its later rounds.
     // A seeded continuation has a fresh session, so it matches its predecessor by task handle (#330).
     const earlier =
       (request.continuesTask ? record.tasks.findLast(task => task.taskHandle === request.continuesTask) : undefined) ??
       (request.continues ? record.tasks.findLast(task => taskHasSession(task, request.continues!)) : undefined);
     const continuation = Boolean(earlier);
-    const { remainingMs, baseRemainingMs } = assertUsable(record, now, continuation);
+    const { remainingMs, baseRemainingMs } = assertUsable(record, now, answers, continuation);
     // Capture monotonic time at the accounting point inside the lock so lock wait is excluded and persistence is included.
     const accountedAtMs = (request.clock ?? (() => performance.now()))();
-    if (record.tasks.some(task => task.taskHandle === request.taskHandle && isRootTaskActive(task))) {
+    if (record.tasks.some(task => task.taskHandle === request.taskHandle && isRootTaskActive(task, answers))) {
       throw new ToolError('SESSION_BUSY', `Task ${request.taskHandle} is already starting in this root.`);
     }
     // A parent must exist before its child, so the tree has no cycle; a repeated handle could otherwise name itself.
@@ -479,7 +552,7 @@ export function reserveRootTask(
         throw new ToolError('ROOT_LIMIT', `Task ${request.parentTask} already has ${children.size} children, the limit of root ${handle}.`);
       }
     }
-    assertFreeSlot(record);
+    assertFreeSlot(record, answers);
     charge(record);
     const parentTask = request.parentTask ?? earlier?.parentTask;
     record.tasks.push({
@@ -515,10 +588,10 @@ export function bindRootTask(
   sessionHandle: string,
   writer?: { file: string; token: string },
 ): Promise<void> {
-  return updateRoot(handle, (record, now) => {
+  return updateRoot(handle, (record, now, answers) => {
     const task = record.tasks.findLast(entry => entry.taskHandle === taskHandle);
     if (!task) throw new ToolError('PROTOCOL_ERROR', `Task ${taskHandle} has no reservation in root ${handle}.`);
-    assertUsable(record, now, Boolean(task.continuation));
+    assertUsable(record, now, answers, Boolean(task.continuation));
     task.sessionHandle = sessionHandle;
     if (writer) task.writer = writer;
   });
@@ -531,9 +604,9 @@ export function bindRootTask(
  * @throws `ROOT_LIMIT` at a limit, `ABORTED` for a cancelled root.
  */
 export function reserveRootCall(handle: string, taskHandle?: string, sessionHandle?: string): Promise<void> {
-  return updateRoot(handle, (record, now) => {
+  return updateRoot(handle, (record, now, answers) => {
     const task = taskHandle ? record.tasks.findLast(entry => entry.taskHandle === taskHandle) : undefined;
-    assertUsable(record, now, Boolean(task?.continuation));
+    assertUsable(record, now, answers, Boolean(task?.continuation));
     charge(record);
     if (sessionHandle && task && !taskHasSession(task, sessionHandle)) {
       task.sessionHandles = [...(task.sessionHandles ?? []), sessionHandle];
@@ -573,14 +646,14 @@ export function endRootTask(handle: string, taskHandle: string, elapsedMs?: numb
 export function refundRootTask(handle: string, taskHandle: string, elapsedMs?: number): Promise<void> {
   return updateRoot(
     handle,
-    (record, now) => {
+    (record, now, answers) => {
       const index = record.tasks.findLastIndex(entry => entry.taskHandle === taskHandle && !entry.endedAt);
       if (index < 0) return;
       record.tasks[index]!.endedAt = new Date(now).toISOString();
-      const before = rootRunningMs(record, now);
+      const before = rootRunningMs(record, now, answers);
       record.tasks.splice(index, 1);
       // Later tasks start after it on the root's timeline, so its share cannot be counted twice.
-      record.refundedMs = (record.refundedMs ?? 0) + Math.max(0, before - rootRunningMs(record, now));
+      record.refundedMs = (record.refundedMs ?? 0) + Math.max(0, before - rootRunningMs(record, now, answers));
       record.calls = Math.max(0, record.calls - 1);
     },
     elapsedMs === undefined ? undefined : { taskHandle, elapsedMs },
@@ -679,6 +752,7 @@ export function pruneRoots(now = Date.now(), keep?: string): void {
     const file = path.join(rootsDir(), name);
     const root = parseRoot(file);
     if (!root || root.rootHandle === keep) return;
-    if (now - Date.parse(root.createdAt) >= ROOT_RETENTION_MS && !root.tasks.some(isRootTaskActive)) fs.rmSync(file, { force: true });
+    if (now - Date.parse(root.createdAt) >= ROOT_RETENTION_MS && !root.tasks.some(task => isRootTaskActive(task)))
+      fs.rmSync(file, { force: true });
   });
 }

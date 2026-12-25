@@ -2137,7 +2137,10 @@ takeover until the user deletes the record (#108). A final state the data direct
 temporary directory, which readers check, so a waiter learns the end (#121). Records store the process's identity beside the PID (boot id and start ticks on Linux, the system's start
 time elsewhere), so a reused PID does not look like the server; when the system does not tell it, the
 PID alone decides, which can only make a record look busy (#122). A server reads its own identity before it
-takes a storage lock whose holder may need it, since the first read can start a process (#417). Codex itself adds a trust entry for the directory to the user's
+takes a storage lock whose holder may need it, since the first read can start a process (#417). An update of a
+root also asks before the lock whether the servers of its unfinished tasks live, and under the lock it uses these
+answers alone: when the root then names a server nobody asked about, nothing is written and the update starts over,
+at most 64 times before it fails with `SESSION_BUSY` (#417). Codex itself adds a trust entry for the directory to the user's
 `~/.codex/config.toml` on every `workspace-write` thread, also an ephemeral one; no thread
 parameter prevents it (#124). Accepted by owner decision 2026-11-02:
 CoAgent8 leaves the entry, because removing it would edit another tool's configuration while it may
