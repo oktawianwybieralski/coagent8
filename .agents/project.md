@@ -199,7 +199,7 @@ numbers, not internal identifiers.
 | Dependency boundaries | `npm run check:dependencies` |
 | Tests | `npm test` (all), `node tests/run.cjs <file>...` (focused) |
 | Build | `npm run build` |
-| Windows job helper | `cargo build --release --examples --bins` in `native/coagent8-job` (tests on Windows), `node tooling/scripts/build-job-helper.cjs` (package) |
+| Windows job helper | `cargo build --release --examples --bins` in `native/coagent8-job` (tests on Windows), `node tooling/scripts/stage-job-helper.cjs` (package as CI and a release make it), `node tooling/scripts/build-job-helper.cjs` (local build) |
 | API documentation | `npm run docs` |
 | Package | `npm pack --dry-run`, `npm run test:consumer`, `npm run package:vscode` |
 | Changelog | `npm run changelog:check`, `npm run changelog:check -- --with-commit "<PR title>"` |

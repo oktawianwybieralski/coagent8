@@ -30,7 +30,7 @@ function npmRun(args, cwd = root) {
     .digest('hex');
   if (existing) assert.equal(hash, pack.sha256, 'Existing artifact hash');
   else await fsp.writeFile(tarball + '.manifest.json', JSON.stringify({ ...pack, sha256: hash }, null, 2));
-  // WINDOWS-001d: what tooling/scripts/build-job-helper.cjs staged is packed; a release requires both.
+  // WINDOWS-001d: the helpers staged in .artifacts/job-helper/ are packed; a release requires both.
   const stagedHelpers = path.join(root, '.artifacts', 'job-helper');
   const jobHelpers = (fs.existsSync(stagedHelpers) ? fs.readdirSync(stagedHelpers) : []).map(dir => `dist/${dir}/coagent8-job.exe`);
   if (process.env.coagent8_REQUIRE_JOB_HELPERS) {
