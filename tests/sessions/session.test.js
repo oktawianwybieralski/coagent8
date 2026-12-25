@@ -955,57 +955,8 @@ test('snapshotName persists on session records and rejects invalid path characte
   await assert.rejects(updateSession(sess.sessionHandle, { snapshotName: 'a/b' }), /Invalid session update/);
 });
 
-test('hasActiveSessionTurns honours coagent8_SESSIONS_DIR and coagent8_SESSIONS overrides', async t => {
-  const { hasActiveSessionTurns } = require('../../src/sessions/activity.ts');
-  const overrideRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-sessions-override-'));
-  const unusedDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-unused-datadir-'));
-  t.after(() => {
-    fs.rmSync(overrideRoot, { recursive: true, force: true });
-    fs.rmSync(unusedDataDir, { recursive: true, force: true });
-  });
-
-  const activeDir = path.join(overrideRoot, 'custom-sessions');
-  fs.mkdirSync(activeDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(activeDir, 'syn_sess_override_1.json'),
-    JSON.stringify({
-      sessionHandle: 'syn_sess_override_1',
-      activeTurnAt: Date.now(),
-      activePid: process.pid,
-    }),
-  );
-
-  const prevDir = process.env.coagent8_SESSIONS_DIR;
-  const prevSessions = process.env.coagent8_SESSIONS;
-  t.after(() => {
-    if (prevDir === undefined) delete process.env.coagent8_SESSIONS_DIR;
-    else process.env.coagent8_SESSIONS_DIR = prevDir;
-    if (prevSessions === undefined) delete process.env.coagent8_SESSIONS;
-    else process.env.coagent8_SESSIONS = prevSessions;
-  });
-
-  delete process.env.coagent8_SESSIONS;
-  process.env.coagent8_SESSIONS_DIR = activeDir;
-  assert.equal(hasActiveSessionTurns(unusedDataDir), true, 'honours coagent8_SESSIONS_DIR');
-
-  delete process.env.coagent8_SESSIONS_DIR;
-  const jsonSessions = path.join(overrideRoot, 'from-json', 'sessions');
-  fs.mkdirSync(jsonSessions, { recursive: true });
-  fs.writeFileSync(
-    path.join(jsonSessions, 'syn_sess_override_2.json'),
-    JSON.stringify({
-      sessionHandle: 'syn_sess_override_2',
-      activeTurnAt: Date.now(),
-      activePid: process.pid,
-    }),
-  );
-  process.env.coagent8_SESSIONS = path.join(overrideRoot, 'from-json', 'legacy.json');
-  assert.equal(hasActiveSessionTurns(unusedDataDir), true, 'honours coagent8_SESSIONS');
-});
-
-test('hasActiveServerCalls and hasRunningTasks track nested beginServerActivity and ignore dead PIDs', async t => {
+test('hasActiveServerCalls tracks nested beginServerActivity and ignores dead PIDs', async t => {
   const { beginServerActivity, hasActiveServerCalls } = require('../../src/sessions/activity.ts');
-  const { hasRunningTasks } = require('../../src/sessions/tasks.ts');
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-activity-reg-'));
   const prevDir = process.env.coagent8_DIR;
   const prevSessions = process.env.coagent8_SESSIONS;
@@ -1028,19 +979,18 @@ test('hasActiveServerCalls and hasRunningTasks track nested beginServerActivity 
   const activityDir = path.join(dataDir, 'activity');
   const files = fs.readdirSync(activityDir).filter(f => f.endsWith('.json'));
   assert.equal(files.length, 1);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(activityDir, files[0]), 'utf8')).active, 2);
+  const written = JSON.parse(fs.readFileSync(path.join(activityDir, files[0]), 'utf8'));
+  assert.equal(written.active, 2);
+  assert.equal(written.storage, 'files-0.8');
   assert.equal(hasActiveServerCalls(dataDir), true);
-  assert.equal(hasRunningTasks(dataDir), true);
 
   done1();
   done1(); // idempotent
   assert.equal(JSON.parse(fs.readFileSync(path.join(activityDir, files[0]), 'utf8')).active, 1);
-  assert.equal(hasRunningTasks(dataDir), true);
 
   done2();
   assert.equal(fs.readdirSync(activityDir).filter(f => f.endsWith('.json')).length, 0);
   assert.equal(hasActiveServerCalls(dataDir), false);
-  assert.equal(hasRunningTasks(dataDir), false);
 
   // Dead PID activity file is ignored
   fs.writeFileSync(
@@ -1048,7 +998,6 @@ test('hasActiveServerCalls and hasRunningTasks track nested beginServerActivity 
     JSON.stringify({ pid: 99999999, identity: 'dead', active: 1, updatedAt: Date.now() }),
   );
   assert.equal(hasActiveServerCalls(dataDir), false);
-  assert.equal(hasRunningTasks(dataDir), false);
 });
 
 test('beginServerActivity retries renameSync on EPERM and EBUSY', t => {
@@ -1103,4 +1052,88 @@ test('projectInstructionsHash sets, clears on undefined, and rejects non-SHA-256
   assert.equal(getSession(sess.sessionHandle).projectInstructionsHash, undefined);
 
   await assert.rejects(() => updateSession(sess.sessionHandle, { projectInstructionsHash: 'not-a-hash' }), /Invalid session update/);
+});
+
+test('a required activity file that cannot be written is an error that leaves nothing counted (#379)', t => {
+  const { beginServerActivity, hasActiveServerCalls } = require('../../src/sessions/activity.ts');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-activity-blocked-'));
+  const prevDir = process.env.coagent8_DIR;
+  process.env.coagent8_DIR = dataDir;
+  t.after(() => {
+    if (prevDir === undefined) delete process.env.coagent8_DIR;
+    else process.env.coagent8_DIR = prevDir;
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  // A file where the directory belongs: no record can be written.
+  const activityDir = path.join(dataDir, 'activity');
+  fs.writeFileSync(activityDir, '');
+
+  const optional = beginServerActivity();
+  optional();
+  assert.throws(() => beginServerActivity({ required: true }), { code: 'PROCESS_ERROR', message: /no turn was started/ });
+
+  fs.rmSync(activityDir);
+  const done = beginServerActivity({ required: true });
+  const [file] = fs.readdirSync(activityDir);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(activityDir, file), 'utf8')).active, 1);
+  done();
+  assert.equal(hasActiveServerCalls(dataDir), false);
+});
+
+test('an activity file that cannot be read counts as busy only while the process its name gives lives (#379)', t => {
+  const { spawn } = require('node:child_process');
+  const { hasActiveServerCalls, processIdentity } = require('../../src/sessions/activity.ts');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-activity-unread-'));
+  const activityDir = path.join(dataDir, 'activity');
+  fs.mkdirSync(activityDir);
+  const server = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  t.after(() => {
+    t.mock.restoreAll();
+    server.kill();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  const inName = identity => identity.replace(/[^A-Za-z0-9._-]/g, '_');
+  const only = (name, content) => {
+    fs.rmSync(activityDir, { recursive: true, force: true });
+    fs.mkdirSync(activityDir);
+    fs.writeFileSync(path.join(activityDir, name), content);
+    return hasActiveServerCalls(dataDir);
+  };
+
+  for (const pid of [server.pid, process.pid]) {
+    const identity = processIdentity(pid, true);
+    assert.ok(identity, 'the system tells the identity');
+    assert.equal(only(`${pid}-${inName(identity)}.json`, '{"pid":'), true, 'cut content, live process');
+    assert.equal(only(`${pid}-${inName(identity)}.json`, '{}'), true, 'no record in it, live process');
+    assert.equal(only(`${pid}-pid.json`, ''), true, 'no identity in the name: the PID decides');
+    assert.equal(only(`${pid}-an_earlier_process.json`, ''), false, 'the PID was reused');
+  }
+  assert.equal(only('99999999-pid.json', '{"pid":'), false, 'dead process');
+  assert.equal(only('notes.json', '{"pid":'), false, 'not a record of a server');
+  assert.equal(only(`${server.pid}-pid.json.1.abc.tmp`, '{"pid":'), false, 'a temporary file is no record');
+
+  // A valid record with nothing active, refused by the system: the name decides.
+  const idle = JSON.stringify({ pid: server.pid, identity: null, active: 0 });
+  const open = fs.openSync;
+  for (const code of ['EPERM', 'EBUSY']) {
+    t.mock.method(fs, 'openSync', () => {
+      throw Object.assign(new Error(code), { code });
+    });
+    assert.equal(only(`${server.pid}-pid.json`, idle), true, code);
+    t.mock.restoreAll();
+  }
+  // Refused once, as while it is replaced: the retry reads it.
+  let refusals = 1;
+  t.mock.method(fs, 'openSync', (...args) => {
+    if (refusals-- > 0) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    return open(...args);
+  });
+  assert.equal(only(`${server.pid}-pid.json`, idle), false, 'the retried read decides');
+  t.mock.restoreAll();
+
+  // Listed, then removed before the read.
+  fs.rmSync(activityDir, { recursive: true, force: true });
+  fs.mkdirSync(activityDir);
+  t.mock.method(fs, 'readdirSync', () => [`${server.pid}-pid.json`]);
+  assert.equal(hasActiveServerCalls(dataDir), false, 'vanished');
 });

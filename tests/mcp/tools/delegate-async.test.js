@@ -21,7 +21,7 @@ const { handleSession, handleCancelSession } = require('../../../src/mcp/tools/s
 const { saveConfig } = require('../../../src/config.ts');
 const { stopActiveDelegations } = require('../../../src/execution/delegation.ts');
 require('../../../src/execution/controller.ts').composeExecutionCancellation();
-const { ownProcessIdentity } = require('../../../src/sessions/activity.ts');
+const { hasActiveServerCalls, ownProcessIdentity } = require('../../../src/sessions/activity.ts');
 const { readTask, writeFinalTask, writeTask, createTaskHandle, pruneTasks } = require('../../../src/sessions/tasks.ts');
 const { runWaitCli } = require('../../../src/sessions/wait-cli.ts');
 const { WRITER_RECORD_FILE } = require('../../../src/sessions/writer.ts');
@@ -78,6 +78,9 @@ test('delegate returns the task while the worker runs, then the result carries t
   assert.equal(wakeup, 'background_wait');
   assert.deepEqual(waitArgv.slice(-6), ['wait', '--data-dir', process.env.coagent8_DIR, '--notes-dir', endNotesDir(), taskHandle]);
   assert.match(started.content[0].text, /Start wait_argv now as a background command/);
+
+  // The call has returned: the task itself keeps the server seen as busy (#379).
+  assert.equal(hasActiveServerCalls(process.env.coagent8_DIR), true);
 
   const task = await finished(taskHandle);
   assert.equal(task.state, 'completed');

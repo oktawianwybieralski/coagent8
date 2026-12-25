@@ -6,6 +6,7 @@ const vm = require('node:vm');
 const esbuild = require('esbuild');
 const fs = require('node:fs');
 const os = require('node:os');
+const { bundleOptions } = require('../../tooling/scripts/build-vscode.cjs');
 
 /** A configuration change event with VS Code's semantics: a section matches itself and its parents. */
 // Windows can refuse a directory read for a moment while another test process holds it (#119).
@@ -27,6 +28,20 @@ function affects(...changed) {
     },
   };
 }
+
+/** An activity record for this live process, with no process identity and no `storage`. */
+function activityRecord() {
+  return { pid: process.pid, identity: null, active: 1, updatedAt: Date.now() };
+}
+
+/** Marks work as running in a data directory; the returned function ends it. */
+function writeActivity(dataDir) {
+  const file = path.join(dataDir, 'activity', `${process.pid}-test.json`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(activityRecord()));
+  return () => fs.rmSync(file);
+}
+
 const LABELS = { codex: 'Codex CLI', claude: 'Claude Code CLI', agy: 'Antigravity CLI' };
 const VENDORS = { codex: 'openai.chatgpt', claude: 'anthropic.claude-code', agy: 'google.google-antigravity' };
 const SEPARATOR = -1;
@@ -3258,16 +3273,8 @@ test('the profile mcp.json entry starts the bundled server, follows configuratio
       }
     },
   };
-  const output = esbuild.buildSync({
-    entryPoints: [path.resolve(__dirname, '../..', 'extensions/vscode/src/extension.ts')],
-    bundle: true,
-    write: false,
-    platform: 'node',
-    target: 'node24',
-    format: 'cjs',
-    external: ['vscode'],
-    mainFields: ['module', 'main'],
-  }).outputFiles[0].text;
+  const [extensionBundle] = bundleOptions(path.resolve(__dirname, '../..'), os.tmpdir());
+  const output = esbuild.buildSync({ ...extensionBundle, write: false }).outputFiles[0].text;
   const module = { exports: {} };
   vm.runInNewContext(output, {
     module,
@@ -4586,21 +4593,7 @@ test('extensions.onDidChange defers runtime switch while a CoAgent8 task is runn
     runtimeSwitchTimings: { pollMs: 25 },
     onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, getDefinitionChanges, notifications }) => {
       const pointerFile = path.join(homeDir, '.coagent8', 'runtime', 'current', 'pointer.json');
-      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
-      fs.mkdirSync(tasksDir, { recursive: true });
-      const taskFile = path.join(tasksDir, 'task_0123456789abcdef0123456789abcdef.json');
-      const taskRecord = {
-        schemaVersion: 1,
-        taskHandle: 'task_0123456789abcdef0123456789abcdef',
-        state: 'running',
-        workspace: homeDir,
-        sessionHandle: 'sess_test',
-        backend: 'agy',
-        model: null,
-        serverPid: process.pid,
-        startedAt: new Date().toISOString(),
-      };
-      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+      const endActivity = writeActivity(path.join(homeDir, '.coagent8'));
       fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
 
       const pending = fireExtensionsChange();
@@ -4609,7 +4602,7 @@ test('extensions.onDidChange defers runtime switch while a CoAgent8 task is runn
       definitionChangesWhileRunning = getDefinitionChanges();
       notificationsWhileRunning = notifications.filter(item => item.message.includes('switched to the newly installed build')).length;
 
-      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      endActivity();
       await pending;
       pointerAfterFinish = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
     },
@@ -4710,21 +4703,7 @@ test('config refresh during deferred runtime switch keeps serving old bundle unt
     runtimeSwitchTimings: { pollMs: 25 },
     onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, fireConfigurationChange, provideMcpServerDefinitions }) => {
       const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
-      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
-      fs.mkdirSync(tasksDir, { recursive: true });
-      const taskFile = path.join(tasksDir, 'task_11111111111111111111111111111111.json');
-      const taskRecord = {
-        schemaVersion: 1,
-        taskHandle: 'task_11111111111111111111111111111111',
-        state: 'running',
-        workspace: homeDir,
-        sessionHandle: 'sess_cfg',
-        backend: 'agy',
-        model: null,
-        serverPid: process.pid,
-        startedAt: new Date().toISOString(),
-      };
-      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+      const endActivity = writeActivity(path.join(homeDir, '.coagent8'));
       fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
 
       const pending = fireExtensionsChange();
@@ -4739,7 +4718,7 @@ test('config refresh during deferred runtime switch keeps serving old bundle unt
       defDuringWait = provideMcpServerDefinitions();
       fs.writeFileSync(mcpFile, savedMcpText);
 
-      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      endActivity();
       await pending;
       mcpAfterSwitch = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
     },
@@ -4785,28 +4764,12 @@ test('refused pinned digest is cached and not retried until pin changes (#295)',
       blockedReportsAfterFirst = reports.filter(line => line.includes('pinned-blocked')).length;
 
       // Start a running task and fire onDidChange again: refused digest must be skipped immediately without waiting.
-      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
-      fs.mkdirSync(tasksDir, { recursive: true });
-      const taskFile = path.join(tasksDir, 'task_22222222222222222222222222222222.json');
-      fs.writeFileSync(
-        taskFile,
-        JSON.stringify({
-          schemaVersion: 1,
-          taskHandle: 'task_22222222222222222222222222222222',
-          state: 'running',
-          workspace: homeDir,
-          sessionHandle: 'sess_pin',
-          backend: 'agy',
-          model: null,
-          serverPid: process.pid,
-          startedAt: new Date().toISOString(),
-        }),
-      );
+      const endActivity = writeActivity(path.join(homeDir, '.coagent8'));
       await fireExtensionsChange();
       blockedReportsAfterSecond = reports.filter(line => line.includes('pinned-blocked')).length;
 
       // Once task finishes and pin is removed, a subsequent onDidChange switches to digestV2.
-      fs.rmSync(taskFile);
+      endActivity();
       await unpinRuntime(homeDir, 'current');
       await fireExtensionsChange();
       const pointerFile = path.join(homeDir, '.coagent8', 'runtime', 'current', 'pointer.json');
@@ -4825,7 +4788,7 @@ test('refused pinned digest is cached and not retried until pin changes (#295)',
   assert.equal(result.definitionChanges, 1);
 });
 
-test('running session turn (review/consult) defers runtime switch until activeTurnAt clears (#295)', async () => {
+test('session and task records without an activity file do not defer a runtime switch (#379)', async () => {
   const { createHash } = require('node:crypto');
   const makeFixtureBundle = marker =>
     [
@@ -4838,52 +4801,38 @@ test('running session turn (review/consult) defers runtime switch until activeTu
       "  else if (msg.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
       '});',
     ].join('\n');
-  const bundleV1 = makeFixtureBundle('sess-turn-1');
-  const bundleV2 = makeFixtureBundle('sess-turn-2');
-  const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
+  const bundleV1 = makeFixtureBundle('records-1');
+  const bundleV2 = makeFixtureBundle('records-2');
   const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
 
-  let pointerWhileActive;
-  let defChangesWhileActive;
-  let pointerAfterClear;
+  let pointerAfter;
   const result = await runExtension({
     activationOnly: true,
     runtimeBundle: bundleV1,
     runtimeSwitchTimings: { pollMs: 25 },
-    onAfterActivate: async ({ extensionRoot, homeDir, storage, fireExtensionsChange, getDefinitionChanges }) => {
+    onAfterActivate: async ({ extensionRoot, homeDir, storage, fireExtensionsChange }) => {
       const pointerFile = path.join(homeDir, '.coagent8', 'runtime', 'current', 'pointer.json');
-      const sessionsDir = path.join(storage, 'sessions');
-      fs.mkdirSync(sessionsDir, { recursive: true });
-      const sessionFile = path.join(sessionsDir, 'syn_sess_review_1.json');
-      const record = {
-        handle: 'syn_sess_review_1',
-        activePid: process.pid,
-        activeTurnAt: Date.now(),
-        state: 'running',
-      };
-      fs.writeFileSync(sessionFile, JSON.stringify(record));
+      // Records that say "running" under a live process: the database will hold these, so they are not read.
+      for (const dataDir of [storage, path.join(homeDir, '.coagent8')]) {
+        fs.mkdirSync(path.join(dataDir, 'sessions'), { recursive: true });
+        fs.writeFileSync(
+          path.join(dataDir, 'sessions', 'syn_sess_records_1.json'),
+          JSON.stringify({ activePid: process.pid, activeTurnAt: Date.now() }),
+        );
+        fs.mkdirSync(path.join(dataDir, 'delegations'), { recursive: true });
+        fs.writeFileSync(
+          path.join(dataDir, 'delegations', 'task_22222222222222222222222222222222.json'),
+          JSON.stringify({ state: 'running', serverPid: process.pid, startedAt: new Date().toISOString() }),
+        );
+      }
       fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
-
-      const pending = fireExtensionsChange();
-      await new Promise(resolve => setTimeout(resolve, 90));
-      pointerWhileActive = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
-      defChangesWhileActive = getDefinitionChanges();
-
-      fs.writeFileSync(sessionFile, JSON.stringify({ ...record, activePid: null, activeTurnAt: null, state: 'idle' }));
-      await pending;
-      pointerAfterClear = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      await fireExtensionsChange();
+      pointerAfter = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
     },
   });
 
-  assert.equal(pointerWhileActive.digest, digestV1);
-  assert.equal(defChangesWhileActive, 0);
-  assert.equal(pointerAfterClear.digest, digestV2);
+  assert.equal(pointerAfter.digest, digestV2);
   assert.equal(result.definitionChanges, 1);
-  assert.ok(
-    result.notifications.some(
-      item => item.message === 'A new CoAgent8 build is installed; it starts when the running CoAgent8 tasks finish.',
-    ),
-  );
 });
 
 test('recheck before changed.fire() defers restart if a task starts during runtime verification (#295)', async () => {
@@ -4902,32 +4851,22 @@ test('recheck before changed.fire() defers restart if a task starts during runti
   let defChangesWhileLateTaskRuns;
   let result;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-recheck-home-'));
-  const taskFile = path.join(home, '.coagent8', 'delegations', 'task_33333333333333333333333333333333.json');
-  const taskPayload = JSON.stringify({
-    schemaVersion: 1,
-    taskHandle: 'task_33333333333333333333333333333333',
-    state: 'running',
-    workspace: home,
-    sessionHandle: 'sess_late',
-    backend: 'agy',
-    model: null,
-    serverPid: process.pid,
-    startedAt: new Date().toISOString(),
-  });
-  // This bundle writes a running task file during the MCP verification probe, simulating a task starting mid-switch.
+  const activityFile = path.join(home, '.coagent8', 'activity', `${process.pid}-late.json`);
+  const activityPayload = JSON.stringify(activityRecord());
+  // This bundle writes an activity file during the MCP verification probe, simulating a task starting mid-switch.
   const bundleV2 = [
     '// recheck-2',
     "const fs = require('node:fs');",
     "const path = require('node:path');",
-    `const taskFile = ${JSON.stringify(taskFile)};`,
-    `const taskPayload = ${JSON.stringify(taskPayload)};`,
+    `const activityFile = ${JSON.stringify(activityFile)};`,
+    `const activityPayload = ${JSON.stringify(activityPayload)};`,
     "const rl = require('node:readline').createInterface({ input: process.stdin });",
     "rl.on('line', line => {",
     '  if (!line.trim()) return;',
     '  const msg = JSON.parse(line);',
     "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'coagent8' } } }) + '\\n');",
     "  else if (msg.method === 'tools/list') {",
-    '    if (!fs.existsSync(taskFile)) { fs.mkdirSync(path.dirname(taskFile), { recursive: true }); fs.writeFileSync(taskFile, taskPayload); }',
+    '    if (!fs.existsSync(activityFile)) { fs.mkdirSync(path.dirname(activityFile), { recursive: true }); fs.writeFileSync(activityFile, activityPayload); }',
     "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'doctor' }] } }) + '\\n');",
     '  }',
     '});',
@@ -4943,17 +4882,15 @@ test('recheck before changed.fire() defers restart if a task starts during runti
       onAfterActivate: async ({ extensionRoot, fireExtensionsChange, getDefinitionChanges }) => {
         fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
         const pending = fireExtensionsChange();
-        // Wait until the probe has created the late task file, then confirm changed.fire() is still held back.
-        for (let i = 0; i < 100 && !fs.existsSync(taskFile); i++) {
+        // Wait until the probe has created the late activity file, then confirm changed.fire() is still held back.
+        for (let i = 0; i < 100 && !fs.existsSync(activityFile); i++) {
           await new Promise(resolve => setTimeout(resolve, 20));
         }
-        assert.ok(fs.existsSync(taskFile), 'probe created the late running task');
+        assert.ok(fs.existsSync(activityFile), 'probe created the late activity file');
         await new Promise(resolve => setTimeout(resolve, 90));
         defChangesWhileLateTaskRuns = getDefinitionChanges();
-        fs.writeFileSync(
-          taskFile,
-          JSON.stringify({ ...JSON.parse(taskPayload), state: 'completed', finishedAt: new Date().toISOString() }),
-        );
+        // Kept with nothing active: a later probe writes the file only where there is none.
+        fs.writeFileSync(activityFile, JSON.stringify({ ...activityRecord(), active: 0 }));
         await pending;
       },
     });
@@ -4977,28 +4914,14 @@ test('remote window defers changed.fire() on changed bundle while a CoAgent8 tas
     runtimeBundle: bundleV1,
     runtimeSwitchTimings: { pollMs: 25 },
     onAfterActivate: async ({ extensionRoot, storage, fireExtensionsChange, getDefinitionChanges }) => {
-      const tasksDir = path.join(storage, 'delegations');
-      fs.mkdirSync(tasksDir, { recursive: true });
-      const taskFile = path.join(tasksDir, 'task_55555555555555555555555555555555.json');
-      const taskRecord = {
-        schemaVersion: 1,
-        taskHandle: 'task_55555555555555555555555555555555',
-        state: 'running',
-        workspace: storage,
-        sessionHandle: 'syn_sess_remote_1',
-        backend: 'agy',
-        model: null,
-        serverPid: process.pid,
-        startedAt: new Date().toISOString(),
-      };
-      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+      const endActivity = writeActivity(storage);
       fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
 
       const pending = fireExtensionsChange();
       await new Promise(resolve => setTimeout(resolve, 90));
       defChangesWhileRunning = getDefinitionChanges();
 
-      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      endActivity();
       await pending;
     },
   });
@@ -5040,21 +4963,7 @@ test('activation replaces an unpinned equal-version pointer without waiting for 
     const pointerFile = path.join(home, '.coagent8', 'runtime', 'current', 'pointer.json');
     assert.equal(JSON.parse(fs.readFileSync(pointerFile, 'utf8')).digest, digestV1);
 
-    const tasksDir = path.join(home, '.coagent8', 'delegations');
-    fs.mkdirSync(tasksDir, { recursive: true });
-    const taskFile = path.join(tasksDir, 'task_44444444444444444444444444444444.json');
-    const taskRecord = {
-      schemaVersion: 1,
-      taskHandle: 'task_44444444444444444444444444444444',
-      state: 'running',
-      workspace: home,
-      sessionHandle: 'syn_sess_act_1',
-      backend: 'agy',
-      model: null,
-      serverPid: process.pid,
-      startedAt: new Date().toISOString(),
-    };
-    fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+    const endActivity = writeActivity(path.join(home, '.coagent8'));
 
     let pointerAtActivate;
     const result = await runExtension({
@@ -5151,21 +5060,7 @@ test('remote window provider serves cached servingBundle digest while task defer
     runtimeSwitchTimings: { pollMs: 25 },
     onAfterActivate: async ({ extensionRoot, storage, fireExtensionsChange, provideMcpServerDefinitions }) => {
       const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
-      const tasksDir = path.join(storage, 'delegations');
-      fs.mkdirSync(tasksDir, { recursive: true });
-      const taskFile = path.join(tasksDir, 'task_66666666666666666666666666666666.json');
-      const taskRecord = {
-        schemaVersion: 1,
-        taskHandle: 'task_66666666666666666666666666666666',
-        state: 'running',
-        workspace: storage,
-        sessionHandle: 'syn_sess_remote_def',
-        backend: 'agy',
-        model: null,
-        serverPid: process.pid,
-        startedAt: new Date().toISOString(),
-      };
-      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+      const endActivity = writeActivity(storage);
       fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
 
       const pending = fireExtensionsChange();
@@ -5176,7 +5071,7 @@ test('remote window provider serves cached servingBundle digest while task defer
       defDuringWait = provideMcpServerDefinitions();
       fs.writeFileSync(mcpFile, savedMcpText);
 
-      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      endActivity();
       await pending;
 
       fs.rmSync(mcpFile);
@@ -5332,21 +5227,7 @@ test('remote window copies and verifies job helper beside immutable storage runt
 
 test('activation initial syncProfile defers writing mcp.json while a task runs and retries after it finishes (#295)', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-act-defer-'));
-  const tasksDir = path.join(home, '.coagent8', 'delegations');
-  fs.mkdirSync(tasksDir, { recursive: true });
-  const taskFile = path.join(tasksDir, 'task_77777777777777777777777777777777.json');
-  const taskRecord = {
-    schemaVersion: 1,
-    taskHandle: 'task_77777777777777777777777777777777',
-    state: 'running',
-    workspace: home,
-    sessionHandle: 'syn_sess_act_defer',
-    backend: 'agy',
-    model: null,
-    serverPid: process.pid,
-    startedAt: new Date().toISOString(),
-  };
-  fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+  const endActivity = writeActivity(path.join(home, '.coagent8'));
 
   let mcpExistedWhileRunning;
   let mcpExistsAfterFinish = false;
@@ -5358,7 +5239,7 @@ test('activation initial syncProfile defers writing mcp.json while a task runs a
       onAfterActivate: async ({ extensionRoot }) => {
         const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
         mcpExistedWhileRunning = fs.existsSync(mcpFile);
-        fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+        endActivity();
         for (let i = 0; i < 40 && !fs.existsSync(mcpFile); i++) {
           await new Promise(resolve => setTimeout(resolve, 25));
         }
@@ -5434,21 +5315,7 @@ test('client extension path change during a running task defers syncProfile and 
     runtimeSwitchTimings: { pollMs: 25 },
     onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, getDefinitionChanges, setVendorExtensions }) => {
       const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
-      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
-      fs.mkdirSync(tasksDir, { recursive: true });
-      const taskFile = path.join(tasksDir, 'task_88888888888888888888888888888888.json');
-      const taskRecord = {
-        schemaVersion: 1,
-        taskHandle: 'task_88888888888888888888888888888888',
-        state: 'running',
-        workspace: homeDir,
-        sessionHandle: 'syn_sess_client_path_1',
-        backend: 'agy',
-        model: null,
-        serverPid: process.pid,
-        startedAt: new Date().toISOString(),
-      };
-      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+      const endActivity = writeActivity(path.join(homeDir, '.coagent8'));
 
       setVendorExtensions(['openai.chatgpt']);
       const pending = fireExtensionsChange();
@@ -5457,7 +5324,7 @@ test('client extension path change during a running task defers syncProfile and 
       defChangesWhileRunning = getDefinitionChanges();
       mcpPathsWhileRunning = JSON.parse(JSON.parse(fs.readFileSync(mcpFile, 'utf8')).servers.CoAgent8.env.coagent8_EXTENSION_PATHS);
 
-      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      endActivity();
       await pending;
       mcpPathsAfterFinish = JSON.parse(JSON.parse(fs.readFileSync(mcpFile, 'utf8')).servers.CoAgent8.env.coagent8_EXTENSION_PATHS);
     },
@@ -5483,21 +5350,7 @@ test('two extensions-change events in a row during a running task write nothing 
     runtimeSwitchTimings: { pollMs: 25 },
     onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, getDefinitionChanges, setVendorExtensions }) => {
       const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
-      const tasksDir = path.join(homeDir, '.coagent8', 'delegations');
-      fs.mkdirSync(tasksDir, { recursive: true });
-      const taskFile = path.join(tasksDir, 'task_99999999999999999999999999999999.json');
-      const taskRecord = {
-        schemaVersion: 1,
-        taskHandle: 'task_99999999999999999999999999999999',
-        state: 'running',
-        workspace: homeDir,
-        sessionHandle: 'syn_sess_client_path_2',
-        backend: 'agy',
-        model: null,
-        serverPid: process.pid,
-        startedAt: new Date().toISOString(),
-      };
-      fs.writeFileSync(taskFile, JSON.stringify(taskRecord));
+      const endActivity = writeActivity(path.join(homeDir, '.coagent8'));
 
       setVendorExtensions(['openai.chatgpt']);
       const pending1 = fireExtensionsChange();
@@ -5508,7 +5361,7 @@ test('two extensions-change events in a row during a running task write nothing 
       defChangesWhileRunning = getDefinitionChanges();
       mcpPathsWhileRunning = JSON.parse(JSON.parse(fs.readFileSync(mcpFile, 'utf8')).servers.CoAgent8.env.coagent8_EXTENSION_PATHS);
 
-      fs.writeFileSync(taskFile, JSON.stringify({ ...taskRecord, state: 'completed', finishedAt: new Date().toISOString() }));
+      endActivity();
       await Promise.all([pending1, pending2]);
       mcpPathsAfterFinish = JSON.parse(JSON.parse(fs.readFileSync(mcpFile, 'utf8')).servers.CoAgent8.env.coagent8_EXTENSION_PATHS);
     },
@@ -5602,4 +5455,18 @@ test('activation keeps the runtime while a CLI chat registration names a Node.js
   assert.match(result.errors[0], /registration of claude would stop starting/);
   assert.match(result.errors[0], REFUSAL);
   assert.match(result.errors[0], /coagent8 setup/);
+});
+
+test('the VS Code bundles do not load node:sqlite (#379)', async () => {
+  for (const options of bundleOptions(path.resolve(__dirname, '../..'), os.tmpdir())) {
+    const built = await buildRetryingLock({ ...options, write: false, metafile: true });
+    const loaded = Object.values(built.metafile.outputs).flatMap(output => output.imports.map(entry => entry.path));
+    assert.ok(loaded.includes('node:fs'), 'the list holds the built-ins the bundle loads');
+    assert.deepEqual(
+      loaded.filter(name => /^(node:)?sqlite$/.test(name)),
+      [],
+    );
+    // A load esbuild does not resolve, such as process.getBuiltinModule, still names the module.
+    assert.doesNotMatch(built.outputFiles[0].text, /["'`](node:)?sqlite["'`]/);
+  }
 });

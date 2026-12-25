@@ -415,7 +415,9 @@ export function createServer(options?: { clock?: MonotonicClock; onToolCall?: ()
       }
       const args = validateToolArguments(request.params.arguments, definition.inputSchema as Schema) as ToolArguments;
       const isSessionSend = name === CANONICAL_TOOL_NAMES.SESSION && args.action === 'send';
-      endActivity = beginServerActivity();
+      const startsTurns = isSessionSend || (executionNames.has(name) && !(name === CANONICAL_TOOL_NAMES.RUN && args.action === 'issue'));
+      // Refused here, before anything is reserved, when no activity file can show the turn (#379).
+      endActivity = beginServerActivity({ required: startsTurns });
 
       switch (name) {
         case CANONICAL_TOOL_NAMES.DOCTOR:
@@ -437,7 +439,6 @@ export function createServer(options?: { clock?: MonotonicClock; onToolCall?: ()
           break;
         }
       }
-      const startsTurns = isSessionSend || (executionNames.has(name) && !(name === CANONICAL_TOOL_NAMES.RUN && args.action === 'issue'));
       if (!startsTurns) {
         const { path: cwd } = await resolveWorkspace(args.workspace_path as string | undefined);
         // The issue action returns a bug report, not an execution result.
