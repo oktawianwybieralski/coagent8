@@ -108,9 +108,14 @@ function parseCompletedReview(raw: unknown): CompletedReview | undefined {
   };
 }
 const ownedTurns = new Map<string, string>();
-function parseSession(raw: unknown, handle: string): SessionRecord | null {
+/**
+ * The session a stored value holds, with what older versions left out filled in.
+ * @param raw - The parsed value; it is not changed.
+ * @returns Null when the value is no valid session of this handle.
+ */
+export function parseSession(raw: unknown, handle: string): SessionRecord | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const s = raw as SessionRecord;
+  const s = { ...(raw as SessionRecord) };
   if (
     s.sessionHandle !== handle ||
     !sanitizeHandle(handle) ||

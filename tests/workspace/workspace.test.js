@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { chooseWorkspace } = require('../../src/paths.ts');
+const { isSameOrInside } = require('../../src/workspace/identity.ts');
 
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-workspace-'));
 const project = path.join(base, 'project'),
@@ -11,6 +12,14 @@ const project = path.join(base, 'project'),
 fs.mkdirSync(path.join(project, 'src'), { recursive: true });
 fs.mkdirSync(other);
 test.after(() => fs.rmSync(base, { recursive: true, force: true }));
+
+test('workspace: a path is inside a directory by whole names, not by the beginning of one', () => {
+  for (const inside of ['', 'src', '..src', path.join('a', '..', 'b')])
+    assert.equal(isSameOrInside(path.join(project, inside), project), true, inside);
+  for (const outside of ['..', path.join('..', 'other'), path.join('..', 'project-2')])
+    assert.equal(isSameOrInside(path.join(project, outside), project), false, outside);
+  if (process.platform === 'win32') assert.equal(isSameOrInside('D:\\x', 'C:\\x'), false);
+});
 
 test('workspace: an explicit path wins over client roots and the server directory', () => {
   assert.deepEqual(chooseWorkspace(other, [project], project), { path: path.resolve(other), source: 'argument' });

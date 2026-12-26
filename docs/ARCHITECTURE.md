@@ -52,7 +52,7 @@ flowchart LR
 | src/sessions/ | Workspace/provider identity, continuation, leases, archive retention/pagination |
 | src/config.ts, src/config-overrides.ts, src/paths.ts | File/editor configuration, effective overrides and canonical paths |
 | src/security/, src/contracts/ | Answer/diagnostic redaction and shared event/error/result contracts |
-| src/storage/ | File locking, atomic writes, bounded file reads and the SQLite database |
+| src/storage/ | File leases, locks of the operating system, atomic writes, bounded file reads and the SQLite database |
 | src/diagnostics/ | Doctor and sanitized issue reports |
 | src/integrations/, extensions/vscode/ | Optional registration, backups/rollback, owned runtime and editor UI |
 
@@ -83,7 +83,7 @@ and is enforced by automated verification (`tooling/scripts/check-dependencies.c
 | review/ | Review input completeness, snapshot identity and verdict evaluation. Uses workspace/contracts; neither depends on MCP nor formats its envelope. |
 | config/ | Validated file/editor overrides and data/config locations. Uses contracts (including shared syntax validators), storage and security; no models/backends implementation, session service or policy execution. |
 | workspace/ | Workspace choice, canonical paths and bounded Git evidence collection. Uses contracts and runtime primitives; no sessions or MCP imports. MCP roots arrive as neutral data. |
-| storage/ | File locking, atomic writes, bounded file reads, and opening, schema and transactions of the SQLite database. No configuration, models, sessions, transports or application policy. |
+| storage/ | File leases, locks of the operating system, atomic writes, bounded file reads, and opening, schema and transactions of the SQLite database. No configuration, models, sessions, transports or application policy. |
 | security/ | Credential/diagnostic redaction, including safe stream boundaries. No history store, provider selection or transport dependencies. |
 | contracts/ | Shared provider identity, errors, events and execution/catalog/policy contracts. No implementation or SDK imports; domain-local types stay with their owner. |
 | diagnostics/ | Readiness and sanitized issue evidence composed from domain services/adapters. No MCP envelopes or dependency back from execution to diagnostic presentation. |
@@ -841,6 +841,146 @@ A test file runs on both stores when `tests/sqlite/` has a file of the same path
 and loads it; `tests/helpers/records.cjs` reads and changes stored records
 and histories in either one.
 
+### Migration of the 0.8 files
+
+No server uses this yet (#383).
+
+**Reading.** `readLegacyState` (`src/sessions/migration/legacy.ts`) reads the folders `sessions`,
+`delegations` and `history` that 0.8 writes, each given as a path, since they can have other names by then. It
+gives the records, then the histories, one after another with the time of the last write, and changes
+nothing on the disk: it takes no lock, cuts no torn line and keeps no cache, so nobody may write there meanwhile.
+
+- A record is given as it is stored, checked by the validator of its owner; an expired one is given too.
+- A history has every event that its log or its snapshot gives, whatever the times of the two files say: one of them
+  can be a restored copy, and a log that was begun next to a snapshot lacks the earlier events. An event that both have
+  comes once; of a message that both have, the later state counts. Where the snapshot has everything, the
+  history is the snapshot. A damaged log gives the events before its damaged line.
+- An event whose number is not greater than the one before it, which two processes writing to one session leave, gets
+  the next number.
+- What is wrong with a file, or why it is left out, comes as a finding with its name and the reason
+  (`LegacyReason`). A damaged record has its handle there.
+- A file that the system refuses to read is no finding: it is tried again for 2 s, and then the reading ends with
+  an error that names it.
+
+`tests/fixtures/migration/` holds what the published 0.8.3 and 0.8.4 stored with the fixture CLIs, and the
+script that records it. The time of each file is part of the data, because the retention counts from it and the file store
+reads the newer file of a history.
+
+**Import.** `importLegacyState` (`src/sessions/migration/import.ts`) creates the database of a data directory
+with everything the reader gives, as the initial content of a new database (see
+[SQLite database](#sqlite-database)): there is either no database or a complete one, so a failed import is repeated.
+The caller makes sure that no server writes to the old folders.
+
+- Records and events are stored in the layout of the stores. Tasks, roots and histories keep the time of the last
+  write of their files, so their retention goes on. A history keeps its sequence numbers and its revision; its events are not combined again.
+- A damaged record of a session, task or root, or a folder with its name, becomes a row that its reader refuses as damaged. So
+  a `request_id` stays taken, and the lookup of a root fails instead of lifting a limit.
+- Claims, locks, temporary files and the size cache are left out. End notes are not read: they answer for a
+  running or damaged task in every store.
+- Each item is read back through the store and compared, and at the end the rows of each table are counted. A
+  difference, or a listed file that is gone when it is to be read, ends the import with an error that names it.
+- The last transaction stores the entry `migration` in `meta`: the id of the migration, the time, the version, the
+  folders, the counts and the findings. `readMigrationEntry` reads and validates it.
+- An import that finds a database reports it when its entry has the same id, also when another process published
+  it in the same moment. With another id or no entry it is an error, and the database keeps its data.
+- Cancellation is noticed between two steps. Histories are stored in transactions of about 10 ms with turns of the
+  event loop between them; the parsing of one history, one record and a disk sync are not divided.
+
+**Moving.** `migrateLegacyState` (`src/sessions/migration/migrate.ts`) does the whole migration of a data directory.
+It returns once the database holds the old data and no server of 0.8 can write to the old folders; a later call only
+checks that. It puts these names on the disk:
+
+| Name | What it is |
+| --- | --- |
+| `<data>/migration.json` | The id, the folders, and the state: `intent` before the first folder is moved, `done` once the database is published, `exported` after an export |
+| `<folder>.backup-0.8-<id>` | The old folder as it was |
+| `<folder>` | The fence: a file with the id, the backup and the data directory, at which 0.8 fails |
+| `<folder>.fence-<id>` | A fence before `link` publishes it |
+| `<folder>.older-0.8-<id>-<n>-<name>` | A file that lost to a newer one of the same name |
+| `<data>/migration.lock`, `<sessions>.migration.lock` | The empty files of the two locks; they stay |
+
+The sequence runs under two [locks of the operating system](#locks-of-the-operating-system), first the one of the data
+directory and then the one beside the sessions folder, because several data directories can share that one. Another
+process waits up to 2 minutes for each of them, then gives up with `SESSION_BUSY` and has changed nothing. The steps are:
+
+1. Wait up to 30 s for running work, which is read from activity files, sessions, tasks and claims, and until the last
+   write is 5 s old.
+2. Write the intent, then move and fence `sessions`, look for running work again, and do the same with
+   `delegations` and `history`. Work that began meanwhile puts the folders back, and the wait goes on.
+3. Import from the backups, publish the database, and write `done`.
+
+A failure or a cancellation before the publication puts everything back, `sessions` last and then the intent. Moving
+the folders back needs no space on the disk. After the publication nothing is undone. When a process
+ends in between, however it ends, its locks are free, and the next call goes on from what it finds:
+
+| Intent | Database | Next step |
+| --- | --- | --- |
+| none | none | Begin; a backup without its folder and without a fence becomes the folder again |
+| `intent` | none | Go on: a moved folder gets its fence, one that was created again is merged into its backup, the newer file wins |
+| none or `intent` | with an entry | Put missing fences back and write `done`; an error when the intent has another id and its folders are moved |
+| `done` | with the same id | Nothing, or put a missing fence back; a folder that an old server created in its place is merged into the backup and not imported |
+| `done` | none, or of another id | Error; never a second import |
+| any | without an entry | Error |
+| `done` | retired | Error: the export has to be repeated |
+| none or `intent` | retired | Error; the export is refused as well, since no finished migration is recorded. The database keeps everything |
+| `exported` | any | Error, unless the caller asks for the data back; see the export below |
+| not valid | any | Error |
+
+A fence of another migration can stand at the sessions folder, since data directories can share it. Its backup is read
+and not changed; without that backup there are no sessions, and the entry says so. Only when that migration was
+interrupted before its database existed, and its data directory still exists, does this one take the folder over.
+
+**Exporting.** `exportLegacyState` (`src/sessions/migration/export.ts`) writes the database of a finished migration back
+to the old folders, where 0.8.3 and 0.8.4 go on with it. It adds these names:
+
+| Name | What it is |
+| --- | --- |
+| `<folder>.export-0.8-<id>` | The exported folder before it takes the place of the fence |
+| `coagent8.db.retired-<id>` | The database after the export, with its `-wal` and `-shm` if there are any |
+
+The id is the one of the migration. The sequence runs under the two locks of the migration:
+
+1. Wait as the migration does for running work, now from the activity of every other server and the sessions, tasks and
+   claims in the database.
+2. Retire the database in one transaction that looks for work in the records again: `user_version` becomes -1, and the
+   entry `export` in `meta` keeps the version before. Every connection that was opened without
+   `acceptRetired` fails from its next transaction on.
+3. Write the three folders beside their places, read them back with `readLegacyState` and compare them with the
+   database. Then the entry says that they are complete.
+4. For `delegations`, `history` and `sessions`, in this order, remove the fence and rename the folder into its place.
+   No turn of an old server starts without `sessions`.
+5. Write `exported`, and move the database aside. Windows refuses that while a program has it open; the database
+   then stays where it is, retired.
+
+A failure or a cancellation before the first fence is removed puts the database in use again and removes the written
+folders. Once the first fence is removed there is only forward: a repeated call goes on, and writes no folder again that is in its place.
+Until then neither version can use the data.
+
+Tasks, roots and histories keep the time of their last write; a session gets the one of its last use. What 0.8 cannot
+take is left out or changed, and the retired database keeps the whole. The report has a finding for it
+(`ExportFinding`), except for the mark `incomplete`. For example:
+
+- the mark `incomplete` of a usage, which 0.8.3 refuses;
+- a damaged record, which becomes a damaged file, so that its handle stays taken;
+- the result of a task that is longer than the 8 MiB 0.8 reads, which a note replaces;
+- the first events of a history that is longer than 10 MiB, and an earlier event of a message that is stored twice.
+
+A history is a log from its first event, because 0.8 goes on with the log. The snapshot beside it is
+written for the newest histories only as far as the files of all of them stay below the 100 MiB at which 0.8 removes some.
+
+When the fence at the sessions folder is of another data directory, the sessions go to `<data>/sessions`, and the
+report says so. When it stands at that very place, the export is refused before anything is changed.
+
+After an export `migrateLegacyState` fails until its caller sets `isAfterExport`, so that a client of the new version
+that is still open does not take the data back. With it, a retired database that is still in its place is moved
+aside, and a migration with a new id begins. If that one is undone, the state is `exported` again;
+when the disk is still too full to write that, it stays `intent`, and the next call goes on with the migration.
+The `exported` state records the folders that got the data. The migration after it refuses to begin when it is to read another
+sessions folder while the recorded one still exists, because the sessions in that one would be left out; both are named. When
+the recorded one is gone, the user has moved it, and the given folder is read.
+A folder that is missing then is empty, unless there is a backup of it that was last written after the export. Such a
+backup is of another data directory that was interrupted while it moved the shared sessions folder.
+
 ### History
 
 Archive writes are best-effort. Initial/periodic/final failures warn and preserve
@@ -901,6 +1041,23 @@ A sweep takes each history away through `updateRecord`, so whether a turn runs i
 and compared in it. A history whose session keeps beginning new turns meanwhile stays. A removal that makes room also
 checks in its transaction that room is still missing, so servers at the limit do not each remove a history for the same room.
 
+## Locks of the operating system
+
+`withProcessLock` (`src/storage/process-lock.ts`) runs a section that no other process may enter meanwhile, also when its
+process is stopped for hours. The leases of `lock.ts` cannot do that: one that was not renewed for 30 s is taken over, and
+the last change of its owner then comes after those of the new one. So they are for short sections, and this lock is for
+the [move of the data](#migration-of-the-08-files).
+
+SQLite takes the lock, with `BEGIN EXCLUSIVE` on a file of its own. The operating system holds it for the process and
+ends it with the process. The transaction is rolled back at the end, so the file stays empty, and its journal is in memory,
+so there is no other file. Waiting is a try with a pause of up to 200 ms after it.
+
+- The file is never deleted: on POSIX a process that waits on a deleted file would get a lock that nobody else sees.
+- Nothing else in the process opens it: on POSIX, closing any descriptor of a file drops the locks of the process on it.
+- A file that the process may not write is an error, because SQLite would begin a transaction that excludes nobody.
+- Where a file system has no working locks, as some network drives, there is an error or two computers are not kept
+  apart. The data directory is refused on the ones that are known, but not a sessions folder that lies elsewhere.
+
 ## SQLite database
 
 **No user has it yet**: [the state](#where-the-state-is-kept) is in it only in tests. `src/storage/database.ts` opens the database, `schema.ts` holds its
@@ -912,7 +1069,10 @@ database is built completely under a temporary name, with mode 0600, which SQLit
 passes on to the side files. Its log is moved into the file with a confirmed
 checkpoint, since SQLite ignores a failure of the one at closing, and only then the
 file is published with `link`: no process sees half of it, and one of several
-creators wins. A temporary name that cannot be removed fails nothing; each opening
+creators wins. With the option `content`, the creator fills the database before that, and a check of its own runs directly
+before `link`; when either throws or the call is cancelled, nothing is published and the temporary file is removed.
+Neither runs for a database that exists, and the content is lost when another process publishes first, so the caller reads what
+is stored to learn whose it is. A temporary name that cannot be removed fails nothing; each opening
 for writing removes those of dead processes after 10 minutes (a process in another
 container looks dead) and temporary names of the database itself. A process must not
 read or copy the file itself while it has it open: on POSIX, closing any descriptor
@@ -928,7 +1088,7 @@ Windows refuses to move or delete a database that SQLite has open.
 | --- | --- |
 | `journal_mode=WAL` (at creation) | Readers and the writer do not block each other. |
 | `auto_vacuum=INCREMENTAL` (at creation) | Freed space can be returned in steps; it cannot be switched on later without `VACUUM`. |
-| `synchronous=NORMAL` | No disk sync at most commits. A killed process loses nothing; a power loss can lose the last commits but does not corrupt. |
+| `synchronous=NORMAL` | No disk sync at most commits. A killed process loses nothing; a power loss can lose the last commits but does not corrupt. A connection with `acceptRetired`, which the export uses, has `synchronous=FULL` with `fullfsync=ON`, because a sync on macOS otherwise leaves the content in the cache of the drive. The connection that creates a database has `fullfsync=ON` too, so that the content is on the disk before the name. |
 | `secure_delete=ON` | Deleted content is overwritten. |
 | `trusted_schema=OFF` | A changed file cannot make the schema call unsafe functions. |
 | `wal_autocheckpoint=0`, `journal_size_limit` 8 MiB | A commit that finds 1000 pages in the log tries to empty it with `RESTART`; after a busy attempt, the next one waits for 1000 more pages. SQLite's own checkpoint rarely finishes under constant writes from several processes. |
@@ -948,7 +1108,7 @@ Busy steps are repeated at every turn of the event loop for 10 ms, then after
 random pauses of 1 to 10 ms, each followed by 2 ms of such turns; `checkpoint` only
 pauses, because a reader can take long. The wait takes the
 options of the file lock and ends with its errors: `LockTimeoutError`, `ABORTED`,
-`TIMEOUT`; a call has one deadline for all its waits. A disk sync during a checkpoint
+`TIMEOUT`; a call has one deadline for all its waits, which begins again after a new database was filled. A disk sync during a checkpoint
 still blocks the event loop for as long as the disk takes: with eight constant writers
 on Windows, more than 100 ms in some runs. `checkpoint` returns true only when the log
 is empty, so that deleted content is gone; it returns false while another connection

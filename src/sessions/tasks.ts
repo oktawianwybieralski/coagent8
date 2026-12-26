@@ -109,7 +109,7 @@ export interface DelegationTask {
   result?: { text: string; isError: boolean };
 }
 
-/** A result is bounded by the tool's own output limits; this bounds reading a damaged file. */
+/** Bounds reading a damaged file. */
 const MAX_TASK_BYTES = 8 * 1024 * 1024;
 /** Longest stored original task text for a `delegate` task, refused rather than cut (#330). */
 export const MAX_STORED_TASK_BYTES = 256 * 1024;
@@ -702,7 +702,7 @@ async function pruneEndNotes(now: number): Promise<void> {
 }
 
 /** Whether a stored value has what tells the state of a task and whose it is. */
-function isTaskShaped(value: unknown): value is DelegationTask {
+export function isTaskShaped(value: unknown): value is DelegationTask {
   const task = value as Partial<DelegationTask> | null;
   return typeof task?.state === 'string' && typeof task.workspace === 'string';
 }

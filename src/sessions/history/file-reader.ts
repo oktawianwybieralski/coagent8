@@ -39,14 +39,164 @@ export function invalidateHistoryCache(handle: string): void {
   historyCache.delete(handle);
 }
 
+/** Keeps a history for as long as its files stay as they are here; the oldest entry makes room. */
+function cacheHistory(handle: string, entry: CachedHistorySnapshot): void {
+  historyCache.delete(handle);
+  if (historyCache.size >= MAX_HISTORY_CACHE_ENTRIES) {
+    const oldest = historyCache.keys().next().value;
+    if (oldest) historyCache.delete(oldest);
+  }
+  historyCache.set(handle, entry);
+}
+
+/** Whether the snapshot holds the latest state: there is no log, or it was written at the same time as the log or later. */
+function isSnapshotCurrent(snapshot: { mtimeMs: number } | null, log: { mtimeMs: number } | null): boolean {
+  return snapshot !== null && (!log || snapshot.mtimeMs >= log.mtimeMs);
+}
+
 /**
- * Low-level history loader with automatic cache management and crash recovery.
+ * The history in the text of a `.json` snapshot, whatever the numbers of its events.
+ * @throws When it is otherwise no valid history of this session.
+ */
+export function parseSnapshotEvents(raw: string, handle: string): History {
+  const h = JSON.parse(raw) as History;
+  if (h.revision == null) h.revision = createHash('sha256').update(raw).digest('hex');
+  if (!validEventIdentifier(h.revision)) throw new Error('Invalid history revision.');
+  if (
+    h.schemaVersion !== 1 ||
+    h.sessionHandle !== handle ||
+    typeof h.workspace !== 'string' ||
+    !Number.isSafeInteger(h.nextSequence) ||
+    !Array.isArray(h.events) ||
+    !Number.isFinite(Date.parse(h.updatedAt))
+  )
+    throw new Error('Invalid history schema.');
+  for (const e of h.events) validateStoredEvent(e, handle);
+  return h;
+}
+
+/**
+ * The history in the text of a `.json` snapshot.
+ * @throws When it is no valid history of this session.
+ */
+export function parseHistorySnapshot(raw: string, handle: string): History {
+  const h = parseSnapshotEvents(raw, handle);
+  let seq = 0;
+  for (const e of h.events) {
+    if (e.sequence <= seq) throw new Error('Invalid history event.');
+    seq = e.sequence;
+  }
+  if (h.nextSequence <= seq) throw new Error('Invalid history sequence counter.');
+  return h;
+}
+
+/** What the text of a log gives. Lines are counted from 1. */
+export interface ParsedHistoryLog {
+  /** The combined events, with `damage` those before it. */
+  history: History;
+  /** The last line, when it is no JSON: a crash cut it. Its event is left out. */
+  tornLine?: number;
+  /** The first line that is not valid, and why; nothing after it was read. */
+  damage?: { line: number; error: Error };
+}
+
+/**
+ * Replays the text of a `.jsonl` log.
  *
  * @remarks
  * Preserves each event's stored `sequence` position while folding `assistant_delta`
  * chunks and final `assistant_message` or `turn_finished` updates into their initial
- * turn record. Resulting `sequence` values remain strictly increasing with gaps
- * wherever intermediate delta records were combined.
+ * turn record, which leaves gaps wherever records were combined. The order of the stored
+ * numbers is not checked.
+ *
+ * @param writtenAtMs - Time of the last write, for a log without a time of its own.
+ */
+export function parseHistoryLog(raw: string, handle: string, writtenAtMs: number): ParsedHistoryLog {
+  const history: History = {
+    schemaVersion: 1,
+    sessionHandle: handle,
+    workspace: '',
+    updatedAt: new Date(writtenAtMs).toISOString(),
+    revision: createHash('sha256').update(raw).digest('hex'),
+    nextSequence: 1,
+    events: [],
+  };
+  let line = 0;
+  for (let lineStart = 0; lineStart < raw.length;) {
+    line++;
+    const nextNl = raw.indexOf('\n', lineStart);
+    const lineEnd = nextNl === -1 ? raw.length : nextNl;
+    const text = raw.slice(lineStart, lineEnd).trim();
+    lineStart = nextNl === -1 ? raw.length : nextNl + 1;
+    if (!text) continue;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch (error) {
+      // If the last non-empty line was truncated/incomplete (e.g. abrupt process crash), ignore it
+      if (raw.slice(lineStart).trim().length === 0) return { history, tornLine: line };
+      return { history, damage: { line, error: error as Error } };
+    }
+    try {
+      replayLogRecord(history, parsed);
+    } catch (error) {
+      return { history, damage: { line, error: error as Error } };
+    }
+  }
+  return { history };
+}
+
+/**
+ * Adds one record of a log to the history before it.
+ * @throws When it is no valid record; the history is then unchanged.
+ */
+function replayLogRecord(history: History, parsed: unknown): void {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid history record.');
+  const item = parsed as Record<string, unknown>;
+  if (item._type === 'header') {
+    if (typeof item.workspace === 'string') history.workspace = item.workspace;
+    if (typeof item.updatedAt === 'string' && Number.isFinite(Date.parse(item.updatedAt))) history.updatedAt = item.updatedAt;
+    if (typeof item.nextSequence === 'number' && Number.isSafeInteger(item.nextSequence)) history.nextSequence = item.nextSequence;
+    return;
+  }
+  const e = item as unknown as ConversationEvent;
+  validateStoredEvent(e, history.sessionHandle);
+
+  const { events } = history;
+  if (e.type === 'assistant_delta') {
+    const idx = events.findIndex(x => x.turnId === e.turnId && x.type === 'assistant_message' && x.messageId === e.messageId);
+    if (idx >= 0) {
+      (events[idx] as { text: string }).text += e.text;
+    } else {
+      events.push({
+        ...e,
+        type: 'assistant_message',
+      });
+    }
+  } else if (e.type === 'assistant_message') {
+    const idx = events.findIndex(x => x.turnId === e.turnId && x.type === 'assistant_message' && x.messageId === e.messageId);
+    if (idx >= 0) {
+      events[idx] = { ...e, sequence: events[idx].sequence };
+    } else {
+      events.push(e);
+    }
+  } else if (e.type === 'turn_finished') {
+    const idx = events.findIndex(x => x.turnId === e.turnId && x.type === 'turn_finished');
+    if (idx >= 0) {
+      events[idx] = { ...e, sequence: events[idx].sequence };
+    } else {
+      events.push(e);
+    }
+  } else {
+    events.push(e);
+  }
+  if (e.sequence >= history.nextSequence) history.nextSequence = e.sequence + 1;
+  history.updatedAt = e.timestamp;
+}
+
+/**
+ * Loads the history of a session, from the cache while its files are unchanged.
  *
  * @param handle - Valid session handle.
  * @param forceLog - If true, bypasses the JSON snapshot and replays the JSONL log directly.
@@ -57,29 +207,29 @@ export async function load(handle: string, forceLog = false): Promise<History | 
   const jsonFile = fileFor(handle);
   const logFile = logFileFor(handle);
 
-  let jsonStat: { mtimeMs: number; size: number } | null = null;
-  let logStat: { mtimeMs: number; size: number } | null = null;
-  jsonStat = await statIfExists(jsonFile);
-  logStat = await statIfExists(logFile);
+  const jsonStat = await statIfExists(jsonFile);
+  const logStat = await statIfExists(logFile);
 
   if (!jsonStat && !logStat) {
     historyCache.delete(handle);
     return null;
   }
 
-  const currentJsonMtime = jsonStat?.mtimeMs ?? 0;
-  const currentJsonSize = jsonStat?.size ?? 0;
-  const currentLogMtime = logStat?.mtimeMs ?? 0;
-  const currentLogSize = logStat?.size ?? 0;
+  const seen = {
+    jsonMtimeMs: jsonStat?.mtimeMs ?? 0,
+    jsonSize: jsonStat?.size ?? 0,
+    logMtimeMs: logStat?.mtimeMs ?? 0,
+    logSize: logStat?.size ?? 0,
+  };
 
   if (!forceLog) {
     const cached = historyCache.get(handle);
     if (
       cached &&
-      cached.jsonMtimeMs === currentJsonMtime &&
-      cached.jsonSize === currentJsonSize &&
-      cached.logMtimeMs === currentLogMtime &&
-      cached.logSize === currentLogSize
+      cached.jsonMtimeMs === seen.jsonMtimeMs &&
+      cached.jsonSize === seen.jsonSize &&
+      cached.logMtimeMs === seen.logMtimeMs &&
+      cached.logSize === seen.logSize
     ) {
       historyCache.delete(handle);
       historyCache.set(handle, cached);
@@ -87,146 +237,22 @@ export async function load(handle: string, forceLog = false): Promise<History | 
     }
   }
 
-  // Prefer jsonFile only if no logFile exists or jsonFile was updated at or after logFile
-  if (!forceLog && jsonStat && (!logStat || jsonStat.mtimeMs >= logStat.mtimeMs)) {
-    try {
-      const raw = await readBoundedFile(jsonFile, SESSION_LIMIT);
-      const h = JSON.parse(raw) as History;
-      if (h.revision == null) h.revision = createHash('sha256').update(raw).digest('hex');
-      if (!validEventIdentifier(h.revision)) throw new Error('Invalid history revision.');
-      if (
-        h.schemaVersion !== 1 ||
-        h.sessionHandle !== handle ||
-        typeof h.workspace !== 'string' ||
-        !Number.isSafeInteger(h.nextSequence) ||
-        !Array.isArray(h.events) ||
-        !Number.isFinite(Date.parse(h.updatedAt))
-      )
-        throw new Error('Invalid history schema.');
-      let seq = 0;
-      for (const e of h.events) {
-        validateStoredEvent(e, handle);
-        if (e.sequence <= seq) throw new Error('Invalid history event.');
-        seq = e.sequence;
-      }
-      if (h.nextSequence <= seq) throw new Error('Invalid history sequence counter.');
-
-      historyCache.delete(handle);
-      if (historyCache.size >= MAX_HISTORY_CACHE_ENTRIES) {
-        const oldest = historyCache.keys().next().value;
-        if (oldest) historyCache.delete(oldest);
-      }
-      historyCache.set(handle, {
-        history: cloneHistory(h),
-        jsonMtimeMs: currentJsonMtime,
-        jsonSize: currentJsonSize,
-        logMtimeMs: currentLogMtime,
-        logSize: currentLogSize,
-      });
-      return cloneHistory(h);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw err;
+  try {
+    let history: History;
+    if (!forceLog && isSnapshotCurrent(jsonStat, logStat)) {
+      history = parseHistorySnapshot(await readBoundedFile(jsonFile, SESSION_LIMIT), handle);
+    } else {
+      if (!logStat) return null;
+      const log = parseHistoryLog(await readBoundedFile(logFile, SESSION_LIMIT), handle, logStat.mtimeMs);
+      if (log.damage) throw log.damage.error;
+      ({ history } = log);
     }
+    if (!forceLog) cacheHistory(handle, { history: cloneHistory(history), ...seen });
+    return cloneHistory(history);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
   }
-
-  // Load from append-only logFile (.jsonl)
-  if (logStat) {
-    try {
-      const raw = await readBoundedFile(logFile, SESSION_LIMIT);
-      let schemaVersion: 1 = 1;
-      let sessionHandle = handle;
-      let workspace = '';
-      let updatedAt = new Date(logStat.mtimeMs).toISOString();
-      let nextSequence = 1;
-      const events: ConversationEvent[] = [];
-
-      let lineStart = 0;
-      while (lineStart < raw.length) {
-        const nextNl = raw.indexOf('\n', lineStart);
-        const lineEnd = nextNl === -1 ? raw.length : nextNl;
-        const line = raw.slice(lineStart, lineEnd).trim();
-        lineStart = nextNl === -1 ? raw.length : nextNl + 1;
-        if (!line) continue;
-
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(line);
-        } catch (parseErr) {
-          // If the last non-empty line was truncated/incomplete (e.g. abrupt process crash), ignore it
-          if (lineStart >= raw.length || raw.slice(lineStart).trim().length === 0) {
-            break;
-          }
-          throw parseErr;
-        }
-
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid history record.');
-        const item = parsed as Record<string, unknown>;
-        if (item._type === 'header') {
-          if (item.schemaVersion === 1) schemaVersion = 1;
-          if (typeof item.workspace === 'string') workspace = item.workspace;
-          if (typeof item.updatedAt === 'string' && Number.isFinite(Date.parse(item.updatedAt))) updatedAt = item.updatedAt;
-          if (typeof item.nextSequence === 'number' && Number.isSafeInteger(item.nextSequence)) nextSequence = item.nextSequence;
-        } else {
-          const e = item as unknown as ConversationEvent;
-          validateStoredEvent(e, handle);
-
-          if (e.type === 'assistant_delta') {
-            const idx = events.findIndex(x => x.turnId === e.turnId && x.type === 'assistant_message' && x.messageId === e.messageId);
-            if (idx >= 0) {
-              (events[idx] as { text: string }).text += e.text;
-            } else {
-              events.push({
-                ...e,
-                type: 'assistant_message',
-              });
-            }
-          } else if (e.type === 'assistant_message') {
-            const idx = events.findIndex(x => x.turnId === e.turnId && x.type === 'assistant_message' && x.messageId === e.messageId);
-            if (idx >= 0) {
-              events[idx] = { ...e, sequence: events[idx].sequence };
-            } else {
-              events.push(e);
-            }
-          } else if (e.type === 'turn_finished') {
-            const idx = events.findIndex(x => x.turnId === e.turnId && x.type === 'turn_finished');
-            if (idx >= 0) {
-              events[idx] = { ...e, sequence: events[idx].sequence };
-            } else {
-              events.push(e);
-            }
-          } else {
-            events.push(e);
-          }
-          if (e.sequence >= nextSequence) nextSequence = e.sequence + 1;
-          updatedAt = e.timestamp;
-        }
-      }
-
-      const revision = createHash('sha256').update(raw).digest('hex');
-      const h: History = { schemaVersion, sessionHandle, workspace, updatedAt, revision, nextSequence, events };
-      if (!forceLog) {
-        historyCache.delete(handle);
-        if (historyCache.size >= MAX_HISTORY_CACHE_ENTRIES) {
-          const oldest = historyCache.keys().next().value;
-          if (oldest) historyCache.delete(oldest);
-        }
-        historyCache.set(handle, {
-          history: cloneHistory(h),
-          jsonMtimeMs: currentJsonMtime,
-          jsonSize: currentJsonSize,
-          logMtimeMs: currentLogMtime,
-          logSize: currentLogSize,
-        });
-      }
-      return cloneHistory(h);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw err;
-    }
-  }
-
-  return null;
 }
 
 /** Bytes read per step while scanning a log backward for its last record. */
@@ -239,7 +265,7 @@ const TAIL_BLOCK_BYTES = 8 * 1024;
  * non-blank line whole, so it reads about one record instead of the whole log (up to
  * `SESSION_LIMIT`). Records have no size limit: the scan continues to the file start if needed.
  * Lines are split on `\n` bytes and decoded whole, so
- * UTF-8 sequences never break. Semantics match the former whole-file scan: trailing blank
+ * UTF-8 sequences never break. Trailing blank
  * lines are ignored, a final record that parses is kept (with or without its newline), and
  * an unparsable one is removed together with everything after it.
  * @param logFile - The `.jsonl` log, read under the history lock.

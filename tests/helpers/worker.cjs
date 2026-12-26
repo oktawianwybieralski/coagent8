@@ -36,6 +36,16 @@ async function startWorker(t, script) {
   return {
     kill,
     stdout: () => stdout,
+    /** Sends a message that has no answer of its own. */
+    send: command => void child.send({ command }),
+    /** Waits until the output satisfies `ready`, or the process ends. */
+    async output(ready) {
+      const seen = new Promise(resolve => {
+        onOutput = () => ready(stdout) && resolve();
+        onOutput();
+      });
+      await Promise.race([seen, exited.then(() => Promise.reject(new Error(`the worker ended: ${stderr}`)))]);
+    },
     call(command, rest = {}) {
       const answer = reply();
       child.send({ command, ...rest });

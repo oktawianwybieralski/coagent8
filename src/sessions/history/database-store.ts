@@ -11,18 +11,18 @@
 
 import { randomUUID } from 'node:crypto';
 import { setImmediate as nextLoop } from 'node:timers/promises';
-import { ToolError, type AdapterEvent } from '../../contracts/index.js';
+import { ToolError, type AdapterEvent, type ConversationEvent } from '../../contracts/index.js';
 import type { Database, Prepare } from '../../storage/database.js';
 import { LockTimeoutError } from '../../storage/lock.js';
 import { canonicalPath } from '../../workspace/identity.js';
 import { sanitizeHandle } from '../identity.js';
 import { DamagedRecordError, type RecordTable } from '../record-store.js';
 import { recordedProcessAlive, updateRecord, type RecordPlace, type RecordWait } from '../record-update.js';
-import { readEvents, readRunningTool, readTurnIds, storeEvent } from './database-events.js';
+import { readEvents, readRunningTool, readTurnIds, insertEvent, storeEvent } from './database-events.js';
 import type { HistoryAppender, HistoryStore } from './store.js';
-import { RETENTION_MS, SESSION_LIMIT, TOTAL_LIMIT, toConversationEvent, type HistoryTurn } from './types.js';
+import { RETENTION_MS, SESSION_LIMIT, TOTAL_LIMIT, toConversationEvent, type History, type HistoryTurn } from './types.js';
 
-/** Time a step of a removal takes before its commit. */
+/** Time a step of a removal or an import takes before its commit. */
 const STEP_MS = 10;
 /** Events deleted by one statement: well under a millisecond of work. */
 const EVENTS_PER_DELETE = 100;
@@ -56,6 +56,57 @@ const storedBytes = (prepare: Prepare) => prepare('SELECT coalesce(sum(bytes), 0
 const readableBytes = (prepare: Prepare) =>
   prepare('SELECT coalesce(sum(bytes), 0) AS bytes FROM history_sessions WHERE handle IS NOT NULL').get()!.bytes as number;
 
+/** The size an event is accounted for with: the one of its line in a log. */
+const accountedBytes = (event: ConversationEvent) => Buffer.byteLength(JSON.stringify(event)) + 1;
+
+/** Stores what is known of a history besides its events, and gives its id. */
+function storeSession(prepare: Prepare, session: Omit<SessionRow, 'id'>): number {
+  const { handle, workspace, next_sequence, revision, bytes, updated_at } = session;
+  const { id } = prepare(
+    `INSERT INTO history_sessions (handle, workspace, next_sequence, revision, bytes, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (handle) DO UPDATE SET next_sequence = excluded.next_sequence, revision = excluded.revision,
+       bytes = excluded.bytes, updated_at = excluded.updated_at
+     RETURNING id`,
+  ).get(handle, workspace, next_sequence, revision, bytes, updated_at)!;
+  return id as number;
+}
+
+/** Repeats a step in transactions of its own until it reports that nothing is left. */
+async function inSteps(database: Database, step: (prepare: Prepare) => boolean, wait?: RecordWait): Promise<void> {
+  while (await database.transact(step, wait)) await nextLoop();
+}
+
+/**
+ * Stores a whole history that was written elsewhere, for a session that has none, with its numbers, times
+ * and revision. It is done in several transactions, so until the end a reader sees a part of it.
+ * @param writtenAt - Time of its last write in whole milliseconds, from which its retention counts; it
+ * takes the place of `updatedAt`.
+ * @throws When two events have the same number, and what {@link Database.transact} throws.
+ */
+export async function storeWrittenHistory(database: Database, history: History, writtenAt: number, wait?: RecordWait): Promise<void> {
+  const { sessionHandle: handle, workspace, nextSequence: next_sequence, revision, events } = history;
+  const id = await database.transact(
+    prepare => storeSession(prepare, { handle, workspace, next_sequence, revision, bytes: 0, updated_at: writtenAt }),
+    wait,
+  );
+  let stored = 0;
+  await inSteps(
+    database,
+    prepare => {
+      const until = performance.now() + STEP_MS;
+      let bytes = 0;
+      while (stored < events.length && performance.now() < until) {
+        const event = events[stored++];
+        insertEvent(prepare, id, event);
+        bytes += accountedBytes(event);
+      }
+      prepare('UPDATE history_sessions SET bytes = bytes + ? WHERE id = ?').run(bytes, id);
+      return stored < events.length;
+    },
+    wait,
+  );
+}
+
 /**
  * Stores the events of a turn and accounts for them as for lines of a log, so that a message that was
  * streamed and then sent whole counts twice, as in the files.
@@ -66,17 +117,19 @@ function storeEvents(prepare: Prepare, turn: HistoryTurn, owner: string, events:
   if (session && session.workspace !== owner) throw new Error('History workspace mismatch.');
   let sequence = session?.next_sequence ?? 1;
   const stored = events.map(event => toConversationEvent(event, turn, sequence++));
-  const added = stored.reduce((sum, event) => sum + Buffer.byteLength(JSON.stringify(event)) + 1, 0);
+  const added = stored.reduce((sum, event) => sum + accountedBytes(event), 0);
   const bytes = (session?.bytes ?? 0) + added;
   if (bytes > SESSION_LIMIT) throw new Error('History session limit reached.');
   if (storedBytes(prepare) + added > TOTAL_LIMIT) return added;
-  const { id } = prepare(
-    `INSERT INTO history_sessions (handle, workspace, next_sequence, revision, bytes, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT (handle) DO UPDATE SET next_sequence = excluded.next_sequence, revision = excluded.revision,
-       bytes = excluded.bytes, updated_at = excluded.updated_at
-     RETURNING id`,
-  ).get(turn.handle, owner, sequence, randomUUID(), bytes, Date.now())!;
-  for (const event of stored) storeEvent(prepare, id as number, event);
+  const id = storeSession(prepare, {
+    handle: turn.handle,
+    workspace: owner,
+    next_sequence: sequence,
+    revision: randomUUID(),
+    bytes,
+    updated_at: Date.now(),
+  });
+  for (const event of stored) storeEvent(prepare, id, event);
   return 0;
 }
 
@@ -97,37 +150,36 @@ function turnProcess(sessions: RecordTable, handle: string): { pid?: number | nu
  * @param sessions - Session records of the same database: a session whose turn runs keeps its history.
  */
 export function openDatabaseHistory(database: Database, sessions: RecordTable): HistoryStore {
-  /** Repeats a step in transactions of its own until it reports that nothing is left. */
-  async function inSteps(step: (prepare: Prepare) => boolean, wait?: RecordWait): Promise<void> {
-    while (await database.transact(step, wait)) await nextLoop();
-  }
-
   /** Deletes the content of removed histories. */
   async function deleteRemoved(wait?: RecordWait): Promise<void> {
     const next = (prepare: Prepare) => prepare('SELECT id FROM history_sessions WHERE handle IS NULL LIMIT 1').get()?.id as number;
     if (database.readNow(next) === undefined) return;
-    await inSteps(prepare => {
-      const until = performance.now() + STEP_MS;
-      const id = next(prepare);
-      if (id === undefined) return false;
-      const texts = prepare('DELETE FROM history_texts WHERE id = (SELECT id FROM history_texts WHERE history_id = ? LIMIT 1)');
-      const events = prepare(
-        'DELETE FROM history_events WHERE history_id = ? AND seq IN (SELECT seq FROM history_events WHERE history_id = ? LIMIT ?)',
-      );
-      do {
-        if (!texts.run(id).changes && !events.run(id, id, EVENTS_PER_DELETE).changes) {
-          prepare('DELETE FROM history_sessions WHERE id = ?').run(id);
-          return next(prepare) !== undefined;
-        }
-      } while (performance.now() < until);
-      return true;
-    }, wait);
+    await inSteps(
+      database,
+      prepare => {
+        const until = performance.now() + STEP_MS;
+        const id = next(prepare);
+        if (id === undefined) return false;
+        const texts = prepare('DELETE FROM history_texts WHERE id = (SELECT id FROM history_texts WHERE history_id = ? LIMIT 1)');
+        const events = prepare(
+          'DELETE FROM history_events WHERE history_id = ? AND seq IN (SELECT seq FROM history_events WHERE history_id = ? LIMIT ?)',
+        );
+        do {
+          if (!texts.run(id).changes && !events.run(id, id, EVENTS_PER_DELETE).changes) {
+            prepare('DELETE FROM history_sessions WHERE id = ?').run(id);
+            return next(prepare) !== undefined;
+          }
+        } while (performance.now() < until);
+        return true;
+      },
+      wait,
+    );
   }
 
   /** Gives the free pages of the database back to the file system. */
   async function returnFreePages(wait?: RecordWait): Promise<void> {
     if (!database.readNow(prepare => prepare('PRAGMA freelist_count').get()?.freelist_count)) return;
-    await inSteps(prepare => prepare(`PRAGMA incremental_vacuum(${PAGES_PER_STEP})`).all().length === PAGES_PER_STEP, wait);
+    await inSteps(database, prepare => prepare(`PRAGMA incremental_vacuum(${PAGES_PER_STEP})`).all().length === PAGES_PER_STEP, wait);
   }
 
   /** The place of a history for a change that can only take it away from readers; its content stays until {@link deleteRemoved}. */

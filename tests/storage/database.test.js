@@ -9,7 +9,15 @@ const { randomUUID } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 
-const { DATABASE_FILE, assertSafeSqlite, openDatabase } = require('../../src/storage/database.ts');
+const {
+  DATABASE_FILE,
+  assertSafeSqlite,
+  hasDatabase,
+  moveDatabaseAside,
+  openDatabase,
+  removeUnpublishedDatabases,
+  replaceVersion,
+} = require('../../src/storage/database.ts');
 const { DatabaseError, toDatabaseError } = require('../../src/storage/database-error.ts');
 const { LockTimeoutError, storageWait } = require('../../src/storage/lock.ts');
 const { MountListError, listMounts, macNetworkType, networkFilesystem } = require('../../src/storage/network-directory.ts');
@@ -554,6 +562,43 @@ test('a database of another program, a newer schema and a retired database are r
   assert.equal(await pragma(database, 'user_version'), 1007);
 });
 
+test('only with its option a retired database opens, unchanged, and can be put in use again', async () => {
+  const dataDir = dataDirectory();
+  const server = await open(dataDir);
+  await put(server, 'before');
+  const exporter = await open(dataDir, { acceptRetired: true });
+  assert.equal(await pragma(exporter, 'synchronous'), 2, 'its commits are on the disk when they return');
+  assert.equal(await pragma(exporter, 'fullfsync'), 1, 'also on macOS');
+  assert.equal(await exporter.transact(prepare => replaceVersion(prepare, -1)), 1000);
+  const refusal = isRefusal('retired', 'PROTOCOL_ERROR', /exported to an older version/);
+  await assert.rejects(put(server, 'late'), refusal);
+  await assert.rejects(openDatabase(dataDir), refusal);
+
+  const again = await open(dataDir, { acceptRetired: true });
+  assert.equal(await pragma(again, 'user_version'), -1);
+  await put(again, 'of the exporter');
+  assert.equal(await again.transact(prepare => replaceVersion(prepare, 1000)), -1);
+  await put(server, 'after');
+  assert.deepEqual(await keys(server), ['after', 'before', 'of the exporter']);
+});
+
+test('a database is moved aside with its log, also by the call after an interrupted one', async () => {
+  const dataDir = dataDirectory();
+  (await openDatabase(dataDir)).close();
+  const names = endings => endings.map(ending => `coagent8.db.old${ending}`);
+  for (const ending of ['-wal', '-shm']) fs.writeFileSync(fileOf(dataDir) + ending, ending);
+  fs.renameSync(fileOf(dataDir), `${fileOf(dataDir)}.old`);
+  assert.equal(await moveDatabaseAside(dataDir, 'old'), true);
+  assert.deepEqual(fs.readdirSync(dataDir).sort(), names(['', '-shm', '-wal']));
+  assert.equal(await moveDatabaseAside(dataDir, 'old'), true);
+
+  // Nothing that is there already is written over.
+  (await openDatabase(dataDir)).close();
+  assert.equal(await moveDatabaseAside(dataDir, 'old'), false);
+  assert.equal(await hasDatabase(dataDir), true);
+  assert.equal(fs.readFileSync(`${fileOf(dataDir)}.old-wal`, 'utf8'), '-wal');
+});
+
 test('a database whose log cannot be moved into the file is not published', async t => {
   const dataDir = dataDirectory();
   // A reader keeps the last part of the log out of the file, as a full disk does.
@@ -572,6 +617,98 @@ test('a database whose log cannot be moved into the file is not published', asyn
   reader.close();
   reader = undefined;
   assert.deepEqual(await keys(await open(dataDir)), []);
+});
+
+const newFiles = dataDir => fs.readdirSync(dataDir).filter(name => name.includes('.new-'));
+
+test('a new database is published with its content, and only once it is complete', async () => {
+  const dataDir = dataDirectory();
+  const seen = [];
+  const look = step => seen.push([step, fs.existsSync(fileOf(dataDir)), newFiles(dataDir).filter(name => name.endsWith('-wal')).length]);
+  const database = await open(dataDir, {
+    content: {
+      async fill(filled) {
+        assert.equal(filled.file, fileOf(dataDir));
+        assert.equal(await pragma(filled, 'fullfsync'), 1, 'on macOS the content is on the disk before the name');
+        await put(filled, 'first');
+        await new Promise(setImmediate);
+        await put(filled, 'second');
+        assert.deepEqual(await keys(filled), ['first', 'second']);
+        look('filled');
+      },
+      beforePublish: () => look('complete'),
+    },
+  });
+  // With the log gone, the file alone holds everything.
+  assert.deepEqual(seen, [
+    ['filled', false, 1],
+    ['complete', false, 0],
+  ]);
+  assert.deepEqual(await keys(database), ['first', 'second']);
+  assert.deepEqual(newFiles(dataDir), []);
+
+  const unexpected = () => assert.fail('the database exists');
+  assert.deepEqual(await keys(await open(dataDir, { content: { fill: unexpected, beforePublish: unexpected } })), ['first', 'second']);
+});
+
+test('a creation whose content fails publishes nothing and leaves no file', async () => {
+  const dataDir = dataDirectory();
+  const failure = new Error('simulated');
+  const fail = () => {
+    throw failure;
+  };
+  const isFailure = err => err === failure;
+  const controller = new AbortController();
+  const late = new AbortController();
+  const fillDisk = async database => {
+    await put(database, 'before');
+    const pages = await pragma(database, 'page_count');
+    await database.read(prepare => prepare(`PRAGMA max_page_count = ${pages + 2}`).get());
+    await put(database, 'large', 'x'.repeat(1024 * 1024));
+  };
+  for (const [options, refusal] of [
+    [{ content: { fill: fail } }, isFailure],
+    [{ content: { fill: async database => put(database, 'a').then(fail) } }, isFailure],
+    [{ content: { fill: database => put(database, 'a'), beforePublish: fail } }, isFailure],
+    [{ content: { fill: () => {}, beforePublish: async () => fail() } }, isFailure],
+    [{ content: { fill: () => {}, beforePublish: () => late.abort() }, abortSignal: late.signal }, { code: 'ABORTED' }],
+    [{ content: { fill: () => controller.abort() }, abortSignal: controller.signal }, { code: 'ABORTED' }],
+    [{ content: { fill: fillDisk } }, isRefusal('full', 'PROCESS_ERROR', /no space left/)],
+  ]) {
+    await assert.rejects(openDatabase(dataDir, options), refusal);
+    assert.deepEqual(fs.readdirSync(dataDir), []);
+  }
+  assert.deepEqual(await keys(await open(dataDir)), []);
+});
+
+test('content is lost when another process publishes a database first', async () => {
+  const dataDir = dataDirectory();
+  const database = await open(dataDir, {
+    content: { fill: filled => put(filled, 'mine'), beforePublish: async () => put(await open(dataDir), 'theirs') },
+  });
+  assert.deepEqual(await keys(database), ['theirs']);
+  assert.deepEqual(newFiles(dataDir), []);
+});
+
+test('the time a creation takes for its content is not taken from the wait after it', async t => {
+  const dataDir = dataDirectory();
+  const timeoutMs = 1000;
+  let reader;
+  t.after(() => reader?.isOpen && reader.close());
+  await open(dataDir, {
+    timeoutMs,
+    content: {
+      async fill(filled) {
+        const [name] = newFiles(dataDir);
+        reader = new DatabaseSync(path.join(dataDir, name), { readOnly: true });
+        reader.exec('BEGIN; SELECT * FROM sqlite_schema');
+        await put(filled, 'kept');
+        await new Promise(resolve => setTimeout(resolve, timeoutMs + 100));
+        // The log cannot be emptied before the reader ends, so there is a wait after the filling.
+        setTimeout(() => reader.close(), 100);
+      },
+    },
+  });
 });
 
 test('a really full disk gives the defined error and never an incomplete database', async t => {
@@ -682,6 +819,23 @@ test('a temporary name that cannot be removed does not fail the creation, and a 
   ];
   assert.deepEqual(await keys(await open(dataDir)), ['a']);
   assert.deepEqual(leftovers(), kept.sort());
+});
+
+test('databases that were not published are removed whatever their age, and then cannot be published', async () => {
+  const dataDir = dataDirectory();
+  const kept = ['notes.txt', `${DATABASE_FILE}.new-notes`];
+  const remove = async () => {
+    for (const name of kept) fs.writeFileSync(path.join(dataDir, name), '');
+    fs.writeFileSync(path.join(dataDir, `${DATABASE_FILE}.new-1-${randomUUID()}-wal`), '');
+    await removeUnpublishedDatabases(dataDir);
+  };
+  await assert.rejects(openDatabase(dataDir, { content: { fill: () => {}, beforePublish: remove } }), { code: 'PROCESS_ERROR' });
+  assert.deepEqual(fs.readdirSync(dataDir).sort(), [...kept].sort());
+  assert.equal(await hasDatabase(dataDir), false);
+
+  await open(dataDir);
+  await removeUnpublishedDatabases(dataDir);
+  assert.equal(await hasDatabase(dataDir), true);
 });
 
 test('a directory that cannot be listed does not prevent the opening', { skip: process.platform === 'win32' }, async t => {

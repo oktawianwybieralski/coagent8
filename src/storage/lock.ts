@@ -85,19 +85,48 @@ export function alive(pid: number): boolean {
 }
 
 /**
+ * Creates a file whose content is on the disk when the call returns; its name is only after {@link syncDirectory}.
+ * @param writtenAt - Time of the last write that the file gets, in epoch milliseconds (default: now).
+ * @throws When the file exists.
+ */
+export async function createDurably(file: string, text: string, writtenAt?: number): Promise<void> {
+  const handle = await fs.open(file, 'wx', 0o600);
+  try {
+    await handle.writeFile(text);
+    if (writtenAt !== undefined) await handle.utimes(writtenAt / 1000, writtenAt / 1000);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Brings the names in a directory to the disk. Windows cannot open one for this; NTFS keeps names in its journal. */
+export async function syncDirectory(directory: string): Promise<void> {
+  if (process.platform === 'win32') return;
+  const handle = await fs.open(directory, 'r');
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
  * Performs an atomic file write using an isolated temporary file followed by atomic rename.
  * Retries on transient Windows EPERM/EBUSY errors.
  *
  * @param file - Target destination file path.
  * @param text - File content string to persist.
+ * @param options - `isDurable`: the content of the file and its name in the directory are on the disk when the call returns.
  */
-export async function atomicWrite(file: string, text: string): Promise<void> {
+export async function atomicWrite(file: string, text: string, { isDurable = false } = {}): Promise<void> {
   const temp = `${file}.tmp.${randomUUID()}`;
   try {
     for (let attempt = 0; ; attempt++) {
       try {
         await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-        await fs.writeFile(temp, text, { flag: 'wx', mode: 0o600 });
+        if (isDurable) await createDurably(temp, text);
+        else await fs.writeFile(temp, text, { flag: 'wx', mode: 0o600 });
         break;
       } catch (err) {
         if (attempt >= 100 || (err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
@@ -114,6 +143,7 @@ export async function atomicWrite(file: string, text: string): Promise<void> {
         await delay(wait);
       }
     }
+    if (isDurable) await syncDirectory(path.dirname(file));
   } finally {
     await fs.rm(temp, { force: true });
   }

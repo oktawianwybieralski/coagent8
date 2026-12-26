@@ -9,7 +9,7 @@ const { spawn } = require('node:child_process');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-sessions-lock-'));
 process.env.coagent8_DIR = tempDir;
 
-const { withFileLock, inProcessLocks, LockTimeoutError } = require('../../src/storage/lock.ts');
+const { atomicWrite, createDurably, withFileLock, inProcessLocks, LockTimeoutError } = require('../../src/storage/lock.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
@@ -239,6 +239,41 @@ test('the holder renews its lease, so a long critical section is not reclaimed',
     await new Promise(resolve => setTimeout(resolve, 2600));
     assert.ok(fs.statSync(`${resource}.lease`).mtimeMs > before, 'the lease modification time advances while held');
   });
+});
+
+test('a durable write syncs the content before it takes the name', async t => {
+  const file = path.join(tempDir, 'durable', 'state.json');
+  const steps = [];
+  const { open, rename } = fsp;
+  t.mock.method(fsp, 'open', async (...args) => {
+    const handle = await open(...args);
+    const { sync } = handle;
+    handle.sync = () => {
+      steps.push(`sync ${path.basename(String(args[0])).replace(/\.tmp\..*/, '.tmp')}`);
+      return sync.call(handle);
+    };
+    return handle;
+  });
+  t.mock.method(fsp, 'rename', (from, to) => {
+    steps.push('rename');
+    return rename(from, to);
+  });
+  for (const text of ['first', 'second']) {
+    steps.length = 0;
+    await atomicWrite(file, text, { isDurable: true });
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
+    // Windows has no sync of a directory.
+    assert.deepEqual(steps, ['sync state.json.tmp', 'rename', ...(process.platform === 'win32' ? [] : ['sync durable'])]);
+  }
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ['state.json']);
+});
+
+test('a file is created once, with the time of its last write', async () => {
+  const file = path.join(tempDir, 'created.json');
+  await createDurably(file, 'text', 1_700_000_000_123);
+  assert.equal(Math.round(fs.statSync(file).mtimeMs), 1_700_000_000_123);
+  await assert.rejects(createDurably(file, 'other'), { code: 'EEXIST' });
+  assert.equal(fs.readFileSync(file, 'utf8'), 'text');
 });
 
 test('a lease is published complete: no contender ever reads an empty or partial lease', async () => {

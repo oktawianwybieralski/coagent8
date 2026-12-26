@@ -1,0 +1,271 @@
+/**
+ * Exports the database of a data directory back to the folders of 0.8 (#383). The server does not call it yet.
+ *
+ * @remarks
+ * Two commits divide it. The first retires the database: from then on no server writes to it. The second says that
+ * the folders are complete; it is on the disk before the first fence goes, so a folder in the place of a fence
+ * always means that nothing has to be written again. Before the first fence is removed a failure takes the first
+ * commit back; after it there is only forward, because an old server can work in the folders from then on.
+ *
+ * `delegations` and `history` come before `sessions`, since no turn of an old server starts without that one.
+ *
+ * @packageDocumentation
+ */
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { BRAND } from '../../brand.js';
+import { ToolError } from '../../contracts/error.js';
+import { DATABASE_FILE, hasDatabase, openDatabase, type Database } from '../../storage/database.js';
+import { storageWait } from '../../storage/lock.js';
+import { canonicalPath } from '../../workspace/identity.js';
+import { readMigrationEntry } from './entry.js';
+import { moveRetiredAside, readExportEntry, replaceExportEntry, type ExportContent, type ExportEntry } from './export-entry.js';
+import { FolderExport } from './export-folders.js';
+import { fencesOf, type Fences } from './fence.js';
+import { foldersOf, sessionsDirOf, writeIntent, type MigrationIntent } from './intent.js';
+import type { LegacyFolders } from './legacy.js';
+import { BOUNDS, explained, underBothLocks, type MoveBounds } from './locks.js';
+import { isRetired, retireDatabase, reuseDatabase, workInDatabase } from './retire.js';
+import { RunningWork, RunningWorkError } from './running-work.js';
+
+export interface ExportOptions {
+  /** Cancels the export while the database can still be used again; later it has no effect. */
+  abortSignal?: AbortSignal;
+  bounds?: Partial<MoveBounds>;
+}
+
+/** What was exported, and where it is. */
+export interface ExportReport extends ExportContent {
+  /** The migration whose data this is. */
+  id: string;
+  exportedAt: string;
+  folders: LegacyFolders;
+  /**
+   * The sessions folder of the migration, when it belongs to another data directory: the sessions are then in the folder
+   * `sessions` of this data directory.
+   */
+  sharedSessionsDir?: string;
+  /** Whether the retired database was moved aside. On Windows a program that has it open prevents that. */
+  isDatabaseMoved: boolean;
+}
+
+/** No turn of an old server starts without `sessions`. */
+const PLACING = ['delegations', 'history', 'sessions'] as const;
+
+/** The export of one database under both locks. */
+class Export {
+  constructor(
+    private readonly dataDir: string,
+    private readonly moved: LegacyFolders,
+    private readonly database: Database,
+    private readonly abortSignal: AbortSignal | undefined,
+    private readonly bounds: MoveBounds,
+  ) {}
+
+  async run(intent: MigrationIntent): Promise<Omit<ExportReport, 'isDatabaseMoved'>> {
+    const owner = readMigrationEntry(this.database)?.id;
+    if (owner !== intent.id) {
+      throw new ToolError(
+        'PROTOCOL_ERROR',
+        `The database "${this.database.file}" belongs to ${owner ? `the migration ${owner}` : 'no migration'}, but migration.json to ${intent.id}. Nothing was changed. Put the database of that migration back and try again.`,
+      );
+    }
+    let entry = await this.#retire(intent.id);
+    const folders = { ...this.moved, sessions: entry.sessionsDir };
+    const fences = this.#fences(intent.id, folders);
+    const writer = this.#writer(fences, entry);
+    // Complete folders are written again as long as none is in its place: some of them can be lost.
+    if (!entry.content || (await this.#isUnplaced(fences))) {
+      try {
+        entry = await this.#write(writer, entry);
+        storageWait({ abortSignal: this.abortSignal }).throwIfCancelled();
+      } catch (err) {
+        throw await this.#undo(writer, entry, explained(err, this.dataDir));
+      }
+    }
+    await this.#place(fences, writer, entry);
+    await writeIntent(this.dataDir, { ...intent, state: 'exported', exportedAt: entry.exportedAt, folders });
+    const { sessions: sharedSessionsDir } = this.moved;
+    return {
+      id: intent.id,
+      exportedAt: entry.exportedAt,
+      folders,
+      ...(entry.sessionsDir === sharedSessionsDir ? {} : { sharedSessionsDir }),
+      ...entry.content!,
+    };
+  }
+
+  #fences(id: string, folders: LegacyFolders): Fences {
+    return fencesOf(folders, { id, dataDir: this.dataDir, refusedMs: this.bounds.refusedMs });
+  }
+
+  #writer({ sessions, delegations, history }: Fences, { exportedAt }: ExportEntry): FolderExport {
+    return new FolderExport(
+      { database: this.database, exportedAt, abortSignal: this.abortSignal },
+      { sessions: sessions.exported, delegations: delegations.exported, history: history.exported },
+    );
+  }
+
+  /** The entry of a retired database, or null when the database is in use. */
+  #retiredEntry(): ExportEntry | null {
+    if (!isRetired(this.database)) return null;
+    const entry = readExportEntry(this.database);
+    if (entry) return entry;
+    throw new ToolError(
+      'PROTOCOL_ERROR',
+      `The database "${this.database.file}" is retired, but does not say by which export. Nothing was changed. Restore it from a backup.`,
+    );
+  }
+
+  /** Retires the database once no server works with it, or goes on with one that is retired. */
+  async #retire(id: string): Promise<ExportEntry> {
+    const retired = this.#retiredEntry();
+    if (retired) return retired;
+    const sessionsDir = await this.#sessionsTarget(id);
+    const work = new RunningWork(() => Promise.resolve(workInDatabase(this.dataDir, this.database)), this.bounds, this.abortSignal);
+    const deadline = performance.now() + this.bounds.workMs;
+    for (;;) {
+      await work.waitForNone(deadline);
+      const outcome = await retireDatabase(
+        this.database,
+        { schemaVersion: 1, id, exportedAt: new Date().toISOString(), version: BRAND.SERVER_VERSION, sessionsDir },
+        { abortSignal: this.abortSignal },
+      );
+      if ('entry' in outcome) return outcome.entry;
+      // It began after the look; the next look waits for it.
+      if (performance.now() >= deadline) throw new RunningWorkError(outcome.work);
+    }
+  }
+
+  /** The folder for the sessions: the one of the migration, unless another data directory moved it. */
+  async #sessionsTarget(id: string): Promise<string> {
+    const folders = this.moved;
+    const own = path.join(path.dirname(folders.delegations), 'sessions');
+    const isOwn = (await this.#fences(id, folders).sessions.isMoved()) || canonicalPath(folders.sessions) === canonicalPath(own);
+    const target = isOwn ? folders.sessions : own;
+    const owner = await this.#fences(id, { ...folders, sessions: target }).sessions.owner();
+    if (owner === undefined || owner === id) return target;
+    throw new ToolError(
+      'PROTOCOL_ERROR',
+      `The sessions folder "${target}" was moved by the migration ${owner} of another data directory, which uses it too, so the sessions of "${this.dataDir}" have no place there. Nothing was changed. Export that data directory first.`,
+    );
+  }
+
+  async #write(writer: FolderExport, entry: ExportEntry): Promise<ExportEntry> {
+    const content = await writer.write();
+    const complete = { ...entry, content };
+    await this.database.transact(prepare => replaceExportEntry(prepare, complete));
+    return complete;
+  }
+
+  /** Whether the first fence still stands, so that no folder is in its place yet. */
+  async #isUnplaced({ delegations }: Fences): Promise<boolean> {
+    return (await delegations.owner()) === delegations.migration;
+  }
+
+  async #place(fences: Fences, writer: FolderExport, entry: ExportEntry): Promise<void> {
+    try {
+      for (const name of PLACING) {
+        if ((await fences[name].exportState()) === 'missing') {
+          throw new ToolError(
+            'PROTOCOL_ERROR',
+            `The exported folder "${fences[name].exported}" is gone. The database "${this.database.file}" still has its content.`,
+          );
+        }
+      }
+      for (const name of PLACING) {
+        await fences[name].replace();
+        await fences[name].sync();
+      }
+    } catch (err) {
+      const cause = explained(err, this.dataDir);
+      if (await this.#isUnplaced(fences)) throw await this.#undo(writer, entry, cause);
+      throw new ToolError(
+        cause instanceof ToolError ? cause.code : 'PROCESS_ERROR',
+        `${cause.message} The export had already begun to put the folders in place, so it was not taken back. Nothing is lost. Repeat the export before you start 0.8: it goes on from there.`,
+        { cause },
+      );
+    }
+  }
+
+  /**
+   * Puts the database in use again and removes the written folders.
+   * @returns The error for the caller: `cause`, and what could not be taken back.
+   */
+  async #undo(writer: FolderExport, entry: ExportEntry, cause: Error): Promise<Error> {
+    try {
+      // On a full disk the folders have taken the space. The next call writes them again in any case.
+      await reuseDatabase(this.database, entry).catch(async () => {
+        await writer.remove();
+        await reuseDatabase(this.database, entry);
+      });
+    } catch (err) {
+      return new ToolError(
+        cause instanceof ToolError ? cause.code : 'PROCESS_ERROR',
+        `${cause.message} After that, the database could not be put in use again: ${(err as Error).message} Nothing is lost. Repeat the export: it goes on from there.`,
+        { cause },
+      );
+    }
+    // The database is in use, so what stays here is only waste, which the next export removes.
+    await writer.remove().catch(() => {});
+    return cause;
+  }
+}
+
+/** Removes what a call that ended or was stopped too early left of a complete export: the folders are in their places. */
+async function clearExported(dataDir: string, folders: LegacyFolders, id: string): Promise<void> {
+  for (const { exported } of Object.values(fencesOf(folders, { id, dataDir, refusedMs: 0 }))) {
+    await fs.rm(exported, { recursive: true, force: true });
+  }
+  await moveRetiredAside(dataDir, id);
+}
+
+/** The intent of a finished migration, or the reason why there is nothing to export. */
+async function exportable(dataDir: string, intent: MigrationIntent | null, folders: LegacyFolders): Promise<MigrationIntent> {
+  const refuse = (message: string) => new ToolError('PROTOCOL_ERROR', message);
+  if (intent?.state === 'exported') {
+    await clearExported(dataDir, folders, intent.id).catch(() => {});
+    throw refuse(`The data in "${dataDir}" was already exported to the files of 0.8 on ${intent.exportedAt}. Nothing was changed.`);
+  }
+  if (intent?.state !== 'done') {
+    throw refuse(
+      intent
+        ? `The migration ${intent.id} of the data in "${dataDir}" has not finished, so there is nothing to export yet. Nothing was changed. Complete the migration first: it goes on from where it stopped.`
+        : `There is no finished migration in "${dataDir}", so there is nothing to export. Nothing was changed.`,
+    );
+  }
+  if (await hasDatabase(dataDir)) return intent;
+  throw refuse(
+    `The database "${path.join(dataDir, DATABASE_FILE)}" of the migration ${intent.id} is gone, so there is nothing to export. Nothing was changed. Restore it together with its -wal and -shm files, if there are any.`,
+  );
+}
+
+/**
+ * Exports the state of a data directory, so that a server of 0.8.3 or 0.8.4 can go on with it in the old folders.
+ *
+ * @returns The report, once the folders are in place. The database stays, retired, beside them.
+ * @throws ToolError that says what to do. Until the first folder is in its place, everything is taken back then,
+ * as far as the message does not say otherwise; after it a repeated call completes the export.
+ * @throws DatabaseError when the database cannot be used.
+ */
+export async function exportLegacyState(dataDir: string, { abortSignal, bounds: given }: ExportOptions = {}): Promise<ExportReport> {
+  const directory = path.resolve(dataDir);
+  const bounds = { ...BOUNDS, ...given };
+  const findFolders = (intent: MigrationIntent | null) =>
+    foldersOf(directory, intent ? sessionsDirOf(directory, intent) : path.join(directory, 'sessions'), intent);
+  const run = async (found: MigrationIntent | null, folders: LegacyFolders): Promise<ExportReport> => {
+    const intent = await exportable(directory, found, folders);
+    const database = await openDatabase(directory, { create: false, acceptRetired: true });
+    let report;
+    try {
+      report = await new Export(directory, folders, database, abortSignal, bounds).run(intent);
+    } finally {
+      database.close();
+    }
+    // The export is complete without it, so a refusal is no error of the call.
+    return { ...report, isDatabaseMoved: await moveRetiredAside(directory, intent.id).catch(() => false) };
+  };
+  return underBothLocks(directory, { timeoutMs: bounds.lockMs, abortSignal }, findFolders, run).catch((err: unknown) => {
+    throw explained(err, directory);
+  });
+}

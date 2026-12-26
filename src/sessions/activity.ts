@@ -184,12 +184,14 @@ export function isSessionActive(handle: string): boolean {
   }
 }
 
+/** Sessions and tasks in the files of 0.8. */
+export const FILES_FORMAT = 'files-0.8';
 /**
  * Where the writing server keeps sessions and tasks. A record without it, from an earlier 0.8 server,
- * means `files-0.8`: servers of a later format need not wait for each other while the data is migrated
+ * means {@link FILES_FORMAT}: servers of a later format need not wait for each other while the data is migrated
  * (#379).
  */
-const STORAGE_FORMAT = 'files-0.8';
+const STORAGE_FORMAT = FILES_FORMAT;
 
 interface ServerActivityRecord {
   pid: number;
@@ -320,14 +322,15 @@ export function beginServerActivity(options: { required?: boolean } = {}): () =>
 /** Waits before an unreadable record is judged by its name, 35 ms in total: a replacement is brief. */
 const READ_BACKOFF_MS = [5, 10, 20];
 
-type ActivityRead = { pid: number; identity: string | null; active: number } | 'gone' | 'unreadable';
+type ActivityRead = { pid: number; identity: string | null; active: number; storage: string } | 'gone' | 'unreadable';
 
 function readActivityRecord(file: string): ActivityRead {
   for (let attempt = 0; ; attempt++) {
     try {
-      const rec = JSON.parse(readBoundedFileSync(file, 4096)) as { pid?: unknown; identity?: unknown; active?: unknown } | null;
+      const rec = JSON.parse(readBoundedFileSync(file, 4096)) as Partial<Record<keyof ServerActivityRecord, unknown>> | null;
       if (typeof rec?.pid === 'number' && typeof rec.active === 'number' && Number.isFinite(rec.active)) {
-        return { pid: rec.pid, identity: typeof rec.identity === 'string' ? rec.identity : null, active: rec.active };
+        const identity = typeof rec.identity === 'string' ? rec.identity : null;
+        return { pid: rec.pid, identity, active: rec.active, storage: typeof rec.storage === 'string' ? rec.storage : FILES_FORMAT };
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 'gone';
@@ -346,6 +349,31 @@ function isNamedServerAlive(name: string): boolean {
 }
 
 /**
+ * The live servers of a data directory with active tool calls or background tasks. One whose record cannot
+ * be read counts while the process in the name of the file lives: nothing else is known of its work (#379).
+ */
+function* activeServers(dataDir: string): Generator<{ pid: number; storage: string }> {
+  const dir = activityDirForDataDir(dataDir);
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  // A writer's `*.tmp` is not a record yet: the file it replaces, if any, still stands.
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const record = readActivityRecord(path.join(dir, name));
+    if (record === 'gone') continue;
+    if (record === 'unreadable') {
+      if (isNamedServerAlive(name)) yield { pid: Number.parseInt(name, 10), storage: FILES_FORMAT };
+    } else if (record.active > 0 && isRecordedProcessAlive(record.pid, record.identity)) {
+      yield { pid: record.pid, storage: record.storage };
+    }
+  }
+}
+
+/**
  * Checks whether any live server process in `dataDir` has active tool calls or background tasks
  * recorded in `<dataDir>/activity`.
  *
@@ -354,23 +382,14 @@ function isNamedServerAlive(name: string): boolean {
  * be read while the process its name gives lives: this check reads no other record of that work (#379).
  */
 export function hasActiveServerCalls(dataDir = getDataDir()): boolean {
-  const dir = activityDirForDataDir(dataDir);
-  let names: string[];
-  try {
-    names = fs.readdirSync(dir);
-  } catch {
-    return false;
-  }
-  // A writer's `*.tmp` is not a record yet: the file it replaces, if any, still stands.
-  for (const name of names) {
-    if (!name.endsWith('.json')) continue;
-    const record = readActivityRecord(path.join(dir, name));
-    if (record === 'gone') continue;
-    if (record === 'unreadable') {
-      if (isNamedServerAlive(name)) return true;
-    } else if (record.active > 0 && isRecordedProcessAlive(record.pid, record.identity)) {
-      return true;
-    }
-  }
-  return false;
+  return !activeServers(dataDir).next().done;
+}
+
+/**
+ * The process of another server of `dataDir` that works now, or undefined when there is none.
+ * @param format - Leaves out the servers that keep sessions and tasks in another one.
+ */
+export function otherActiveServer(dataDir: string, format?: string): number | undefined {
+  for (const { pid, storage } of activeServers(dataDir)) if (pid !== process.pid && (format ?? storage) === storage) return pid;
+  return undefined;
 }

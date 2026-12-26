@@ -5,7 +5,7 @@
  */
 import { BufferLimitError } from '../contracts/error.js';
 import { DatabaseError } from '../storage/database-error.js';
-import { openDatabase, type OpenDatabaseOptions, type Prepare } from '../storage/database.js';
+import { openDatabase, type Database, type OpenDatabaseOptions, type Prepare } from '../storage/database.js';
 import { LockTimeoutError } from '../storage/lock.js';
 import { openDatabaseHistory } from './history/database-store.js';
 import type { RecordChange } from './record-update.js';
@@ -17,7 +17,11 @@ import { DamagedRecordError, type AgingRecordTable, type StateStore } from './re
  */
 const MAX_TEXT_BYTES = 8 * 1024 * 1024;
 
+/** A record of which nothing is left: valid JSON, which the generated columns need, but no object. */
+const DAMAGED_TEXT = 'null';
+
 type Row = Record<string, unknown>;
+type Columns = Record<string, string | number | null>;
 
 function toText(value: unknown): string {
   const text = JSON.stringify(value);
@@ -34,8 +38,8 @@ function toObject(text: unknown): object {
 /** How records of one kind are laid out in their table. */
 interface Layout {
   table: string;
-  /** Columns of a record, besides `handle`. */
-  toColumns(record: object): Record<string, string | number | null>;
+  /** Columns of a record, besides `handle`, when it is written at `time`. */
+  toColumns(record: object, time: number): Columns;
   toRecord(row: Row): unknown;
   /** Columns a list reads. */
   listed: string;
@@ -52,36 +56,62 @@ const SESSIONS: Layout = {
 
 const TASKS: Layout = {
   table: 'tasks',
-  toColumns: task => {
+  toColumns: (task, time) => {
     const { result, ...record } = task as { result?: unknown };
-    return { record: toText(record), result: result === undefined ? null : toText(result), updated_at: Date.now() };
+    return { record: toText(record), result: result === undefined ? null : toText(result), updated_at: time };
   },
-  toRecord: row => ({ ...toObject(row.record), ...(row.result ? { result: toObject(row.result) } : {}) }),
+  // The result is given as it is, whatever its form, so that its owner judges it as it does the record.
+  toRecord: row => ({ ...toObject(row.record), ...(row.result == null ? {} : { result: JSON.parse(row.result as string) as unknown }) }),
   listed: 'record',
   writtenAt: 'updated_at',
 };
 
 const ROOTS: Layout = {
   table: 'roots',
-  toColumns: record => ({ record: toText(record), updated_at: Date.now() }),
+  toColumns: (record, time) => ({ record: toText(record), updated_at: time }),
   toRecord: row => toObject(row.record),
   listed: 'record',
 };
 
 const CLAIMS: Layout = {
   table: 'request_claims',
-  toColumns: claim => {
+  toColumns: (claim, time) => {
     const { pid, identity, token } = claim as { pid: number; identity?: string; token: string };
-    return { pid, identity: identity ?? null, token, created_at: Date.now() };
+    return { pid, identity: identity ?? null, token, created_at: time };
   },
   toRecord: ({ pid, identity, token }) => ({ pid, identity, token }),
   listed: 'pid, identity, token',
   writtenAt: 'created_at',
 };
 
-type OpenDatabase = Awaited<ReturnType<typeof openDatabase>>;
+function storeRow(prepare: Prepare, table: string, handle: string, columns: Columns): void {
+  const names = Object.keys(columns);
+  prepare(
+    `INSERT INTO ${table} (handle, ${names.join(', ')}) VALUES (?${', ?'.repeat(names.length)})
+     ON CONFLICT (handle) DO UPDATE SET ${names.map(name => `${name} = excluded.${name}`).join(', ')}`,
+  ).run(handle, ...Object.values(columns));
+}
 
-function databaseTable(database: OpenDatabase, { table, toColumns, toRecord, listed, writtenAt = '' }: Layout): AgingRecordTable {
+const IMPORTED = { sessions: SESSIONS, tasks: TASKS, roots: ROOTS };
+
+/**
+ * Stores a record that was written elsewhere, inside a transaction of the caller.
+ * @param record - The record, or null for a damaged one: its handle stays taken, and reading it fails
+ * with {@link DamagedRecordError}.
+ * @param writtenAt - Time of its last write in whole milliseconds. The table of the sessions does not keep it.
+ */
+export function storeWrittenRecord(
+  prepare: Prepare,
+  kind: keyof typeof IMPORTED,
+  handle: string,
+  record: object | null,
+  writtenAt: number,
+): void {
+  const { table, toColumns } = IMPORTED[kind];
+  storeRow(prepare, table, handle, { ...toColumns(record ?? {}, writtenAt), ...(record ? {} : { record: DAMAGED_TEXT }) });
+}
+
+function databaseTable(database: Database, { table, toColumns, toRecord, listed, writtenAt = '' }: Layout): AgingRecordTable {
   const interpret = (handle: string, row: Row): unknown => {
     try {
       return toRecord(row);
@@ -89,14 +119,7 @@ function databaseTable(database: OpenDatabase, { table, toColumns, toRecord, lis
       throw new DamagedRecordError(`record ${handle}`, err);
     }
   };
-  const store = (prepare: Prepare, handle: string, record: object) => {
-    const columns = toColumns(record);
-    const names = Object.keys(columns);
-    prepare(
-      `INSERT INTO ${table} (handle, ${names.join(', ')}) VALUES (?${', ?'.repeat(names.length)})
-       ON CONFLICT (handle) DO UPDATE SET ${names.map(name => `${name} = excluded.${name}`).join(', ')}`,
-    ).run(handle, ...Object.values(columns));
-  };
+  const store = (prepare: Prepare, handle: string, record: object) => storeRow(prepare, table, handle, toColumns(record, Date.now()));
   const remove = (prepare: Prepare, handle: string) => void prepare(`DELETE FROM ${table} WHERE handle = ?`).run(handle);
   return {
     has: handle => database.readNow(prepare => prepare(`SELECT 1 FROM ${table} WHERE handle = ?`).get(handle)) !== undefined,
@@ -147,12 +170,8 @@ function databaseTable(database: OpenDatabase, { table, toColumns, toRecord, lis
   };
 }
 
-/**
- * Opens the database of a data directory as its state.
- * @throws DatabaseError when it cannot be used, and the errors of a wait for other processes.
- */
-export async function openDatabaseStore(dataDir: string, options?: OpenDatabaseOptions): Promise<StateStore> {
-  const database = await openDatabase(dataDir, options);
+/** The state in an open database; closing it closes the database. */
+export function databaseStore(database: Database): StateStore {
   const sessions = databaseTable(database, SESSIONS);
   return {
     sessions,
@@ -164,4 +183,12 @@ export async function openDatabaseStore(dataDir: string, options?: OpenDatabaseO
     isStoreFailure: err => err instanceof DatabaseError || err instanceof LockTimeoutError,
     close: () => database.close(),
   };
+}
+
+/**
+ * Opens the database of a data directory as its state.
+ * @throws DatabaseError when it cannot be used, and the errors of a wait for other processes.
+ */
+export async function openDatabaseStore(dataDir: string, options?: OpenDatabaseOptions): Promise<StateStore> {
+  return databaseStore(await openDatabase(dataDir, options));
 }

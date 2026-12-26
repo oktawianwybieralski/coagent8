@@ -16,15 +16,27 @@ import { isRootHandle, isTaskHandle, sanitizeHandle } from './identity.js';
 import { filePlace } from './record-update.js';
 import { DamagedRecordError, type AgingRecordTable, type StateStore } from './record-store.js';
 
-/** Bounds reading a damaged file: a task result is bounded by the tools' output limits, a root by its calls. */
+/** Bounds reading a damaged file. */
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
-interface FileTable {
-  directory: () => string;
+/** How the records of one kind are named as files, and how long one can be. */
+export interface RecordFiles {
   extension: string;
   isHandle: (handle: string) => boolean;
   /** Longest file that is read. */
   limit: number;
+}
+
+/** The files of each kind of record; a handle and the extension make a name. */
+export const RECORD_FILES = {
+  sessions: { extension: '.json', isHandle: handle => sanitizeHandle(handle) !== null, limit: 64 * 1024 },
+  tasks: { extension: '.json', isHandle: isTaskHandle, limit: MAX_FILE_BYTES },
+  roots: { extension: '.json', isHandle: isRootHandle, limit: MAX_FILE_BYTES },
+  claims: { extension: '.json.starting', isHandle: isTaskHandle, limit: 1024 },
+} satisfies Record<string, RecordFiles>;
+
+interface FileTable extends RecordFiles {
+  directory: () => string;
   /** Error codes that mean there is no record. */
   absent?: readonly string[];
 }
@@ -80,27 +92,15 @@ function fileTable({ directory, extension, isHandle, limit, absent = ['ENOENT'] 
 export function openFileStore(dataDir: string): StateStore {
   const delegations = path.join(dataDir, 'delegations');
   return {
-    sessions: fileTable({
-      directory: getSessionsDir,
-      extension: '.json',
-      isHandle: handle => sanitizeHandle(handle) !== null,
-      limit: 64 * 1024,
-    }),
+    sessions: fileTable({ ...RECORD_FILES.sessions, directory: getSessionsDir }),
     tasks: fileTable({
+      ...RECORD_FILES.tasks,
       directory: () => delegations,
-      extension: '.json',
-      isHandle: isTaskHandle,
-      limit: MAX_FILE_BYTES,
       // The data directory itself may be what failed: an end note then answers for the record.
       absent: ['ENOENT', 'ENOTDIR'],
     }),
-    roots: fileTable({
-      directory: () => path.join(delegations, 'roots'),
-      extension: '.json',
-      isHandle: isRootHandle,
-      limit: MAX_FILE_BYTES,
-    }),
-    claims: fileTable({ directory: () => delegations, extension: '.json.starting', isHandle: isTaskHandle, limit: 1024 }),
+    roots: fileTable({ ...RECORD_FILES.roots, directory: () => path.join(delegations, 'roots') }),
+    claims: fileTable({ ...RECORD_FILES.claims, directory: () => delegations }),
     history: openFileHistory(),
     eraseRemoved: () => Promise.resolve(true),
     // Each record has a file and a lock of its own.
