@@ -23,7 +23,7 @@ import { readMigrationEntry, type MigrationEntry } from './entry.js';
 import { moveRetiredAside, readExportEntry, replaceExportEntry, type ExportContent, type ExportEntry } from './export-entry.js';
 import { FolderExport } from './export-folders.js';
 import { fencesOf, isFolder, type Fences } from './fence.js';
-import { foldersOf, realLocation, sessionsDirOf, writeIntent, type MigrationIntent } from './intent.js';
+import { foldersOf, isWithin, realLocation, sessionsDirOf, writeIntent, type MigrationIntent } from './intent.js';
 import type { LegacyFolders } from './legacy.js';
 import { BOUNDS, explained, underBothLocks, underLock, type MoveBounds } from './locks.js';
 import { isMovedBy, recreatedFolders } from './published.js';
@@ -141,6 +141,8 @@ class Export {
     const deadline = performance.now() + this.bounds.workMs;
     for (;;) {
       await work.waitForNone(deadline);
+      // Again, since the wait can be long.
+      await this.#assertFree(id, sessionsDir);
       await this.#assertNoneRecreated(migration);
       const outcome = await retireDatabase(
         this.database,
@@ -173,7 +175,10 @@ class Export {
       : own;
   }
 
-  /** @throws ToolError `PROTOCOL_ERROR` when the place for the sessions has the fence of another migration, or is a folder at another path than the one of this migration. */
+  /**
+   * @throws ToolError `PROTOCOL_ERROR` when the place for the sessions has the fence of another migration, or is a folder
+   * that the next call of the new version would not merge into a backup.
+   */
   async #assertFree(id: string, sessions: string): Promise<void> {
     const fence = this.#fences(id, { ...this.moved, sessions }).sessions;
     const owner = await fence.owner();
@@ -183,7 +188,14 @@ class Export {
         `The sessions folder "${sessions}" was moved by the migration ${owner} of another data directory, which uses it too, so the sessions of "${this.dataDir}" have no place there. Nothing was changed. Export that data directory first.`,
       );
     }
-    if (sessions === this.moved.sessions || !(await isFolder(sessions))) return;
+    if (!(await isFolder(sessions))) return;
+    if (sessions === this.moved.sessions) {
+      if (isWithin(this.dataDir, sessions) || (await fence.isMoved())) return;
+      throw new ToolError(
+        'PROTOCOL_ERROR',
+        `The sessions of "${this.dataDir}" have to be exported to "${sessions}", but there is a folder again, which another data directory can use, so the export would mix its sessions with them. Nothing was changed. Close the programs that use it, move this folder away and repeat the export. If its sessions are still needed, copy its files into the exported folder after that.`,
+      );
+    }
     throw new ToolError(
       'PROTOCOL_ERROR',
       `The sessions of "${this.dataDir}" have to be exported to "${sessions}", because another data directory moved their shared folder, but there is already a folder with that name, whose old sessions would be mixed with them. Nothing was changed. Move this folder away and repeat the export.`,

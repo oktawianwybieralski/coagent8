@@ -10,11 +10,13 @@ const { sessionRecord } = require('../../helpers/records.cjs');
 const {
   SESSIONS,
   ageFolders,
+  contentOf,
   createCase,
   createLinkedCase,
   exportState,
   isFolder,
   migrate,
+  namesIn,
   readFence,
   readIntent,
   rowsOf,
@@ -72,13 +74,12 @@ test('an export gives everything, and a second migration takes it back', async (
   );
 });
 
-for (const [where, name, create, options] of [
+for (const [where, name, create] of [
   ['in the data directory', 'sessions', createCase],
   ['behind a link', 'delegations', createLinkedCase],
-  ['outside the data directory', 'sessions', createCase, () => ({ sessionsDir: path.join(tempDir, `outside-${cases}`, 'sessions') })],
 ]) {
   test(`a folder ${where} that 0.8 made again gets a fence and a backup with a period of its own`, async () => {
-    const data = await createEnded(create, options?.());
+    const data = await createEnded(create);
     const folder = data.folders[name];
     recreate(folder);
     const { next, merged } = await preview(data);
@@ -95,7 +96,7 @@ for (const [where, name, create, options] of [
   });
 
   test(`a deleted fence ${where} comes back, and an export goes to the same place without it`, async () => {
-    const data = await createEnded(create, options?.());
+    const data = await createEnded(create);
     const folder = data.folders[name];
     fs.rmSync(folder);
     assert.deepEqual(await preview(data), { next: 'continue', id: data.entry.id, merged: [] });
@@ -107,6 +108,83 @@ for (const [where, name, create, options] of [
     assert.equal(isFolder(folder), true);
   });
 }
+
+test('a sessions folder elsewhere gets no fence back, and an export goes to the same place', async () => {
+  const data = await createEnded(createCase, { sessionsDir: path.join(newRoot(), 'shared') });
+  const { sessions } = data.folders;
+  fs.rmSync(sessions);
+  assert.deepEqual(await preview(data), { next: 'nothing', entry: data.entry });
+  assert.deepEqual(await migrate(data), { entry: data.entry, isNew: false });
+  assert.equal(fs.existsSync(sessions), false);
+  const report = await exportState(data);
+  assert.deepEqual([report.folders.sessions, report.sharedSessionsDir], [sessions, undefined]);
+  assert.deepEqual(
+    fs.readdirSync(sessions).sort(),
+    SESSIONS.map(handle => `${handle}.json`),
+  );
+});
+
+/** Asserts that the export names the folder and changes nothing, and that it works once the folder is moved away. */
+async function assertRefusedUntilMoved(data) {
+  const { dataDir, folders } = data;
+  const state = () => [readIntent(dataDir), contentOf(folders.sessions), rowsOf(dataDir), namesIn(dataDir)];
+  const before = state();
+  await assert.rejects(exportState(data), err => {
+    assert.equal(err.code, 'PROTOCOL_ERROR');
+    assert.ok(err.message.includes(`"${folders.sessions}"`), err.message);
+    assert.match(err.message, /Nothing was changed\. .*move this folder away and repeat the export/);
+    assert.doesNotMatch(err.message, /Start the new version/);
+    return true;
+  });
+  assert.deepEqual(state(), before);
+  assert.equal((await preview(data)).next, 'nothing', 'the database is in use');
+  fs.renameSync(folders.sessions, `${folders.sessions}-away`);
+  await exportState(data);
+  assert.deepEqual(
+    fs.readdirSync(folders.sessions).sort(),
+    SESSIONS.map(handle => `${handle}.json`),
+  );
+}
+
+test('a sessions folder elsewhere that 0.8 made again is left alone, and an export is refused until it is moved away', async () => {
+  const data = await createEnded(createCase, { sessionsDir: path.join(newRoot(), 'shared') });
+  const { sessions } = data.folders;
+  recreate(sessions);
+  const content = contentOf(sessions);
+  assert.deepEqual(await preview(data), { next: 'nothing', entry: data.entry });
+  await migrate(data);
+  assert.deepEqual(contentOf(sessions), content);
+  await assertRefusedUntilMoved(data);
+});
+
+test('an export does not mix its sessions with those of another data directory that 0.8 uses in the same folder', async () => {
+  const sessionsDir = path.join(newRoot(), 'shared');
+  const data = await createEnded(createCase, { sessionsDir });
+  fs.rmSync(sessionsDir);
+  createCase(newRoot(), { sessionsDir });
+  await assertRefusedUntilMoved(data);
+});
+
+test('a sessions folder elsewhere that appears while the export waits for running work is refused too', async t => {
+  const data = await createEnded(createCase, { sessionsDir: path.join(newRoot(), 'shared') });
+  const { dataDir, folders } = data;
+  fs.rmSync(folders.sessions);
+  const activity = path.join(dataDir, 'activity');
+  const { readdirSync } = fs;
+  let isCreated = false;
+  // The look for running work comes after the first look at the folder.
+  t.mock.method(fs, 'readdirSync', (folder, ...rest) => {
+    if (String(folder) === activity && !isCreated) {
+      isCreated = true;
+      writeOld(path.join(folders.sessions, `${NEW}.json`), JSON.stringify(sessionRecord({ sessionHandle: NEW })));
+    }
+    return readdirSync(folder, ...rest);
+  });
+  await assert.rejects(exportState(data), /move this folder away and repeat the export/);
+  assert.equal(isCreated, true);
+  assert.equal(readIntent(dataDir).state, 'done');
+  assert.equal((await preview(data)).next, 'nothing', 'the database is in use');
+});
 
 test('another data directory with the same sessions folder says that they are gone, and leaves the first one alone', async () => {
   const sessionsDir = path.join(newRoot(), 'shared');

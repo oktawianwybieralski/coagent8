@@ -960,8 +960,9 @@ ends in between, however it ends, its locks are free, and the next call goes on 
 | not valid | any | Error |
 
 Once the database is published, a folder that an old server created in the place of a deleted fence is merged into the
-backup and not imported, if it is in the data directory or this migration moved it. The latter is known from its fence or backup there, or, when both are gone, from
-the entry of the database, unless another migration has moved the folder since. Without a backup the folder becomes one. That waits for running work as step 1 does; work that is found right before the merge gives `SESSION_BUSY`. Right before each merge, `migration.json` gets
+backup and not imported, if it is in the data directory or this migration moved it. The latter is known from its fence or backup there. When both are gone,
+the entry of the database tells it for `delegations` and `history` behind a link, unless another migration has moved the folder since. A sessions folder outside
+the data directory is left alone then, with no fence and no merge, and the preview says `nothing`: another data directory can use it with 0.8, which a fence would stop. Without a backup the folder becomes one. That waits for running work as step 1 does; work that is found right before the merge gives `SESSION_BUSY`. Right before each merge, `migration.json` gets
 a finding `merged-folder` with the name of the folder, and `finishedAt` begins again, because the backup has new files.
 
 `previewMigration` (`src/sessions/migration/preview.ts`) says what a migration would do now. It takes no lock, changes
@@ -1064,7 +1065,8 @@ report says so. When such a fence stands at that place, or a folder that the exp
 database is retired: old sessions there would be mixed with the exported ones.
 
 The export is refused in the same way when an old server has created one of the moved folders again after its fence was deleted. The
-next migration merges that folder into its backup, and the export can then be repeated. When the folder
+next migration merges that folder into its backup, and the export can then be repeated. A sessions folder outside the data directory whose fence and backup are
+both gone is not merged: the sessions still go back there, but while a folder stands there, the export is refused until the user moves it away. When the folder
 appears after the database is retired, the export goes on and keeps its files; of two files with one name the newer one is in the folder.
 
 After an export `migrateLegacyState` fails until its caller sets `isAfterExport`, so that a client of the new version

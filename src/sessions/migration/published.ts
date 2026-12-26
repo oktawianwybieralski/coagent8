@@ -90,10 +90,16 @@ export async function isMovedBy(entry: MigrationEntry, fences: Fences, name: key
   return canonicalPath(entry.folders[name]) === canonicalPath(fence.backup) && (await fence.owner()) === undefined;
 }
 
-/** The folders that a finished migration keeps a fence at. One outside that nothing connects with it can be in use by another data directory. */
+/**
+ * The folders that a finished migration keeps a fence at. A sessions folder outside the data directory is one only while its
+ * fence or backup is there: after that another data directory can use it with 0.8, which a fence would stop.
+ */
 export async function fencedFolders(dataDir: string, fences: Fences, entry: MigrationEntry): Promise<(keyof LegacyFolders)[]> {
   const names: (keyof LegacyFolders)[] = [];
-  for (const name of FOLDERS) if (isWithin(dataDir, fences[name].folder) || (await isMovedBy(entry, fences, name))) names.push(name);
+  for (const name of FOLDERS) {
+    const isMoved = () => (name === 'sessions' ? fences[name].isMoved() : isMovedBy(entry, fences, name));
+    if (isWithin(dataDir, fences[name].folder) || (await isMoved())) names.push(name);
+  }
   return names;
 }
 
