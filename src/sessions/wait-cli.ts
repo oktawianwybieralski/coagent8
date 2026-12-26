@@ -3,18 +3,40 @@
  *
  * @remarks
  * A client that wakes its agent when a background command exits runs this command. The waiter
- * only reads: when it times out or is stopped, the worker goes on.
+ * only reads: when it times out or is stopped, the worker goes on. The data can be moved into the database meanwhile, so
+ * each look asks anew where the task is.
  *
  * @packageDocumentation
  */
+import { errorCodeOf } from '../contracts/error.js';
+import { getDataDir } from '../paths.js';
 import { redactDiagnostic } from '../security/redaction.js';
-import { openState } from './state.js';
+import { areTasksOnTheWay } from './migration/intent.js';
+import { openState, usesDatabase } from './state.js';
+import type { DelegationTask } from './task-record.js';
 import { finishedTaskText, isTaskFinished, readTask } from './tasks.js';
 
 const USAGE = 'Usage: coagent8 wait <task_handle> [--data-dir <dir>] [--notes-dir <dir>] [--timeout-ms <ms>]';
 const POLL_MS = 500;
 /** A client's background task should end by itself: a day is longer than any delegation. */
 const DEFAULT_TIMEOUT_MS = 24 * 3600 * 1000;
+/** How long reading can keep failing: longer than another process holds a file or the database, and short for a person who waits. */
+const REFUSED_MS = 10_000;
+
+/** Reads the task where it is now. A failed opening is thrown by the read, unless an end note answers for the task. */
+async function look(handle: string): Promise<DelegationTask | null> {
+  await openState({ readOnly: true }).catch(() => undefined);
+  return readTask(handle);
+}
+
+/** The task; null when there is none; undefined while the move of the data hides whether there is one. */
+async function find(handle: string): Promise<DelegationTask | null | undefined> {
+  const task = await look(handle);
+  if (task || !usesDatabase()) return task;
+  if (await areTasksOnTheWay(getDataDir())) return undefined;
+  // The move can have ended, either way, since the first look.
+  return look(handle);
+}
 
 /**
  * Runs the command.
@@ -62,23 +84,34 @@ export async function runWaitCli(
     return 2;
   }
   const deadline = Date.now() + timeoutMs;
+  const isOver = () => signal?.aborted || Date.now() >= deadline;
+  let refusedSince: number | undefined;
   try {
-    // A failure is thrown by the read, unless an end note answers for the task.
-    await openState({ readOnly: true }).catch(() => undefined);
     for (;;) {
-      const task = readTask(handle);
-      if (!task) {
+      let task: DelegationTask | null | undefined;
+      try {
+        task = await find(handle);
+        refusedSince = undefined;
+      } catch (error) {
+        refusedSince ??= performance.now();
+        const isLasting = !usesDatabase() || errorCodeOf(error) === 'INPUT_LIMIT' || performance.now() - refusedSince >= REFUSED_MS;
+        if (isLasting || isOver()) throw error;
+      }
+      if (task === null) {
         err.write(`No task ${handle} in this data directory.\n`);
         return 1;
       }
-      if (isTaskFinished(task.state)) {
+      if (task && isTaskFinished(task.state)) {
         const resume = task.state === 'rate_limited' ? `resume_after: ${task.resumeAfter ?? 'unknown'}\n` : '';
         out.write(`task_handle: ${task.taskHandle}\nsession_handle: ${task.sessionHandle}\nstate: ${task.state}\n${resume}\n`);
         out.write(`${finishedTaskText(task)}\n`);
         return task.state === 'completed' && !task.result?.isError ? 0 : 1;
       }
-      if (signal?.aborted || Date.now() >= deadline) {
-        err.write(`Task ${handle} is still running; the worker goes on. Wait again or read it with the session tool.\n`);
+      if (isOver()) {
+        const reason = task
+          ? `Task ${handle} is still running; the worker goes on.`
+          : `CoAgent8 is still moving its data into the new database, so task ${handle} cannot be read yet.`;
+        err.write(`${reason} Wait again or read it with the session tool.\n`);
         return 1;
       }
       await new Promise<void>(resolve => {

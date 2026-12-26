@@ -176,7 +176,7 @@ export async function runSessionCli(
         return 130;
       }
       const resolvedWorkspace = workspace ? resolveWorkspacePath(workspace) : resolveWorkspacePath();
-      await openState();
+      await openState({ abortSignal: effectiveSignal });
       const sessions = listSessions(resolvedWorkspace).map(publicSessionRecord);
 
       if (effectiveSignal.aborted) {
@@ -296,6 +296,7 @@ export async function runSessionCli(
         return 130;
       }
       const resolvedWorkspace = workspace ? resolveWorkspacePath(workspace) : resolveWorkspacePath();
+      await openState({ abortSignal: effectiveSignal });
       const history = await sessionHistory(handle, resolvedWorkspace, cursor, limit);
 
       if (effectiveSignal.aborted) {

@@ -63,10 +63,13 @@ test('MCP server registers and fulfills coagent8://sessions and coagent8://sessi
     assert.ok(templatesResult.resourceTemplates.some(t => t.uriTemplate === 'coagent8://sessions/{id}/history'));
 
     // 3. Read coagent8://sessions
-    const readSessionsResult = await server._requestHandlers.get('resources/read')({
-      method: 'resources/read',
-      params: { uri: 'coagent8://sessions' },
-    });
+    const readSessionsResult = await server._requestHandlers.get('resources/read')(
+      {
+        method: 'resources/read',
+        params: { uri: 'coagent8://sessions' },
+      },
+      { signal: new AbortController().signal },
+    );
     assert.equal(readSessionsResult.contents.length, 1);
     const parsedSessions = JSON.parse(readSessionsResult.contents[0].text);
     assert.ok(Array.isArray(parsedSessions));
@@ -76,30 +79,39 @@ test('MCP server registers and fulfills coagent8://sessions and coagent8://sessi
     assert.equal(readSessionsResult.contents[0].text, JSON.stringify(parsedSessions), 'sessions resource is compact JSON');
 
     // 4. Read coagent8://sessions/{id}/history
-    const readHistoryResult = await server._requestHandlers.get('resources/read')({
-      method: 'resources/read',
-      params: { uri: `coagent8://sessions/${sess.sessionHandle}/history` },
-    });
+    const readHistoryResult = await server._requestHandlers.get('resources/read')(
+      {
+        method: 'resources/read',
+        params: { uri: `coagent8://sessions/${sess.sessionHandle}/history` },
+      },
+      { signal: new AbortController().signal },
+    );
     assert.equal(readHistoryResult.contents.length, 1);
     const parsedHistory = JSON.parse(readHistoryResult.contents[0].text);
     assert.equal(parsedHistory.sessionHandle, sess.sessionHandle);
     assert.ok(parsedHistory.events.length >= 4);
     assert.equal(readHistoryResult.contents[0].text, JSON.stringify(parsedHistory), 'history resource is compact JSON');
     await assert.rejects(
-      server._requestHandlers.get('resources/read')({
-        method: 'resources/read',
-        params: { uri: `coagent8://sessions/${other.sessionHandle}/history` },
-      }),
+      server._requestHandlers.get('resources/read')(
+        {
+          method: 'resources/read',
+          params: { uri: `coagent8://sessions/${other.sessionHandle}/history` },
+        },
+        { signal: new AbortController().signal },
+      ),
       /not found in this workspace/,
       'the history of another workspace is not readable',
     );
 
     // 5. Invalid / Unknown resource URI throws
     await assert.rejects(async () => {
-      await server._requestHandlers.get('resources/read')({
-        method: 'resources/read',
-        params: { uri: 'coagent8://unknown-resource' },
-      });
+      await server._requestHandlers.get('resources/read')(
+        {
+          method: 'resources/read',
+          params: { uri: 'coagent8://unknown-resource' },
+        },
+        { signal: new AbortController().signal },
+      );
     }, /Resource not found/);
   } finally {
     process.chdir(launchDirectory);

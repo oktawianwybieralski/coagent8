@@ -16,7 +16,7 @@ import { atomicWrite } from '../../storage/lock.js';
 import { canonicalPath, isSameOrInside } from '../../workspace/identity.js';
 import { isFolders, isObject, isText } from './entry.js';
 import { readText } from './legacy-files.js';
-import { fencesOf, isAnyMoved } from './fence.js';
+import { fencesOf, isAnyMoved, isFolder } from './fence.js';
 import type { LegacyFolders } from './legacy.js';
 import { isReport, type MigrationReport } from './report.js';
 
@@ -104,6 +104,12 @@ export async function currentIntent(dataDir: string): Promise<MigrationIntent | 
   if (intent?.state !== 'intent' || !intent.previous || !isMadeHere(dataDir, intent) || (await hasDatabase(dataDir))) return intent;
   const fences = fencesOf(intent.folders, { id: intent.id, dataDir, refusedMs: 0 });
   return (await isAnyMoved(fences)) ? intent : intent.previous;
+}
+
+/** Whether an unfinished migration has moved the task records away, so that nobody finds one now. */
+export async function areTasksOnTheWay(dataDir: string): Promise<boolean> {
+  if ((await readIntent(dataDir))?.state !== 'intent' || (await hasDatabase(dataDir))) return false;
+  return !(await isFolder(path.join(dataDir, 'delegations')));
 }
 
 /** Stores `migration.json`; it survives a power loss once the call returned. */

@@ -110,5 +110,7 @@ export interface StateStore {
   eraseRemoved(): Promise<boolean>;
   /** Whether an error concerns the whole store, so that the same work on another record would fail as well. */
   isStoreFailure(err: unknown): boolean;
+  /** False when a further call has to open the state again, because it can be in another place by now. */
+  isCurrent(): boolean;
   close(): void;
 }

@@ -269,6 +269,8 @@ export interface DatabaseCheck {
   inPlace(): void;
   /** Does that and refuses a version this code cannot use; returns the version. */
   all(): number;
+  /** Whether a check found the file retired, moved, deleted or replaced. */
+  isWithdrawn: boolean;
 }
 
 /** An open connection to the database. */
@@ -290,6 +292,11 @@ export class Database {
     this.#connection = connection;
     this.#readOnly = readOnly;
     this.#check = check;
+  }
+
+  /** Whether a transaction found the database retired, or its file moved, deleted or replaced. Only a new connection can go on then. */
+  get isWithdrawn(): boolean {
+    return this.#check.isWithdrawn;
   }
 
   /** The statement as a transaction gets it: a write after the end would commit on its own. */
@@ -675,18 +682,23 @@ function connectionCheck(
 ): DatabaseCheck {
   const target = targetVersion(steps);
   let userVersion: StatementSync | undefined;
+  const withdrawn = (error: DatabaseError) => {
+    check.isWithdrawn = true;
+    return error;
+  };
   const check: DatabaseCheck = {
+    isWithdrawn: false,
     inPlace() {
       // Windows refuses to move or delete a file SQLite has open, since SQLite does not share it for
       // deletion (os_win.c). POSIX allows it, and SQLite then goes on with the old file.
       if (process.platform === 'win32') return;
-      if (!isSameFile(identity, statSync(location, { bigint: true, throwIfNoEntry: false }))) throw movedDatabase(file);
+      if (!isSameFile(identity, statSync(location, { bigint: true, throwIfNoEntry: false }))) throw withdrawn(movedDatabase(file));
     },
     all() {
       check.inPlace();
       userVersion ??= connection.prepare('PRAGMA user_version');
       const version = Number(userVersion.get()?.user_version);
-      if (version === RETIRED_VERSION && !acceptRetired) throw retiredDatabase(file);
+      if (version === RETIRED_VERSION && !acceptRetired) throw withdrawn(retiredDatabase(file));
       if (schemaMajor(version) > schemaMajor(target)) throw newerDatabase(file, version);
       return version;
     },

@@ -512,7 +512,7 @@ async function executeTaskInternal(
     try {
       assertSessionContextNotExpired('before');
       // Opened apart from the sweep: state that cannot be used refuses the turn, a failed sweep does not.
-      await openState();
+      await openState({ abortSignal: sessionContext.abortSignal });
       await sweepAsHousekeeping('sessions', () => pruneExpiredSessions());
       assertSessionContextNotExpired('before');
 

@@ -1273,7 +1273,8 @@ test('closing with delete_history creates no history directory when nothing was 
     await writer.flush();
     const answer = await closeAndDelete(sessionHandle, dir);
     assert.match(answer.content[0].text, /No stored history was found/);
-    assert.equal(fs.existsSync(path.join(dir, 'history')), false);
+    // With the database a fence stands there.
+    assert.equal(fs.statSync(path.join(dir, 'history'), { throwIfNoEntry: false })?.isDirectory() ?? false, false);
   }));
 
 /** Replaces one `fs/promises` function while `fn` runs. */

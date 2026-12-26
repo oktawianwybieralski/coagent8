@@ -19,7 +19,7 @@ import { serveStdio } from './mcp/stdio-server.js';
 import { runModelsCli } from './diagnostics/models-cli.js';
 import { runDoctorCli } from './diagnostics/doctor-cli.js';
 import { runSessionCli } from './sessions/session-cli.js';
-import { closeState } from './sessions/state.js';
+import { closeState, stopOpening } from './sessions/state.js';
 import { runWaitCli } from './sessions/wait-cli.js';
 import { runIssueCli } from './diagnostics/issue-cli.js';
 
@@ -296,7 +296,10 @@ export async function runCli(
       rest,
       streams.stdout as unknown as NodeJS.WritableStream,
       streams.stderr as unknown as NodeJS.WritableStream,
-    ).finally(closeState);
+    ).finally(async () => {
+      await stopOpening();
+      closeState();
+    });
   }
 
   // Blocks until a delegation finishes; a client runs it as a background command.

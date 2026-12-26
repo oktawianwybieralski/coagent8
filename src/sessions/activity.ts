@@ -15,6 +15,7 @@ import path from 'node:path';
 import { getDataDir } from '../paths.js';
 import { readBootId } from './host-clock.js';
 import { sanitizeHandle } from './identity.js';
+import { usesDatabase } from './state-choice.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { ToolError } from '../contracts/error.js';
 
@@ -186,18 +187,19 @@ export function isSessionActive(handle: string): boolean {
 
 /** Sessions and tasks in the files of 0.8. */
 export const FILES_FORMAT = 'files-0.8';
-/**
- * Where the writing server keeps sessions and tasks. A record without it, from an earlier 0.8 server,
- * means {@link FILES_FORMAT}: servers of a later format need not wait for each other while the data is migrated
- * (#379).
- */
-const STORAGE_FORMAT = FILES_FORMAT;
+/** Sessions and tasks in the database, also while the data is still on its way there. */
+const DATABASE_FORMAT = 'sqlite';
 
 interface ServerActivityRecord {
   pid: number;
   identity: string | null;
   active: number;
   updatedAt: number;
+  /**
+   * Where the writing server keeps sessions and tasks. A record without it, from an earlier 0.8 server,
+   * means {@link FILES_FORMAT}: servers of a later format need not wait for each other while the data is migrated
+   * (#379).
+   */
   storage: string;
 }
 
@@ -263,7 +265,7 @@ function syncServerActivityFile(): void {
     identity: ownProcessIdentity() ?? null,
     active: activeServerCalls,
     updatedAt: Date.now(),
-    storage: STORAGE_FORMAT,
+    storage: usesDatabase() ? DATABASE_FORMAT : FILES_FORMAT,
   };
   const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 10)}.tmp`;
   try {
