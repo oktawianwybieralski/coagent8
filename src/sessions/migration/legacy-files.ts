@@ -63,8 +63,8 @@ export interface LegacyFinding {
   /** The line of the log that is torn or damaged, counted from 1. */
   line?: number;
   /**
-   * Lines of the log that are known to be lost: with `damaged-line` from `line` to the end, with
-   * `snapshot-used` those before `line` that the snapshot does not have.
+   * With `damaged-line` the lines of the log from `line` to the end; with `snapshot-used` how far the numbers of the
+   * events before `line` go beyond the snapshot.
    */
   lostLines?: number;
   /** How many events got another number, with `renumbered`. */

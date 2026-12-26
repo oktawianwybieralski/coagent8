@@ -25,7 +25,7 @@ export class LeaseLostError extends ToolError {
   constructor(dataDir: string) {
     super(
       'SESSION_BUSY',
-      `This process was stopped for so long while it moved the data in "${dataDir}" that another one may have taken over. It changed nothing more. Try again: the next call goes on from there.`,
+      `This process was stopped for so long while it moved the data in "${dataDir}" that another one may have taken over, so it did not go on. Nothing is lost. Try again.`,
     );
     this.name = 'LeaseLostError';
   }
@@ -35,7 +35,7 @@ export class LeaseLostError extends ToolError {
 export interface Held {
   intent: MigrationIntent | null;
   folders: LegacyFolders;
-  /** @throws LeaseLostError when one of the leases is no longer held; asked before each change. */
+  /** @throws LeaseLostError when one of the leases is no longer held. */
   guard: () => Promise<void>;
 }
 

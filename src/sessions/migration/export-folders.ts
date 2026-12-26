@@ -45,7 +45,7 @@ interface RecordFile {
   finding?: ExportFinding;
 }
 
-/** The files of a history. Without a snapshot the log alone gives the same events. */
+/** The files of a history. */
 interface HistoryText {
   history: History;
   log: string;

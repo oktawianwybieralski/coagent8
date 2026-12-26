@@ -856,8 +856,8 @@ nothing on the disk: it takes no lock, cuts no torn line and keeps no cache, so 
   instead of a whole snapshot when the log goes back to the first event and they reach further.
 - An event whose number is not greater than the one before it, which two processes writing to one session leave, gets
   the next number.
-- Each file that is not taken over as it is comes as a finding with its name and the reason: damaged, torn,
-  gone, renumbered, a claim, a lock, a temporary file or an unknown name. A damaged record has its handle there.
+- What is wrong with a file, or why it is left out, comes as a finding with its name and the reason
+  (`LegacyReason`). A damaged record has its handle there.
 - A file that the system refuses to read is no finding: it is tried again for 2 s, and then the reading ends with
   an error that names it.
 
@@ -869,14 +869,14 @@ with everything the reader gives, as the initial content of a new database (see
 [SQLite database](#sqlite-database)): there is either no database or a complete one, so a failed import is repeated.
 The caller makes sure that no server writes to the old folders.
 
-- Records and events are stored in the layout of the stores, with the time of the last write of their files, so
-  their retention goes on. A history keeps its sequence numbers and its revision; its events are not combined again.
+- Records and events are stored in the layout of the stores. Tasks, roots and histories keep the time of the last
+  write of their files, so their retention goes on. A history keeps its sequence numbers and its revision; its events are not combined again.
 - A damaged record of a session, task or root, or a folder with its name, becomes a row that its reader refuses as damaged. So
   a `request_id` stays taken, and the lookup of a root fails instead of lifting a limit.
 - Claims, locks, temporary files and the size cache are left out. End notes are not read: they answer for a
   running or damaged task in every store.
 - Each item is read back through the store and compared, and at the end the rows of each table are counted. A
-  difference, or a file that disappears meanwhile, ends the import with an error that names it.
+  difference, or a listed file that is gone when it is to be read, ends the import with an error that names it.
 - The last transaction stores the entry `migration` in `meta`: the id of the migration, the time, the version, the
   folders, the counts and the findings. `readMigrationEntry` reads and validates it.
 - An import that finds a database reports it when its entry has the same id, also when another process published
@@ -905,24 +905,25 @@ sessions folder, because several data directories can share that one:
    `delegations` and `history`. Work that began meanwhile puts the folders back, and the wait goes on.
 3. Import from the backups, publish the database if both leases are still held, and write `done`.
 
-A failure or a cancellation before the publication puts everything back, `sessions` last and then the intent; that
-needs no space on the disk. After the publication nothing is undone. A process that lost a lease changes nothing more
-and looks at the disk again. The next call goes on from what it finds:
+A failure or a cancellation before the publication puts everything back, `sessions` last and then the intent. Moving
+the folders back needs no space on the disk. After the publication nothing is undone. A process that lost a lease stops
+and looks at the disk again under new leases: it finishes a migration whose database is published, and leaves any other
+to the next call, which goes on from what it finds:
 
 | Intent | Database | Next step |
 | --- | --- | --- |
 | none | none | Begin; a backup without its folder and without a fence becomes the folder again |
 | `intent` | none | Go on: a moved folder gets its fence, one that was created again is merged into its backup, the newer file wins |
-| none or `intent` | with an entry | Put missing fences back and write `done` |
+| none or `intent` | with an entry | Put missing fences back and write `done`; an error when the intent has another id and its folders are moved |
 | `done` | with the same id | Nothing, or put a missing fence back |
 | `done` | none, or of another id | Error; never a second import |
 | any | without an entry | Error |
-| `done` | retired | Error: the export has to be repeated |
+| none, `intent` or `done` | retired | Error: the export has to be repeated |
 | `exported` | any | Error, unless the caller asks for the data back; see the export below |
 | not valid | any | Error |
 
-A fence of another migration at the sessions folder means that another data directory moved it. Its backup is read and
-not changed; without that backup there are no sessions, and the entry says so. Only when that migration was
+A fence of another migration can stand at the sessions folder, since data directories can share it. Its backup is read
+and not changed; without that backup there are no sessions, and the entry says so. Only when that migration was
 interrupted before its database existed, and its data directory still exists, does this one take the folder over.
 
 **Exporting.** `exportLegacyState` (`src/sessions/migration/export.ts`) writes the database of a finished migration back
@@ -938,7 +939,8 @@ The id is the one of the migration. The sequence runs under the two leases of th
 1. Wait as the migration does for running work, now from the activity of every other server and the sessions, tasks and
    claims in the database.
 2. Retire the database in one transaction that looks for work in the records again: `user_version` becomes -1, and the
-   entry `export` in `meta` keeps the version before. Every other connection fails from its next transaction on.
+   entry `export` in `meta` keeps the version before. Every connection that was opened without
+   `acceptRetired` fails from its next transaction on.
 3. Write the three folders beside their places, read them back with `readLegacyState` and compare them with the
    database. Then the entry says that they are complete.
 4. For `delegations`, `history` and `sessions`, in this order, remove the fence and rename the folder into its place.
@@ -947,11 +949,13 @@ The id is the one of the migration. The sequence runs under the two leases of th
    then stays where it is, retired.
 
 A failure or a cancellation before the first fence is removed puts the database in use again and removes the written
-folders. After it there is only forward: a repeated call goes on, and writes no folder again that is in its place.
+folders. A process that lost a lease does the same under new leases, unless another one went on with the export. Once
+the first fence is removed there is only forward: a repeated call goes on, and writes no folder again that is in its place.
 Until then neither version can use the data.
 
-Records keep the time of their last write. What 0.8 cannot take is left out or changed, and all of it but the first item is
-in the report; the retired database keeps the whole:
+Tasks, roots and histories keep the time of their last write; a session gets the one of its last use. What 0.8 cannot
+take is left out or changed, and the retired database keeps the whole. The report has a finding for it
+(`ExportFinding`), except for the mark `incomplete`. For example:
 
 - the mark `incomplete` of a usage, which 0.8.3 refuses;
 - a damaged record, which becomes a damaged file, so that its handle stays taken;
@@ -966,7 +970,7 @@ report says so. When it stands at that very place, the export is refused before 
 
 After an export `migrateLegacyState` fails until its caller sets `isAfterExport`, so that a client of the new version
 that is still open does not take the data back. With it, a retired database that is still in its place is moved
-aside, and a migration with a new id begins. If that one fails, the state is `exported` again.
+aside, and a migration with a new id begins. If that one is undone, the state is `exported` again.
 
 ### History
 
@@ -1058,7 +1062,7 @@ Windows refuses to move or delete a database that SQLite has open.
 | --- | --- |
 | `journal_mode=WAL` (at creation) | Readers and the writer do not block each other. |
 | `auto_vacuum=INCREMENTAL` (at creation) | Freed space can be returned in steps; it cannot be switched on later without `VACUUM`. |
-| `synchronous=NORMAL` | No disk sync at most commits. A killed process loses nothing; a power loss can lose the last commits but does not corrupt. |
+| `synchronous=NORMAL` | No disk sync at most commits. A killed process loses nothing; a power loss can lose the last commits but does not corrupt. A connection with `acceptRetired`, which the export uses, has `synchronous=FULL`. |
 | `secure_delete=ON` | Deleted content is overwritten. |
 | `trusted_schema=OFF` | A changed file cannot make the schema call unsafe functions. |
 | `wal_autocheckpoint=0`, `journal_size_limit` 8 MiB | A commit that finds 1000 pages in the log tries to empty it with `RESTART`; after a busy attempt, the next one waits for 1000 more pages. SQLite's own checkpoint rarely finishes under constant writes from several processes. |

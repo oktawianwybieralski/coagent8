@@ -107,7 +107,7 @@ for (const version of ['0.8.3', '0.8.4']) {
   });
 }
 
-/** Records that are damaged in each way, by the text of the file; null stands for a folder in its place. */
+/** Damaged records, by the text of the file; null stands for a folder in its place. */
 const DAMAGED = ['{"schemaVersion":1,"ta', 'null', '[]', '{}', null];
 
 function storeDamaged(handle, text) {

@@ -106,8 +106,8 @@ export interface ParsedHistoryLog {
  * @remarks
  * Preserves each event's stored `sequence` position while folding `assistant_delta`
  * chunks and final `assistant_message` or `turn_finished` updates into their initial
- * turn record. Resulting `sequence` values remain strictly increasing with gaps
- * wherever intermediate delta records were combined.
+ * turn record, which leaves gaps wherever records were combined. The order of the stored
+ * numbers is not checked.
  *
  * @param writtenAtMs - Time of the last write, for a log without a time of its own.
  */
@@ -265,7 +265,7 @@ const TAIL_BLOCK_BYTES = 8 * 1024;
  * non-blank line whole, so it reads about one record instead of the whole log (up to
  * `SESSION_LIMIT`). Records have no size limit: the scan continues to the file start if needed.
  * Lines are split on `\n` bytes and decoded whole, so
- * UTF-8 sequences never break. Semantics match the former whole-file scan: trailing blank
+ * UTF-8 sequences never break. Trailing blank
  * lines are ignored, a final record that parses is kept (with or without its newline), and
  * an unparsable one is removed together with everything after it.
  * @param logFile - The `.jsonl` log, read under the history lock.

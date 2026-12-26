@@ -125,8 +125,8 @@ export interface OpenDatabaseOptions extends FileLockOptions {
   /** What a database that this call creates holds from the start (default: nothing). */
   content?: InitialContent;
   /**
-   * Only for the export, which retires the database and takes that back: a retired database opens like one in
-   * use, and each commit is on the disk when it returns, because files outside the database rest on it.
+   * A retired database opens like one in use, and each commit is on the disk when it returns, because files outside
+   * the database rest on it (default: a retired database is refused).
    */
   acceptRetired?: boolean;
 }
@@ -533,8 +533,8 @@ export async function hasDatabase(dataDir: string): Promise<boolean> {
 }
 
 /**
- * Changes the version of a database inside a transaction of the caller. With {@link RETIRED_VERSION} every
- * connection of another process fails from its next transaction on.
+ * Changes the version of a database inside a transaction of the caller. With {@link RETIRED_VERSION} each
+ * connection that was opened without `acceptRetired` fails from its next transaction on.
  * @returns The version before.
  */
 export function replaceVersion(prepare: Prepare, version: number): number {
@@ -547,9 +547,10 @@ export function replaceVersion(prepare: Prepare, version: number): number {
  * Moves a database away with its log, which can hold commits that the file lacks; a repeated call takes along what
  * an interrupted one left.
  * @param name - Follows `coagent8.db.` in the new name.
+ * @param guard - Asked before each file is moved; prevents it by throwing.
  * @returns Whether the path is free now. Windows refuses while a program has the database open.
  */
-export async function moveDatabaseAside(dataDir: string, name: string): Promise<boolean> {
+export async function moveDatabaseAside(dataDir: string, name: string, guard = () => Promise.resolve()): Promise<boolean> {
   const file = path.join(dataDir, DATABASE_FILE);
   const aside = `${file}.${name}`;
   // The file goes first: a log without its file is noticed, a file without its log is not.
@@ -557,6 +558,7 @@ export async function moveDatabaseAside(dataDir: string, name: string): Promise<
     if (!(await lookAt(file + ending))) continue;
     if (await lookAt(aside + ending)) return false;
     if (ending && !(await lookAt(aside))) return false;
+    await guard();
     try {
       await fs.rename(file + ending, aside + ending);
     } catch (err) {
@@ -711,6 +713,7 @@ async function createDatabase(file: string, wait: StorageWait, options: OpenData
       connection.close();
     }
     await content?.beforePublish?.();
+    wait.throwIfCancelled();
     await fs.link(temporary, file).catch((err: NodeJS.ErrnoException) => {
       if (err.code !== 'EEXIST') throw err;
     });

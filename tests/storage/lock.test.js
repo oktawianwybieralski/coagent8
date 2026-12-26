@@ -258,6 +258,29 @@ test('a holder learns that its lease was taken over, and keeps one that only loo
   });
 });
 
+test('a lease counts as held only once its renewal succeeded', async t => {
+  const resource = path.join(tempDir, 'refused-renewal');
+  const { utimes } = fsp;
+  let refusals = 0;
+  const { mock } = t.mock.method(fsp, 'utimes', async (...args) => {
+    if (refusals-- > 0) throw Object.assign(new Error('simulated'), { code: 'EPERM' });
+    return utimes(...args);
+  });
+  await withFileLock(resource, async lease => {
+    const isRenewed = () => Date.now() - fs.statSync(`${resource}.lease`).mtimeMs < 10_000;
+    const abandon = () => fs.utimesSync(`${resource}.lease`, new Date(0), new Date(0));
+    abandon();
+    refusals = 2;
+    assert.equal(await lease.isHeld(), true, 'a refusal that passes');
+    assert.ok(isRenewed());
+    abandon();
+    refusals = Infinity;
+    assert.equal(await lease.isHeld(), false, 'a refusal that stays');
+    mock.restore();
+    assert.equal(await lease.isHeld(), true);
+  });
+});
+
 test('a durable write syncs the content before it takes the name', async t => {
   const file = path.join(tempDir, 'durable', 'state.json');
   const steps = [];

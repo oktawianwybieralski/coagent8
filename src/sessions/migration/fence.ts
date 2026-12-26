@@ -9,9 +9,11 @@
  * | Path | Backup | Meaning | Next step forward |
  * | --- | --- | --- | --- |
  * | folder | no | not moved | rename it to the backup |
+ * | nothing | no | there was no folder, or only the backup of another migration is left | fence; with such a backup, rename it to the path first |
  * | nothing | yes | stopped between the rename and the fence, or on the way back | fence |
  * | folder | yes | an old server created it again | merge it into the backup |
- * | fence | any | moved; without a backup there was no folder | none |
+ * | own fence | any | moved; without a backup there was no folder | none |
+ * | fence of another migration | any | that one moved the folder | keep or refuse it, or put its folder back |
  *
  * @packageDocumentation
  */
@@ -48,7 +50,7 @@ export interface FencedSource {
 export interface FenceContext {
   id: string;
   dataDir: string;
-  /** Throws when this process may no longer change anything; asked before each change. */
+  /** Throws when this process may no longer change anything; a fence asks before each change. */
   guard: () => Promise<void>;
   /** How long a change that the system refuses is tried again. */
   refusedMs: number;
@@ -63,7 +65,7 @@ const REFUSED = new Set(['EPERM', 'EBUSY', 'EACCES']);
 /** The disk is not as it was looked at: somebody else was there in between. */
 const CHANGED = new Set(['ENOENT', 'EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR']);
 const REFUSED_PAUSE_MS = 50;
-/** An old server creates a folder again for each call it gets, so this is not reached by one that is only running. */
+/** Steps after which the folder counts as one that another program keeps changing. */
 const MAX_ROUNDS = 20;
 
 const lookAt = (target: string) =>
@@ -112,7 +114,7 @@ export class Fence {
     );
   }
 
-  /** Whether the folder or its backup of this migration exists, or a fence of it stands. */
+  /** Whether a backup of this migration exists, or a fence of it stands. */
   async isMoved(): Promise<boolean> {
     const place = await this.#look();
     return (typeof place === 'object' && place.migration === this.context.id) || (await isFolder(this.backup));
@@ -219,16 +221,16 @@ export class Fence {
     });
   }
 
-  /** Brings what was renamed and linked to the disk. */
+  /** Brings the names of the folder, its fence and its backup to the disk. */
   sync(): Promise<void> {
     return syncDirectory(path.dirname(this.folder));
   }
 
   /**
-   * Decides about the fence of another migration. One whose database exists, whose data directory is gone, or that
-   * has nothing left to give stands for this migration too: a directory that was moved has its database with it.
-   * Otherwise that migration was interrupted and holds no lease now, and its backup is the only copy: it becomes the
-   * folder again.
+   * Decides about the fence of another migration. At a folder that is not shared, one of another data directory is
+   * refused. At a shared one it stands for this migration too when its database exists, its data directory is gone, or
+   * it has nothing left to give: a directory that was moved has its database with it. Otherwise that migration was
+   * interrupted and holds no lease now, and its backup is the only copy: it becomes the folder again.
    */
   async #meet({ migration, backup, dataDirectory }: FenceContent): Promise<boolean> {
     const isOwnDirectory = dataDirectory !== undefined && canonicalPath(dataDirectory) === canonicalPath(this.context.dataDir);
@@ -269,7 +271,7 @@ export class Fence {
     const content: FenceContent = { note: NOTE, migration: id, backup: this.backup, dataDirectory: dataDir };
     // Not overwritten: after a crash it can be another name of the fence that stands.
     await this.#discardPrepared();
-    await createDurably(this.#prepared, `${JSON.stringify(content, null, 2)}\n`);
+    await this.#change(() => createDurably(this.#prepared, `${JSON.stringify(content, null, 2)}\n`));
   }
 
   /**
@@ -300,6 +302,9 @@ export class Fence {
       }
       await this.#change(() => fs.rename(source, target));
     }
+    // After a power loss a file must not be missing from both places.
+    await syncDirectory(path.join(into, path.relative(this.folder, from)));
+    await this.sync();
     await this.#change(() => fs.rmdir(from));
   }
 

@@ -1,9 +1,9 @@
 'use strict';
 
 /**
- * Stops at the operations of this process that change the disk: the calls of `node:fs/promises` with the
- * writes and syncs of the files it opens, and the commits and checkpoints of SQLite. The time of a lease is
- * left out, because a timer renews it.
+ * Stops at operations of this process that change the disk: calls of `node:fs/promises` with the writes and syncs of
+ * the files it opens, and of SQLite the commits and the checkpoints with `TRUNCATE`. The times of files are left out,
+ * because a timer renews the one of a lease.
  */
 const fsp = require('node:fs/promises');
 const { DatabaseSync, StatementSync } = require('node:sqlite');

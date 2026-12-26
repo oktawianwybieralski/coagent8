@@ -2,6 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -9,6 +10,7 @@ const { once } = require('node:events');
 
 const { deadPid } = require('../../helpers/dead-pid.cjs');
 const { interceptOperations, refusalOf } = require('../../helpers/disk-operations.cjs');
+const { Fence } = require('../../../src/sessions/migration/fence.ts');
 const { rootRecord, sessionRecord, taskRecord } = require('../../helpers/records.cjs');
 const {
   SESSIONS,
@@ -83,7 +85,7 @@ for (const { kind, file, text, named } of WORK) {
   });
 }
 
-/** Calls `act` once before the first operation of this name on a path that ends with these parts. */
+/** Calls `act` once before the first operation of this name whose target `target` accepts. */
 function beforeFirst(t, name, target, act) {
   const seen = [];
   let isDone = false;
@@ -193,7 +195,7 @@ test(
   },
 );
 
-/** What an old server leaves when it creates each folder again: an older file, a newer one, and one of its own. */
+/** What an old server leaves when it creates the sessions or the delegations again. */
 function recreate(folder, { sessions, delegations }) {
   if (folder === sessions) {
     writeOld(path.join(sessions, `${SESSIONS[0]}.json`), session(SESSIONS[0], { turnCount: 11 }), WRITTEN_AT - 100);
@@ -251,6 +253,24 @@ test('folders that an old server created again after a crash are merged by the n
   assert.equal(lostIn(data).length, 2);
 });
 
+test('a turn in a backup is noticed beside an idle record of the same name and time', async t => {
+  const data = newCase();
+  const { sessions } = data.folders;
+  const worker = await startWorker(t, WORKER);
+  const { operations } = await worker.call('migrate', newCase());
+  const moved = operations.find(({ name, target }) => name === 'rename' && target.includes('sessions.backup'));
+  await assert.rejects(worker.call('migrate', { ...data, killAfter: moved.n }), /the worker ended/);
+  const name = `${SESSIONS[0]}.json`;
+  writeOld(path.join(`${sessions}.backup-0.8-${readIntent(data.dataDir).id}`, name), session(SESSIONS[0], { activePid: OTHER }));
+  writeOld(path.join(sessions, name), session(SESSIONS[0]));
+  await assert.rejects(migrate(data, { bounds: { workMs: 100 } }), err => {
+    assert.equal(err.code, 'SESSION_BUSY');
+    assert.ok(err.message.includes(SESSIONS[0]), err.message);
+    return true;
+  });
+  assert.equal(hasDatabase(data.dataDir), false);
+});
+
 test('a sessions folder that is created again during the undo is merged there too', async t => {
   const data = newCase();
   const { sessions } = data.folders;
@@ -290,4 +310,47 @@ test('a folder that keeps coming back ends the migration, which names it and kee
   assert.ok(created > 5);
   assert.equal(fs.readdirSync(sessions).length, SESSIONS.length + created);
   assert.equal(hasDatabase(data.dataDir), false);
+});
+
+test('what is merged is on the disk before the folder it came from is removed', async t => {
+  const dataDir = path.join(tempDir, 'synced');
+  const folder = path.join(dataDir, 'delegations');
+  const fence = new Fence(folder, { id: 'one', dataDir, guard: () => Promise.resolve(), refusedMs: 0 }, false);
+  writeOld(path.join(folder, 'new.json'), 'new');
+  writeOld(path.join(folder, 'roots', 'both.json'), 'older', WRITTEN_AT - 1);
+  writeOld(path.join(fence.backup, 'roots', 'both.json'), 'newer');
+
+  const steps = [];
+  const nameOf = target => path.relative(dataDir, target).replaceAll(path.sep, '/') || '.';
+  const { open, rmdir } = fsp;
+  // Windows cannot sync a directory, so the steps of the other systems are looked at there with a stand-in.
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  t.mock.method(fsp, 'open', async (target, ...rest) => {
+    if (!isFolder(target)) return open(target, ...rest);
+    return { sync: async () => void steps.push(`sync ${nameOf(target)}`), close: async () => {} };
+  });
+  t.mock.method(fsp, 'rmdir', target => {
+    steps.push(`rmdir ${nameOf(target)}`);
+    return rmdir(target);
+  });
+  await fence.raise(() => Promise.resolve());
+  const before = removed => steps.slice(0, steps.indexOf(`rmdir ${removed}`));
+  const backup = nameOf(fence.backup);
+  assert.ok(before('delegations/roots').includes('sync .'), `the file that lost: ${steps}`);
+  assert.ok(before('delegations/roots').includes(`sync ${backup}/roots`), `${steps}`);
+  assert.ok(before('delegations').includes(`sync ${backup}`), `${steps}`);
+});
+
+test('a process that may change nothing more does not prepare a fence either', async () => {
+  const dataDir = path.join(tempDir, 'guarded');
+  fs.mkdirSync(dataDir);
+  const refusal = new Error('simulated');
+  const fence = new Fence(path.join(dataDir, 'history'), { id: 'one', dataDir, guard: () => Promise.reject(refusal), refusedMs: 0 }, false);
+  await assert.rejects(
+    fence.raise(() => Promise.resolve()),
+    err => err === refusal,
+  );
+  assert.deepEqual(fs.readdirSync(dataDir), []);
 });

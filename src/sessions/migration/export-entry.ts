@@ -98,10 +98,11 @@ export function replaceExportEntry(prepare: Prepare, entry: ExportEntry | null):
 
 /**
  * Moves the database of a finished export aside as `coagent8.db.retired-<id>`.
+ * @param guard - Asked before each change; prevents it by throwing.
  * @returns Whether no database is left at its place. False while a program has it open on Windows.
  * @throws ToolError `PROTOCOL_ERROR` when the database there is not the exported one; it then stays.
  */
-export async function moveRetiredAside(dataDir: string, id: string): Promise<boolean> {
+export async function moveRetiredAside(dataDir: string, id: string, guard: () => Promise<void>): Promise<boolean> {
   if (await hasDatabase(dataDir)) {
     const database = await openDatabase(dataDir, { create: false, acceptRetired: true });
     try {
@@ -115,5 +116,5 @@ export async function moveRetiredAside(dataDir: string, id: string): Promise<boo
       database.close();
     }
   }
-  return moveDatabaseAside(dataDir, `retired-${id}`);
+  return moveDatabaseAside(dataDir, `retired-${id}`, guard);
 }

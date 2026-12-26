@@ -143,8 +143,8 @@ async function* readHistories(directory: string): AsyncGenerator<LegacyItem> {
 /**
  * Reads everything in the old folders, one file or history after another: the sessions, the tasks, the
  * roots, then the histories. A folder that does not exist is empty.
- * @returns Each valid record and history once, and a finding for each file that is not taken over as it
- * is, so no file is passed over in silence. Between two items that are read from files the event loop goes on.
+ * @returns Each valid record and history once, and the findings about the files. Between two items that are read
+ * from files the event loop goes on.
  * @throws ToolError `PROTOCOL_ERROR` with the path, when the system keeps refusing to read a folder or a file.
  */
 export async function* readLegacyState({ sessions, delegations, history }: LegacyFolders): AsyncGenerator<LegacyItem> {

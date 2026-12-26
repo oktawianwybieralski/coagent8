@@ -1,5 +1,5 @@
 /**
- * Exports the database of a data directory back to the folders of 0.8 (#383). Nothing uses it yet.
+ * Exports the database of a data directory back to the folders of 0.8 (#383). The server does not call it yet.
  *
  * @remarks
  * Two commits divide it. The first retires the database: from then on no server writes to it. The second says that
@@ -43,8 +43,8 @@ export interface ExportReport extends ExportContent {
   exportedAt: string;
   folders: LegacyFolders;
   /**
-   * The sessions folder of the migration, when it belongs to another data directory: the sessions are then in the data
-   * directory, where 0.8 finds them only without `coagent8_SESSIONS_DIR`.
+   * The sessions folder of the migration, when it belongs to another data directory: the sessions are then in the folder
+   * `sessions` of this data directory.
    */
   sharedSessionsDir?: string;
   /** Whether the retired database was moved aside. On Windows a program that has it open prevents that. */
@@ -82,8 +82,9 @@ class Export {
       try {
         entry = await this.#write(writer, entry);
         storageWait({ abortSignal: this.abortSignal }).throwIfCancelled();
-      } catch (cause) {
-        throw await this.#undo(writer, explained(cause, this.dataDir));
+      } catch (err) {
+        const cause = explained(err, this.dataDir);
+        throw cause instanceof LeaseLostError ? cause : await this.#undo(writer, cause);
       }
     }
     await this.#place(fences, writer, entry);
@@ -99,12 +100,17 @@ class Export {
     };
   }
 
-  /** What a process does that lost its lease: it ends its own export when nobody went on with it. */
-  async conclude(id: string): Promise<void> {
+  /**
+   * What a process does that lost its lease, once it has both again: it takes its own export back when nobody went on
+   * with it and the first fence still stands.
+   * @param lost - The error of the loss.
+   * @returns The error for the caller: `lost`, and what could not be taken back.
+   */
+  async conclude(id: string, lost: LeaseLostError): Promise<Error> {
     const entry = this.#retiredEntry();
-    if (entry?.attempt !== this.attempt) return;
+    if (entry?.attempt !== this.attempt) return lost;
     const fences = this.#fences(id, { ...this.held.folders, sessions: entry.sessionsDir });
-    if (await this.#isUnplaced(fences)) await this.#undo(this.#writer(fences, entry), new LeaseLostError(this.dataDir));
+    return (await this.#isUnplaced(fences)) ? this.#undo(this.#writer(fences, entry), lost) : lost;
   }
 
   #fences(id: string, folders: LegacyFolders): Fences {
@@ -228,11 +234,10 @@ class Export {
   }
 
   /**
-   * Puts the database in use again and removes the written folders.
+   * Puts the database in use again and removes the written folders, under leases that are held.
    * @returns The error for the caller: `cause`, and what could not be taken back.
    */
   async #undo(writer: FolderExport, cause: Error): Promise<Error> {
-    if (cause instanceof LeaseLostError) return cause;
     const reuse = () => this.#change(() => null);
     try {
       try {
@@ -266,7 +271,7 @@ async function clearExported(dataDir: string, { folders, guard }: Held, id: stri
       await fs.rm(exported, { recursive: true, force: true });
     }
   }
-  await moveRetiredAside(dataDir, id);
+  await moveRetiredAside(dataDir, id, guard);
 }
 
 /** The intent of a finished migration, or the reason why there is nothing to export. */
@@ -328,18 +333,19 @@ export async function exportLegacyState(dataDir: string, { abortSignal, bounds: 
       const intent = await exportable(directory, held);
       const report = await withDatabase(held, work => work.run(intent));
       // The export is complete without it, so a refusal is no error of the call.
-      return { ...report, isDatabaseMoved: await moveRetiredAside(directory, intent.id).catch(() => false) };
+      return { ...report, isDatabaseMoved: await moveRetiredAside(directory, intent.id, held.guard).catch(() => false) };
     });
   } catch (err) {
     if (!(err instanceof LeaseLostError)) throw explained(err, directory);
-    const isInUse = await underBothLeases(directory, { timeoutMs: bounds.leaseMs }, findFolders, async held => {
+    let error: Error = err;
+    const isDatabaseThere = await underBothLeases(directory, { timeoutMs: bounds.leaseMs }, findFolders, async held => {
       if (held.intent?.state === 'exported') await clearExported(directory, held, held.intent.id).catch(() => {});
       if (held.intent?.state !== 'done' || !(await hasDatabase(directory))) return false;
-      await withDatabase(held, work => work.conclude(held.intent!.id));
+      error = await withDatabase(held, work => work.conclude(held.intent!.id, err));
       return true;
     });
     // Its last change can have removed a fence after another process had put the database in use again.
-    if (isInUse) await migrateLegacyState(directory, sessionsDir, { bounds }).catch(() => {});
-    throw err;
+    if (isDatabaseThere) await migrateLegacyState(directory, sessionsDir, { bounds }).catch(() => {});
+    throw error;
   }
 }

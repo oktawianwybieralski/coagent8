@@ -117,7 +117,7 @@ export async function syncDirectory(directory: string): Promise<void> {
  *
  * @param file - Target destination file path.
  * @param text - File content string to persist.
- * @param options - `isDurable`: the file survives a power loss from the return of the call on.
+ * @param options - `isDurable`: the content of the file and its name in the directory are on the disk when the call returns.
  */
 export async function atomicWrite(file: string, text: string, { isDurable = false } = {}): Promise<void> {
   const temp = `${file}.tmp.${randomUUID()}`;
@@ -350,28 +350,37 @@ export interface HeldLease {
   /**
    * Whether this lease still is the one at its path. A process that was suspended can have lost it.
    * @remarks The lease is renewed before it is read, so nobody can judge it stale for some time after a
-   * true answer. False also when the system does not let the lease be read for a while.
+   * true answer. False also when the system does not let the lease be renewed or read for a while.
    */
   isHeld(): Promise<boolean>;
 }
 
-/** Reads that a program such as a virus scanner can refuse on Windows for a moment. */
-const LEASE_READ_ATTEMPTS = 5;
-const LEASE_READ_PAUSE_MS = 10;
+/** Renewals and reads that a program such as a virus scanner can refuse on Windows for a moment. */
+const LEASE_CHECK_ATTEMPTS = 5;
+const LEASE_CHECK_PAUSE_MS = 10;
 
-async function renewLease(leaseFile: string): Promise<void> {
+/**
+ * Renews the lease at the path.
+ * @remarks It can be one that replaced ours. That is harmless: its owner lives, or it is judged stale one period after
+ * the last renewal.
+ * @returns Whether the system did it.
+ */
+async function renewLease(leaseFile: string): Promise<boolean> {
   const now = new Date();
-  // A lease removed or replaced meanwhile is not renewed.
-  await fs.utimes(leaseFile, now, now).catch(() => {});
+  return fs.utimes(leaseFile, now, now).then(
+    () => true,
+    () => false,
+  );
 }
 
 async function isLeaseOf(leaseFile: string, token: string): Promise<boolean> {
   for (let attempt = 1; ; attempt++) {
-    await renewLease(leaseFile);
+    const isRenewed = await renewLease(leaseFile);
     const lease = await inspectLease(leaseFile);
-    if (lease) return lease.owner?.token === token;
-    if (attempt === LEASE_READ_ATTEMPTS) return false;
-    await delay(LEASE_READ_PAUSE_MS);
+    if (lease && lease.owner?.token !== token) return false;
+    if (lease && isRenewed) return true;
+    if (attempt === LEASE_CHECK_ATTEMPTS) return false;
+    await delay(LEASE_CHECK_PAUSE_MS);
   }
 }
 

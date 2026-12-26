@@ -21,7 +21,7 @@ async function readAll(folders) {
   return read;
 }
 
-/** Each file and folder below a directory with its size, its times but the one of the last read, and its content. */
+/** Each file and folder below a directory with its size, the times of its last write and change, and its content. */
 function diskState(directory) {
   return fs
     .readdirSync(directory, { recursive: true })

@@ -13,7 +13,8 @@ let resume = () => {};
  * Migrates, or exports with `isExport`. All numbers count the operations that change the disk.
  * @param killAfter - Ends the process as a crash does, right after this operation.
  * @param failAt - Refuses this operation, and each later one with the same name and target, as a full disk.
- * @param hangBefore - Stops here without renewing a lease, says `hanging` on stdout, and goes on after `resume`.
+ * @param hangBefore - Renews no lease from here on until `resume`, and says `hanging` on stdout. An operation of the file
+ * system waits for `resume` too, one of SQLite does not.
  */
 async function run({ dataDir, folders, isExport, killAfter, failAt, hangBefore }) {
   let refused;

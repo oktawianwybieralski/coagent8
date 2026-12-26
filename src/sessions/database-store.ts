@@ -98,7 +98,7 @@ const IMPORTED = { sessions: SESSIONS, tasks: TASKS, roots: ROOTS };
  * Stores a record that was written elsewhere, inside a transaction of the caller.
  * @param record - The record, or null for a damaged one: its handle stays taken, and reading it fails
  * with {@link DamagedRecordError}.
- * @param writtenAt - Time of its last write in whole milliseconds, from which its retention counts.
+ * @param writtenAt - Time of its last write in whole milliseconds. The table of the sessions does not keep it.
  */
 export function storeWrittenRecord(
   prepare: Prepare,

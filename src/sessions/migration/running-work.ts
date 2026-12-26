@@ -1,10 +1,11 @@
 /**
- * Work that servers of 0.8 do now, from everything they write about it.
+ * Work that servers of 0.8 do now, from their activity files, records and claims.
  *
  * @remarks
  * The activity files alone do not tell: 0.8.0 and 0.8.1 write none, and a server that shares the sessions
  * folder writes them in its own data directory. A record of this process never counts, since this process
- * does not work on the old files; its PID is then one used again.
+ * does not work on the old files; its PID is then one used again. End notes are not read: a task whose record says
+ * `running` in a live process counts as work.
  *
  * @packageDocumentation
  */
@@ -100,8 +101,9 @@ export class RunningWork {
   }
 }
 
-/** Looks for work in the old folders. A record is read again only when its file changed. */
+/** Looks for work in the old folders. A record is read again only when its path or the time of its last write changed. */
 export class WorkOnFiles {
+  /** By path: a folder and its backup can have files of the same name. */
   readonly #holders = new Map<string, { mtimeMs: number; holder?: Holder }>();
 
   /** @param locations - Asked at each look, because the folders are moved meanwhile. */
@@ -127,7 +129,7 @@ export class WorkOnFiles {
         const mtimeMs = await written(file);
         const kind = kinds.find(({ files }) => handleIn(name, files) !== undefined);
         if (!kind || work) continue;
-        const holder = await this.#holder(file, name, mtimeMs, kind.files.limit, kind.holderIn);
+        const holder = await this.#holder(file, mtimeMs, kind.files.limit, kind.holderIn);
         if (holder) work = `the ${kind.what} ${handleIn(name, kind.files)} is still running in process ${String(holder.pid)}`;
       }
     };
@@ -145,8 +147,8 @@ export class WorkOnFiles {
   }
 
   /** The live process of another server that a record names. */
-  async #holder(file: string, name: string, mtimeMs: number, limit: number, holderIn: HolderIn): Promise<Holder | undefined> {
-    let known = this.#holders.get(name);
+  async #holder(file: string, mtimeMs: number, limit: number, holderIn: HolderIn): Promise<Holder | undefined> {
+    let known = this.#holders.get(file);
     if (known?.mtimeMs !== mtimeMs) {
       let record: unknown;
       try {
@@ -156,7 +158,7 @@ export class WorkOnFiles {
         if (!(err instanceof SyntaxError)) throw err;
       }
       known = { mtimeMs, holder: isObject(record) ? holderIn(record) : undefined };
-      this.#holders.set(name, known);
+      this.#holders.set(file, known);
     }
     const { pid, identity } = known.holder ?? {};
     if (typeof pid !== 'number' || pid === process.pid) return undefined;

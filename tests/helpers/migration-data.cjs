@@ -22,7 +22,7 @@ const NEUTRAL = {
   recordDigest: '0'.repeat(64),
 };
 
-/** The value with `change` applied to each string, number and null in it. */
+/** The value with `change` applied to each value in it that is no list or object. */
 function mapValues(value, change, field) {
   if (Array.isArray(value)) return value.map(item => mapValues(item, change));
   if (value && typeof value === 'object') {

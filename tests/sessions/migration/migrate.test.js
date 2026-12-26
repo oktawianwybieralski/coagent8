@@ -193,7 +193,7 @@ test('a migration.json that is not valid is an error, not a new migration', asyn
 test('a lost migration.json before the import is found again by the names of the backups', async t => {
   const data = createCase(newRoot());
   const contents = contentsOf(data.folders);
-  // After the last fence, and between the rename and the fence of the sessions.
+  // Right after the fence of the sessions, and in the next call before the one of the delegations.
   for (const killAfter of [19, 35]) {
     await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...data, killAfter }), /the worker ended/);
     fs.rmSync(path.join(data.dataDir, 'migration.json'));

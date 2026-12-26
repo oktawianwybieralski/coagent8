@@ -1,5 +1,5 @@
 /**
- * Imports the state that 0.8 keeps in files into a new database (#383). Nothing uses it yet.
+ * Imports the state that 0.8 keeps in files into a new database (#383).
  *
  * @remarks
  * The database is published only when everything in it was compared with its source, so there is either no
@@ -35,7 +35,7 @@ export interface ImportResult {
   isNew: boolean;
 }
 
-/** Files that every folder of a server can hold, and of which nothing has to be kept. */
+/** Files of which nothing has to be kept. */
 const ROUTINE: ReadonlySet<LegacyReason> = new Set(['claim', 'lock', 'temporary', 'size-cache']);
 
 /** The damaged record a finding stands for, or undefined when it stands for none. */

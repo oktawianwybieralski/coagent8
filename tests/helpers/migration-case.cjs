@@ -123,7 +123,7 @@ function rowsOf(dataDir, name = DATABASE_FILE) {
   }
 }
 
-/** The rule that holds at every moment: with a database, no old server can write to an old folder. */
+/** What a migration has to leave, also an interrupted one: with a database, no old server can write to an old folder. */
 function assertOneAuthority({ dataDir, folders }, message) {
   if (!hasDatabase(dataDir)) return;
   for (const folder of Object.values(folders))
@@ -150,11 +150,16 @@ function assertMigrated({ dataDir, folders }, { rows, contents }, message) {
   assert.deepEqual(left, [], `${message ?? ''} no prepared fence or database is left`);
 }
 
+const leasesOf = ({ dataDir, folders }) => [path.join(dataDir, 'migration.lease'), `${folders.sessions}.migration.lease`];
+
 /** Makes the leases look as if their holder had not renewed them for a long time. */
-function expireLeases({ dataDir, folders }) {
-  for (const lease of [path.join(dataDir, 'migration.lease'), `${folders.sessions}.migration.lease`]) {
-    if (fs.existsSync(lease)) fs.utimesSync(lease, new Date(0), new Date(0));
-  }
+function expireLeases(data) {
+  for (const lease of leasesOf(data)) if (fs.existsSync(lease)) fs.utimesSync(lease, new Date(0), new Date(0));
+}
+
+/** Takes both leases from their holder, as another process does that then ends without a change. */
+function removeLeases(data) {
+  for (const lease of leasesOf(data)) fs.rmSync(lease, { force: true });
 }
 
 /** Runs `check` for each number from 1 to `count`, a few at a time: each one starts a process. */
@@ -186,6 +191,7 @@ module.exports = {
   migrate,
   readFence,
   readIntent,
+  removeLeases,
   rowsOf,
   writeOld,
 };

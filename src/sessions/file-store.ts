@@ -16,7 +16,7 @@ import { isRootHandle, isTaskHandle, sanitizeHandle } from './identity.js';
 import { filePlace } from './record-update.js';
 import { DamagedRecordError, type AgingRecordTable, type StateStore } from './record-store.js';
 
-/** Bounds reading a damaged file: a task result is bounded by the tools' output limits, a root by its calls. */
+/** Bounds reading a damaged file. */
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
 /** How the records of one kind are named as files, and how long one can be. */

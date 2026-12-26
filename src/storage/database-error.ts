@@ -2,8 +2,7 @@
  * Failures of the SQLite database, each with a text that says what the user can do.
  *
  * @remarks
- * A text that names the database gives its full path. Whoever shows an error to a user redacts
- * it, as for every other error.
+ * A text that names the database gives its full path, which is not redacted here.
  *
  * @packageDocumentation
  */
@@ -67,7 +66,7 @@ export function olderDatabase(file: string, version: number): DatabaseError {
   );
 }
 
-/** The data was exported for an older version, which owns it now. */
+/** An export to an older version has retired the database. */
 export function retiredDatabase(file: string): DatabaseError {
   return new DatabaseError(
     'retired',

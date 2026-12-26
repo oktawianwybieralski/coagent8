@@ -14,7 +14,7 @@ async function useState(dataDir, store) {
   await openState();
 }
 
-/** Everything the current store gives, in a form that does not depend on the store. */
+/** The sessions, tasks and roots of the current store and the histories of these handles, in a form that does not depend on the store. */
 async function everything(historyHandles) {
   const store = state();
   const valuesOf = table => table.entries().map(({ handle }) => [handle, table.read(handle)]);

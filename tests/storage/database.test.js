@@ -596,6 +596,17 @@ test('a database is moved aside with its log, also by the call after an interrup
   assert.equal(await moveDatabaseAside(dataDir, 'old'), false);
   assert.equal(await hasDatabase(dataDir), true);
   assert.equal(fs.readFileSync(`${fileOf(dataDir)}.old-wal`, 'utf8'), '-wal');
+
+  // Each file is asked about, so a process that is stopped in between takes no log of a new database along.
+  const refusal = new Error('simulated');
+  let asked = 0;
+  for (const ending of ['-wal', '-shm']) fs.writeFileSync(fileOf(dataDir) + ending, ending);
+  const guard = async () => {
+    if (++asked === 2) throw refusal;
+  };
+  await assert.rejects(moveDatabaseAside(dataDir, 'new', guard), err => err === refusal);
+  assert.equal(await hasDatabase(dataDir), false);
+  assert.equal(fs.existsSync(`${fileOf(dataDir)}-wal`), true);
 });
 
 test('a database whose log cannot be moved into the file is not published', async t => {
@@ -657,6 +668,7 @@ test('a creation whose content fails publishes nothing and leaves no file', asyn
   };
   const isFailure = err => err === failure;
   const controller = new AbortController();
+  const late = new AbortController();
   const fillDisk = async database => {
     await put(database, 'before');
     const pages = await pragma(database, 'page_count');
@@ -668,6 +680,7 @@ test('a creation whose content fails publishes nothing and leaves no file', asyn
     [{ content: { fill: async database => put(database, 'a').then(fail) } }, isFailure],
     [{ content: { fill: database => put(database, 'a'), beforePublish: fail } }, isFailure],
     [{ content: { fill: () => {}, beforePublish: async () => fail() } }, isFailure],
+    [{ content: { fill: () => {}, beforePublish: () => late.abort() }, abortSignal: late.signal }, { code: 'ABORTED' }],
     [{ content: { fill: () => controller.abort() }, abortSignal: controller.signal }, { code: 'ABORTED' }],
     [{ content: { fill: fillDisk } }, isRefusal('full', 'PROCESS_ERROR', /no space left/)],
   ]) {

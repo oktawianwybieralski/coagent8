@@ -106,7 +106,8 @@ async function realLocation(location: string): Promise<string> {
 export const isWithin = (outer: string, inner: string): boolean => isSameOrInside(canonicalPath(inner), canonicalPath(outer));
 
 /**
- * The folders a migration works on: those an interrupted one began with, otherwise the ones of the data directory.
+ * The folders a migration works on: those of its intent while they are in this data directory, otherwise the ones 0.8
+ * uses for it.
  * @throws ToolError `PROTOCOL_ERROR` when the interrupted one belongs to another place: its folders can still be
  * in use there.
  */

@@ -109,7 +109,7 @@ export interface DelegationTask {
   result?: { text: string; isError: boolean };
 }
 
-/** A result is bounded by the tool's own output limits; this bounds reading a damaged file. */
+/** Bounds reading a damaged file. */
 const MAX_TASK_BYTES = 8 * 1024 * 1024;
 /** Longest stored original task text for a `delegate` task, refused rather than cut (#330). */
 export const MAX_STORED_TASK_BYTES = 256 * 1024;

@@ -1,19 +1,19 @@
 /**
- * Moves the state of a data directory from the files of 0.8 into its database (#383). Nothing uses it yet.
+ * Moves the state of a data directory from the files of 0.8 into its database (#383). The server does not call it yet.
  *
  * @remarks
  * The publication of the database is the one point after which nothing is undone. Why an interrupted
  * migration can always go on, also after a power loss, rests on the order in which things are on the disk:
  *
  * 1. `migration.json` with the id is synced before the first folder is moved, so a backup has its intent.
- * 2. The folders of all three are fenced and the directories synced before the import begins, so a
- *    database never stands beside a folder that an old server can write to.
+ * 2. All three folders are fenced and the directories synced before the import begins, so that no old
+ *    server writes to what it reads.
  * 3. The database is complete before `link` publishes it, and its name is synced before `done` is written,
  *    so `done` without a database means that the database was lost.
  * 4. On the way back the folders are in place and synced before `migration.json` is removed.
  *
  * Between these points the disk itself tells the next step. Whoever holds both leases takes it; a process that
- * lost one, for example while the computer slept, changes nothing more and looks at the disk again.
+ * lost one, for example while the computer slept, stops and looks at the disk again under new ones.
  *
  * @packageDocumentation
  */
@@ -44,7 +44,7 @@ export interface MigrationOptions {
 export interface MigrationResult {
   /** The report of the import. */
   entry: MigrationEntry;
-  /** Whether this call published the database. */
+  /** Whether this call published the database; false also when it lost a lease before it was done. */
   isNew: boolean;
 }
 
@@ -103,7 +103,8 @@ class Migration {
   }
 
   /**
-   * What a process does that lost its lease: it takes what another one finished, and starts nothing.
+   * What a process does that lost its lease: it finishes a migration whose database is published, and
+   * leaves any other to the next call.
    * @param lost - The migration it worked on.
    */
   async conclude(lost: MigrationIntent | null, intent: MigrationIntent | null): Promise<MigrationResult | undefined> {
@@ -180,8 +181,8 @@ class Migration {
 
   /**
    * Puts everything back after a failure, unless the database is published.
-   * @returns The error for the caller: `cause`, and what could not be put back.
-   * @throws LeaseLostError when another process may work on the data by now.
+   * @returns The error for the caller: `cause`, and what could not be put back, or a LeaseLostError when another
+   * process may work on the data by now.
    */
   async #undo(fences: Fences, cause: Error): Promise<Error> {
     if (cause instanceof LeaseLostError) return cause;
@@ -249,7 +250,7 @@ class Migration {
 
   /** Moves the database of an export out of the way of a new one. */
   async #clearRetired({ id }: MigrationIntent): Promise<void> {
-    if (await moveRetiredAside(this.dataDir, id)) return;
+    if (await moveRetiredAside(this.dataDir, id, this.held.guard)) return;
     throw new ToolError(
       'SESSION_BUSY',
       `The database "${path.join(this.dataDir, 'coagent8.db')}", whose data was exported, cannot be moved aside, because a program still has it open: an MCP client that runs the new version of CoAgent8, or a database tool. Nothing was changed. Close it and try again.`,
