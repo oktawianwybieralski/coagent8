@@ -2,7 +2,7 @@
  * Reads the state that 0.8 keeps in files, for its import into the database (#383).
  *
  * @remarks
- * It changes nothing on the disk and takes no lock, so no server may write to the folders meanwhile.
+ * It changes nothing on the disk and takes no lock, so an import needs that no server writes to the folders meanwhile.
  * Records are given as they are stored: whoever reads them later validates and completes them, so a field
  * of a version not known here is kept. Expired ones are given too, since their time tells when they go.
  *

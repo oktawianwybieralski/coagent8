@@ -25,6 +25,7 @@ import { fencesOf, isFolder, type Fences } from './fence.js';
 import { foldersOf, realLocation, sessionsDirOf, writeIntent, type MigrationIntent } from './intent.js';
 import type { LegacyFolders } from './legacy.js';
 import { BOUNDS, explained, underBothLocks, underLock, type MoveBounds } from './locks.js';
+import { recreatedFolders } from './published.js';
 import { reportOf } from './report.js';
 import { isRetired, retireDatabase, reuseDatabase, workInDatabase } from './retire.js';
 import { RunningWork, RunningWorkError } from './running-work.js';
@@ -137,6 +138,7 @@ class Export {
     const deadline = performance.now() + this.bounds.workMs;
     for (;;) {
       await work.waitForNone(deadline);
+      await this.#assertNoneRecreated(id);
       const outcome = await retireDatabase(
         this.database,
         { schemaVersion: 1, id, exportedAt: new Date().toISOString(), version: BRAND.SERVER_VERSION, sessionsDir },
@@ -148,14 +150,24 @@ class Export {
     }
   }
 
-  /** The folder for the sessions: the one of the migration, unless another data directory moved it. */
+  /** @throws ToolError `PROTOCOL_ERROR` when an old server has created a moved folder again: its files would be mixed with the exported ones. */
+  async #assertNoneRecreated(id: string): Promise<void> {
+    const names = await recreatedFolders(this.dataDir, this.#fences(id, this.moved));
+    if (!names.length) return;
+    throw new ToolError(
+      'PROTOCOL_ERROR',
+      `An older version of CoAgent8 has created these folders again after the migration: ${names.map(name => `"${this.moved[name]}"`).join(', ')}. Their files are not in the database, so the export would mix them with its own. Nothing was changed. Start the new version of CoAgent8: it waits until the older version has no running work, moves these files into the backups of the old folders and reports the folders. Then repeat the export, which leaves these files in the backups.`,
+    );
+  }
+
+  /** The folder for the sessions: the one of the migration while its fence or backup is there, otherwise `sessions` in the data directory. */
   async #sessionsTarget(id: string): Promise<string> {
     const { sessions } = this.moved;
     const own = await realLocation(path.join(this.dataDir, 'sessions'));
     return canonicalPath(sessions) === canonicalPath(own) || (await this.#fences(id, this.moved).sessions.isMoved()) ? sessions : own;
   }
 
-  /** @throws ToolError `PROTOCOL_ERROR` when the place for the sessions belongs to another migration or has files of its own. */
+  /** @throws ToolError `PROTOCOL_ERROR` when the place for the sessions has the fence of another migration, or is a folder at another path than the one of this migration. */
   async #assertFree(id: string, sessions: string): Promise<void> {
     const fence = this.#fences(id, { ...this.moved, sessions }).sessions;
     const owner = await fence.owner();
@@ -241,7 +253,7 @@ async function clearExported(dataDir: string, folders: LegacyFolders, id: string
   await moveRetiredAside(dataDir, id);
 }
 
-/** What a lost `migration.json` said, from the entries of the database that an unfinished export has retired; null for any other database. */
+/** What stands in for a lost `migration.json`, made from the entries of a database that an export has retired; null without such a database. */
 async function retiredIntent(dataDir: string): Promise<MigrationIntent | null> {
   if (!(await hasDatabase(dataDir))) return null;
   const database = await openDatabase(dataDir, { create: false, acceptRetired: true });
@@ -288,7 +300,7 @@ async function exportable(dataDir: string, intent: MigrationIntent | null, folde
  * Exports the state of a data directory, so that a server of 0.8.3 or 0.8.4 can go on with it in the old folders.
  *
  * @returns The report, once the folders are in place. The database stays, retired, beside them.
- * @throws ToolError that says what to do. Until the first folder is in its place, everything is taken back then,
+ * @throws ToolError that says what to do. Until the first fence is gone, everything is taken back then,
  * as far as the message does not say otherwise; after it a repeated call completes the export.
  * @throws DatabaseError when the database cannot be used.
  */

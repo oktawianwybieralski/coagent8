@@ -191,8 +191,8 @@ class Migration {
   }
 
   /**
-   * Accepts the published database: makes sure that the fences stand, and writes `done`. A folder that an old server
-   * created again is merged into its backup once no work runs there.
+   * Accepts the published database: makes sure that the fences stand, and writes `done`. A folder that has to keep
+   * its fence and was created again is merged into its backup once no work runs there.
    */
   async #finish(intent: MigrationIntent | null, entry: MigrationEntry): Promise<MigrationEntry> {
     const isDone = intent?.state === 'done';

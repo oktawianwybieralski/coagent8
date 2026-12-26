@@ -1040,7 +1040,8 @@ test('node:sqlite is loaded by the first database, not by the module', () => {
 test('a database that is only inspected gets no file beside it, and its log is read when there is one', async () => {
   const dataDir = dataDirectory();
   const read = async () => {
-    const database = await openDatabase(dataDir, { inspect: true });
+    // Options for writing change nothing about a look.
+    const database = await openDatabase(dataDir, { inspect: true, readOnly: false, create: true });
     try {
       assert.throws(() => database.readNow(prepare => prepare("INSERT INTO meta VALUES ('y', 'z')").run()));
       return database.readNow(prepare => prepare('SELECT count(*) AS n FROM meta').get().n);
@@ -1049,6 +1050,7 @@ test('a database that is only inspected gets no file beside it, and its log is r
     }
   };
   await assert.rejects(read(), isRefusal('missing', 'PROCESS_ERROR', /does not exist/));
+  assert.equal(fs.existsSync(dataDir), false);
   const server = await openDatabase(dataDir);
   await server.transact(prepare => prepare("INSERT INTO meta (key, value) VALUES ('x', 'y')").run());
   assert.equal(await read(), 1);

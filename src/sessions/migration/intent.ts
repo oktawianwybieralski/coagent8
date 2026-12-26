@@ -139,7 +139,7 @@ export function sessionsDirOf(dataDir: string, intent: MigrationIntent): string 
 }
 
 /**
- * The folders a migration works on: those of its intent while they are in this data directory, otherwise the ones 0.8
+ * The folders a migration works on: those of its intent while that names this data directory, otherwise the ones 0.8
  * uses for it.
  * @throws ToolError `PROTOCOL_ERROR` when the interrupted one belongs to another place: its folders can still be
  * in use there.

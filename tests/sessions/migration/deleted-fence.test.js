@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { interceptOperations, refusalOf } = require('../../helpers/disk-operations.cjs');
-const { sessionRecord } = require('../../helpers/records.cjs');
+const { sessionRecord, taskRecord } = require('../../helpers/records.cjs');
 const { startWorker } = require('../../helpers/worker.cjs');
 const {
   TASK,
@@ -14,8 +14,10 @@ const {
   contentsOf,
   createCase,
   createLinkedCase,
+  exportState,
   forEachOperation,
   migrate,
+  namesIn,
   readFence,
   readIntent,
   rowsOf,
@@ -156,3 +158,64 @@ for (const isLost of [false, true]) {
     assert.ok(failures > 5);
   });
 }
+
+/** What 0.8 writes for a new record into each folder. */
+const NEW_FILES = {
+  sessions: [`${NEW}.json`, session()],
+  delegations: [`task_${'e'.repeat(32)}.json`, JSON.stringify(taskRecord({ taskHandle: `task_${'e'.repeat(32)}`, startedAt: at }))],
+  history: [
+    `${NEW}.jsonl`,
+    `${JSON.stringify({ _type: 'header', schemaVersion: 1, sessionHandle: NEW, workspace: '/', nextSequence: 1 })}\n`,
+  ],
+};
+
+/** Deletes the fence of a folder and creates the folder as 0.8 does. */
+function recreate(folder, [file, text]) {
+  fs.rmSync(folder);
+  writeOld(path.join(folder, file), text);
+  ageFolders({ folder });
+}
+
+for (const [name, written] of Object.entries(NEW_FILES)) {
+  test(`an export is refused while ${name} is a folder of 0.8 again, and succeeds after the next migration`, async () => {
+    const data = createCase(path.join(tempDir, `export ${name}`));
+    const { dataDir, folders } = data;
+    await migrate(data);
+    const rows = rowsOf(dataDir);
+    const { id } = readIntent(dataDir);
+    recreate(folders[name], written);
+    const backups = Object.fromEntries(Object.entries(folders).map(([key, folder]) => [key, `${folder}.backup-0.8-${id}`]));
+    const state = () => [namesIn(dataDir), readIntent(dataDir), contentsOf(folders), contentsOf(backups), rowsOf(dataDir)];
+    const before = state();
+    await assert.rejects(exportState(data), err => {
+      assert.equal(err.code, 'PROTOCOL_ERROR');
+      for (const [key, folder] of Object.entries(folders)) assert.equal(err.message.includes(`"${folder}"`), key === name, err.message);
+      assert.match(err.message, /Nothing was changed\. Start the new version of CoAgent8.*Then repeat the export/);
+      return true;
+    });
+    assert.deepEqual(state(), before);
+
+    assert.equal((await migrate(data)).isNew, false, 'the database is in use');
+    assert.deepEqual(
+      readIntent(dataDir).report.findings.named.map(({ folder, file, reason }) => [folder, file, reason]),
+      [[name, name, 'merged-folder']],
+    );
+    const { counts } = await exportState(data);
+    const stored = { session: rows.sessions, task: rows.tasks, root: rows.roots, history: rows.history_sessions };
+    assert.deepEqual(counts, Object.fromEntries(Object.entries(stored).map(([kind, { length }]) => [kind, length])));
+    assert.equal(fs.existsSync(path.join(folders[name], written[0])), false, 'only what the database has is exported');
+    assert.equal(fs.readdirSync(folders.sessions).length, rows.sessions.length);
+    assert.equal(fs.readFileSync(path.join(backups[name], written[0]), 'utf8'), written[1]);
+  });
+}
+
+test('an interrupted export goes on although 0.8 has created a folder again, and keeps its files', async t => {
+  const data = createCase(path.join(tempDir, 'interrupted export'));
+  await migrate(data);
+  await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...data, isExport: true, killAfter: 5 }), /the worker ended/);
+  await assert.rejects(migrate(data), /did not finish\. Repeat the export/);
+  recreate(data.folders.sessions, NEW_FILES.sessions);
+  await exportState(data);
+  assert.equal(readIntent(data.dataDir).state, 'exported');
+  assert.equal(fs.readFileSync(path.join(data.folders.sessions, `${NEW}.json`), 'utf8'), session());
+});
