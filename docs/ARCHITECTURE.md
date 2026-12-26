@@ -2345,11 +2345,11 @@ so it cannot undo a `cancel`. A task of another live server process is refused w
 
 An ended `consult` goes on in its session through the async start of `consult`. An ended `review`
 gets a new round through the async start of `review`, with the recorded target, `reviewerChecks` and
-`checks`: the target is collected and the checks run again under the same consent, and the verdict comes from that
+`checks`: the target is collected and the checks run again under the same consent rules, and the verdict comes from that
 round alone. The messages are part of the review instructions and so of the repeat check, so an unchanged tree is not
 answered with the old verdict. The reviewer also gets the results of the last round that judged
 the whole change and of the rounds after it, where the gate's own test (`reportsBlocker`) finds a P1 or P2.
-They go on whole, as stored with frame and footer, since cutting findings out of an answer lost some. The request
+They go on whole, as stored, with the footer and any frame, since cutting findings out of an answer lost some. The request
 calls them earlier results whose verdicts are not the new one, and data to verify that no message can waive; the
 gate reads only the new answer. Together they have at most 128 KiB (`MAX_PASSED_ON_BYTES`), the newest first: the
 request says where one is cut and that `session` with `action: task` has the whole, and the caller gets a
@@ -2842,7 +2842,7 @@ status. The loop report gives the reason, except for a thrown cancellation or ti
 marks a result only when its CLI certainly never started. `Loop by CoAgent8` in the result reports `passed`, `checks_failed`,
 `review_blocked`, `review_failed`, `worker_failed`, `needs_input`, `cancelled` or `timed_out`, with
 the checks of the last round. The task state stays that of the worker's turn, unless the loop was
-cancelled or timed out. Each later turn has its own limit of 30 minutes within what is left of the task's
+cancelled or timed out. Each later turn has its own limit of 4 hours within what is left of the task's
 budget, and a check has 15 minutes. A pause that waits for the user is not built: `needs_input` ends the
 task, and the caller continues with the session handle.
 

@@ -15,7 +15,7 @@
  * The server owns the turn counter (`REVIEW: <turn>`), the snapshot binding (`SNAPSHOT: <sha>`,
  * `#285`), and the terminator (`END_REVIEW`, `ENVELOPE-001`): the prompt does not ask the model
  * to copy the snapshot hash or write `END_REVIEW`, an envelope without `SNAPSHOT` is complete,
- * and any model-written `SNAPSHOT` value is ignored by the gate and replaced with the server's
+ * and a model-written `SNAPSHOT` value in the envelope header is ignored by the gate and replaced with the server's
  * collected snapshot in the formatted output. An envelope without `END_REVIEW` is complete only
  * when `CHECKS` is its last line and the turn's own completion evidence says the answer was not
  * cut off; the formatter then appends the terminator. A model-written `END_REVIEW` is still
@@ -82,7 +82,7 @@ export function reportsBlocker(answer: string): boolean {
 
 /**
  * Bound for the earlier review answers one request passes on. With the longest stored request (512 KiB)
- * and project instructions (256 KiB) it stays below the 1 Mi characters Codex takes.
+ * and project instructions (256 KiB) it leaves 128 Ki of the 1 Mi characters Codex takes to the rest of the request.
  */
 export const MAX_PASSED_ON_BYTES = 128 * 1024;
 
@@ -203,7 +203,7 @@ export function evaluateStateEnvelopeGate(
   }
 
   // A model may drop the brackets of a finding header (`P2 sum.js:4`); only a line shaped
-  // like a header counts then, so prose that mentions P1 or P2 does not block.
+  // like a header counts then, so P1 or P2 in the middle of a sentence does not block.
   const hasBlockers = reportsBlocker(output);
   const isEnveloped = reviewCount > 0 || hasSnapshot || coverageCount > 0 || verdictCount > 0 || checksCount > 0 || endReviewCount > 0;
   const isEndReviewLast = nonEmptyLines.length > 0 && /^END_REVIEW$/i.test(nonEmptyLines[nonEmptyLines.length - 1]);

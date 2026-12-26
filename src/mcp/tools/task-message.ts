@@ -7,7 +7,7 @@
  * A `consult` goes on in its session. A `review` gets a new round: the target is collected and the checks
  * run again, and the verdict is that of the new round. Keeps the original task's role, scope, checks,
  * loop supervision, backend, model, explicit reasoning effort, price limit and workspace without
- * restating the task, and its root while that is stored. An ended task whose CoAgent8 session record expired continues the CLI's own session, under a
+ * restating the task, and its root while that is stored. An ended `delegate` or `consult` whose CoAgent8 session record expired continues the CLI's own session, under a
  * new record unless one holds it already. When that is not possible (closed, invalidated or no native
  * session), a fresh session on the same backend, model and effort is seeded with the original task,
  * earlier messages, and for a `delegate` its scope, checks and a notice to inspect the work tree first.
@@ -82,7 +82,7 @@ function seededRequest(role: TaskRole, originalTask: string, earlierMessages: re
 }
 
 /**
- * What a new review round gets of the rounds since the last one that judged the whole change, newest
+ * What a new review round gets of the last round that judged the whole change and of those after it, newest
  * first: each result with a P1 or P2 finding, as it is stored.
  * @param warnings - Gets a warning when a round cannot be read any more or its result is cut.
  */
