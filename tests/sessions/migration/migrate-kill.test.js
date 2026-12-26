@@ -17,7 +17,8 @@ const {
 } = require('../../helpers/migration-case.cjs');
 
 const WORKER = path.join(__dirname, '../../fixtures/migration/migrate-worker.cjs');
-const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-migrate-kill-'));
+// The real path, which the migration records: on macOS the temporary folder is behind a link.
+const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-migrate-kill-')));
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5 }));
 
 async function assertRecovers(t, name, run, expected) {

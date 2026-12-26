@@ -18,7 +18,8 @@ const {
 } = require('../../helpers/migration-case.cjs');
 
 const WORKER = path.join(__dirname, '../../fixtures/migration/migrate-worker.cjs');
-const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-move-exclusion-'));
+// The real path, which the migration records: on macOS the temporary folder is behind a link.
+const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-move-exclusion-')));
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5 }));
 
 /** Names and contents. The lock files are not opened: this process must not close them. SQLite notes readers in `-shm`. */
