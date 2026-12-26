@@ -6,7 +6,7 @@
  * of a looped delegation. No turn and no check starts in any of these cases.
  */
 
-const { test } = require('node:test');
+const { test, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -26,6 +26,7 @@ const { adapterRegistry } = require('../../src/backends/registry.ts');
 const { loadConfig, saveConfig, getConfigFile } = require('../../src/config.ts');
 const { createRoot, reserveRootTask, bindRootTask, endRootTask } = require('../../src/sessions/roots.ts');
 const { readResult } = require('../helpers/result.cjs');
+const { holdTimers } = require('../helpers/held-timers.cjs');
 
 const repo = path.join(tempDir, 'repo');
 const checkRan = path.join(tempDir, 'check-ran');
@@ -76,11 +77,15 @@ const forms = {
  * @param form - An entry of `forms`, or an object of the same shape.
  * @param options - `answer` plays the client's part once the form is shown; `spentMs` is taken from
  * the budget before the form, so the request's own timer ends before the budget's does; with
- * `hostFormMs` the user first approves the host execution form after that time.
+ * `hostFormMs` the user first approves the host execution form after that time. `limits` are the
+ * lengths of the timers that must not fire on real time, since they also cover the Git work before the
+ * form: by default the call's 60000 ms less the 3000 ms teardown allowance. `fire` ends those of one length.
+ * `lateLimits` are held too, but are set only when a late approval is taken as consent.
  */
-async function call(form, { timeoutMs = 60_000, spentMs = 0, hostFormMs, answer = () => new Promise(() => {}) } = {}) {
+async function call(form, { spentMs = 0, hostFormMs, limits = [57_000], lateLimits = [], answer = () => new Promise(() => {}) } = {}) {
   const hostFormFirst = hostFormMs !== undefined;
   fs.rmSync(getConfigFile(), { force: true });
+  fs.rmSync(checkRan, { force: true });
   await saveConfig({
     defaultBackend: 'agy',
     routing: { strategy: 'fixed', allowedBackends: ['agy'] },
@@ -102,16 +107,26 @@ async function call(form, { timeoutMs = 60_000, spentMs = 0, hostFormMs, answer 
       now += hostFormMs;
       return approve;
     }
-    return answer({ abort: () => abort.abort(), passTime: ms => (now += ms) });
+    return answer({
+      abort: () => abort.abort(),
+      passTime: ms => (now += ms),
+      fire: async ms => {
+        await timers.fire(ms);
+        // A form that those timers left open reads as ABORTED instead of hanging the test.
+        setImmediate(() => abort.abort());
+        return new Promise(() => {});
+      },
+    });
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   await client.connect(clientTransport);
   const turnsBefore = turns;
+  const timers = holdTimers(mock, [...limits, ...lateLimits]);
   try {
     // The SDK sends no response for a cancelled request, so the handler is called directly.
     const result = await server._requestHandlers.get('tools/call')(
-      { method: 'tools/call', params: { name: form.name, arguments: { ...form.arguments, timeout_ms: timeoutMs } } },
+      { method: 'tools/call', params: { name: form.name, arguments: { ...form.arguments, timeout_ms: 60_000 } } },
       { signal: abort.signal },
     );
     assert.equal(asked, hostFormFirst ? 2 : 1, 'each form was shown once');
@@ -119,8 +134,10 @@ async function call(form, { timeoutMs = 60_000, spentMs = 0, hostFormMs, answer 
     assert.equal(fs.existsSync(checkRan), false, 'no check ran');
     if (form.needsHostConsent) assert.notEqual(loadConfig().hostExecution, 'accepted', 'no consent was recorded');
     assert.equal(result.isError, true);
+    assert.deepEqual(timers.lengths(), new Set(limits), 'each limit was set');
     return readResult(result).error;
   } finally {
+    timers.restore();
     await client.close();
     await server.close();
   }
@@ -130,13 +147,18 @@ const approve = { action: 'accept', content: { approve: true } };
 
 for (const [title, form] of Object.entries(forms)) {
   test(`${title}: the call's time ends while the form is open`, async () => {
-    const error = await call(form, { timeoutMs: 5_000 });
+    const error = await call(form, {
+      answer: ({ passTime, fire }) => {
+        passTime(57_000);
+        return fire(57_000);
+      },
+    });
     assert.equal(error.code, 'TIMEOUT', error.message);
   });
 
   test(`${title}: the request's own timer ends before the budget's`, async () => {
     // 60000 ms less the 3000 ms teardown allowance leaves 2000 ms for the request.
-    const error = await call(form, { spentMs: 55_000 });
+    const error = await call(form, { spentMs: 55_000, limits: [57_000, 2_000], answer: ({ fire }) => fire(2_000) });
     assert.equal(error.code, 'TIMEOUT', error.message);
   });
 
@@ -190,23 +212,18 @@ test("checks of an async review: the task's time, cut by its root, ends while th
   // Leaves 5000 of the root's 60000 ms to a task that continues the session.
   await endRootTask(rootHandle, taskHandle, 55_000);
 
-  let stillOpen;
-  try {
-    const error = await call(
-      { name: 'review', arguments: { checks: ['node check.js'], mode: 'async', session_handle: sessionHandle } },
-      {
-        timeoutMs: 60_000,
-        // The call's own end is a TIMEOUT too: a form open long past the task's time is cancelled, which reads as ABORTED.
-        answer: ({ abort }) =>
-          new Promise(() => {
-            stillOpen = setTimeout(abort, 20_000);
-          }),
+  const error = await call(
+    { name: 'review', arguments: { checks: ['node check.js'], mode: 'async', session_handle: sessionHandle } },
+    {
+      // The task has 4000 of its 5000 ms to run.
+      limits: [57_000, 4_000],
+      answer: ({ passTime, fire }) => {
+        passTime(4_000);
+        return fire(4_000);
       },
-    );
-    assert.equal(error.code, 'TIMEOUT', error.message);
-  } finally {
-    clearTimeout(stillOpen);
-  }
+    },
+  );
+  assert.equal(error.code, 'TIMEOUT', error.message);
 });
 
 for (const title of ['model approval', 'checks of a review', 'checks of a delegation']) {
@@ -217,8 +234,11 @@ for (const title of ['model approval', 'checks of a review', 'checks of a delega
       {
         // The call may run until 57000 of its 60000 ms. The task starts at 46000 with the 14000 ms left, of
         // which it keeps 2800 ms for its teardown, so it may run until 57200. Only the clock passes that
-        // time; the task's real timer leaves the Git work before the form 11200 ms.
+        // time: the timers of what is left, 11000 ms of the call and 11200 ms of the task, are held.
         hostFormMs: 46_000,
+        limits: [57_000, 11_000, 11_200],
+        // A check that starts here has the task's last 100 ms: held, so that it runs on any computer.
+        lateLimits: [100],
         answer: ({ passTime }) => {
           passTime(11_100);
           return approve;
