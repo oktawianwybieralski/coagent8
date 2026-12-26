@@ -4,7 +4,7 @@
  * @packageDocumentation
  */
 
-import { runCommand } from '../execution/process.js';
+import { abortOutcome, runCommand } from '../execution/process.js';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { readBoundedFile } from '../storage/read.js';
@@ -188,7 +188,7 @@ export function assertNotExpired(
     if (isExpired) {
       throw new ToolError('TIMEOUT', `Execution budget expired ${isPreLaunch ? 'before' : 'during'} ${phase.toLowerCase()}.`);
     }
-    throw new ToolError('ABORTED', `${phase} cancelled${isPreLaunch ? ' before launch' : ''}.`);
+    throw new ToolError(...abortOutcome(effectiveSignal, `${phase} cancelled${isPreLaunch ? ' before launch' : ''}.`));
   }
   if (isExpired) {
     throw new ToolError('TIMEOUT', `Execution budget expired ${isPreLaunch ? 'before' : 'during'} ${phase.toLowerCase()}.`);
@@ -330,10 +330,11 @@ export async function probeGitCommonDir(dir: string, context?: BackendReadContex
   });
 
   if (result.status === 'cancelled' || result.error?.code === 'ABORTED') {
-    if (errorCodeOf(effectiveSignal?.reason, 'ABORTED') === 'TIMEOUT') {
+    const [code, message] = abortOutcome(effectiveSignal, result.error?.message || 'Git operation cancelled.');
+    if (code === 'TIMEOUT') {
       return { ok: false, notAGitRepo: false, reason: result.error?.message || 'Git rev-parse timed out.' };
     }
-    throw new ToolError('ABORTED', result.error?.message || 'Git operation cancelled.');
+    throw new ToolError(code, message);
   }
   if (result.status === 'timed_out' || result.error?.code === 'TIMEOUT') {
     return { ok: false, notAGitRepo: false, reason: result.error?.message || 'Git rev-parse timed out.' };
@@ -410,7 +411,7 @@ export async function runGit(
       throw new ToolError('TIMEOUT', 'Execution budget expired during Git operation.');
     }
     if (result.status === 'cancelled' || result.error?.code === 'ABORTED' || effectiveSignal?.aborted) {
-      throw new ToolError('ABORTED', result.error?.message || 'Git operation cancelled.');
+      throw new ToolError(...abortOutcome(effectiveSignal, result.error?.message || 'Git operation cancelled.'));
     }
     if (result.status === 'timed_out' || result.error?.code === 'TIMEOUT') {
       throw new ToolError('TIMEOUT', result.error?.message || 'Git operation timed out.');
@@ -492,7 +493,7 @@ export async function readGitBlobs(
   });
   if (result.status !== 'completed') {
     if (result.status === 'cancelled' || result.error?.code === 'ABORTED' || effectiveSignal?.aborted) {
-      throw new ToolError('ABORTED', result.error?.message || 'Git blob read cancelled.');
+      throw new ToolError(...abortOutcome(effectiveSignal, result.error?.message || 'Git blob read cancelled.'));
     }
     if (result.status === 'timed_out' || result.error?.code === 'TIMEOUT') {
       throw new ToolError('TIMEOUT', result.error?.message || 'Git blob read timed out.');
