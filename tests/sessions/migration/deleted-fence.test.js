@@ -158,6 +158,43 @@ test('a folder that 0.8 creates after the first look stays while work runs in it
   assert.deepEqual([contentsOf(data.folders), readIntent(data.dataDir)], before);
 });
 
+test('a merged folder is the first of the 50 findings that are named', async () => {
+  const data = createCase(path.join(tempDir, 'many'));
+  const { sessions } = data.folders;
+  for (let n = 0; n < 60; n++) writeOld(path.join(sessions, `${n}.txt`), '');
+  ageFolders(data.folders);
+  await migrate(data);
+  fs.rmSync(sessions);
+  writeOld(path.join(sessions, `${NEW}.json`), session());
+  ageFolders({ sessions });
+  await migrate(data);
+  const { byReason, named } = readIntent(data.dataDir).report.findings;
+  assert.deepEqual(byReason, { 'unknown-name': 60, 'merged-folder': 1 });
+  assert.deepEqual([named.length, named[0].reason], [50, 'merged-folder']);
+});
+
+test('a sessions folder elsewhere gets its fence back while its backup is there, and is left alone after that', async () => {
+  const root = path.join(tempDir, 'elsewhere');
+  const data = createCase(root, { sessionsDir: path.join(root, 'shared', 'sessions') });
+  const { sessions, history } = data.folders;
+  await migrate(data);
+  const { backup } = readFence(sessions);
+  fs.rmSync(sessions);
+  await migrate(data);
+  assert.equal(readFence(sessions).backup, backup);
+
+  // Another data directory can use the folder now. The missing fence of the histories gives the call something to do.
+  fs.rmSync(backup, { recursive: true });
+  for (const folder of [sessions, history]) fs.rmSync(folder);
+  writeOld(path.join(sessions, `${NEW}.json`), session());
+  ageFolders({ sessions });
+  const before = contentsOf({ sessions });
+  await migrate(data);
+  assert.equal(readFence(history).migration, readIntent(data.dataDir).id);
+  assert.deepEqual(contentsOf({ sessions }), before);
+  assert.equal(readIntent(data.dataDir).report.findings.byReason['merged-folder'], undefined);
+});
+
 test('without migration.json the folder is reported too', async () => {
   const data = await createRecreated('no intent');
   const rows = rowsOf(data.dataDir);

@@ -903,6 +903,23 @@ test('schema steps run once and in order; a failed one leaves the previous versi
     openDatabase(dataDir, { readOnly: true, steps }),
     isRefusal('older', 'PROTOCOL_ERROR', /schema of an older version \(1000\).*Restart the MCP client/),
   );
+  const files = fs.readdirSync(dataDir);
+  const seen = await openDatabase(dataDir, { inspect: true, steps });
+  try {
+    assert.equal(
+      seen.readNow(prepare => prepare('SELECT count(*) AS n FROM meta').get().n),
+      0,
+    );
+    assert.equal(
+      seen.readNow(prepare => prepare('PRAGMA user_version').get().user_version),
+      1000,
+    );
+  } finally {
+    seen.close();
+  }
+  assert.deepEqual(fs.readdirSync(dataDir), files);
+  assert.equal(await pragma(await open(dataDir), 'user_version'), 1000);
+  assert.deepEqual(applied, []);
   await assert.rejects(
     openDatabase(dataDir, { steps: [...steps.slice(0, 2), step(2000, 'CREATE TABLE two (x); nonsense')] }),
     /syntax error/,

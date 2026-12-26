@@ -78,6 +78,19 @@ test('a disk with less space than twice the old files is refused', async t => {
   await refuses(root, data, { message: /free space/ }, { isAfterExport: true });
 });
 
+test('after an export, a backup from before it takes no space, since it is not read', async t => {
+  const data = createCase(newRoot());
+  await migrate(data);
+  await exportState(data);
+  fs.rmSync(data.folders.sessions, { recursive: true });
+  const left = ['delegations', 'history'].flatMap(name =>
+    fs.readdirSync(data.folders[name], { recursive: true }).map(file => fs.statSync(path.join(data.folders[name], file))),
+  );
+  const bytes = left.filter(stats => stats.isFile()).reduce((sum, { size }) => sum + size, 0);
+  limitSpace(t, { blocks: 1000, bsize: 1, bavail: bytes * 2 });
+  assert.equal((await migrate(data, { isAfterExport: true })).entry.counts.session, 0);
+});
+
 test('the space is no reason to refuse where the disk does not tell it, without old data, and for what was begun', async t => {
   limitSpace(t, { blocks: 0, bsize: 1, bavail: 0 });
   assert.equal((await migrate(createCase(newRoot()))).isNew, true);

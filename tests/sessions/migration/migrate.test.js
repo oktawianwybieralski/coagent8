@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { importLegacyState } = require('../../../src/sessions/migration/import.ts');
+const { previewMigration } = require('../../../src/sessions/migration/preview.ts');
 const { DATABASE_FILE, openDatabase } = require('../../../src/storage/database.ts');
 const { interceptOperations } = require('../../helpers/disk-operations.cjs');
 const { diskState, foldersOf } = require('../../helpers/legacy-folders.cjs');
@@ -201,12 +202,22 @@ test('a migration.json that is not valid is an error, not a new migration', asyn
 test('a lost migration.json before the import is found again by the names of the backups', async t => {
   const data = createCase(newRoot());
   const contents = contentsOf(data.folders);
-  // Right after the fence of the sessions, and in the next call before the one of the delegations.
-  for (const killAfter of [19, 35]) {
+  const preview = () => previewMigration(data.dataDir, data.folders.sessions);
+  const { next, bytes, counts } = await preview();
+  assert.equal(next, 'migrate');
+  assert.ok(bytes > 0);
+  const { operations } = await (await startWorker(t, WORKER)).call('migrate', createCase(newRoot()));
+  const moved = operations.find(({ name, target }) => name === 'rename' && target.includes('delegations.backup-0.8-')).n;
+  // The sessions have a fence then, and the tasks only a backup; in the next call every folder has both.
+  for (const killAfter of [moved, 35]) {
     await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...data, killAfter }), /the worker ended/);
+    assert.equal(fs.existsSync(data.folders.delegations), killAfter !== moved);
     fs.rmSync(path.join(data.dataDir, 'migration.json'));
+    const seen = await preview();
+    assert.deepEqual([seen.next, seen.bytes, seen.counts], ['migrate', bytes, counts], `killed after ${killAfter}`);
   }
-  await migrate(data);
+  const { entry } = await migrate(data);
+  assert.deepEqual(entry.counts, counts);
   assertMigrated(data, { rows: rowsOf(data.dataDir), contents });
 });
 
@@ -283,7 +294,12 @@ test('a shared sessions folder of an interrupted migration is taken over, and th
   const [one, two] = createSharing();
   const contents = contentsOf(one.folders);
   await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...one, killAfter: 20 }), /the worker ended/);
-  await migrate(two);
+  // The fence names its backup, so a newer one of somebody else is not taken for it.
+  fs.mkdirSync(`${one.folders.sessions}.backup-0.8-other`);
+  const { next, bytes, counts, sharedSessions } = await previewMigration(two.dataDir, two.folders.sessions);
+  assert.deepEqual([next, sharedSessions], ['migrate', undefined]);
+  assert.ok(bytes > 0);
+  assert.deepEqual((await migrate(two)).entry.counts, counts);
   assertMigrated(two, { rows: rowsOf(two.dataDir), contents });
   const { entry } = await migrate(one);
   assert.deepEqual(entry.sharedSessions, { migration: readIntent(two.dataDir).id, isBackupMissing: false });
@@ -414,8 +430,17 @@ test('migration.json says at the end what was taken over and found, with a bound
   const { report: _report, dataDirectory: _directory, ...older } = readIntent(data.dataDir);
   fs.writeFileSync(file, JSON.stringify(older));
   assert.equal((await migrate(data)).isNew, false);
-  fs.writeFileSync(file, JSON.stringify({ ...older, report: { counts: {} } }));
-  await assert.rejects(migrate(data), /migration\.json" is not valid/);
+  const { findings } = report;
+  for (const damaged of [
+    { report: { counts: {} } },
+    { report: { ...report, sharedSessions: {} } },
+    { report: { ...report, findings: { ...findings, byReason: { claim: -1 } } } },
+    { report: { ...report, findings: { ...findings, named: [{}] } } },
+    { dataDirectory: 'data' },
+  ]) {
+    fs.writeFileSync(file, JSON.stringify({ ...older, ...damaged }));
+    await assert.rejects(migrate(data), /migration\.json" is not valid/, JSON.stringify(damaged));
+  }
 });
 
 test('names of the greatest length do not make migration.json longer than what is read', async () => {

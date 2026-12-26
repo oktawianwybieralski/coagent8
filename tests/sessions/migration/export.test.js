@@ -536,6 +536,12 @@ test('an export that was interrupted has to be repeated, whatever a migration is
   await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...data, isExport: true, killAfter: 20 }), /the worker ended/);
   assert.equal(isInUse(data.dataDir), false);
   for (const isAfterExport of [false, true]) await assert.rejects(migrate(data, { isAfterExport }), /did not finish. Repeat the export/);
+  const file = path.join(data.dataDir, 'migration.json');
+  const text = fs.readFileSync(file, 'utf8');
+  // An unfinished migration cannot be exported, so there the advice to repeat it would be wrong.
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(text), state: 'intent' }));
+  await assert.rejects(migrate(data), /did not finish\. Neither version can use this data now, .*keep that file/);
+  fs.writeFileSync(file, text);
   await exportState(data);
   assert.equal((await migrate(data, { isAfterExport: true })).isNew, true);
 });
@@ -546,7 +552,7 @@ test('an interrupted export goes on without migration.json, from what the databa
   await migrate(single);
   for (const data of [single, sharing]) {
     const { dataDir } = data;
-    const { id } = readIntent(dataDir);
+    const { id, report: told } = readIntent(dataDir);
     const rows = rowsOf(dataDir);
     for (const killAfter of [5, 20]) {
       const worker = await startWorker(t, WORKER);
@@ -559,8 +565,74 @@ test('an interrupted export goes on without migration.json, from what the databa
     assert.deepEqual(report.counts, { session: 2, task: 1, root: 1, history: 1 });
     assert.equal(report.folders.sessions, path.join(dataDir, 'sessions'));
     assert.deepEqual([readIntent(dataDir).id, readIntent(dataDir).state], [id, 'exported']);
+    assert.deepEqual(readIntent(dataDir).report, told, 'the report of the migration stays');
     assert.deepEqual(rowsOf(dataDir, retiredName(dataDir)), rows);
     assert.equal((await migrate({ ...data, folders: report.folders }, { isAfterExport: true })).entry.counts.session, 2);
+  }
+});
+
+test('without migration.json, a database that another migration has exported is refused', async t => {
+  const data = createCase(newRoot());
+  await migrate(data);
+  await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...data, isExport: true, killAfter: 5 }), /the worker ended/);
+  fs.rmSync(path.join(data.dataDir, 'migration.json'));
+  change(data.dataDir, `UPDATE meta SET value = json_set(value, '$.id', 'other') WHERE key = 'export'`);
+  await assert.rejects(exportState(data), /There is no finished migration/);
+});
+
+test('an interrupted export whose data directory was moved creates nothing at the old place', async t => {
+  const { dataDir, folders } = createCase(newRoot());
+  await migrate({ dataDir, folders });
+  await assert.rejects(
+    (await startWorker(t, WORKER)).call('migrate', { dataDir, folders, isExport: true, killAfter: 5 }),
+    /the worker ended/,
+  );
+  const moved = `${dataDir}-moved`;
+  fs.renameSync(dataDir, moved);
+  await assert.rejects(exportState({ dataDir: moved }), { code: 'PROCESS_ERROR' });
+  assert.equal(fs.existsSync(dataDir), false);
+  fs.renameSync(moved, dataDir);
+  assert.equal((await exportState({ dataDir })).counts.session, 2);
+});
+
+test('an export in a data directory that was moved is taken back in a copy of it, which has the sessions with it', async () => {
+  const { dataDir, folders } = createCase(newRoot());
+  await migrate({ dataDir, folders });
+  const [moved, copy] = ['moved', 'copy'].map(name => `${dataDir}-${name}`);
+  fs.renameSync(dataDir, moved);
+  await exportState({ dataDir: moved });
+  fs.cpSync(moved, copy, { recursive: true, preserveTimestamps: true });
+  const { entry } = await migrate({ dataDir: copy, folders: foldersOf(copy) }, { isAfterExport: true, bounds: { quietMs: 0 } });
+  assert.equal(entry.counts.session, 2);
+});
+
+test('an exported file that comes back different is not blamed on the disk when its time does not tell so', async t => {
+  const { open } = fsp;
+  const altered = {
+    'another time': file => {
+      const utimes = file.utimes.bind(file);
+      file.utimes = (...times) => utimes(...times.map(time => time + 1.5));
+    },
+    'another content at the same whole second': file => {
+      const writeFile = file.writeFile.bind(file);
+      file.writeFile = (text, ...rest) => writeFile(String(text).replace('"backend":"', '"backend":"x'), ...rest);
+    },
+  };
+  for (const [what, alter] of Object.entries(altered)) {
+    const data = createCase(newRoot());
+    await migrate(data);
+    t.mock.method(fsp, 'open', async (target, ...args) => {
+      const file = await open(target, ...args);
+      if (String(target).includes(TASK)) alter(file);
+      return file;
+    });
+    await assert.rejects(exportState(data), err => {
+      assert.ok(err.message.includes(`The task ${TASK} came back`), `${what}: ${err.message}`);
+      assert.doesNotMatch(err.message, /likely cause/, what);
+      return true;
+    });
+    t.mock.restoreAll();
+    assert.equal(isInUse(data.dataDir), true);
   }
 });
 

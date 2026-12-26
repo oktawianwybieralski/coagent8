@@ -2,6 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -12,7 +13,7 @@ const { unpackDataSet } = require('../../helpers/migration-data.cjs');
 const { sessionRecord } = require('../../helpers/records.cjs');
 const { startWorker } = require('../../helpers/worker.cjs');
 const { DATABASE_FILE, openDatabase } = require('../../../src/storage/database.ts');
-const { SESSIONS, createCase, exportState, migrate, readIntent, writeOld } = require('../../helpers/migration-case.cjs');
+const { SESSIONS, createCase, exportState, migrate, readFence, readIntent, writeOld } = require('../../helpers/migration-case.cjs');
 
 const WORKER = path.join(__dirname, '../../fixtures/migration/migrate-worker.cjs');
 const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-preview-')));
@@ -97,6 +98,30 @@ test('an interrupted migration would go on, wherever it stopped', async t => {
   }
 });
 
+test('running work is named too when an interrupted migration would go on or a folder would be merged', async t => {
+  const { operations } = await (await startWorker(t, WORKER)).call('migrate', createCase(newRoot()));
+  const killAfter = operations.find(({ name }) => name === 'link').n;
+  const text = JSON.stringify(sessionRecord({ sessionHandle: SESSIONS[0], activePid: process.ppid }));
+  const previewWith = async (root, data, folder) => {
+    writeOld(path.join(folder, `${SESSIONS[0]}.json`), text);
+    const { next, merged, work } = await preview(root, data);
+    assert.equal(next, 'continue');
+    assert.ok(work?.includes(SESSIONS[0]) && work.includes(`process ${process.ppid}`), work);
+    return merged;
+  };
+
+  const interruptedIn = newRoot();
+  const interrupted = createCase(interruptedIn);
+  await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...interrupted, killAfter }), /the worker ended/);
+  assert.deepEqual(await previewWith(interruptedIn, interrupted, readFence(interrupted.folders.sessions).backup), []);
+
+  const finishedIn = newRoot();
+  const finished = createCase(finishedIn);
+  await migrate(finished);
+  fs.rmSync(finished.folders.sessions);
+  assert.deepEqual(await previewWith(finishedIn, finished, finished.folders.sessions), ['sessions']);
+});
+
 test('exported data stays exported, and an unfinished export is a refusal', async t => {
   const root = newRoot();
   const data = createCase(root);
@@ -129,6 +154,38 @@ test('what the migration refuses is given as its error', async () => {
   const other = createCase(path.join(root, 'three'));
   (await openDatabase(other.dataDir)).close();
   await refusedWith(other, /does not say which migration filled it/);
+});
+
+test('a file that is gone when it is to be read is left out, and a cancellation while files are read ends the preview', async t => {
+  const { dataDir, folders } = createCase(newRoot());
+  const { readdir } = fsp;
+  const whenListed = act =>
+    t.mock.method(fsp, 'readdir', async (folder, options) => {
+      const entries = await readdir(folder, options);
+      if (folder === folders.sessions && !options?.recursive) act();
+      return entries;
+    });
+  whenListed(() => fs.rmSync(path.join(folders.sessions, `${SESSIONS[0]}.json`), { force: true }));
+  const { counts, findings } = await previewMigration(dataDir, folders.sessions);
+  assert.deepEqual([counts.session, findings.others], [1, []]);
+  t.mock.restoreAll();
+
+  const controller = new AbortController();
+  whenListed(() => controller.abort());
+  await assert.rejects(previewMigration(dataDir, folders.sessions, { abortSignal: controller.signal }), { code: 'ABORTED' });
+});
+
+test('an error of the system is a refusal that says what to do', async t => {
+  const root = newRoot();
+  const data = createCase(root);
+  const { stat } = fsp;
+  t.mock.method(fsp, 'stat', async (file, ...rest) => {
+    if (file === data.folders.history) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO', syscall: 'stat' });
+    return stat(file, ...rest);
+  });
+  const { next, error } = await preview(root, data);
+  assert.deepEqual([next, error.code], ['refused', 'PROCESS_ERROR']);
+  assert.match(error.message, /did not finish \(EIO: i\/o error\)\. Check that/);
 });
 
 test('a cancelled preview is no refusal', async () => {

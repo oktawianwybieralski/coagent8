@@ -88,6 +88,17 @@ test('a process that is killed after any operation, also when the data directory
   assert.ok(untouched > 1 && untouched < operations.length);
 });
 
+test('a foreign file in place of a folder does not hide that the data was exported', async () => {
+  const { data } = await createExported('foreign');
+  const file = path.join(data.dataDir, 'migration.json');
+  const previous = readIntent(data.dataDir);
+  // What an undo leaves when the disk is too full to write the state back.
+  fs.writeFileSync(file, JSON.stringify({ ...previous, id: 'begun', state: 'intent', exportedAt: undefined, previous }));
+  fs.rmSync(data.folders.history, { recursive: true });
+  fs.writeFileSync(data.folders.history, 'mine');
+  await assert.rejects(migrate(data), /does not take it back by itself/);
+});
+
 test('a disk that is full from any operation on, also when the state is to be written back', async t => {
   let count = 0;
   let kept = 0;

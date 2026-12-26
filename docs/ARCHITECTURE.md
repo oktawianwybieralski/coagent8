@@ -892,7 +892,7 @@ checks that. It puts these names on the disk:
 
 | Name | What it is |
 | --- | --- |
-| `<data>/migration.json` | The id, the folders, the data directory, and the state: `intent` before the first folder is moved, `done` once the database is published, `exported` after an export. With `done` also the report |
+| `<data>/migration.json` | The id, the folders, the data directory, and the state: `intent` before the first folder is moved, `done` once the database is published, `exported` after an export. With `done` and `exported` also the report, and with `intent` once a folder is merged after the publication |
 | `<folder>.backup-0.8-<id>` | The old folder as it was |
 | `<folder>` | The fence: a file with the id, the backup and the data directory, at which 0.8 fails |
 | `<folder>.fence-<id>` | A fence before `link` publishes it |
