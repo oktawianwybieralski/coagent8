@@ -918,7 +918,7 @@ ends in between, however it ends, its locks are free, and the next call goes on 
 | none | none | Begin; a backup without its folder and without a fence becomes the folder again |
 | `intent` | none | Go on: a moved folder gets its fence, one that was created again is merged into its backup, the newer file wins |
 | none or `intent` | with an entry | Put missing fences back and write `done`; an error when the intent has another id and its folders are moved |
-| `done` | with the same id | Nothing, or put a missing fence back |
+| `done` | with the same id | Nothing, or put a missing fence back; a folder that an old server created in its place is merged into the backup and not imported |
 | `done` | none, or of another id | Error; never a second import |
 | any | without an entry | Error |
 | `done` | retired | Error: the export has to be repeated |
@@ -973,7 +973,8 @@ report says so. When it stands at that very place, the export is refused before 
 
 After an export `migrateLegacyState` fails until its caller sets `isAfterExport`, so that a client of the new version
 that is still open does not take the data back. With it, a retired database that is still in its place is moved
-aside, and a migration with a new id begins. If that one is undone, the state is `exported` again.
+aside, and a migration with a new id begins. If that one is undone, the state is `exported` again;
+when the disk is still too full to write that, it stays `intent`, and the next call goes on with the migration.
 The `exported` state records the folders that got the data. The migration after it refuses to begin when it is to read another
 sessions folder while the recorded one still exists, because the sessions in that one would be left out; both are named. When
 the recorded one is gone, the user has moved it, and the given folder is read.
@@ -1087,7 +1088,7 @@ Windows refuses to move or delete a database that SQLite has open.
 | --- | --- |
 | `journal_mode=WAL` (at creation) | Readers and the writer do not block each other. |
 | `auto_vacuum=INCREMENTAL` (at creation) | Freed space can be returned in steps; it cannot be switched on later without `VACUUM`. |
-| `synchronous=NORMAL` | No disk sync at most commits. A killed process loses nothing; a power loss can lose the last commits but does not corrupt. A connection with `acceptRetired`, which the export uses, has `synchronous=FULL`. |
+| `synchronous=NORMAL` | No disk sync at most commits. A killed process loses nothing; a power loss can lose the last commits but does not corrupt. A connection with `acceptRetired`, which the export uses, has `synchronous=FULL` with `fullfsync=ON`, because a sync on macOS otherwise leaves the content in the cache of the drive. The connection that creates a database has `fullfsync=ON` too, so that the content is on the disk before the name. |
 | `secure_delete=ON` | Deleted content is overwritten. |
 | `trusted_schema=OFF` | A changed file cannot make the schema call unsafe functions. |
 | `wal_autocheckpoint=0`, `journal_size_limit` 8 MiB | A commit that finds 1000 pages in the log tries to empty it with `RESTART`; after a busy attempt, the next one waits for 1000 more pages. SQLite's own checkpoint rarely finishes under constant writes from several processes. |

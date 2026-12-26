@@ -568,6 +568,7 @@ test('only with its option a retired database opens, unchanged, and can be put i
   await put(server, 'before');
   const exporter = await open(dataDir, { acceptRetired: true });
   assert.equal(await pragma(exporter, 'synchronous'), 2, 'its commits are on the disk when they return');
+  assert.equal(await pragma(exporter, 'fullfsync'), 1, 'also on macOS');
   assert.equal(await exporter.transact(prepare => replaceVersion(prepare, -1)), 1000);
   const refusal = isRefusal('retired', 'PROTOCOL_ERROR', /exported to an older version/);
   await assert.rejects(put(server, 'late'), refusal);
@@ -628,6 +629,7 @@ test('a new database is published with its content, and only once it is complete
     content: {
       async fill(filled) {
         assert.equal(filled.file, fileOf(dataDir));
+        assert.equal(await pragma(filled, 'fullfsync'), 1, 'on macOS the content is on the disk before the name');
         await put(filled, 'first');
         await new Promise(setImmediate);
         await put(filled, 'second');

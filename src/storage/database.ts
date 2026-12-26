@@ -698,6 +698,8 @@ async function createDatabase(file: string, wait: StorageWait, options: OpenData
     await (await fs.open(temporary, 'wx', 0o600)).close();
     const connection = await connect(temporary, false, wait);
     try {
+      // On macOS the name could otherwise be on the disk before the content, which is only in the cache of the drive.
+      connection.exec('PRAGMA fullfsync = ON');
       // auto_vacuum has to come before the first page is written, which journal_mode does.
       connection.exec(`PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA application_id = ${APPLICATION_ID};`);
       await applySteps(connection, 0, steps, () => pragma(connection, 'user_version'), wait);
@@ -775,7 +777,8 @@ export async function openDatabase(dataDir: string, options: OpenDatabaseOptions
     const connection = await connect(file, readOnly, wait);
     const check = connectionCheck(file, file, found, connection, steps, acceptRetired);
     try {
-      if (acceptRetired) connection.exec('PRAGMA synchronous = FULL');
+      // Without fullfsync a sync on macOS leaves the content in the cache of the drive.
+      if (acceptRetired) connection.exec('PRAGMA synchronous = FULL; PRAGMA fullfsync = ON;');
       const current = await whenFree(wait, () =>
         unlessBusy(() => {
           if (pragma(connection, 'application_id') !== APPLICATION_ID) throw foreignDatabase(file);
