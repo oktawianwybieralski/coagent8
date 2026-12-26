@@ -1,0 +1,204 @@
+/** `coagent8 data`: the preview, the migration and the export as a person runs them (#475). */
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const { runDataCli } = require('../../src/sessions/data-cli.ts');
+const { BACKUP_DAYS } = require('../../src/sessions/migration/fence.ts');
+const { DATABASE_FILE } = require('../../src/storage/database.ts');
+const {
+  SESSIONS,
+  ageFolders,
+  contentsOf,
+  createCase,
+  hasDatabase,
+  isFolder,
+  migrate,
+  namesIn,
+  readIntent,
+  writeOld,
+} = require('../helpers/migration-case.cjs');
+const { diskState } = require('../helpers/legacy-folders.cjs');
+const { sessionRecord } = require('../helpers/records.cjs');
+const { startWorker } = require('../helpers/worker.cjs');
+
+const COMMAND = path.join(__dirname, '../fixtures/storage/interrupted-command.cjs');
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-data-cli-')));
+const sessionsBefore = process.env.coagent8_SESSIONS_DIR;
+const stateBefore = process.env.COAGENT8_TEST_STATE;
+process.env.COAGENT8_TEST_STATE = 'sqlite';
+test.beforeEach(() => delete process.env.coagent8_SESSIONS_DIR);
+test.after(() => {
+  if (stateBefore === undefined) delete process.env.COAGENT8_TEST_STATE;
+  else process.env.COAGENT8_TEST_STATE = stateBefore;
+  if (sessionsBefore !== undefined) process.env.coagent8_SESSIONS_DIR = sessionsBefore;
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+});
+
+let cases = 0;
+const newCase = options => createCase(path.join(root, `case-${++cases}`), options);
+
+async function run(...args) {
+  let [out, err] = ['', ''];
+  const sink = add => ({ write: chunk => (add(String(chunk)), true) });
+  const code = await runDataCli(
+    args,
+    sink(text => (out += text)),
+    sink(text => (err += text)),
+  );
+  return { code, out, err };
+}
+
+/** Runs a command that must change nothing below the case. */
+async function runUnchanged(dataDir, ...args) {
+  const before = diskState(path.dirname(dataDir));
+  const result = await run(...args, `--data-dir=${dataDir}`);
+  assert.deepEqual(diskState(path.dirname(dataDir)), before);
+  return result;
+}
+
+test('migrate shows what would happen and changes nothing, not even by a lock file', async () => {
+  const { dataDir, folders } = newCase();
+  writeOld(path.join(folders.sessions, `syn_sess_${'e'.repeat(24)}.json`), 'damaged');
+  writeOld(
+    path.join(folders.sessions, `${SESSIONS[0]}.json`),
+    JSON.stringify(sessionRecord({ sessionHandle: SESSIONS[0], activePid: process.ppid })),
+  );
+  const { code, out, err } = await runUnchanged(dataDir, 'migrate');
+  assert.deepEqual([code, err], [0, '']);
+  for (const part of [
+    /3 sessions, 1 task, 1 root, 1 history/,
+    /\d KiB/,
+    /1 damaged/,
+    new RegExp(`sessions/syn_sess_${'e'.repeat(24)}\\.json`),
+    new RegExp(`waits? .*process ${process.ppid}`),
+    new RegExp(`${BACKUP_DAYS} days`),
+    /Nothing was changed.*--apply/,
+  ])
+    assert.match(out, part);
+});
+
+test('migrate --apply migrates, says so, and then has nothing to do', async () => {
+  const { dataDir } = newCase();
+  const { code, out, err } = await run('migrate', '--apply', '--data-dir', dataDir);
+  assert.deepEqual([code, err], [0, '']);
+  assert.match(out, /was moved into the database[\s\S]*2 sessions, 1 task, 1 root, 1 history/);
+  const end = new Date(Date.parse(readIntent(dataDir).finishedAt) + BACKUP_DAYS * 86_400_000).toISOString().slice(0, 10);
+  assert.ok(out.includes(end), out);
+  assert.equal(hasDatabase(dataDir), true);
+  const again = await runUnchanged(dataDir, 'migrate');
+  assert.equal(again.code, 0);
+  assert.match(again.out, /Nothing to do/);
+  assert.match((await run('migrate', '--apply', `--data-dir=${dataDir}`)).out, /was already in the database/);
+});
+
+test('export --to-0.8 writes the files back, and migrate takes them again only with --apply', async () => {
+  const { dataDir, folders } = newCase();
+  await run('migrate', '--apply', `--data-dir=${dataDir}`);
+  const { code, out, err } = await run('export', '--to-0.8', `--data-dir=${dataDir}`);
+  assert.deepEqual([code, err], [0, '']);
+  assert.match(out, /2 sessions, 1 task, 1 root, 1 history/);
+  assert.match(out, /coagent8 runtime rollback/);
+  assert.ok(Object.values(folders).every(isFolder));
+  const preview = await runUnchanged(dataDir, 'migrate');
+  assert.equal(preview.code, 0);
+  assert.match(preview.out, /was exported .*[\s\S]*--apply/);
+  ageFolders(folders);
+  assert.equal((await run('migrate', '--apply', `--data-dir=${dataDir}`)).code, 0);
+  assert.equal(readIntent(dataDir).state, 'done');
+});
+
+test('an unfinished migration, a new directory and the missing sessions of another one are explained', async () => {
+  const { dataDir, folders } = newCase();
+  await migrate({ dataDir, folders });
+  fs.rmSync(folders.history);
+  writeOld(path.join(folders.history, 'x.jsonl'), '');
+  const unfinished = await runUnchanged(dataDir, 'migrate');
+  assert.equal(unfinished.code, 0);
+  assert.match(unfinished.out, /not complete[\s\S]*history/);
+
+  const empty = path.join(root, `case-${++cases}`, 'empty');
+  fs.mkdirSync(empty, { recursive: true });
+  assert.match((await runUnchanged(empty, 'migrate')).out, /no data of 0\.8.*[\s\S]*empty database/);
+
+  const sessionsDir = path.join(root, `case-${++cases}`, 'shared');
+  const first = newCase({ sessionsDir });
+  await migrate(first);
+  fs.rmSync(`${sessionsDir}.backup-0.8-${readIntent(first.dataDir).id}`, { recursive: true });
+  process.env.coagent8_SESSIONS_DIR = sessionsDir;
+  const second = await run('migrate', `--data-dir=${empty}`);
+  assert.equal(second.code, 0);
+  assert.match(second.out, /another data directory[\s\S]*no sessions/);
+});
+
+test('a refusal ends with 1 and its reason, and changes nothing', async () => {
+  const { dataDir } = newCase();
+  await run('migrate', '--apply', `--data-dir=${dataDir}`);
+  fs.rmSync(path.join(dataDir, DATABASE_FILE));
+  for (const args of [['migrate'], ['migrate', '--apply'], ['export', '--to-0.8']]) {
+    const { code, err } = await run(...args, `--data-dir=${dataDir}`);
+    assert.equal(code, 1, args.join(' '));
+    assert.match(err, /^Error: .*coagent8\.db.* is gone/);
+  }
+  assert.equal(hasDatabase(dataDir), false);
+});
+
+test('a data directory that does not exist is refused and not created', async () => {
+  const missing = path.join(root, 'missing');
+  const file = path.join(root, 'file');
+  fs.writeFileSync(file, '');
+  for (const target of [missing, file]) {
+    for (const args of [['migrate'], ['migrate', '--apply'], ['export', '--to-0.8']]) {
+      const { code, err } = await run(...args, `--data-dir=${target}`);
+      assert.equal(code, 1);
+      assert.match(err, /There is no directory/);
+    }
+  }
+  assert.equal(fs.existsSync(missing), false);
+});
+
+test('wrong arguments end with 2, and export says what its option does', async () => {
+  const { dataDir } = newCase();
+  for (const args of [
+    [],
+    ['other'],
+    ['migrate', '--now'],
+    ['migrate', '--to-0.8'],
+    ['migrate', '--data-dir'],
+    ['migrate', '--data-dir='],
+    ['export', '--to-0.8', '--apply'],
+  ]) {
+    const { code, out, err } = await runUnchanged(dataDir, ...args);
+    assert.deepEqual([code, out], [2, ''], args.join(' '));
+    assert.match(err, /Usage: coagent8 data/);
+  }
+  const { code, err } = await runUnchanged(dataDir, 'export');
+  assert.equal(code, 2);
+  assert.match(err, /--to-0\.8 .*old folders/);
+  assert.equal((await run('--help')).code, 0);
+});
+
+test('the built bundle runs the command', () => {
+  const { dataDir } = newCase();
+  const bundle = path.join(__dirname, '../../dist/index.cjs');
+  const { status, stdout, stderr } = spawnSync(process.execPath, [bundle, 'data', 'migrate', `--data-dir=${dataDir}`], {
+    encoding: 'utf8',
+  });
+  assert.deepEqual([status, stderr], [0, '']);
+  assert.match(stdout, /2 sessions, 1 task, 1 root, 1 history/);
+});
+
+test('Ctrl+C cancels the migration, and the folders are back', async t => {
+  const { dataDir, folders } = newCase();
+  const before = contentsOf(folders);
+  const command = await startWorker(t, COMMAND, ['data', 'migrate', '--apply', `--data-dir=${dataDir}`]);
+  await command.output(text => text.includes('held'));
+  assert.notDeepEqual(contentsOf(folders), before, 'the sessions are moved');
+  command.interrupt();
+  assert.deepEqual(await command.exited, [130, null]);
+  assert.deepEqual(contentsOf(folders), before);
+  assert.deepEqual(namesIn(dataDir), ['delegations', 'history', 'sessions']);
+});

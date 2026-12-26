@@ -439,7 +439,10 @@ is the single owner for doctor, execution and the planned CLI models command.
 doctor defaults to scope models: the model view from cached probes, catalogs and
 prices (runModelReport). It reads no quota, records nothing and refreshes only an
 expired cache. scope health runs runDoctor: it forces backend/catalog refresh,
-reads quota, records an absent default and reads a day-old price list again.
+reads quota, records an absent default and reads a day-old price list again. Where the database is in use and `migration.json`
+exists, it also has a short section `data`: the data directory, its state, the counts, the findings by reason with the first ten names, shared
+sessions, and the backups with their paths and last day (`src/sessions/migration/data-summary.ts`). It opens no
+database and takes no lock; a damaged file is a line of it. index.ts and the tool pass the reader in, since diagnostics/ does not import sessions/.
 Backend narrows either; the former quota argument is removed. detail full returns
 the same report as structured data with redacted strings bounded to 2,048 bytes. prices adds stale; selection lists every model of the
 installed diagnosed backends: backend, model, efforts/effortRequired, defaultSource
@@ -845,7 +848,8 @@ In the database store:
 
 Closing a session with `delete_history` ends with a checkpoint, so that the removed history and task
 texts are neither in the database nor in its log. When another process still reads after 5 s, the
-answer says that they can still be on the disk and that the same call removes them.
+answer says that they can still be on the disk and that the same call removes them. The session is also removed from
+what the migration left, see [Backups](#migration-of-the-08-files).
 
 These stay files in both cases: `config.json`, models, prices, quota, setup records, project
 profiles, the runtime, the writer record in the Git directory, the activity of servers and end
@@ -858,8 +862,9 @@ and histories in either one.
 
 ### Migration of the 0.8 files
 
-The first call that needs [the state](#where-the-state-is-kept) runs it, where the database is in use. There is no command yet that only migrates
-or exports (#475).
+The first call that needs [the state](#where-the-state-is-kept) runs it, where the database is in use. There `coagent8 data`
+(`src/sessions/data-cli.ts`, #475) shows it, runs it on its own and exports the data back; see
+[the command](#management-and-integration-commands). Where state is kept in files, the command does not exist yet.
 
 **Reading.** `readLegacyState` (`src/sessions/migration/legacy.ts`) reads the folders `sessions`,
 `delegations` and `history` that 0.8 writes, each given as a path, since they can have other names by then. It
@@ -913,6 +918,7 @@ checks that. It puts these names on the disk:
 | `<folder>` | The fence: a file with the id, the backup and the data directory, at which 0.8 fails |
 | `<folder>.fence-<id>` | A fence before `link` publishes it |
 | `<folder>.older-0.8-<id>-<n>-<name>` | A file that lost to a newer one of the same name |
+| `<folder>.expired-0.8-<id>` | A backup whose content is being deleted |
 | `<data>/migration.lock`, `<sessions>.migration.lock` | The empty files of the two locks; they stay |
 
 The report has the counts by kind, the number of findings by reason, the first 50 by name except for claims, locks, temporary files and the size cache, and whether the
@@ -954,7 +960,8 @@ ends in between, however it ends, its locks are free, and the next call goes on 
 | not valid | any | Error |
 
 Once the database is published, a folder that an old server created in the place of a deleted fence is merged into the
-backup and not imported, if it is in the data directory or this migration has its fence or backup there. That waits for running work as step 1 does; work that is found right before the merge gives `SESSION_BUSY`. Right before each merge, `migration.json` gets
+backup and not imported, if it is in the data directory or this migration moved it. The latter is known from its fence or backup there, or, when both are gone, from
+the entry of the database, unless another migration has moved the folder since. Without a backup the folder becomes one. That waits for running work as step 1 does; work that is found right before the merge gives `SESSION_BUSY`. Right before each merge, `migration.json` gets
 a finding `merged-folder` with the name of the folder, and `finishedAt` begins again, because the backup has new files.
 
 `previewMigration` (`src/sessions/migration/preview.ts`) says what a migration would do now. It takes no lock, changes
@@ -963,15 +970,35 @@ nothing, and returns data:
 | `next` | Meaning |
 | --- | --- |
 | `nothing` | The data is in the database; with its entry |
-| `create` | There is no old data; an empty database would be created |
+| `create` | There is no old data; an empty database would be created. Says also when the backup of shared sessions is gone |
 | `migrate` | There is old data; with its size, the counts and findings that the import would count, and the work that runs |
 | `continue` | An interrupted migration would go on, or missing fences would come back; with the work that runs and, once the database is published, the folders that would be merged |
 | `exported` | The data was exported and stays so until a migration is asked for |
-| `refused` | The migration would fail with this error, and the data would be as before |
+| `refused` | The migration would fail with this error, and the data would be as before. A file that is no fence, or a link without a target, in the place of a folder is one of these |
 
 A fence of another migration can stand at the sessions folder, since data directories can share it. Its backup is read
 and not changed; without that backup there are no sessions, and the entry says so. Only when that migration was
 interrupted before its database existed, and its data directory still exists, does this one take the folder over.
+
+**Backups.** They are kept for 7 days (`BACKUP_DAYS`), counted from `finishedAt`.
+After that `removeEndedBackups` (`src/sessions/migration/backups.ts`) deletes them, with their `.older-0.8-` files, and also the backups and the retired databases of
+earlier migrations of the same data directory. It begins once in a process, after a call has opened the state, and no call waits for it.
+What cannot be removed is named in a warning, and the next process tries again. The shutdown stops it between two removals.
+
+- It runs under both locks, and only when `migration.json` says `done` and the database has the entry of the same id.
+- A name is removed only when its id is one of this data directory: the id of `migration.json`, of a retired database, or of a backup of
+  `delegations` or `history`. A folder outside the data directory counts only while the fence there names this directory. So the
+  backup that another data directory made of a shared sessions folder stays for that one to remove. Links are not followed.
+- A backup gets the name `.expired-0.8-` before its content is deleted, so a folder named as a backup is a whole one, wherever the
+  process ends. The retired database of a migration goes last, since it tells whose the backups are.
+- The fences stay. A missing backup is no fault from then on: a call, an export and a further migration need none. A data directory that shares the
+  sessions folder and migrates only then finds no sessions, and its entry says so.
+
+Closing a session with `delete_history` removes its record, log and snapshot from these backups, and the session and its history from the retired
+databases with the deletion of their stores (`deleteFromBackups`). It waits up to 5 s for the locks. One copy that names another
+workspace keeps all copies of that migration, and so does the lack of any copy that names one. Each copy that stays is named with its path and the reason, and the
+answer is an error; the history in use is deleted nevertheless. The backup of another data directory is named and not changed. The
+task texts in the backups of `delegations` and in the tasks of a retired database stay until these are removed.
 
 **Exporting.** `exportLegacyState` (`src/sessions/migration/export.ts`) writes the database of a finished migration back
 to the old folders, where 0.8.3 and 0.8.4 go on with it. It adds these names:
@@ -1509,8 +1536,8 @@ Root dispatch enforces strict isolation to prevent unnecessary initialization ov
   optional setup bundle.
 - Information commands (`models`, `doctor`, `session`) load only their respective
   diagnostic or session owners; they never load `setup.cjs` or start the MCP server.
-- Management commands (`setup`, `repair`, `status`, `cleanup`, `skills`) lazily load
-  `setup.cjs` on first dispatch.
+- Management commands (`setup`, `repair`, `status`, `cleanup`, `skills`, `runtime`, and `data` where the database is
+  in use) lazily load `setup.cjs` on first dispatch.
 
 ### Global flags and argument parsing
 
@@ -1574,6 +1601,16 @@ Loaded lazily from `setup.cjs` (`src/integrations/setup-cli.ts`):
   Manages client skills. Status takes only `--clients`. Mutations produce preview tokens
   that must be applied with `--apply=<token>`. Applying a mutation preview requires
   targeting exactly one client.
+- `coagent8 data migrate [--apply] [--data-dir=<path>]`:
+  Shows what the [migration](#migration-of-the-08-files) would do, and changes nothing, not even by a lock file. `--apply` runs it, also
+  after an export, and prints the report. Exit code 0 also for a preview that could go on, 1 for a refusal.
+- `coagent8 data export --to-0.8 [--data-dir=<path>]`:
+  Writes the data back to the files of 0.8 and prints the report and the next step. The option is the consent; without
+  it the command is a usage error.
+
+Both `data` commands exist only where the database is in use (#383); elsewhere `data` is an unknown command and not in the help.
+`--data-dir` stands for the data directory of that call, whose sessions are then in `<path>/sessions` unless
+`coagent8_SESSIONS_DIR` (or the older `coagent8_SESSIONS`) is set. A path that does not exist is refused and not created. Ctrl+C cancels as the migration and the export allow.
 
 #### Server command
 
@@ -1774,6 +1811,10 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
      replaces an unpinned equal-version pointer on `extensions.onDidChange` or activation,
      `#295`); lower versions never overwrite the pointer (downgrade guard) unless an explicit
      persisted pin (`coagent8 runtime rollback|pin`) overrides it until `coagent8 runtime unpin`.
+   - Where the database is in use, `rollback` and `pin` refuse a runtime older than 0.9.0, or one that does not tell its version, while
+     `migration.json` of the data directory (`coagent8_DIR`, otherwise `~/.coagent8`) says `done` or `intent`, and name the export; a file that is not
+     valid refuses too (#475). The version is the one in the code of the bundle, then the one in `version.json`; `--version=` only labels the
+     pointer. A prerelease of 0.9.0 passes. No option overrides this.
    - Each VS Code window tracks its own serving bundle and digest (used by `syncProfile` and
      `provideMcpServerDefinitions` so config refreshes during a wait never restart the server
      early). When `vscode.extensions.onDidChange` sees an on-disk digest differing from the

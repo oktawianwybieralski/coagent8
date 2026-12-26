@@ -803,6 +803,61 @@ test('rollbackOrPinRuntime probes before pinning and keeps incumbent when instal
   assert.equal(readRuntimePointer(root, 'current').pinned.digest, res1.digest);
 });
 
+test('a rollback to a version that cannot read the database is refused until the data is exported', async t => {
+  const stateBefore = process.env.COAGENT8_TEST_STATE;
+  process.env.COAGENT8_TEST_STATE = 'sqlite';
+  t.after(() => {
+    if (stateBefore === undefined) delete process.env.COAGENT8_TEST_STATE;
+    else process.env.COAGENT8_TEST_STATE = stateBefore;
+  });
+  const home = makeHome(t);
+  const root = coagentRootForHome(home);
+  const env = { ...process.env };
+  delete env.coagent8_DIR;
+  const install = (name, code) => {
+    const file = path.join(home, `${name}.cjs`);
+    fs.writeFileSync(file, `${code}\n${validMcpBundle(name)}`);
+    return installAndVerifyRuntimeCopy({ home, runtimeSource: file, version: '1.0.0' });
+  };
+  const old = install('old', 'const BRAND = { SERVER_VERSION:`0.8.4` };');
+  const next = install('next', 'const BRAND = { SERVER_VERSION:`0.9.0-beta.1` };');
+  const silent = install('silent', '');
+  fs.rmSync(path.join(path.dirname(silent.runtimePath), 'version.json'));
+  const folders = Object.fromEntries(['sessions', 'delegations', 'history'].map(name => [name, path.join(root, name)]));
+  const says = (state, dataDir = root) => {
+    const intent = { schemaVersion: 1, id: 'x', state, startedAt: 'x', exportedAt: 'x', dataDirectory: dataDir, folders };
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'migration.json'), JSON.stringify(intent));
+  };
+  const pin = (target, more) => rollbackOrPinRuntime({ home, version: '1.0.0', nodePath: process.execPath, env, ...target, ...more });
+  const refused = async (target, reason, more) => {
+    await assert.rejects(pin(target, more), err => {
+      assert.match(err.message, reason);
+      assert.match(err.message, /coagent8 data export --to-0\.8/);
+      return true;
+    });
+    assert.equal(readRuntimePointer(root, 'current')?.digest, undefined);
+  };
+  for (const state of ['done', 'intent']) {
+    says(state);
+    await refused({ digest: old.digest }, /0\.8\.4/);
+    await refused({ runtimeSource: path.join(home, 'old.cjs') }, /0\.8\.4/);
+    await refused({ digest: silent.digest }, /does not say which version/);
+  }
+  fs.writeFileSync(path.join(root, 'migration.json'), '{');
+  await assert.rejects(pin({ digest: old.digest }), /migration\.json" is not valid/);
+  fs.rmSync(path.join(root, 'migration.json'));
+  const elsewhere = path.join(home, 'elsewhere');
+  says('done', elsewhere);
+  await refused({ digest: old.digest }, /0\.8\.4/, { env: { ...env, coagent8_DIR: elsewhere } });
+
+  says('done');
+  assert.equal((await pin({ digest: next.digest })).digest, next.digest);
+  says('exported');
+  assert.equal((await pin({ digest: old.digest })).action, 'updated');
+  assert.equal(readRuntimePointer(root, 'current').digest, old.digest);
+});
+
 test('updater lock serializes concurrent failing updates, restores pin on unpin launcher failure, and releases lock on success', async t => {
   const { runtimePointerPath, runtimeUpdateLockResource } = require('../../src/integrations/runtime-manager.ts');
   const home = makeHome(t);

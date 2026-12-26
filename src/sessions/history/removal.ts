@@ -5,7 +5,10 @@
  * @packageDocumentation
  */
 
-import { openState, state } from '../state.js';
+import { getDataDir } from '../../paths.js';
+import { getSessionsDir } from '../activity.js';
+import { deleteFromBackups, type BackupDeletion } from '../migration/backups.js';
+import { openState, state, usesDatabase } from '../state.js';
 import type { PruneOptions } from './store.js';
 
 /**
@@ -21,6 +24,19 @@ import type { PruneOptions } from './store.js';
 export async function deleteHistory(handle: string, workspace: string, recordedWorkspace?: string | null): Promise<string[]> {
   await openState();
   return state().history.remove(handle, workspace, recordedWorkspace);
+}
+
+/**
+ * Permanently removes a session, its record and its history, from what the migration of its data directory left: the
+ * backups of the old folders and the databases that an export retired. In files there is nothing of that.
+ *
+ * @param recordedWorkspace - Workspace in the session's own record, when there is one.
+ * @returns What was removed, and what was not with the reason.
+ * @throws When it cannot be told what there is.
+ */
+export async function deleteBackedUpSession(handle: string, workspace: string, recordedWorkspace?: string | null): Promise<BackupDeletion> {
+  if (!usesDatabase()) return { removed: [], kept: [] };
+  return deleteFromBackups(getDataDir(), getSessionsDir(), handle, workspace, recordedWorkspace);
 }
 
 /**

@@ -10,6 +10,7 @@ import {
 import { CANONICAL_TOOL_NAMES } from '../constants.js';
 import { WORKSPACE_PARAMETER } from '../schema.js';
 import {
+  deleteBackedUpSession,
   deleteHistory,
   getTurnMapping,
   isBackwardHistoryCursor,
@@ -575,8 +576,9 @@ export async function handleCancelSession(args: {
 }
 
 /**
- * Closes a session and, with `delete_history`, removes its history and stored task texts.
- * @remarks The two removals are independent: a failure of one does not keep what the other removes.
+ * Closes a session and, with `delete_history`, removes its history and stored task texts, and the session from the
+ * backups of the migration.
+ * @remarks The removals are independent: a failure of one does not keep what another removes.
  * @returns What was and what was not removed; `isError` when a requested removal failed, also for a
  * damaged task record that may be one of this session. The texts of a running task, and removed content that
  * another process keeps in the database files, are named without it.
@@ -597,8 +599,9 @@ export async function handleCloseSession(args: ToolArguments, workspace = resolv
     : `Session '${args.session_handle}' not found or already closed.`;
   let failed = false;
   if (args.delete_history) {
+    const recordedWorkspace = sessionWorkspace(args.session_handle);
     try {
-      const removed = await deleteHistory(args.session_handle, workspace, sessionWorkspace(args.session_handle));
+      const removed = await deleteHistory(args.session_handle, workspace, recordedWorkspace);
       text += removed.length ? ' Its stored history was removed.' : ' No stored history was found.';
     } catch (err) {
       failed = true;
@@ -617,6 +620,18 @@ export async function handleCloseSession(args: ToolArguments, workspace = resolv
     } catch (err) {
       failed = true;
       text += ` Removal of stored task text failed, so some may remain: ${redactDiagnostic((err as Error).message)}`;
+    }
+    try {
+      const { removed, kept } = await deleteBackedUpSession(args.session_handle, workspace, recordedWorkspace);
+      if (removed.length) text += ' It was also removed from the backups of the migration.';
+      if (kept.length) {
+        failed = true;
+        const named = kept.map(({ path, reason }) => `${redactDiagnostic(path)} (${redactDiagnostic(reason)})`);
+        text += ` It is still in these backups of the migration: ${named.join(', ')}. Close with delete_history again to retry, or delete what is yours there yourself.`;
+      }
+    } catch (err) {
+      failed = true;
+      text += ` Removal from the backups of the migration failed: ${redactDiagnostic((err as Error).message)}`;
     }
     // Whatever failed above, something can have been removed, now or by an earlier call.
     const unerased = (reason: string) =>

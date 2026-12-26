@@ -23,7 +23,11 @@ export interface MigrationReport extends Pick<MigrationEntry, 'counts' | 'shared
 }
 
 /** The report of an import. */
-export function reportOf({ counts, sharedSessions, findings: { routine, others } }: MigrationEntry): MigrationReport {
+export function reportOf({
+  counts,
+  sharedSessions,
+  findings: { routine, others },
+}: Pick<MigrationEntry, 'counts' | 'sharedSessions' | 'findings'>): MigrationReport {
   const byReason = { ...routine };
   for (const { reason } of others) byReason[reason] = (byReason[reason] ?? 0) + 1;
   return { counts, ...(sharedSessions ? { sharedSessions } : {}), findings: { byReason, named: others.slice(0, MAX_NAMED) } };

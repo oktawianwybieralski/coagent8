@@ -1,5 +1,5 @@
 /**
- * Exports the database of a data directory back to the folders of 0.8 (#383). The server does not call it yet.
+ * Exports the database of a data directory back to the folders of 0.8 (#383).
  *
  * @remarks
  * Two commits divide it. The first retires the database: from then on no server writes to it. The second says that
@@ -18,14 +18,14 @@ import { ToolError } from '../../contracts/error.js';
 import { DATABASE_FILE, hasDatabase, openDatabase, type Database } from '../../storage/database.js';
 import { storageWait } from '../../storage/lock.js';
 import { canonicalPath } from '../../workspace/identity.js';
-import { readMigrationEntry } from './entry.js';
+import { readMigrationEntry, type MigrationEntry } from './entry.js';
 import { moveRetiredAside, readExportEntry, replaceExportEntry, type ExportContent, type ExportEntry } from './export-entry.js';
 import { FolderExport } from './export-folders.js';
 import { fencesOf, isFolder, type Fences } from './fence.js';
 import { foldersOf, realLocation, sessionsDirOf, writeIntent, type MigrationIntent } from './intent.js';
 import type { LegacyFolders } from './legacy.js';
 import { BOUNDS, explained, underBothLocks, underLock, type MoveBounds } from './locks.js';
-import { recreatedFolders } from './published.js';
+import { isMovedBy, recreatedFolders } from './published.js';
 import { reportOf } from './report.js';
 import { isRetired, retireDatabase, reuseDatabase, workInDatabase } from './retire.js';
 import { RunningWork, RunningWorkError } from './running-work.js';
@@ -65,23 +65,24 @@ class Export {
   ) {}
 
   async run(intent: MigrationIntent): Promise<Omit<ExportReport, 'isDatabaseMoved'>> {
-    const owner = readMigrationEntry(this.database)?.id;
-    if (owner !== intent.id) {
+    const migration = readMigrationEntry(this.database);
+    const owner = migration?.id;
+    if (!migration || owner !== intent.id) {
       throw new ToolError(
         'PROTOCOL_ERROR',
         `The database "${this.database.file}" belongs to ${owner ? `the migration ${owner}` : 'no migration'}, but migration.json to ${intent.id}. Nothing was changed. Put the database of that migration back and try again.`,
       );
     }
-    const sessionsDir = this.#retiredEntry()?.sessionsDir ?? (await this.#sessionsTarget(intent.id));
-    const run = () => this.#export(intent, sessionsDir);
+    const sessionsDir = this.#retiredEntry()?.sessionsDir ?? (await this.#sessionsTarget(migration));
+    const run = () => this.#export(intent, migration, sessionsDir);
     // Without its parent it is the place of a data directory that was moved since, where nothing is to be created.
     if (sessionsDir === this.moved.sessions || !(await isFolder(path.dirname(sessionsDir)))) return run();
     // Another data directory can use the folder in this one as its sessions folder.
     return underLock(`${sessionsDir}.migration`, { timeoutMs: this.bounds.lockMs, abortSignal: this.abortSignal }, run);
   }
 
-  async #export(intent: MigrationIntent, sessionsDir: string): Promise<Omit<ExportReport, 'isDatabaseMoved'>> {
-    let entry = await this.#retire(intent.id, sessionsDir);
+  async #export(intent: MigrationIntent, migration: MigrationEntry, sessionsDir: string): Promise<Omit<ExportReport, 'isDatabaseMoved'>> {
+    let entry = await this.#retire(migration, sessionsDir);
     const folders = { ...this.moved, sessions: entry.sessionsDir };
     const fences = this.#fences(intent.id, folders);
     const writer = this.#writer(fences, entry);
@@ -130,7 +131,8 @@ class Export {
   }
 
   /** Retires the database once no server works with it, or goes on with one that is retired. */
-  async #retire(id: string, sessionsDir: string): Promise<ExportEntry> {
+  async #retire(migration: MigrationEntry, sessionsDir: string): Promise<ExportEntry> {
+    const { id } = migration;
     const retired = this.#retiredEntry();
     if (retired) return retired;
     await this.#assertFree(id, sessionsDir);
@@ -138,7 +140,7 @@ class Export {
     const deadline = performance.now() + this.bounds.workMs;
     for (;;) {
       await work.waitForNone(deadline);
-      await this.#assertNoneRecreated(id);
+      await this.#assertNoneRecreated(migration);
       const outcome = await retireDatabase(
         this.database,
         { schemaVersion: 1, id, exportedAt: new Date().toISOString(), version: BRAND.SERVER_VERSION, sessionsDir },
@@ -151,8 +153,8 @@ class Export {
   }
 
   /** @throws ToolError `PROTOCOL_ERROR` when an old server has created a moved folder again: its files would be mixed with the exported ones. */
-  async #assertNoneRecreated(id: string): Promise<void> {
-    const names = await recreatedFolders(this.dataDir, this.#fences(id, this.moved));
+  async #assertNoneRecreated(migration: MigrationEntry): Promise<void> {
+    const names = await recreatedFolders(this.dataDir, this.#fences(migration.id, this.moved), migration);
     if (!names.length) return;
     throw new ToolError(
       'PROTOCOL_ERROR',
@@ -160,11 +162,14 @@ class Export {
     );
   }
 
-  /** The folder for the sessions: the one of the migration while its fence or backup is there, otherwise `sessions` in the data directory. */
-  async #sessionsTarget(id: string): Promise<string> {
+  /** The folder for the sessions: the one that this migration moved, otherwise `sessions` in the data directory. */
+  async #sessionsTarget(migration: MigrationEntry): Promise<string> {
     const { sessions } = this.moved;
     const own = await realLocation(path.join(this.dataDir, 'sessions'));
-    return canonicalPath(sessions) === canonicalPath(own) || (await this.#fences(id, this.moved).sessions.isMoved()) ? sessions : own;
+    return canonicalPath(sessions) === canonicalPath(own) ||
+      (await isMovedBy(migration, this.#fences(migration.id, this.moved), 'sessions'))
+      ? sessions
+      : own;
   }
 
   /** @throws ToolError `PROTOCOL_ERROR` when the place for the sessions has the fence of another migration, or is a folder at another path than the one of this migration. */

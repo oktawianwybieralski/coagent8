@@ -9,11 +9,13 @@
  */
 import path from 'node:path';
 import { getDataDir } from '../paths.js';
+import { redactDiagnostic } from '../security/redaction.js';
 import { hasDatabase } from '../storage/database.js';
 import { storageWait } from '../storage/lock.js';
 import { getSessionsDir } from './activity.js';
 import { openDatabaseStore } from './database-store.js';
 import { openFileStore } from './file-store.js';
+import { removeEndedBackups } from './migration/backups.js';
 import { readIntent } from './migration/intent.js';
 import type { MoveBounds } from './migration/locks.js';
 import { migrateLegacyState } from './migration/migrate.js';
@@ -26,6 +28,8 @@ export { usesDatabase };
 /** The opened state of each data directory, or why it could not be opened. */
 const opened = new Map<string, { store: StateStore } | { failure: unknown }>();
 const opening = new Map<string, { done: Promise<void>; controller: AbortController }>();
+/** The removal of ended backups in each data directory whose data this process opened to change it. */
+const removals = new Map<string, { done: Promise<void>; controller: AbortController }>();
 
 export interface OpenStateOptions {
   /**
@@ -51,6 +55,17 @@ async function openMigrated(dataDir: string, sessionsDir: string, abortSignal: A
   return openDatabaseStore(dataDir, { create: false, abortSignal });
 }
 
+/** Begins the removal of ended backups, once in a process; nobody waits for it, and the next process tries again. */
+function beginRemoval(dataDir: string, sessionsDir: string): void {
+  if (removals.has(dataDir)) return;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const done = removeEndedBackups(dataDir, sessionsDir, { abortSignal: signal }).catch((err: Error) => {
+    if (!signal.aborted) process.stderr.write(`Warning: ${redactDiagnostic(err.message)}\n`);
+  });
+  removals.set(dataDir, { done, controller });
+}
+
 async function openToRead(dataDir: string, abortSignal: AbortSignal): Promise<StateStore> {
   const state = (await readIntent(dataDir))?.state;
   // After an export the retired database can still be in its place; after a finished migration a missing one is lost.
@@ -63,9 +78,13 @@ function beginOpening(dataDir: string, { readOnly, bounds }: OpenStateOptions) {
   const { signal } = controller;
   const before = opened.get(dataDir);
   if (before && 'store' in before) before.store.close();
-  const done = (readOnly ? openToRead(dataDir, signal) : openMigrated(dataDir, getSessionsDir(), signal, bounds))
+  const sessionsDir = getSessionsDir();
+  const done = (readOnly ? openToRead(dataDir, signal) : openMigrated(dataDir, sessionsDir, signal, bounds))
     .then(
-      store => void opened.set(dataDir, { store }),
+      store => {
+        opened.set(dataDir, { store });
+        if (!readOnly && !signal.aborted) beginRemoval(dataDir, sessionsDir);
+      },
       (failure: unknown) => {
         opened.set(dataDir, { failure });
         throw failure;
@@ -122,10 +141,10 @@ export async function openSettledState(): Promise<boolean> {
 
 /**
  * Cancels every opening that runs, and waits for its end: the migration has put the folders back or, once the database is
- * published, leaves what is still to do to the next opening.
+ * published, leaves what is still to do to the next opening. The removal of ended backups stops in the same way.
  */
 export async function stopOpening(): Promise<void> {
-  const running = [...opening.values()];
+  const running = [...opening.values(), ...removals.values()];
   for (const { controller } of running) controller.abort(new Error('CoAgent8 is shutting down.'));
   await Promise.allSettled(running.map(({ done }) => done));
 }

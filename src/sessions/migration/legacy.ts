@@ -50,7 +50,8 @@ export interface LegacyHistory {
 export type LegacyItem = LegacyRecord | LegacyHistory | LegacyFinding;
 
 export const ROOTS = 'roots';
-const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+/** What `randomUUID` gives, for a regular expression. */
+export const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const LOCK = new RegExp(`\\.lease(?:\\.(?:tmp|reclaim)\\.${UUID})?$`);
 const TEMPORARY = new RegExp(`\\.tmp\\.${UUID}$`);
 

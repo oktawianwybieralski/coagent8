@@ -204,6 +204,8 @@ export interface DoctorReport {
    * Does not probe or imply workspace filesystem access permissions, which are scoped per workspace.
    */
   ready_backends: ProviderId[];
+  /** Lines about the data that was moved from 0.8 into the database; absent when there was no migration. */
+  data?: string[];
   /**
    * Each diagnosed backend's readiness state and the evidence it rests on (`AX-005`);
    * `ready_backends` lists those in state `ready`.
@@ -258,6 +260,8 @@ export interface DoctorOptions {
   onTiming?: TimingObserver;
   /** Optional custom monotonic clock for timing. */
   clock?: MonotonicClock;
+  /** Gives {@link DoctorReport.data}; the health report asks for it once, and it does not throw. */
+  readData?: () => Promise<string[] | undefined>;
 }
 
 export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorReport> {
@@ -605,6 +609,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       }
     }
 
+    const data = await options.readData?.();
     const runtimePath = getRuntimePath();
     const runtimeDigest = getRuntimeBuildDigest(runtimePath);
     const runtimeBuild = runtimeDigest ? `${BRAND.SERVER_VERSION} (${runtimeDigest})` : BRAND.SERVER_VERSION;
@@ -621,6 +626,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       installed_backends: selected.filter(id => probes[id]!.installed),
       ready_backends: ready,
       readiness,
+      ...(data ? { data } : {}),
       server_version: BRAND.SERVER_VERSION,
       runtime_build: runtimeBuild,
       runtime_path: redactDiagnostic(runtimePath),
@@ -876,6 +882,7 @@ export function formatDoctorSummary(report: DoctorReport): string {
     if (efforts) lines.push(efforts);
     lines.push(...formatDoctorProjects(report.projects));
     if (report.recommendations.length) lines.push(...report.recommendations.map(text => `- ${text}`));
+    lines.push(...(report.data ?? []));
     return lines.join('\n');
   });
 }

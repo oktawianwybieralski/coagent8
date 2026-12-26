@@ -13,7 +13,17 @@ const { unpackDataSet } = require('../../helpers/migration-data.cjs');
 const { sessionRecord } = require('../../helpers/records.cjs');
 const { startWorker } = require('../../helpers/worker.cjs');
 const { DATABASE_FILE, openDatabase } = require('../../../src/storage/database.ts');
-const { SESSIONS, createCase, exportState, migrate, readFence, readIntent, writeOld } = require('../../helpers/migration-case.cjs');
+const {
+  SESSIONS,
+  createCase,
+  exportState,
+  isFolder,
+  linkFolder,
+  migrate,
+  readFence,
+  readIntent,
+  writeOld,
+} = require('../../helpers/migration-case.cjs');
 
 const WORKER = path.join(__dirname, '../../fixtures/migration/migrate-worker.cjs');
 const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-preview-')));
@@ -186,6 +196,57 @@ test('an error of the system is a refusal that says what to do', async t => {
   const { next, error } = await preview(root, data);
   assert.deepEqual([next, error.code], ['refused', 'PROCESS_ERROR']);
   assert.match(error.message, /did not finish \(EIO: i\/o error\)\. Check that/);
+});
+
+test('a foreign file in the place of a fence is a refusal, also without migration.json and in an interrupted migration', async t => {
+  const refused = async (root, data) => {
+    const { next, error } = await preview(root, data);
+    assert.equal(next, 'refused');
+    assert.match(error.message, /There is a file at/);
+    await assert.rejects(migrate(data), /There is a file at/);
+  };
+  const root = newRoot();
+  const data = createCase(root);
+  await migrate(data);
+  fs.rmSync(path.join(data.dataDir, 'migration.json'));
+  fs.writeFileSync(data.folders.history, 'mine');
+  await refused(root, data);
+
+  const { operations } = await (await startWorker(t, WORKER)).call('migrate', createCase(newRoot()));
+  const interruptedRoot = newRoot();
+  const interrupted = createCase(interruptedRoot);
+  // The first fence stands, and the history is not moved yet.
+  const killAfter = operations.find(({ name }) => name === 'link').n;
+  await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...interrupted, killAfter }), /the worker ended/);
+  assert.equal(readIntent(interrupted.dataDir).state, 'intent');
+  fs.rmSync(interrupted.folders.history, { recursive: true });
+  fs.writeFileSync(interrupted.folders.history, 'mine');
+  await refused(interruptedRoot, interrupted);
+});
+
+test('a folder that is a link without a target is a refusal, and nothing is moved', async () => {
+  const root = newRoot();
+  const data = createCase(root);
+  const target = path.join(root, 'elsewhere', 'tasks');
+  linkFolder(data.folders.delegations, target);
+  fs.rmSync(target, { recursive: true });
+  const { next, error } = await previewMigration(data.dataDir, data.folders.sessions);
+  assert.equal(next, 'refused');
+  assert.match(error.message, /link without a target/);
+  await assert.rejects(migrate(data), { message: error.message });
+  assert.ok(isFolder(data.folders.sessions));
+});
+
+test('without other old data, the missing backup of the shared sessions is named too', async () => {
+  const root = newRoot();
+  const sessionsDir = path.join(root, 'shared');
+  const { entry } = await migrate(createCase(path.join(root, 'one'), { sessionsDir }));
+  fs.rmSync(`${sessionsDir}.backup-0.8-${entry.id}`, { recursive: true });
+  const dataDir = path.join(root, 'two');
+  const data = { dataDir, folders: { ...foldersOf(dataDir), sessions: sessionsDir } };
+  const sharedSessions = { migration: entry.id, isBackupMissing: true };
+  assert.deepEqual(await preview(root, data), { next: 'create', sharedSessions });
+  assert.deepEqual((await migrate(data)).entry.sharedSessions, sharedSessions);
 });
 
 test('a cancelled preview is no refusal', async () => {

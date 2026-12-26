@@ -7,6 +7,7 @@ import path from 'node:path';
 import { ToolError } from '../../contracts/error.js';
 import { DatabaseError } from '../../storage/database-error.js';
 import { DATABASE_FILE, hasDatabase, openDatabase, type OpenDatabaseOptions } from '../../storage/database.js';
+import { canonicalPath } from '../../workspace/identity.js';
 import { readMigrationEntry, type MigrationEntry } from './entry.js';
 import { FOLDERS, fencesOf, isAnyMoved, isFolder, type Fences } from './fence.js';
 import { foldersOf, isMigrationId, isWithin, readIntent, type MigrationIntent } from './intent.js';
@@ -62,7 +63,7 @@ export async function ownEntry(
   if (!entry || !isMigrationId(entry.id)) {
     throw new ToolError(
       'PROTOCOL_ERROR',
-      `The database "${file}" does not say which migration filled it, so CoAgent8 does not know whether it has the data of the old folders, and changed nothing. Close every MCP client that runs CoAgent8 and move the database away together with its -wal and -shm files and migration.json; the next start then creates it from the old folders or their backups.`,
+      `The database "${file}" does not say which migration filled it, so CoAgent8 does not know whether it has the data of the old folders, and changed nothing. Close every MCP client that runs CoAgent8 and move the database away together with its -wal and -shm files and migration.json; the next start then creates it from the old folders or their backups, as far as these still exist.`,
     );
   }
   if (
@@ -78,17 +79,33 @@ export async function ownEntry(
   return entry;
 }
 
+/**
+ * Whether the migration of `entry` moved this folder. Its fence can have been deleted and its backup have ended; the
+ * entry, which names the backup it was read from, then tells, unless another migration has moved the folder since.
+ * @throws ToolError when that is to be told and a file is at the path that is no fence.
+ */
+export async function isMovedBy(entry: MigrationEntry, fences: Fences, name: keyof LegacyFolders): Promise<boolean> {
+  const fence = fences[name];
+  if (await fence.isMoved()) return true;
+  return canonicalPath(entry.folders[name]) === canonicalPath(fence.backup) && (await fence.owner()) === undefined;
+}
+
 /** The folders that a finished migration keeps a fence at. One outside that nothing connects with it can be in use by another data directory. */
-export async function fencedFolders(dataDir: string, fences: Fences): Promise<(keyof LegacyFolders)[]> {
+export async function fencedFolders(dataDir: string, fences: Fences, entry: MigrationEntry): Promise<(keyof LegacyFolders)[]> {
   const names: (keyof LegacyFolders)[] = [];
-  for (const name of FOLDERS) if (isWithin(dataDir, fences[name].folder) || (await fences[name].isMoved())) names.push(name);
+  for (const name of FOLDERS) if (isWithin(dataDir, fences[name].folder) || (await isMovedBy(entry, fences, name))) names.push(name);
   return names;
 }
 
-/** Those of them that an old server created again, because somebody deleted the fence. */
-export async function recreatedFolders(dataDir: string, fences: Fences): Promise<(keyof LegacyFolders)[]> {
+/**
+ * Those of them that an old server created again, because somebody deleted the fence.
+ * @throws ToolError when a file is in the place of one that is no fence.
+ */
+export async function recreatedFolders(dataDir: string, fences: Fences, entry: MigrationEntry): Promise<(keyof LegacyFolders)[]> {
   const names: (keyof LegacyFolders)[] = [];
-  for (const name of await fencedFolders(dataDir, fences)) if (await isFolder(fences[name].folder)) names.push(name);
+  for (const name of await fencedFolders(dataDir, fences, entry)) {
+    if (!(await fences[name].stands()) && (await isFolder(fences[name].folder))) names.push(name);
+  }
   return names;
 }
 
@@ -101,10 +118,6 @@ export async function settledEntry(dataDir: string, sessionsDir: string, look?: 
   if (entry?.id !== intent.id) return undefined;
   const folders = await foldersOf(dataDir, sessionsDir, intent);
   const fences = fencesOf(folders, { id: intent.id, dataDir, refusedMs: 0 });
-  for (const name of FOLDERS) {
-    const fence = fences[name];
-    const isOwn = isWithin(dataDir, folders[name]);
-    if (isOwn ? !(await fence.stands()) : await fence.isBrokenMove()) return undefined;
-  }
+  for (const name of await fencedFolders(dataDir, fences, entry)) if (!(await fences[name].stands())) return undefined;
   return entry;
 }

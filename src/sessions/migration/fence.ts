@@ -12,7 +12,7 @@
  * | nothing | no | there was no folder, or only the backup of another migration is left | fence; with such a backup, rename it to the path first |
  * | nothing | yes | stopped between the rename and the fence, or on the way back | fence |
  * | folder | yes | an old server created it again | merge it into the backup |
- * | own fence | any | moved; without a backup there was no folder | none |
+ * | own fence | any | moved; without a backup there was no folder, or the backup has ended | none |
  * | fence of another migration | any | that one moved the folder | keep, refuse or remove it |
  *
  * @packageDocumentation
@@ -36,7 +36,7 @@ interface FenceContent {
   dataDirectory?: string;
 }
 
-/** What is at the path of a folder; `other` is a file that is no fence. */
+/** What is at the path of a folder; `other` is a file that is no fence, or a link without a target. */
 type Place = 'nothing' | 'folder' | 'other' | FenceContent;
 
 /** Where the content of the folder is to be read from. */
@@ -55,9 +55,14 @@ export interface FenceContext {
   refusedMs: number;
 }
 
-const NOTE =
-  'CoAgent8 moved the folder that was here into its database. This file keeps older versions of CoAgent8 from writing here, so do not delete it. The files as they were are in the backup.';
-const BACKUP = '.backup-0.8-';
+/** How many days the backups are kept after a migration. */
+export const BACKUP_DAYS = 7;
+
+const NOTE = `CoAgent8 moved the folder that was here into its database. This file keeps older versions of CoAgent8 from writing here, so do not delete it. The files as they were are in the backup, which CoAgent8 removes ${BACKUP_DAYS} days after the move.`;
+/** What the name of a folder is followed by in its backup, before the id of the migration. */
+export const BACKUP = '.backup-0.8-';
+/** The same for a file that lost to a newer one. */
+export const OLDER = '.older-0.8-';
 const PREPARED = '.fence-';
 const MAX_FENCE_BYTES = 64 * 1024;
 const REFUSED = new Set(['EPERM', 'EBUSY', 'EACCES']);
@@ -95,9 +100,7 @@ export class Fence {
   }
 
   async #place(): Promise<Place> {
-    const stats = await lookAt(this.folder);
-    if (!stats) return 'nothing';
-    if (stats.isDirectory()) return 'folder';
+    if (await isFolder(this.folder)) return 'folder';
     const text = await readText(this.folder, MAX_FENCE_BYTES);
     if (text === undefined) return 'nothing';
     let content: unknown;
@@ -115,7 +118,7 @@ export class Fence {
     if (place !== 'other') return place;
     throw new ToolError(
       'PROTOCOL_ERROR',
-      `There is a file at "${this.folder}", where CoAgent8 expects a folder or its own note about the migration. Move the file away and start again.`,
+      `There is a file at "${this.folder}", or a link without a target, where CoAgent8 expects a folder or its own note about the migration. Move it away and start again.`,
     );
   }
 
@@ -128,6 +131,16 @@ export class Fence {
   /** Whether some fence stands at the path. */
   async stands(): Promise<boolean> {
     return typeof (await this.#look()) === 'object';
+  }
+
+  /** Whether a fence stands at the path that names the data directory of this migration. */
+  async isOfThisDirectory(): Promise<boolean> {
+    const place = await this.#place();
+    return typeof place === 'object' && this.#namesThisDirectory(place);
+  }
+
+  #namesThisDirectory({ dataDirectory }: FenceContent): boolean {
+    return dataDirectory !== undefined && canonicalPath(dataDirectory) === canonicalPath(this.context.dataDir);
   }
 
   /** The migration this fence is of. */
@@ -145,11 +158,6 @@ export class Fence {
   async exportState(): Promise<'written' | 'placed' | 'missing'> {
     if (await isFolder(this.exported)) return 'written';
     return (await isFolder(this.folder)) ? 'placed' : 'missing';
-  }
-
-  /** Whether an old server could still write to the folder, and this migration has its backup. */
-  async isBrokenMove(): Promise<boolean> {
-    return !(await this.stands()) && (await isFolder(this.backup));
   }
 
   async source(): Promise<FencedSource> {
@@ -257,9 +265,9 @@ export class Fence {
    * named or gone (one that was moved has its database with it), or its backup is not beside it. Otherwise that
    * migration counts as interrupted. `canReturn` says whether the backup is beside the fence.
    */
-  async #judge({ migration, backup, dataDirectory }: FenceContent): Promise<{ stands: boolean; canReturn: boolean }> {
-    const isOwnDirectory = dataDirectory !== undefined && canonicalPath(dataDirectory) === canonicalPath(this.context.dataDir);
-    if (!this.isShared && !isOwnDirectory) {
+  async #judge(fence: FenceContent): Promise<{ stands: boolean; canReturn: boolean }> {
+    const { migration, backup, dataDirectory } = fence;
+    if (!this.isShared && !this.#namesThisDirectory(fence)) {
       throw new ToolError(
         'PROTOCOL_ERROR',
         `The file "${this.folder}" belongs to the migration ${migration} of another data directory (${dataDirectory ?? 'unknown'}). If this directory is a copy, copy its coagent8.db and migration.json as well; otherwise move the file away and start again.`,
@@ -345,7 +353,7 @@ export class Fence {
   /** A name beside the folder for a file that lost to a newer one: a folder for them would need space. */
   async #freeName(inside: string): Promise<string> {
     for (let n = 1; ; n++) {
-      const name = `${this.folder}.older-0.8-${this.context.id}-${n}-${inside.replaceAll(path.sep, '-')}`;
+      const name = `${this.folder}${OLDER}${this.context.id}-${n}-${inside.replaceAll(path.sep, '-')}`;
       if (!(await lookAt(name))) return name;
     }
   }

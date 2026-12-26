@@ -21,14 +21,15 @@ import { ToolError } from '../contracts/error.js';
 
 /**
  * Returns the resolved directory path where session metadata files are stored.
+ * @param dataDir - The data directory whose sessions are asked for, unless the environment names their folder.
  */
-export function getSessionsDir(): string {
+export function getSessionsDir(dataDir = getDataDir()): string {
   const explicit = process.env.coagent8_SESSIONS_DIR || process.env.coagent8_SESSIONS;
   return explicit
     ? explicit.endsWith('.json')
       ? path.join(path.dirname(explicit), 'sessions')
       : explicit
-    : path.join(path.resolve(getDataDir()), 'sessions');
+    : path.join(path.resolve(dataDir), 'sessions');
 }
 
 /**

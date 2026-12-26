@@ -1,0 +1,198 @@
+/**
+ * `coagent8 data`: moves the data of 0.8 into the database after a preview, and exports it back.
+ *
+ * @packageDocumentation
+ */
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { getDataDir } from '../paths.js';
+import { redactDiagnostic, redactHomePath, stripTerminalSequences } from '../security/redaction.js';
+import { getSessionsDir } from './activity.js';
+import { backupsEndAt } from './migration/backups.js';
+import type { ExportFinding } from './migration/export-entry.js';
+import { exportLegacyState } from './migration/export.js';
+import { BACKUP_DAYS } from './migration/fence.js';
+import { readIntent } from './migration/intent.js';
+import { migrateLegacyState } from './migration/migrate.js';
+import { previewMigration, type MigrationPreview } from './migration/preview.js';
+import { reportOf, type MigrationReport } from './migration/report.js';
+import { countsText, dayOf, findingLines, sharedLines } from './migration/texts.js';
+
+const USAGE = `Usage: coagent8 data <migrate|export> [options]
+  coagent8 data migrate [--apply] [--data-dir=<path>]
+      Shows what moving the data of 0.8 into the database would do; --apply does it.
+  coagent8 data export --to-0.8 [--data-dir=<path>]
+      --to-0.8 writes the data of the database back to the old folders, so that version 0.8.3 or 0.8.4 can go on with it.`;
+
+interface Command {
+  name: 'migrate' | 'export';
+  isApplied: boolean;
+  dataDir?: string;
+}
+
+/** The command of these arguments, or what is wrong with them. */
+function parse([name, ...rest]: string[]): Command | string {
+  if (name === undefined) return 'Missing subcommand.';
+  if (name !== 'migrate' && name !== 'export') return `Unknown subcommand '${redactDiagnostic(name, 64)}'.`;
+  const consent = name === 'migrate' ? '--apply' : '--to-0.8';
+  const command: Command = { name, isApplied: false };
+  for (let index = 0; index < rest.length; index++) {
+    const arg = rest[index]!;
+    if (arg === consent) command.isApplied = true;
+    else if (arg === '--data-dir' || arg.startsWith('--data-dir=')) {
+      const value = arg === '--data-dir' ? rest[++index] : arg.slice('--data-dir='.length);
+      if (!value || (arg === '--data-dir' && value.startsWith('--'))) return "Missing value for argument '--data-dir'.";
+      command.dataDir = value;
+    } else return `Unknown argument '${redactDiagnostic(arg, 64)}'.`;
+  }
+  if (name === 'export' && !command.isApplied) return 'Missing --to-0.8.';
+  return command;
+}
+
+const sizeText = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KiB` : `${(bytes / 1024 / 1024).toFixed(1)} MiB`);
+const reportLines = (report: MigrationReport) => [
+  `  ${countsText(report.counts)}`,
+  ...findingLines(report.findings),
+  ...sharedLines(report),
+];
+const workLines = (work?: string) => (work ? [`It waits first, because ${work}.`] : []);
+const NOTHING_CHANGED = 'Nothing was changed. To do it, repeat the command with --apply.';
+
+/** What a preview says, without an error of a refusal. */
+function previewLines(dataDir: string, preview: Exclude<MigrationPreview, { next: 'refused' }>): string[] {
+  switch (preview.next) {
+    case 'nothing':
+      return [`Nothing to do: the data in ${dataDir} is in the database.`, ...reportLines(reportOf(preview.entry))];
+    case 'create':
+      return [`There is no data of 0.8 in ${dataDir}.`, ...sharedLines(preview), 'An empty database would be created.', NOTHING_CHANGED];
+    case 'migrate':
+      return [
+        `This data of 0.8 in ${dataDir} would be moved into the database (${sizeText(preview.bytes)}):`,
+        ...reportLines(reportOf(preview)),
+        ...workLines(preview.work),
+        `The old folders would be kept as backups for ${BACKUP_DAYS} days: ${Object.values(preview.folders).join(', ')}`,
+        NOTHING_CHANGED,
+      ];
+    case 'continue':
+      return [
+        `The migration of the data in ${dataDir} is not complete and would go on.`,
+        ...(preview.merged.length
+          ? [
+              `An older version of CoAgent8 has created these folders again, whose files would be moved into the backups and not into the database: ${preview.merged.join(', ')}`,
+            ]
+          : []),
+        ...workLines(preview.work),
+        NOTHING_CHANGED,
+      ];
+    case 'exported':
+      return [
+        `The data in ${dataDir} was exported to the files of 0.8 on ${dayOf(preview.exportedAt)} and stays there.`,
+        'It would be moved into the database again, with what 0.8 changed since then.',
+        NOTHING_CHANGED,
+      ];
+  }
+}
+
+async function migrate(dataDir: string, sessionsDir: string, abortSignal: AbortSignal): Promise<string[]> {
+  const { entry, isNew } = await migrateLegacyState(dataDir, sessionsDir, { abortSignal, isAfterExport: true });
+  // It has the folders that were merged later as well.
+  const intent = await readIntent(dataDir);
+  return [
+    `The data in ${dataDir} ${isNew ? 'was moved into' : 'was already in'} the database:`,
+    ...reportLines(intent?.report ?? reportOf(entry)),
+    ...(intent && backupsEndAt(intent) > Date.now()
+      ? [`The old folders are kept as backups until ${dayOf(backupsEndAt(intent))}; their names contain ".backup-0.8-${intent.id}".`]
+      : []),
+  ];
+}
+
+const EXPORT_REASONS: Record<ExportFinding['reason'], string> = {
+  damaged: 'damaged, also in the database',
+  'result-left-out': 'result too long for 0.8, left out',
+  'too-long': 'too long for 0.8, which takes it for damaged',
+  'events-left-out': 'first events left out, because the history is too long for 0.8',
+  'events-combined': 'events of one message combined',
+};
+const MAX_EXPORT_FINDINGS = 10;
+
+async function exportBack(dataDir: string, abortSignal: AbortSignal): Promise<string[]> {
+  const { counts, findings, folders, sharedSessionsDir, isDatabaseMoved } = await exportLegacyState(dataDir, { abortSignal });
+  const more = findings.length - MAX_EXPORT_FINDINGS;
+  return [
+    `The data in ${dataDir} was written back to the files of 0.8:`,
+    `  ${countsText(counts)}`,
+    ...(findings.length ? ['Not as in the database, which keeps the whole:'] : []),
+    ...findings.slice(0, MAX_EXPORT_FINDINGS).map(({ kind, handle, reason }) => `  ${kind} ${handle}: ${EXPORT_REASONS[reason]}`),
+    ...(more > 0 ? [`  and ${more} more`] : []),
+    ...(sharedSessionsDir
+      ? [
+          `The sessions are in ${folders.sessions}, because ${sharedSessionsDir} belongs to another data directory. Remove coagent8_SESSIONS_DIR for this data directory, so that 0.8 finds them.`,
+        ]
+      : []),
+    ...(isDatabaseMoved ? [] : ['A program still has the old database open. It is no longer used and does no harm.']),
+    'Next, go back to the older version: run "coagent8 runtime rollback <sha256>" ("coagent8 runtime status" lists the installed ones), or start version 0.8.3 or 0.8.4.',
+    'To use the database again later, run "coagent8 data migrate --apply" with the new version.',
+  ];
+}
+
+const isDirectory = (target: string) =>
+  fs.stat(target).then(
+    stats => stats.isDirectory(),
+    () => false,
+  );
+
+/**
+ * Runs `coagent8 data` with the arguments after the command name.
+ * @param args - Arguments following `coagent8 data`.
+ * @param out - Standard output stream.
+ * @param err - Standard error stream.
+ * @returns The process exit code: 0 for success and a preview that could go on, 1 for a refusal or failure, 2 for wrong
+ * arguments, 130 when Ctrl+C cancelled it.
+ */
+export async function runDataCli(
+  args: string[],
+  out: Pick<NodeJS.WritableStream, 'write'> = process.stdout,
+  err: Pick<NodeJS.WritableStream, 'write'> = process.stderr,
+): Promise<number> {
+  if (args.some(arg => arg === '--help' || arg === '-h')) {
+    out.write(`${USAGE}\n`);
+    return 0;
+  }
+  const command = parse(args);
+  if (typeof command === 'string') {
+    err.write(`${command} ${USAGE}\n`);
+    return 2;
+  }
+  const print = (lines: string[]) => void out.write(`${stripTerminalSequences(redactHomePath(lines.join('\n')))}\n`);
+  const fail = (error: unknown) => void err.write(`Error: ${redactDiagnostic(error)}\n`);
+
+  const dataDir = path.resolve(command.dataDir ?? getDataDir());
+  if (command.dataDir && !(await isDirectory(dataDir))) {
+    fail(`There is no directory "${dataDir}". Nothing was created.`);
+    return 1;
+  }
+  const sessionsDir = getSessionsDir(dataDir);
+  const controller = new AbortController();
+  const { signal } = controller;
+  const onSigInt = () => controller.abort();
+  process.once('SIGINT', onSigInt);
+  try {
+    if (command.isApplied) {
+      print([`Moving the data in ${dataDir}. This can take a while; Ctrl+C cancels it.`]);
+      print(await (command.name === 'migrate' ? migrate(dataDir, sessionsDir, signal) : exportBack(dataDir, signal)));
+      return 0;
+    }
+    const preview = await previewMigration(dataDir, sessionsDir, { abortSignal: signal });
+    if (preview.next === 'refused') {
+      fail(preview.error);
+      return 1;
+    }
+    print(previewLines(dataDir, preview));
+    return 0;
+  } catch (error) {
+    fail(error);
+    return (error as { code?: unknown }).code === 'ABORTED' ? 130 : 1;
+  } finally {
+    process.removeListener('SIGINT', onSigInt);
+  }
+}

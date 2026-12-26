@@ -135,6 +135,8 @@ export interface OpenDatabaseOptions extends FileLockOptions {
    * the database rest on it (default: a retired database is refused).
    */
   acceptRetired?: boolean;
+  /** Name of the file in the data directory, for one that was moved aside (default: {@link DATABASE_FILE}). */
+  name?: string;
 }
 
 /** @throws DatabaseError `unsupported-node` unless `version` is SQLite {@link MIN_SQLITE_VERSION} or newer. */
@@ -771,11 +773,11 @@ export async function assertLocal(file: string, directory: string, wait: Storage
  * @throws `LockTimeoutError`, or ToolError `ABORTED` or `TIMEOUT`, when the wait ends first.
  */
 export async function openDatabase(dataDir: string, options: OpenDatabaseOptions = {}): Promise<Database> {
-  const { inspect = false, steps = SCHEMA_STEPS, content, acceptRetired } = options;
+  const { inspect = false, steps = SCHEMA_STEPS, content, acceptRetired, name = DATABASE_FILE } = options;
   const readOnly = inspect || (options.readOnly ?? false);
   const create = !inspect && (options.create ?? !readOnly);
   const directory = path.resolve(dataDir);
-  const file = path.join(directory, DATABASE_FILE);
+  const file = path.join(directory, name);
   let wait = storageWait(options);
 
   wait.throwIfCancelled();

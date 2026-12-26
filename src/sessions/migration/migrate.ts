@@ -209,8 +209,8 @@ class Migration {
       report: intent?.report ?? reportOf(entry),
     };
     const work = this.#runningWork(fences);
-    if ((await recreatedFolders(this.dataDir, fences)).length) await work.waitForNone(performance.now() + this.bounds.workMs);
-    for (const name of await fencedFolders(this.dataDir, fences)) {
+    if ((await recreatedFolders(this.dataDir, fences, entry)).length) await work.waitForNone(performance.now() + this.bounds.workMs);
+    for (const name of await fencedFolders(this.dataDir, fences, entry)) {
       let isReported = false;
       const beforeMerge = async () => {
         await work.assertNone();

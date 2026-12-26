@@ -1,0 +1,274 @@
+/** The removal of backups and retired databases 7 days after the migration, and what it must never remove (#475). */
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const { removeEndedBackups } = require('../../../src/sessions/migration/backups.ts');
+const { BACKUP_DAYS } = require('../../../src/sessions/migration/fence.ts');
+const { underBothLocks } = require('../../../src/sessions/migration/locks.ts');
+const { previewMigration } = require('../../../src/sessions/migration/preview.ts');
+const { DATABASE_FILE } = require('../../../src/storage/database.ts');
+const { useState } = require('../../helpers/current-state.cjs');
+const { interceptOperations, refusalOf } = require('../../helpers/disk-operations.cjs');
+const { until } = require('../../helpers/wait.cjs');
+const {
+  contentOf,
+  createCase,
+  createLinkedCase,
+  exportState,
+  linkFolder,
+  migrate,
+  namesIn,
+  readFence,
+  readIntent,
+  rowsOf,
+  writeOld,
+} = require('../../helpers/migration-case.cjs');
+
+// The real path, which the migration records: on macOS the temporary folder is behind a link.
+const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-backup-end-')));
+const environment = { ...process.env };
+test.after(() => {
+  require('../../../src/sessions/state.ts').closeState();
+  for (const name of ['coagent8_DIR', 'COAGENT8_TEST_STATE']) {
+    if (environment[name] === undefined) delete process.env[name];
+    else process.env[name] = environment[name];
+  }
+  fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5 });
+});
+
+let cases = 0;
+const newRoot = () => path.join(tempDir, `case-${++cases}`);
+const OTHER_ID = '11111111-2222-4333-8444-555555555555';
+const PERIOD_MS = BACKUP_DAYS * 24 * 3600 * 1000;
+const FOLDERS = ['sessions', 'delegations', 'history'];
+const MINUTE_MS = 60_000;
+
+const changeIntent = (dataDir, change) =>
+  fs.writeFileSync(path.join(dataDir, 'migration.json'), JSON.stringify({ ...readIntent(dataDir), ...change }));
+/** Lets the period have ended this long ago. */
+const endPeriod = ({ dataDir }, agoMs = MINUTE_MS) =>
+  changeIntent(dataDir, { finishedAt: new Date(Date.now() - PERIOD_MS - agoMs).toISOString() });
+const remove = ({ dataDir, folders }, options) => removeEndedBackups(dataDir, folders.sessions, options);
+/** What is left of any backup beside the folders of a case. */
+const leftOf = ({ dataDir, folders }) =>
+  [...new Set([dataDir, ...Object.values(folders).map(folder => path.dirname(folder))])]
+    .flatMap(directory => fs.readdirSync(directory).map(name => path.join(directory, name)))
+    .filter(file => /\.(backup|older|expired)-0\.8-|\.retired-/.test(path.basename(file)))
+    .sort();
+
+async function createMigrated(create = createCase, options) {
+  const data = create(newRoot(), options);
+  await migrate(data);
+  return data;
+}
+
+/** A case that was exported and migrated again, with a file that lost a merge. */
+async function createTwice() {
+  const data = await createMigrated();
+  const first = readIntent(data.dataDir).id;
+  await exportState(data);
+  await migrate(data, { isAfterExport: true, bounds: { quietMs: 0 } });
+  const { id } = readIntent(data.dataDir);
+  writeOld(`${data.folders.sessions}.older-0.8-${id}-1-x.json`, 'older');
+  return { data, first, id };
+}
+
+test('the backups go when 7 days are over and not before; the fences and the database stay', async () => {
+  assert.equal(BACKUP_DAYS, 7);
+  const data = await createMigrated();
+  const rows = rowsOf(data.dataDir);
+  endPeriod(data, -MINUTE_MS);
+  const before = namesIn(data.dataDir);
+  await remove(data);
+  assert.deepEqual(namesIn(data.dataDir), before);
+  endPeriod(data);
+  await remove(data);
+  assert.deepEqual(namesIn(data.dataDir), [...FOLDERS, DATABASE_FILE, 'migration.json'].sort());
+  for (const folder of Object.values(data.folders)) assert.equal(readFence(folder).migration, readIntent(data.dataDir).id);
+  assert.deepEqual(rowsOf(data.dataDir), rows);
+  assert.equal((await previewMigration(data.dataDir, data.folders.sessions)).next, 'nothing');
+});
+
+test('those of an earlier migration and its retired database go by the same clock', async () => {
+  const { data, first, id } = await createTwice();
+  const names = leftOf(data).map(file => path.basename(file));
+  assert.equal(names.filter(name => name.includes(first)).length, 4, names.join());
+  assert.equal(names.filter(name => name.includes(id)).length, 4, names.join());
+  await remove(data);
+  assert.equal(leftOf(data).length, 8);
+  endPeriod(data);
+  await remove(data);
+  assert.deepEqual(leftOf(data), []);
+});
+
+test('what this data directory did not make stays, and a link is not followed', async () => {
+  const data = await createMigrated();
+  const { id } = readIntent(data.dataDir);
+  const mine = path.join(newRoot(), 'mine');
+  writeOld(path.join(mine, 'file.txt'), 'mine');
+  linkFolder(path.join(`${data.folders.delegations}.backup-0.8-${id}`, 'linked'), mine);
+  fs.rmSync(`${data.folders.history}.backup-0.8-${id}`, { recursive: true });
+  linkFolder(`${data.folders.history}.backup-0.8-${id}`, mine);
+  const kept = [
+    `${data.folders.history}.backup-0.8-${id}`,
+    `${data.folders.sessions}.backup-0.8-${OTHER_ID}`,
+    `${data.folders.sessions}.backup-0.8-${id}-copy`,
+    `${data.folders.delegations}.backup-0.8-by-hand`,
+    path.join(data.dataDir, `${DATABASE_FILE}.retired-by-hand`),
+  ];
+  for (const folder of kept.slice(1, 4)) writeOld(path.join(folder, 'file.txt'), 'mine');
+  fs.writeFileSync(kept[4], 'mine');
+  endPeriod(data);
+  await remove(data);
+  assert.deepEqual(leftOf(data), kept.sort());
+  assert.equal(fs.readFileSync(path.join(mine, 'file.txt'), 'utf8'), 'mine');
+});
+
+test('a folder outside the data directory loses its backup only when its fence names this data directory', async () => {
+  const linked = await createMigrated(createLinkedCase, { sessionsDir: path.join(newRoot(), 'shared') });
+  endPeriod(linked);
+  await remove(linked);
+  assert.deepEqual(leftOf(linked), []);
+
+  const sessionsDir = path.join(newRoot(), 'shared');
+  const data = await createMigrated(createCase, { sessionsDir });
+  const backup = `${sessionsDir}.backup-0.8-${readIntent(data.dataDir).id}`;
+  const fence = readFence(sessionsDir);
+  fs.writeFileSync(sessionsDir, JSON.stringify({ ...fence, dataDirectory: path.join(tempDir, 'another') }));
+  endPeriod(data);
+  await remove(data);
+  assert.deepEqual(leftOf(data), [backup]);
+});
+
+test('the backup of a sessions folder that another data directory moved stays', async () => {
+  const sessionsDir = path.join(newRoot(), 'shared');
+  const [first, second] = [createCase(newRoot(), { sessionsDir }), createCase(newRoot(), { sessionsDir })];
+  await migrate(first);
+  await migrate(second);
+  assert.equal(readIntent(second.dataDir).report.sharedSessions.migration, readIntent(first.dataDir).id);
+  endPeriod(second);
+  await remove(second);
+  assert.deepEqual(leftOf(second), [`${sessionsDir}.backup-0.8-${readIntent(first.dataDir).id}`]);
+});
+
+for (const [name, spoil] of [
+  ['the migration is not done', ({ dataDir }) => changeIntent(dataDir, { state: 'intent' })],
+  ['the data was exported', ({ dataDir }) => changeIntent(dataDir, { state: 'exported', exportedAt: new Date(0).toISOString() })],
+  ['migration.json is of another migration', ({ dataDir }) => changeIntent(dataDir, { id: OTHER_ID })],
+  ['the time of its end is not known', ({ dataDir }) => changeIntent(dataDir, { finishedAt: 'x' })],
+  ['the database is gone', ({ dataDir }) => fs.rmSync(path.join(dataDir, DATABASE_FILE))],
+  ['the database is empty', ({ dataDir }) => fs.truncateSync(path.join(dataDir, DATABASE_FILE))],
+]) {
+  test(`nothing is removed when ${name}`, async () => {
+    const { data } = await createTwice();
+    endPeriod(data);
+    spoil(data);
+    const before = leftOf(data).map(file => [file, contentOf(file)]);
+    await remove(data);
+    assert.deepEqual(
+      leftOf(data).map(file => [file, contentOf(file)]),
+      before,
+    );
+  });
+}
+
+test('while another process moves the data, nothing is removed', async () => {
+  const data = await createMigrated();
+  endPeriod(data);
+  const before = leftOf(data);
+  await underBothLocks(
+    data.dataDir,
+    { timeoutMs: 5000 },
+    async () => data.folders,
+    () => assert.rejects(remove(data, { lockMs: 50 }), { code: 'SESSION_BUSY' }),
+  );
+  assert.deepEqual(leftOf(data), before);
+});
+
+test('a cancelled removal removes nothing more', async () => {
+  const data = await createMigrated();
+  endPeriod(data);
+  const controller = new AbortController();
+  const restore = interceptOperations({ after: ({ name }) => void (name === 'rm' && controller.abort()) });
+  await assert.rejects(remove(data, { abortSignal: controller.signal }).finally(restore), { code: 'ABORTED' });
+  assert.equal(leftOf(data).length, 2);
+  await remove(data);
+  assert.deepEqual(leftOf(data), []);
+});
+
+test('an end at any moment leaves each backup whole or no backup at all, and the next call removes the rest', async t => {
+  const whole = await createTwice();
+  endPeriod(whole.data);
+  let count = 0;
+  const stop = interceptOperations({ before: ({ n }) => void (count = n) });
+  await remove(whole.data).finally(stop);
+  assert.deepEqual(leftOf(whole.data), []);
+  t.diagnostic(`${count} operations`);
+  assert.ok(count >= 14, 'the operations are seen');
+  for (let n = 1; n <= count; n++) {
+    const { data } = await createTwice();
+    endPeriod(data);
+    const before = new Map(leftOf(data).map(file => [file, contentOf(file)]));
+    const restore = interceptOperations({
+      before(operation) {
+        if (operation.n >= n) throw refusalOf(operation, 'EPERM');
+      },
+    });
+    await assert.rejects(remove(data).finally(restore), /simulated/, `${n}`);
+    for (const file of leftOf(data).filter(name => name.includes('.backup-0.8-')))
+      assert.deepEqual(contentOf(file), before.get(file), `${n}: ${file}`);
+    assert.equal((await previewMigration(data.dataDir, data.folders.sessions)).next, 'nothing', `${n}`);
+    await remove(data);
+    assert.deepEqual(leftOf(data), [], `${n}`);
+  }
+});
+
+test('a backup that cannot be removed is named, and the others go', async () => {
+  const { data, first, id } = await createTwice();
+  endPeriod(data);
+  const restore = interceptOperations({
+    before(operation) {
+      if (operation.target.includes(`history.backup-0.8-${first}`)) throw refusalOf(operation, 'EPERM');
+    },
+  });
+  await assert.rejects(remove(data).finally(restore), err => err.message.includes(`history.backup-0.8-${first}`));
+  const names = leftOf(data).map(file => path.basename(file));
+  assert.ok(names.includes(`${DATABASE_FILE}.retired-${first}`), 'the database that tells whose backups these are is last');
+  assert.ok(!names.some(name => name.includes(id)), names.join());
+  await remove(data);
+  assert.deepEqual(leftOf(data), []);
+});
+
+test('opening the state removes them once in a process, and a failure is a warning', async t => {
+  const data = await createMigrated();
+  endPeriod(data);
+  const warnings = [];
+  t.mock.method(process.stderr, 'write', text => (warnings.push(String(text)), true));
+  const restore = interceptOperations({
+    before(operation) {
+      if (operation.name === 'rename' && operation.target.includes('.backup-0.8-')) throw refusalOf(operation, 'EPERM');
+    },
+  });
+  await useState(data.dataDir, 'database');
+  await until(
+    () => warnings.length > 0,
+    10_000,
+    () => 'the warning',
+  ).finally(restore);
+  assert.match(warnings.join(''), /could not be removed/);
+  assert.equal(leftOf(data).length, 3);
+  await useState(data.dataDir, 'database');
+  assert.equal(leftOf(data).length, 3, 'the next process tries again');
+
+  const other = await createMigrated();
+  endPeriod(other);
+  await useState(other.dataDir, 'database');
+  await until(
+    () => leftOf(other).length === 0,
+    10_000,
+    () => 'the removal',
+  );
+});
