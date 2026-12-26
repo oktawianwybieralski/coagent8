@@ -5,7 +5,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ENDINGS, changedRepo, finishedTask, lastTurn, useTaskDirectory, withEnvironment } = require('../../helpers/task-case.cjs');
+const {
+  ASK_FIRST,
+  ENDINGS,
+  changedRepo,
+  finishedTask,
+  lastTurn,
+  useTaskDirectory,
+  withEnvironment,
+} = require('../../helpers/task-case.cjs');
 
 // #477: `session` action `send` starts a new round of an ended asynchronous review.
 
@@ -81,7 +89,8 @@ test('a round on an unchanged tree is a new turn with the earlier P1 and P2 find
   assert.doesNotMatch(next.result.text, /The constant is wrong/);
   const { prompt } = lastTurn('codex');
   for (const text of [P1, P2]) assert.ok(prompt.includes(text), text);
-  assert.doesNotMatch(prompt, /CoAgent8: codex|END_REVIEW|Verdict: BLOCKED/, 'nothing of the earlier result but its findings');
+  assert.ok(prompt.includes(first.result.text), 'the whole earlier result');
+  assert.ok(prompt.includes(`Review round ${first.taskHandle}:`), 'marked as an earlier round');
   assert.deepEqual(readTask(first.taskHandle).review, first.review);
   assert.deepEqual(readTask(first.taskHandle).result, first.result);
 });
@@ -101,6 +110,69 @@ test('the target is collected again, and a round that judged nothing passes the 
   assert.notEqual(next.review.snapshot, first.review.snapshot);
   const { prompt } = lastTurn('codex');
   for (const text of ['b.ts', 'First message', 'Second message', P1, P2]) assert.ok(prompt.includes(text), text);
+});
+
+for (const [name, answer, found] of [
+  ['numbered findings', envelope('BLOCKED', `1. ${P1}`, `2) **[P2]** a.ts:2 no test`), ['The constant is wrong.', '**[P2]** a.ts:2']],
+  ['CHECKS before a finding', `${envelope('BLOCKED')}\n${P1}\nEND_REVIEW`, ['The constant is wrong.']],
+  [
+    'a fenced block and a second finding, cut off',
+    `${envelope('BLOCKED', P1).split('\nCHECKS')[0]}\n\`\`\`\nconst a = 3;\n\`\`\`\n[P2] a.ts:2\nProblem: No test`,
+    ['The constant is wrong.', '[P2] a.ts:2'],
+  ],
+]) {
+  test(`the next round gets an answer with ${name}`, async () => {
+    const repo = newRepo();
+    replies(answer);
+    const first = await finishedTask(await review(repo));
+    assert.equal(first.review.verdict, 'BLOCKED');
+    replies(envelope('READY'));
+    const next = await sent(first, repo);
+    assert.equal(next.review.verdict, 'READY');
+    const { prompt } = lastTurn('codex');
+    for (const text of found) assert.ok(prompt.includes(text), text);
+  });
+}
+
+for (const [name, spoil] of [
+  ['whose reviewed state changed during the turn', { edit: true }],
+  ['with incomplete input', { large: true }],
+]) {
+  test(`a round ${name} passes the earlier findings on`, async () => {
+    await saveConfig({ ...CONFIG, ...ASK_FIRST });
+    const repo = newRepo();
+    replies(envelope('BLOCKED', P2));
+    const first = await finishedTask(await review(repo));
+    if (spoil.large) fs.writeFileSync(path.join(repo, 'large.txt'), 'line\n'.repeat(1024 * 1024));
+    replies(envelope('READY'));
+    const second = await sent(first, repo, 'First message', {
+      // Asked after the change is collected and before the turn.
+      askConsent: async () => {
+        if (spoil.edit) fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 4;\n');
+        return { approved: true, remember: false };
+      },
+    });
+    assert.equal(second.review.verdict, 'BLOCKED');
+    assert.match(second.review.reason, spoil.edit ? /changed during the turn/ : /input is incomplete/);
+    replies(envelope('READY'));
+    await sent(second, repo, 'Second message');
+    assert.ok(lastTurn('codex').prompt.includes(P2));
+    assert.deepEqual([first.review.judgedWhole, second.review.judgedWhole], [true, undefined]);
+  });
+}
+
+test('earlier results have a bound, and the request and the caller learn what was cut', async () => {
+  const repo = newRepo();
+  replies(envelope('BLOCKED', P1, 'x'.repeat(300 * 1024), P2));
+  const first = await finishedTask(await review(repo));
+  replies(envelope('READY'));
+  const started = await send(first, repo);
+  assert.match(started.content[0].text, new RegExp(`Warning: .*${first.taskHandle}.*cut`));
+  await finishedTask(started.structuredContent.taskHandle);
+  const { prompt } = lastTurn('codex');
+  assert.ok(prompt.includes(P1));
+  assert.ok(!prompt.includes('x'.repeat(128 * 1024)));
+  assert.match(prompt, new RegExp(`cut here.*action "task", task_handle=${first.taskHandle}`));
 });
 
 for (const [name, answer] of [

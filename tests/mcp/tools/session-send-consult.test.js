@@ -116,6 +116,7 @@ test("an expired consult goes on in the CLI's own session, a closed one in a new
     assert.ok(prompt.includes(text), `the prompt has: ${text}`);
   }
   assert.doesNotMatch(prompt, /git status/, 'a consult made no changes to inspect');
+  assert.match(prompt, /You can read files, run commands/, 'the guidance the question got');
 });
 
 test('a follow-up by session_handle keeps the first question for a later new session', async () => {

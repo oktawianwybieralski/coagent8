@@ -52,6 +52,8 @@ export interface StateEnvelopeEvaluation {
   appendTerminator?: boolean;
   /** Server-collected snapshot bound to this review, written into the formatted envelope (`#285`). */
   snapshot?: string;
+  /** See `TaskExecutionResult.review`; set by the caller, who knows whether the change stayed the same. */
+  judgedWhole?: true;
 }
 
 /**
@@ -72,6 +74,17 @@ export interface TurnCompletion {
  * towards blocking: a line that opens with P1 or P2 and cites a location is a finding.
  */
 const UNBRACKETED_BLOCKER = /^(?:[-*+>]\s+|\d+[.)]\s+|#{1,6}\s+)?[*_`]*P[12](?![0-9])[*_`:]*\s.*?[^\s:]*[a-z.][^\s:]*:\d+/i;
+
+/** Whether a review answer has a P1 or P2 finding, with or without brackets. */
+export function reportsBlocker(answer: string): boolean {
+  return /\[P[12]\]/i.test(answer) || answer.split(/\r?\n/).some(line => UNBRACKETED_BLOCKER.test(line.trim()));
+}
+
+/**
+ * Bound for the earlier review answers one request passes on. With the longest stored request (512 KiB)
+ * and project instructions (256 KiB) it stays below the 1 Mi characters Codex takes.
+ */
+export const MAX_PASSED_ON_BYTES = 128 * 1024;
 
 /** Bound for the reviewer's own `Blocked:` reason quoted in the verdict line. */
 const MAX_BLOCKED_REASON_CHARS = 300;
@@ -191,7 +204,7 @@ export function evaluateStateEnvelopeGate(
 
   // A model may drop the brackets of a finding header (`P2 sum.js:4`); only a line shaped
   // like a header counts then, so prose that mentions P1 or P2 does not block.
-  const hasBlockers = /\[P[12]\]/i.test(output) || rawLines.some(line => UNBRACKETED_BLOCKER.test(line.trim()));
+  const hasBlockers = reportsBlocker(output);
   const isEnveloped = reviewCount > 0 || hasSnapshot || coverageCount > 0 || verdictCount > 0 || checksCount > 0 || endReviewCount > 0;
   const isEndReviewLast = nonEmptyLines.length > 0 && /^END_REVIEW$/i.test(nonEmptyLines[nonEmptyLines.length - 1]);
   const isChecksLast = nonEmptyLines.length > 0 && /^CHECKS:/i.test(nonEmptyLines[nonEmptyLines.length - 1]);
@@ -370,20 +383,6 @@ export function evaluateStateEnvelopeGate(
   }
 
   return { verdict: 'NOT_APPLICABLE' };
-}
-
-/**
- * The first P1 or P2 finding of a review and what follows it up to `CHECKS`, or nothing without one.
- * @param reviewText - The reviewer's answer, or a stored result: an answer cut off before `CHECKS`
- * ends there with its frame or the footer.
- */
-export function blockingFindings(reviewText: string): string {
-  const lines = reviewText.split(/\r?\n/);
-  const checks = lines.findIndex(line => /^CHECKS:/i.test(line));
-  const end = checks >= 0 ? checks : lines.findIndex(line => /^(?:`{3,}$|CoAgent8: )/.test(line));
-  const answer = end < 0 ? lines : lines.slice(0, end);
-  const start = answer.findIndex(line => /^\W*\[P[12]\]/i.test(line) || UNBRACKETED_BLOCKER.test(line.trim()));
-  return start < 0 ? '' : answer.slice(start).join('\n').trimEnd();
 }
 
 /**

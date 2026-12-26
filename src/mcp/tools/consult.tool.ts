@@ -71,19 +71,18 @@ function consultRequest(args: ToolArguments) {
             }
           : null;
   const questions = args.specific_questions || focus?.questions;
-  return {
-    header: focus?.header,
-    body: [
-      focus ? 'PROPOSAL / SPECIFICATION:' : '',
-      args.proposal,
-      questions ? 'QUESTIONS / FOCUS:' : '',
-      questions,
-      files.length > 0 ? `\nTarget files:\n${files.join('\n')}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n'),
-    usesTools: Boolean(focus) || files.length > 0,
-  };
+  const header = focus?.header;
+  const body = [
+    focus ? 'PROPOSAL / SPECIFICATION:' : '',
+    args.proposal,
+    questions ? 'QUESTIONS / FOCUS:' : '',
+    questions,
+    files.length > 0 ? `\nTarget files:\n${files.join('\n')}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  // Read from the text: the request of a new session for an ended consult has the header and files only there (#477).
+  return { header, body, usesTools: Boolean(focus) || /^(?:\[TASK: .+\]|Target files:)$/m.test(body) };
 }
 
 /** Runs a consult turn and returns its unformatted outcome. */

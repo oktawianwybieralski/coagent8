@@ -2347,9 +2347,16 @@ An ended `consult` goes on in its session through the async start of `consult`. 
 gets a new round through the async start of `review`, with the recorded target, `reviewerChecks` and
 `checks`: the target is collected and the checks run again under the same consent, and the verdict comes from that
 round alone. The messages are part of the review instructions and so of the repeat check, so an unchanged tree is not
-answered with the old verdict. The reviewer also gets the P1 and P2 findings of the last round that
-judged the whole change (a complete answer with COVERAGE: COMPLETE), and of the rounds after it, as data
-to verify, which no message can waive; an earlier record that cannot be read is named in a warning.
+answered with the old verdict. The reviewer also gets the results of the last round that judged
+the whole change and of the rounds after it, where the gate's own test (`reportsBlocker`) finds a P1 or P2.
+They go on whole, as stored with frame and footer, since cutting findings out of an answer lost some. The request
+calls them earlier results whose verdicts are not the new one, and data to verify that no message can waive; the
+gate reads only the new answer. Together they have at most 128 KiB (`MAX_PASSED_ON_BYTES`), the newest first: the
+request says where one is cut and that `session` with `action: task` has the whole, and the caller gets a
+warning, as for an earlier record that cannot be read. `review.judgedWhole` in the task record says that a round
+judged the whole change. The controller sets it where it records a completed review: a complete answer with
+COVERAGE: COMPLETE, complete input, and a reviewed state that did not change during the turn. A record
+without it counts as not judged.
 What follows on successors, `request_id`, roots, model and effort holds for every role. Continuing the
 CLI's session through `nativeSessionId` and seeding a new one hold for `delegate` and `consult`; a
 `review` whose session record cannot be used starts a new session with the full review request.
@@ -2822,7 +2829,8 @@ one. Only an accepted form, checked or left unchecked, is reported as the user's
 cancelled form is reported as the client's answer with `allowedChecks` as the remedy, because Claude
 Code 2.1.317 in VS Code declines and Codex 0.164.0-alpha.11.1 cancels without showing the form
 (measured 2026-11-03, #135). Each round runs the checks in order up to the first failure, then, only if they pass, a
-review on another backend in one review session, moving on from a backend out of quota. Failures and P1 or P2 findings return to the worker's
+review on another backend in one review session, moving on from a backend out of quota. Failures, or the whole answer of a review with a P1 or P2
+finding (up to 128 KiB, a cut named to the worker and in a warning), return to the worker's
 session for at most `LOOP_FIX_ROUNDS` turns, and each round repeats the checks and the review. Later
 turns get no form, since the call that could ask has ended: a model that needs approval ends the loop
 with `needs_input`. A fix turn whose CLI may have run counts as a round and drops the checks and

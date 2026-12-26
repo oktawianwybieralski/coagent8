@@ -20,7 +20,8 @@ import { ToolError, type TaskRole } from '../../contracts/index.js';
 import type { ExecutionRequest } from '../../execution/controller.js';
 import { sendToRunningTask, type TaskContinuation } from '../../execution/delegation.js';
 import { carriedInstructionsHash } from '../../execution/project-instructions.js';
-import { blockingFindings } from '../../review/index.js';
+import { truncateToByteLength } from '../../execution/runtime/stream.js';
+import { MAX_PASSED_ON_BYTES, reportsBlocker } from '../../review/index.js';
 import { isRecordedProcessAlive } from '../../sessions/activity.js';
 import { readRoot } from '../../sessions/roots.js';
 import { closeSession, continueNativeSession, getSession, unavailableSessionState } from '../../sessions/session.js';
@@ -81,30 +82,38 @@ function seededRequest(role: TaskRole, originalTask: string, earlierMessages: re
 }
 
 /**
- * The P1 and P2 findings a new review round has to check again: those of the last round that judged the
- * whole change, and what later rounds reported.
- * @param warnings - Gets a warning when an earlier round cannot be read any more.
+ * What a new review round gets of the rounds since the last one that judged the whole change, newest
+ * first: each result with a P1 or P2 finding, as it is stored.
+ * @param warnings - Gets a warning when a round cannot be read any more or its result is cut.
  */
-function earlierFindings(last: DelegationTask, warnings: string[]): string {
-  const found = new Set<string>();
+function earlierResults(last: DelegationTask, warnings: string[]): string {
+  const results: string[] = [];
+  let left = MAX_PASSED_ON_BYTES;
   for (let round = last; ;) {
-    const findings = blockingFindings(round.result?.text ?? '');
-    if (findings) found.add(findings);
-    // A BLOCKED can also come from an answer that was cut off or did not cover the change.
-    if ((round.review?.judged && round.review.coverage === 'COMPLETE') || !round.continues) break;
+    const { taskHandle, continues } = round;
+    const text = round.result?.text ?? '';
+    if (reportsBlocker(text)) {
+      const kept = truncateToByteLength(text, left, '');
+      left -= Buffer.byteLength(kept);
+      results.push(`Review round ${taskHandle}:`, kept);
+      if (kept !== text) {
+        results.push(`[The result is cut here; the whole is in session action "task", task_handle=${taskHandle}.]`);
+        warnings.push(`The result of the earlier review ${taskHandle} was cut in the request of this one: it is too long.`);
+      }
+    }
+    if (round.review?.judgedWhole || !continues) return results.join('\n');
     let earlier: DelegationTask | null = null;
     try {
-      earlier = readTask(round.continues);
+      earlier = readTask(continues);
     } catch {
       // Reported below, like a record that was removed.
     }
     if (!earlier) {
-      warnings.push(`The review ${round.continues} cannot be read, so its findings are not in this request.`);
-      break;
+      warnings.push(`The review ${continues} cannot be read, so its findings are not in this request.`);
+      return results.join('\n');
     }
     round = earlier;
   }
-  return [...found].join('\n');
 }
 
 /** The explicit timeout a task was started with, cut to a limit lowered since: the caller cannot change it. */
@@ -315,7 +324,7 @@ export async function handleSendTaskMessage(
   const resultSection = config.delegate?.resultSection === true;
   const nextMessages = [...earlierMessages, message];
   const text = shouldSeed ? seededRequest(role, prev.originalTask!, earlierMessages, message) : message;
-  const findings = role === 'review' ? earlierFindings(prev, startWarnings) : '';
+  const earlierRounds = role === 'review' ? earlierResults(prev, startWarnings) : '';
   const reviewTask = (acceptedMessages: readonly string[]) =>
     formatLoopReviewTask(prev.originalTask, [...nextMessages, ...acceptedMessages]);
 
@@ -368,7 +377,7 @@ export async function handleSendTaskMessage(
         verifiedWorkspace,
         abortSignal,
         null,
-        { ...delegateOptions, continuation, earlierFindings: findings },
+        { ...delegateOptions, continuation, earlierRounds },
       );
     }
     return startAsyncDelegate({

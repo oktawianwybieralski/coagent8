@@ -967,7 +967,6 @@ async function executeTaskInternal(
       const isInputComplete = Boolean(!reviewContext || reviewContext.inputComplete === true);
       const effectiveCoverage = isInputComplete ? review?.coverage : 'PARTIAL';
       if (
-        reviewIdentity &&
         review?.judged &&
         (review.verdict === 'READY' || review.verdict === 'BLOCKED') &&
         !snapshotError &&
@@ -975,25 +974,28 @@ async function executeTaskInternal(
         !result.error &&
         result.status === 'completed'
       ) {
-        try {
-          await doUpdateSession(
-            handle,
-            {
-              lastReview: {
-                ...reviewIdentity,
-                verdict: review.verdict,
-                ...(effectiveCoverage ? { coverage: effectiveCoverage } : {}),
-                ...(review.reason ? { reason: review.reason.slice(0, MAX_REVIEW_REASON_CHARS) } : {}),
-                completedAt: new Date().toISOString(),
+        if (reviewIdentity) {
+          try {
+            await doUpdateSession(
+              handle,
+              {
+                lastReview: {
+                  ...reviewIdentity,
+                  verdict: review.verdict,
+                  ...(effectiveCoverage ? { coverage: effectiveCoverage } : {}),
+                  ...(review.reason ? { reason: review.reason.slice(0, MAX_REVIEW_REASON_CHARS) } : {}),
+                  completedAt: new Date().toISOString(),
+                },
               },
-            },
-            token,
-          );
-        } catch (error) {
-          warnings.push(
-            `Review outcome not recorded, so an unchanged repeat will run again: ${redactDiagnostic(error instanceof Error ? error.message : 'Unknown error.', 256)}`,
-          );
+              token,
+            );
+          } catch (error) {
+            warnings.push(
+              `Review outcome not recorded, so an unchanged repeat will run again: ${redactDiagnostic(error instanceof Error ? error.message : 'Unknown error.', 256)}`,
+            );
+          }
         }
+        if (effectiveCoverage === 'COMPLETE') review = { ...review, judgedWhole: true };
       }
       finHandle.end();
       const trace = emitTrace();

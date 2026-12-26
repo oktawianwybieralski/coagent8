@@ -218,8 +218,36 @@ test('review findings go back to the worker, and checks and review run again', a
   assert.equal(result.loop.outcome, 'passed');
   assert.equal(result.loop.fixRounds, 1);
   assert.match(calls.fix[0], /\[P1\] a\.ts:1/);
-  assert.doesNotMatch(calls.fix[0], /^CHECKS:/m);
+  assert.ok(calls.fix[0].includes(FINDING), 'the whole answer');
   assert.equal(reviews, 2);
+});
+
+for (const [name, answer] of [
+  ['numbered findings', 'VERDICT: BLOCKED\n1. [P1] a.ts:1\nProblem: wrong\nCHECKS: not run by the reviewer'],
+  ['CHECKS before a finding', 'VERDICT: BLOCKED\nCHECKS: not run by the reviewer\n[P1] a.ts:1\nProblem: wrong\nEND_REVIEW'],
+]) {
+  test(`a review with ${name} leads to a fix round`, async () => {
+    let reviews = 0;
+    const { calls, steps: s } = steps({
+      review: async () => (++reviews === 1 ? reviewResult('BLOCKED', answer) : reviewResult('READY')),
+    });
+    const result = await superviseChange(workerResult(), s);
+    assert.equal(result.loop.outcome, 'passed');
+    assert.equal(result.loop.fixRounds, 1);
+    assert.ok(calls.fix[0].includes(answer));
+  });
+}
+
+test('a review answer above the bound is cut for the worker, who learns it like the caller', async () => {
+  let reviews = 0;
+  const { calls, steps: s } = steps({
+    review: async () => (++reviews === 1 ? reviewResult('BLOCKED', `${FINDING}\n${'x'.repeat(300 * 1024)}`) : reviewResult('READY')),
+  });
+  const result = await superviseChange(workerResult(), s);
+  assert.equal(result.loop.fixRounds, 1);
+  assert.ok(Buffer.byteLength(calls.fix[0]) < 130 * 1024);
+  assert.match(calls.fix[0], /cut here.*action "messages", session_handle=reviewer/);
+  assert.match(result.warnings.join('\n'), /cut.*session_handle=reviewer/);
 });
 
 test('the report holds only the evidence of the last round', async () => {

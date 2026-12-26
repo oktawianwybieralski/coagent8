@@ -63,7 +63,7 @@ Text the user typed with this command names the scope or the review focus.
    your dispositions in a few lines of `instructions` (not the transcript). After an
    async review, `session` with `action: "send"`, its `task_handle` and a short
    `message` starts that round without restating anything: the server passes on the
-   instructions and the earlier P1 and P2 findings and runs the `checks` again. It
+   instructions and the earlier results with P1 or P2 findings and runs the `checks` again. It
    also resumes a review that stopped, for example at a rate limit. Any code
    change invalidates the previous verdict; do not repeat a review of unchanged
    code that completed with full coverage: without `checks` the server then starts no

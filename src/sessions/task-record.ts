@@ -3,7 +3,7 @@
  *
  * @packageDocumentation
  */
-import type { ReviewVerdict, TaskRole, TimeoutBound } from '../contracts/index.js';
+import type { TaskExecutionResult, TaskRole, TimeoutBound } from '../contracts/index.js';
 
 /**
  * State of a task. `rate_limited` is final like `failed`: the turn stopped at the provider's limit
@@ -85,14 +85,7 @@ export interface DelegationTask {
   /** Which limit bounded `timeoutMs`. */
   timeoutBound?: TimeoutBound;
   /** Server-derived review verdict for `review` tasks. */
-  review?: {
-    verdict: ReviewVerdict;
-    reason?: string;
-    snapshot?: string;
-    /** Whether the answer was a complete, uncut envelope; absent when none was evaluated. */
-    judged?: boolean;
-    coverage?: 'COMPLETE' | 'PARTIAL';
-  };
+  review?: TaskExecutionResult['review'];
   /** The complete result as the tool formats it, written before the state turns terminal. */
   result?: { text: string; isError: boolean };
 }
