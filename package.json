@@ -74,7 +74,7 @@
     "test": "node tests/run.cjs",
     "acceptance:native": "node tooling/acceptance/cli.cjs",
     "prepack": "npm run build",
-    "test:coverage": "c8 --all --include=src/**/*.ts --check-coverage --statements=70 --lines=70 --branches=70 --functions=75 --reporter=text --reporter=json-summary --reports-dir=.artifacts/coverage node tests/run.cjs",
+    "test:coverage": "c8 --all --merge-async --include=src/**/*.ts --check-coverage --statements=70 --lines=70 --branches=70 --functions=75 --reporter=text --reporter=json-summary --reports-dir=.artifacts/coverage node tests/run.cjs",
     "test:consumer": "node tests/consumer/smoke.cjs",
     "changelog": "git-cliff --config tooling/changelog/cliff.toml --output CHANGELOG.md v0.6.0..HEAD",
     "changelog:check": "git-cliff --config tooling/changelog/cliff.toml --unreleased --strip all v0.6.0..HEAD",
