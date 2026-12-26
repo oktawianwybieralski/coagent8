@@ -1,5 +1,5 @@
 /**
- * The two locks under which the data of a directory changes its place, in either direction.
+ * The locks under which the data of a directory changes its place, in either direction, and how long a move waits.
  *
  * @packageDocumentation
  */
