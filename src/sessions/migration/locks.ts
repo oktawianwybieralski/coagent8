@@ -7,7 +7,7 @@ import path from 'node:path';
 import { ToolError } from '../../contracts/error.js';
 import { LockTimeoutError } from '../../storage/lock.js';
 import { withProcessLock } from '../../storage/process-lock.js';
-import { readIntent, type MigrationIntent } from './intent.js';
+import { currentIntent, type MigrationIntent } from './intent.js';
 import type { LegacyFolders } from './legacy.js';
 import type { WorkBounds } from './running-work.js';
 
@@ -28,7 +28,7 @@ export interface LockWait {
 }
 
 /** Runs `section` under the lock beside `resource`; a wait for it that is too long says who holds it up. */
-function underLock<T>(resource: string, wait: LockWait, section: () => Promise<T>): Promise<T> {
+export function underLock<T>(resource: string, wait: LockWait, section: () => Promise<T>): Promise<T> {
   let isHeld = false;
   const run = () => {
     isHeld = true;
@@ -55,7 +55,7 @@ export function underBothLocks<T>(
   section: (intent: MigrationIntent | null, folders: LegacyFolders) => Promise<T>,
 ): Promise<T> {
   return underLock(path.join(dataDir, 'migration'), wait, async () => {
-    const intent = await readIntent(dataDir);
+    const intent = await currentIntent(dataDir);
     const folders = await findFolders(intent);
     // Also for a folder in the data directory: another data directory can use it as its sessions folder.
     return underLock(`${folders.sessions}.migration`, wait, () => section(intent, folders));

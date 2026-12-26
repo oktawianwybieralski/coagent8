@@ -20,26 +20,19 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { ToolError } from '../../contracts/error.js';
-import { DatabaseError } from '../../storage/database-error.js';
-import { hasDatabase, openDatabase, removeUnpublishedDatabases } from '../../storage/database.js';
+import { hasDatabase, removeUnpublishedDatabases } from '../../storage/database.js';
 import { storageWait, syncDirectory } from '../../storage/lock.js';
 import { canonicalPath } from '../../workspace/identity.js';
-import { readMigrationEntry, type MigrationEntry } from './entry.js';
+import type { MigrationEntry } from './entry.js';
 import { moveRetiredAside } from './export-entry.js';
-import { FOLDERS, fencesOf, isFolder, type Fences } from './fence.js';
+import { FOLDERS, fencesOf, isAnyMoved, isFolder, locationsOf, sharedSessionsOf, type Fences } from './fence.js';
 import { importLegacyState } from './import.js';
-import {
-  isMigrationId,
-  foldersOf,
-  isWithin,
-  readIntent,
-  removeIntent,
-  sessionsDirOf,
-  writeIntent,
-  type MigrationIntent,
-} from './intent.js';
+import { realLocation, removeIntent, sessionsDirOf, writeIntent, type MigrationIntent } from './intent.js';
 import type { LegacyFolders } from './legacy.js';
 import { BOUNDS, explained, underBothLocks, type MoveBounds } from './locks.js';
+import { foldersFor, preflight } from './preflight.js';
+import { fencedFolders, ownEntry, recreatedFolders, settledEntry } from './published.js';
+import { reportOf, withMerged } from './report.js';
 import { RunningWork, RunningWorkError, WorkOnFiles } from './running-work.js';
 
 export interface MigrationOptions {
@@ -71,6 +64,11 @@ class Migration {
     return fencesOf(this.folders, { id, dataDir: this.dataDir, refusedMs: this.bounds.refusedMs });
   }
 
+  #runningWork(fences: Fences): RunningWork {
+    const files = new WorkOnFiles(this.dataDir, () => locationsOf(fences));
+    return new RunningWork(() => files.look(), this.bounds, this.abortSignal);
+  }
+
   /** @param isAfterExport - Whether data that was exported is to be taken back. */
   async run(found: MigrationIntent | null, isAfterExport: boolean): Promise<MigrationResult> {
     const previous = found?.state === 'exported' ? found : undefined;
@@ -80,20 +78,15 @@ class Migration {
       await this.#assertExportedSessions(previous);
       await this.#clearRetired(previous);
     }
-    const published = await publishedEntry(this.dataDir, intent, this.abortSignal);
-    if (published !== undefined) return { entry: await this.#finish(intent, published), isNew: false };
-    if (intent?.state === 'done') {
-      throw new ToolError(
-        'PROTOCOL_ERROR',
-        `The data in "${this.dataDir}" was moved to coagent8.db by the migration ${intent.id}, as migration.json says, but coagent8.db is gone. No new database was created. Restore coagent8.db together with its -wal and -shm files, if there are any. The files as they were before the migration can still be in the folders whose names end in ".backup-0.8-${intent.id}".`,
-      );
-    }
+    const published = await ownEntry(this.dataDir, this.folders, intent, { abortSignal: this.abortSignal });
+    if (published) return { entry: await this.#finish(intent, published), isNew: false };
     const current: MigrationIntent = intent ?? {
       schemaVersion: 1,
       id: randomUUID(),
       state: 'intent',
       startedAt: new Date().toISOString(),
       ...(previous ? { previous } : {}),
+      dataDirectory: await realLocation(this.dataDir),
       folders: this.folders,
     };
     const fences = this.#fences(current.id);
@@ -109,8 +102,7 @@ class Migration {
 
   /** Fences the folders while no old server works; as long as one does, they are put back. */
   async #raise(fences: Fences, intent: MigrationIntent, isWritten: boolean): Promise<void> {
-    const files = new WorkOnFiles(this.dataDir, () => locationsOf(fences));
-    const work = new RunningWork(() => files.look(), this.bounds, this.abortSignal);
+    const work = this.#runningWork(fences);
     const deadline = performance.now() + this.bounds.workMs;
     const assertNone = async () => {
       storageWait({ abortSignal: this.abortSignal }).throwIfCancelled();
@@ -152,7 +144,7 @@ class Migration {
     const { sessions, delegations, history } = sources;
     return importLegacyState(this.dataDir, { sessions: sessions.path, delegations: delegations.path, history: history.path }, id, {
       abortSignal: this.abortSignal,
-      ...(sessions.sharedWith ? { sharedSessions: { migration: sessions.sharedWith, isBackupMissing: !sessions.isPresent } } : {}),
+      ...sharedSessionsOf(sessions),
       beforePublish: async () => {
         // A folder that is not there reads as an empty one, so this has to be the same as before.
         if (!sources.areFenced || !isDeepStrictEqual(await sourcesNow(), sources)) {
@@ -180,48 +172,58 @@ class Migration {
       else await removeIntent(this.dataDir);
       return cause;
     } catch (err) {
+      const { message } = err as Error;
+      let hasBackup = false;
+      for (const name of FOLDERS) hasBackup ||= await isFolder(fences[name].backup).catch(() => true);
+      const isMoved = hasBackup || (await isAnyMoved(fences).catch(() => true));
+      const failure = isMoved
+        ? `not every old folder could be put back: ${message}`
+        : `migration.json could not be ${previous ? 'restored' : 'removed'}: ${message}`;
+      const place = hasBackup
+        ? 'the files are in the folders whose names contain ".backup-0.8-", and the next start goes on from there'
+        : 'the files are in the old folders';
       return new ToolError(
         cause instanceof ToolError ? cause.code : 'PROCESS_ERROR',
-        `${cause.message} After that, not every old folder could be put back: ${(err as Error).message} No data is lost: the files are in the folders whose names contain ".backup-0.8-", and the next start goes on from there.`,
+        `${cause.message} After that, ${failure} No data is lost: ${place}.`,
         { cause },
       );
     }
   }
 
-  /** Accepts the published database: makes sure that the fences stand, and writes `done`. */
-  async #finish(intent: MigrationIntent | null, entry: MigrationEntry | null): Promise<MigrationEntry> {
-    const file = path.join(this.dataDir, 'coagent8.db');
-    if (!entry || !isMigrationId(entry.id)) {
-      throw new ToolError(
-        'PROTOCOL_ERROR',
-        `The database "${file}" does not say which migration filled it, so CoAgent8 does not know whether it has the data of the old folders, and changed nothing. Close every MCP client that runs CoAgent8 and move the database away together with its -wal and -shm files and migration.json; the next start then creates it from the old folders or their backups.`,
-      );
-    }
-    if (intent && intent.id !== entry.id && (intent.state === 'done' || (await isAnyMoved(this.#fences(intent.id))))) {
-      throw new ToolError(
-        'PROTOCOL_ERROR',
-        `The database "${file}" belongs to the migration ${entry.id}, but migration.json and the backups of the old folders belong to ${intent.id}. Nothing was changed. Put the database of that migration back, or move this one away together with its -wal and -shm files, and start again.`,
-      );
-    }
+  /**
+   * Accepts the published database: makes sure that the fences stand, and writes `done`. A folder that an old server
+   * created again is merged into its backup once no work runs there.
+   */
+  async #finish(intent: MigrationIntent | null, entry: MigrationEntry): Promise<MigrationEntry> {
+    const isDone = intent?.state === 'done';
     const fences = this.#fences(entry.id);
-    for (const name of FOLDERS) {
-      // A folder outside that nothing connects with this migration can be in use by another data directory.
-      if (isWithin(this.dataDir, this.folders[name]) || (await fences[name].isMoved())) {
-        await fences[name].raise(() => Promise.resolve(), Infinity);
-      }
-    }
-    if (intent?.state === 'done') return entry;
-    for (const name of FOLDERS) await fences[name].sync();
-    await syncDirectory(this.dataDir);
     const now = new Date().toISOString();
-    await writeIntent(this.dataDir, {
+    const done: MigrationIntent = {
       schemaVersion: 1,
       id: entry.id,
       state: 'done',
       startedAt: intent?.startedAt ?? now,
       finishedAt: now,
+      dataDirectory: await realLocation(this.dataDir),
       folders: this.folders,
-    });
+      report: intent?.report ?? reportOf(entry),
+    };
+    let assertNone = () => Promise.resolve();
+    const recreated = await recreatedFolders(this.dataDir, fences);
+    if (recreated.length) {
+      const work = this.#runningWork(fences);
+      await work.waitForNone(performance.now() + this.bounds.workMs);
+      assertNone = () => work.assertNone();
+      done.finishedAt = new Date().toISOString();
+      done.report = withMerged(done.report!, this.folders, recreated);
+      // Before the merge: after it nothing on the disk tells that there was one.
+      await writeIntent(this.dataDir, { ...done, state: isDone ? 'done' : 'intent' });
+    }
+    for (const name of await fencedFolders(this.dataDir, fences)) await fences[name].raise(assertNone, Infinity);
+    if (isDone) return entry;
+    for (const name of FOLDERS) await fences[name].sync();
+    await syncDirectory(this.dataDir);
+    await writeIntent(this.dataDir, done);
     return entry;
   }
 
@@ -250,52 +252,12 @@ class Migration {
   }
 }
 
-async function isAnyMoved(fences: Fences): Promise<boolean> {
-  for (const name of FOLDERS) if (await fences[name].isMoved()) return true;
-  return false;
-}
-
-async function locationsOf(fences: Fences) {
-  return {
-    sessions: await fences.sessions.locations(),
-    delegations: await fences.delegations.locations(),
-    history: await fences.history.locations(),
-  };
-}
-
 /** Data that was exported belongs to the old version until somebody asks for it. */
 const exportedError = (dataDir: string, { exportedAt }: MigrationIntent) =>
   new ToolError(
     'PROTOCOL_ERROR',
     `The data in "${dataDir}" was exported to the files of 0.8 on ${exportedAt} and is in the old folders now. This version of CoAgent8 does not take it back by itself, and changed nothing. Continue with the old version, or ask for the migration explicitly.`,
   );
-
-/** The entry of the database: null when it has none, undefined when there is no database. */
-async function publishedEntry(
-  dataDir: string,
-  intent: MigrationIntent | null,
-  abortSignal?: AbortSignal,
-): Promise<MigrationEntry | null | undefined> {
-  if (!(await hasDatabase(dataDir))) return undefined;
-  const database = await openDatabase(dataDir, { create: false, abortSignal }).catch((err: unknown) => {
-    if (!(err instanceof DatabaseError) || err.failure !== 'retired') throw err;
-    // Without a finished migration in `migration.json` an export is refused.
-    const advice =
-      intent?.state === 'done'
-        ? 'Repeat the export: it goes on from there. Until then neither version can use this data.'
-        : `Neither version can use this data now, and nothing was changed. The database "${path.join(dataDir, 'coagent8.db')}" still has all of it, so keep that file.`;
-    throw new ToolError(
-      'PROTOCOL_ERROR',
-      `The export of the data in "${dataDir}" to the files of 0.8 has begun and did not finish. ${advice}`,
-      { cause: err },
-    );
-  });
-  try {
-    return readMigrationEntry(database);
-  } finally {
-    database.close();
-  }
-}
 
 /**
  * Makes sure that `coagent8.db` holds the data of a data directory and that no server of 0.8 can write to its old
@@ -315,32 +277,18 @@ export async function migrateLegacyState(
 ): Promise<MigrationResult> {
   const directory = path.resolve(dataDir);
   const bounds = { ...BOUNDS, ...given };
-  const settled = await settledEntry(directory, sessionsDir, abortSignal);
+  const settled = await settledEntry(directory, sessionsDir, { abortSignal });
   if (settled) return { entry: settled, isNew: false };
-  return underBothLocks(
-    directory,
-    { timeoutMs: bounds.lockMs, abortSignal },
-    // After an export the user can have moved the sessions; the migration compares the folder with the recorded one.
-    intent => foldersOf(directory, sessionsDir, intent?.state === 'exported' ? null : intent),
-    (intent, folders) => new Migration(directory, folders, abortSignal, bounds).run(intent, isAfterExport),
-  ).catch((err: unknown) => {
+  const run = async () => {
+    await preflight(directory, sessionsDir, { isAfterExport, abortSignal });
+    return underBothLocks(
+      directory,
+      { timeoutMs: bounds.lockMs, abortSignal },
+      intent => foldersFor(directory, sessionsDir, intent),
+      (intent, folders) => new Migration(directory, folders, abortSignal, bounds).run(intent, isAfterExport),
+    );
+  };
+  return run().catch((err: unknown) => {
     throw explained(err, directory);
   });
-}
-
-/** The entry of a migration that is done and whose fences stand; undefined when there is something to do. */
-async function settledEntry(dataDir: string, sessionsDir: string, abortSignal?: AbortSignal): Promise<MigrationEntry | undefined> {
-  const intent = await readIntent(dataDir);
-  if (intent?.state !== 'done') return undefined;
-  // An error says nothing yet: another process can work on the data, which the locks tell.
-  const entry = await publishedEntry(dataDir, intent, abortSignal).catch(() => undefined);
-  if (entry?.id !== intent.id) return undefined;
-  const folders = await foldersOf(dataDir, sessionsDir, intent);
-  const fences = fencesOf(folders, { id: intent.id, dataDir, refusedMs: 0 });
-  for (const name of FOLDERS) {
-    const fence = fences[name];
-    const isOwn = isWithin(dataDir, folders[name]);
-    if (isOwn ? !(await fence.stands()) : await fence.isBrokenMove()) return undefined;
-  }
-  return entry;
 }

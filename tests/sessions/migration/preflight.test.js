@@ -1,0 +1,129 @@
+/** What a migration refuses before it makes a lock file, and what the preview says about it (#473). */
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+
+const { previewMigration } = require('../../../src/sessions/migration/preview.ts');
+const { diskState, foldersOf } = require('../../helpers/legacy-folders.cjs');
+const { startWorker } = require('../../helpers/worker.cjs');
+const { createCase, exportState, hasDatabase, migrate } = require('../../helpers/migration-case.cjs');
+
+const WORKER = path.join(__dirname, '../../fixtures/migration/migrate-worker.cjs');
+// The real path, which an error names: macOS links the temporary folder, Windows gives short names.
+const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-preflight-')));
+test.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5 }));
+
+let roots = 0;
+const newRoot = () => fs.mkdtempSync(path.join(tempDir, `case-${++roots}-`));
+
+/** Asserts that a migration is refused, that the preview gives the same error, and that both leave the folder as it is. */
+async function refuses(root, data, refusal, options) {
+  const before = diskState(root);
+  await assert.rejects(migrate(data, options), refusal);
+  assert.deepEqual(diskState(root), before, 'the migration made or moved nothing');
+  if (options) return;
+  const { next, error } = await previewMigration(data.dataDir, data.folders.sessions);
+  assert.equal(next, 'refused');
+  await assert.rejects(Promise.reject(error), refusal);
+  assert.deepEqual(diskState(root), before, 'the preview neither');
+}
+
+/** Gives the disk this much free space; Linux takes the kind of the file system from the same call. */
+function limitSpace(t, change) {
+  const { statfs } = fsp;
+  t.mock.method(fsp, 'statfs', async (...args) => Object.assign(await statfs(...args), change));
+}
+
+test('a network directory is refused, also one that does not exist yet', async t => {
+  const root = newRoot();
+  const data = createCase(root);
+  let toNetwork = target => target;
+  if (process.platform === 'linux') limitSpace(t, { type: 0x6969 });
+  else {
+    // The administrative share of this machine is the one network path a test can expect on Windows.
+    toNetwork = target => target.replace(/^([a-z]):/i, '\\\\localhost\\$1$$');
+    if (process.platform !== 'win32' || !fs.existsSync(toNetwork(root))) return t.skip('no network path to use here');
+  }
+  const refusal = { name: 'DatabaseError', failure: 'network', message: /network directory .*local disk/ };
+  const dataDir = toNetwork(data.dataDir);
+  await refuses(root, { dataDir, folders: foldersOf(dataDir) }, refusal);
+  const missing = path.join(toNetwork(root), 'not', 'there');
+  await refuses(root, { dataDir: missing, folders: foldersOf(missing) }, refusal);
+});
+
+test('a disk with less space than twice the old files is refused', async t => {
+  const root = newRoot();
+  const data = createCase(root);
+  const files = fs.readdirSync(data.dataDir, { recursive: true }).map(name => fs.statSync(path.join(data.dataDir, name)));
+  const bytes = files.filter(stats => stats.isFile()).reduce((sum, { size }) => sum + size, 0);
+  limitSpace(t, { blocks: 1000, bsize: 1, bavail: bytes * 2 - 1 });
+  await refuses(root, data, {
+    name: 'ToolError',
+    code: 'PROCESS_ERROR',
+    message: /free space.*Nothing was changed\. Free some disk space/,
+  });
+
+  t.mock.restoreAll();
+  limitSpace(t, { blocks: 1000, bsize: 1, bavail: bytes * 2 });
+  assert.equal((await previewMigration(data.dataDir, data.folders.sessions)).bytes, bytes);
+  assert.equal((await migrate(data)).isNew, true);
+
+  // The way back after an export is a new migration too.
+  await exportState(data);
+  t.mock.restoreAll();
+  limitSpace(t, { blocks: 1000, bsize: 1, bavail: 1 });
+  await refuses(root, data, { message: /free space/ }, { isAfterExport: true });
+});
+
+test('the space is no reason to refuse where the disk does not tell it, without old data, and for what was begun', async t => {
+  limitSpace(t, { blocks: 0, bsize: 1, bavail: 0 });
+  assert.equal((await migrate(createCase(newRoot()))).isNew, true);
+  t.mock.restoreAll();
+  if (process.platform !== 'linux') {
+    t.mock.method(fsp, 'statfs', () => Promise.reject(Object.assign(new Error('not known'), { code: 'ENOSYS' })));
+    assert.equal((await migrate(createCase(newRoot()))).isNew, true);
+    t.mock.restoreAll();
+  }
+
+  limitSpace(t, { blocks: 1000, bsize: 1, bavail: 0 });
+  const dataDir = path.join(newRoot(), 'new');
+  assert.equal((await migrate({ dataDir, folders: foldersOf(dataDir) })).isNew, true);
+  const begun = createCase(newRoot());
+  await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...begun, killAfter: 20 }), /the worker ended/);
+  assert.equal((await migrate(begun)).isNew, true);
+  assert.equal(hasDatabase(begun.dataDir), true);
+});
+
+test('a directory that cannot be written is refused by its name', async t => {
+  const root = newRoot();
+  const data = createCase(root, { sessionsDir: path.join(root, 'elsewhere', 'sessions') });
+  const { access } = fsp;
+  // A refusal that every system and also root can have; the rights themselves differ between them.
+  for (const target of [data.dataDir, path.dirname(data.folders.sessions)]) {
+    t.mock.method(fsp, 'access', async (file, mode) => {
+      if (file === target && mode & fs.constants.W_OK) throw Object.assign(new Error('refused'), { code: 'EACCES', syscall: 'access' });
+      return access(file, mode);
+    });
+    await refuses(
+      root,
+      data,
+      err => err.code === 'PROCESS_ERROR' && err.message.includes(`"${target}"`) && /write permission/.test(err.message),
+    );
+    t.mock.restoreAll();
+  }
+});
+
+test(
+  'the rights of a directory are what counts',
+  { skip: process.platform === 'win32' || process.getuid() === 0 ? 'no rights that refuse a write here' : false },
+  async t => {
+    const root = newRoot();
+    const data = createCase(root);
+    fs.chmodSync(data.dataDir, 0o500);
+    t.after(() => fs.chmodSync(data.dataDir, 0o700));
+    await refuses(root, data, /cannot write to the directory/);
+  },
+);

@@ -56,8 +56,8 @@ import {
   undeliveredNotice,
   writeFinalTask,
   writeTask,
-  type DelegationTask,
 } from '../sessions/tasks.js';
+import type { DelegationTask } from '../sessions/task-record.js';
 import {
   bindRootTask,
   cancelRoot,

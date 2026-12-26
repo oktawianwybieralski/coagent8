@@ -14,9 +14,9 @@ import { ToolError } from '../../contracts/error.js';
 import { openDatabase, type Database } from '../../storage/database.js';
 import { storageWait } from '../../storage/lock.js';
 import { readMigrationEntry, storeMigrationEntry, type MigrationEntry } from './entry.js';
-import { importItem, type ImportedRecord } from './import-item.js';
-import type { LegacyFinding, LegacyReason } from './legacy-files.js';
-import { readLegacyState, type LegacyFolders, type LegacyHistory } from './legacy.js';
+import { importItem } from './import-item.js';
+import { readLegacyState, type LegacyFolders } from './legacy.js';
+import { Tally } from './tally.js';
 
 export interface ImportOptions {
   /** Said in the entry when the sessions come from the backup of another migration. */
@@ -35,47 +35,28 @@ export interface ImportResult {
   isNew: boolean;
 }
 
-/** Files of which nothing has to be kept. */
-const ROUTINE: ReadonlySet<LegacyReason> = new Set(['claim', 'lock', 'temporary', 'size-cache']);
-
-/** The damaged record a finding stands for, or undefined when it stands for none. */
-function damagedRecord({ kind, handle, reason, writtenAt }: LegacyFinding): ImportedRecord | undefined {
-  const isDamaged = reason === 'damaged' || reason === 'not-a-file';
-  if (!isDamaged || !kind || kind === 'history' || handle === undefined || writtenAt === undefined) return undefined;
-  return { type: 'record', kind, handle, record: null, writtenAt };
-}
-
 /** Stores everything from the folders, then the entry `identity` belongs to. */
 async function fill(
   database: Database,
   identity: Pick<MigrationEntry, 'id' | 'attempt' | 'folders' | 'sharedSessions'>,
   abortSignal: AbortSignal | undefined,
 ): Promise<void> {
-  const counts = { session: 0, task: 0, root: 0, history: 0 };
-  const findings: MigrationEntry['findings'] = { routine: {}, others: [] };
+  const tally = new Tally();
   let events = 0;
-  const store = async (item: ImportedRecord | LegacyHistory) => {
-    await importItem(database, item, { abortSignal });
-    counts[item.type === 'history' ? 'history' : item.kind]++;
-    if (item.type === 'history') events += item.history.events.length;
-  };
 
   for await (const item of readLegacyState(identity.folders)) {
     storageWait({ abortSignal }).throwIfCancelled();
-    if (item.type !== 'finding') {
-      await store(item);
-      continue;
-    }
-    if (item.reason === 'vanished') {
+    if (item.type === 'finding' && item.reason === 'vanished') {
       const message = `The file ${item.file} disappeared from the old folder ${item.folder} during the import, so another program changes this folder.`;
       throw new ToolError('PROTOCOL_ERROR', message);
     }
-    if (ROUTINE.has(item.reason)) findings.routine[item.reason] = (findings.routine[item.reason] ?? 0) + 1;
-    else findings.others.push(item);
-    const damaged = damagedRecord(item);
-    if (damaged) await store(damaged);
+    const stored = tally.add(item);
+    if (!stored) continue;
+    await importItem(database, stored, { abortSignal });
+    if (stored.type === 'history') events += stored.history.events.length;
   }
 
+  const { counts, findings } = tally;
   const rows = {
     sessions: counts.session,
     tasks: counts.task,

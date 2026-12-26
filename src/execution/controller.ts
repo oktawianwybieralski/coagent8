@@ -47,9 +47,9 @@ import {
   getSession,
   isRecordedProcessAlive,
   roleProfile,
-  MAX_REVIEW_REASON_CHARS,
   type CancelOutcome,
 } from '../sessions/session.js';
+import { MAX_REVIEW_REASON_CHARS } from '../sessions/session-record.js';
 import { createHistoryWriter } from '../sessions/history/index.js';
 import { sweepAsHousekeeping } from '../sessions/record-sweep.js';
 import { openState } from '../sessions/state.js';

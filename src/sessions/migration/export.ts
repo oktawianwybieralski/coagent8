@@ -21,10 +21,11 @@ import { canonicalPath } from '../../workspace/identity.js';
 import { readMigrationEntry } from './entry.js';
 import { moveRetiredAside, readExportEntry, replaceExportEntry, type ExportContent, type ExportEntry } from './export-entry.js';
 import { FolderExport } from './export-folders.js';
-import { fencesOf, type Fences } from './fence.js';
-import { foldersOf, sessionsDirOf, writeIntent, type MigrationIntent } from './intent.js';
+import { fencesOf, isFolder, type Fences } from './fence.js';
+import { foldersOf, realLocation, sessionsDirOf, writeIntent, type MigrationIntent } from './intent.js';
 import type { LegacyFolders } from './legacy.js';
-import { BOUNDS, explained, underBothLocks, type MoveBounds } from './locks.js';
+import { BOUNDS, explained, underBothLocks, underLock, type MoveBounds } from './locks.js';
+import { reportOf } from './report.js';
 import { isRetired, retireDatabase, reuseDatabase, workInDatabase } from './retire.js';
 import { RunningWork, RunningWorkError } from './running-work.js';
 
@@ -70,7 +71,16 @@ class Export {
         `The database "${this.database.file}" belongs to ${owner ? `the migration ${owner}` : 'no migration'}, but migration.json to ${intent.id}. Nothing was changed. Put the database of that migration back and try again.`,
       );
     }
-    let entry = await this.#retire(intent.id);
+    const sessionsDir = this.#retiredEntry()?.sessionsDir ?? (await this.#sessionsTarget(intent.id));
+    const run = () => this.#export(intent, sessionsDir);
+    // Without its parent it is the place of a data directory that was moved since, where nothing is to be created.
+    if (sessionsDir === this.moved.sessions || !(await isFolder(path.dirname(sessionsDir)))) return run();
+    // Another data directory can use the folder in this one as its sessions folder.
+    return underLock(`${sessionsDir}.migration`, { timeoutMs: this.bounds.lockMs, abortSignal: this.abortSignal }, run);
+  }
+
+  async #export(intent: MigrationIntent, sessionsDir: string): Promise<Omit<ExportReport, 'isDatabaseMoved'>> {
+    let entry = await this.#retire(intent.id, sessionsDir);
     const folders = { ...this.moved, sessions: entry.sessionsDir };
     const fences = this.#fences(intent.id, folders);
     const writer = this.#writer(fences, entry);
@@ -84,7 +94,8 @@ class Export {
       }
     }
     await this.#place(fences, writer, entry);
-    await writeIntent(this.dataDir, { ...intent, state: 'exported', exportedAt: entry.exportedAt, folders });
+    const dataDirectory = await realLocation(this.dataDir);
+    await writeIntent(this.dataDir, { ...intent, state: 'exported', exportedAt: entry.exportedAt, dataDirectory, folders });
     const { sessions: sharedSessionsDir } = this.moved;
     return {
       id: intent.id,
@@ -118,10 +129,10 @@ class Export {
   }
 
   /** Retires the database once no server works with it, or goes on with one that is retired. */
-  async #retire(id: string): Promise<ExportEntry> {
+  async #retire(id: string, sessionsDir: string): Promise<ExportEntry> {
     const retired = this.#retiredEntry();
     if (retired) return retired;
-    const sessionsDir = await this.#sessionsTarget(id);
+    await this.#assertFree(id, sessionsDir);
     const work = new RunningWork(() => Promise.resolve(workInDatabase(this.dataDir, this.database)), this.bounds, this.abortSignal);
     const deadline = performance.now() + this.bounds.workMs;
     for (;;) {
@@ -139,15 +150,25 @@ class Export {
 
   /** The folder for the sessions: the one of the migration, unless another data directory moved it. */
   async #sessionsTarget(id: string): Promise<string> {
-    const folders = this.moved;
-    const own = path.join(path.dirname(folders.delegations), 'sessions');
-    const isOwn = (await this.#fences(id, folders).sessions.isMoved()) || canonicalPath(folders.sessions) === canonicalPath(own);
-    const target = isOwn ? folders.sessions : own;
-    const owner = await this.#fences(id, { ...folders, sessions: target }).sessions.owner();
-    if (owner === undefined || owner === id) return target;
+    const { sessions } = this.moved;
+    const own = await realLocation(path.join(this.dataDir, 'sessions'));
+    return canonicalPath(sessions) === canonicalPath(own) || (await this.#fences(id, this.moved).sessions.isMoved()) ? sessions : own;
+  }
+
+  /** @throws ToolError `PROTOCOL_ERROR` when the place for the sessions belongs to another migration or has files of its own. */
+  async #assertFree(id: string, sessions: string): Promise<void> {
+    const fence = this.#fences(id, { ...this.moved, sessions }).sessions;
+    const owner = await fence.owner();
+    if (owner !== undefined && owner !== id) {
+      throw new ToolError(
+        'PROTOCOL_ERROR',
+        `The sessions folder "${sessions}" was moved by the migration ${owner} of another data directory, which uses it too, so the sessions of "${this.dataDir}" have no place there. Nothing was changed. Export that data directory first.`,
+      );
+    }
+    if (sessions === this.moved.sessions || !(await isFolder(sessions))) return;
     throw new ToolError(
       'PROTOCOL_ERROR',
-      `The sessions folder "${target}" was moved by the migration ${owner} of another data directory, which uses it too, so the sessions of "${this.dataDir}" have no place there. Nothing was changed. Export that data directory first.`,
+      `The sessions of "${this.dataDir}" have to be exported to "${sessions}", because another data directory moved their shared folder, but there is already a folder with that name, whose old sessions would be mixed with them. Nothing was changed. Move this folder away and repeat the export.`,
     );
   }
 
@@ -220,6 +241,29 @@ async function clearExported(dataDir: string, folders: LegacyFolders, id: string
   await moveRetiredAside(dataDir, id);
 }
 
+/** What a lost `migration.json` said, from the entries of the database that an unfinished export has retired; null for any other database. */
+async function retiredIntent(dataDir: string): Promise<MigrationIntent | null> {
+  if (!(await hasDatabase(dataDir))) return null;
+  const database = await openDatabase(dataDir, { create: false, acceptRetired: true });
+  try {
+    const migration = isRetired(database) ? readMigrationEntry(database) : null;
+    const exported = migration && readExportEntry(database);
+    if (!migration || exported?.id !== migration.id) return null;
+    return {
+      schemaVersion: 1,
+      id: migration.id,
+      state: 'done',
+      startedAt: migration.importedAt,
+      finishedAt: migration.importedAt,
+      dataDirectory: await realLocation(dataDir),
+      folders: await foldersOf(dataDir, exported.sessionsDir, null),
+      report: reportOf(migration),
+    };
+  } finally {
+    database.close();
+  }
+}
+
 /** The intent of a finished migration, or the reason why there is nothing to export. */
 async function exportable(dataDir: string, intent: MigrationIntent | null, folders: LegacyFolders): Promise<MigrationIntent> {
   const refuse = (message: string) => new ToolError('PROTOCOL_ERROR', message);
@@ -251,10 +295,12 @@ async function exportable(dataDir: string, intent: MigrationIntent | null, folde
 export async function exportLegacyState(dataDir: string, { abortSignal, bounds: given }: ExportOptions = {}): Promise<ExportReport> {
   const directory = path.resolve(dataDir);
   const bounds = { ...BOUNDS, ...given };
-  const findFolders = (intent: MigrationIntent | null) =>
-    foldersOf(directory, intent ? sessionsDirOf(directory, intent) : path.join(directory, 'sessions'), intent);
+  const findFolders = async (found: MigrationIntent | null) => {
+    const intent = found ?? (await retiredIntent(directory));
+    return foldersOf(directory, intent ? sessionsDirOf(directory, intent) : path.join(directory, 'sessions'), intent);
+  };
   const run = async (found: MigrationIntent | null, folders: LegacyFolders): Promise<ExportReport> => {
-    const intent = await exportable(directory, found, folders);
+    const intent = await exportable(directory, found ?? (await retiredIntent(directory)), folders);
     const database = await openDatabase(directory, { create: false, acceptRetired: true });
     let report;
     try {
