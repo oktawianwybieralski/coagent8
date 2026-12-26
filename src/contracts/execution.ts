@@ -356,6 +356,12 @@ export const DEFAULT_DIAGNOSTIC_TIMEOUT_MS = 60_000;
 export const DEFAULT_TEARDOWN_GRACE_MS = 3_000;
 
 /**
+ * Longest time the check of a review's snapshot after a turn may take from the execution time (#460).
+ * A hanging Git must not use up a call of hours, and a check that needs more than a minute is unusual.
+ */
+export const MAX_SNAPSHOT_CHECK_MS = 60_000;
+
+/**
  * Minimum allowable execution timeout in milliseconds (100 ms).
  */
 export const MIN_EXECUTION_TIMEOUT_MS = 100;

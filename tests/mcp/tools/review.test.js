@@ -4,7 +4,8 @@ const { withAnswerLanguage } = require('../../../src/execution/controller.ts');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const childProcess = require('node:child_process');
+const { execFileSync } = childProcess;
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-review-'));
 process.env.coagent8_DIR = path.join(tempDir, 'data');
@@ -600,6 +601,121 @@ test('handleReview verifyReviewSnapshot succeeds during teardown allowance when 
     budget.dispose();
     adapterRegistry.agy = original;
   }
+});
+
+/**
+ * Reviews an uncommitted change on an injected clock with a teardown allowance of 1 ms, which no
+ * Git command can keep: a check held to it blocks. `turnEndsAtMs` is the call time at which the
+ * turn ends, `onCheckCommand` runs as each Git command of the check after the turn starts.
+ */
+async function reviewWithCheck(t, name, { turnEndsAtMs = 0, teardownMs = 1, onCheckCommand, duringTurn }) {
+  const repo = path.join(tempDir, name);
+  fs.mkdirSync(repo);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 1;\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 2;\n');
+
+  let now = 1000;
+  const clock = () => now;
+  const controller = new AbortController();
+  // Long in real time, so that no timer of the call fires under load (#132).
+  const budget = createExecutionBudget({ totalBudgetMs: 600000, teardownAllowanceMs: teardownMs, clock, parentSignal: controller.signal });
+  const run = { commands: 0, advance: ms => (now += ms), abort: () => controller.abort() };
+  let checking = false;
+  const spawn = childProcess.spawn;
+  const spawnMock = t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    // The removal of the copy, which follows the check, is not one of its commands.
+    if (checking && !args.includes('update-ref')) onCheckCommand?.(run, ++run.commands);
+    return spawn(command, args, options);
+  });
+  const original = adapterRegistry.agy;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'fixture-model' } }),
+    execute: async (_prompt, options) => {
+      duringTurn?.({ repo, cwd: options.cwd });
+      if (turnEndsAtMs) now = 1000 + turnEndsAtMs;
+      checking = true;
+      return {
+        status: 'completed',
+        isError: false,
+        output: 'REVIEW: 1\nCOVERAGE: COMPLETE\nVERDICT: READY\nReviewed: a.ts\nCHECKS: typecheck=PASS; tests=PASS\nEND_REVIEW',
+        nativeSessionId: '11111111-2222-3333-4444-555555555555',
+        model: 'fixture-model',
+        truncated: false,
+        continuationAvailable: true,
+      };
+    },
+  };
+  try {
+    await saveConfig({
+      defaultBackend: 'agy',
+      routing: { strategy: 'fixed', allowedBackends: ['agy'] },
+      governance: { models: { allow: ['fixture-model'] } },
+    });
+    const result = await handleReview('review', {}, repo, controller.signal, null, { budget, clock });
+    return { ...run, ...readResult(result), text: JSON.stringify(result) };
+  } finally {
+    budget.dispose();
+    adapterRegistry.agy = original;
+    spawnMock.mock.restore();
+  }
+}
+
+/** Lets the check take `ms` on the injected clock, all at its first command. */
+const checkTakes = ms => (run, command) => command === 1 && run.advance(ms);
+
+test('a finished review keeps its verdict when the check of its snapshot takes 10 s (#460)', async t => {
+  const review = await reviewWithCheck(t, 'repo-check-10s', { onCheckCommand: checkTakes(10000) });
+  assert.equal(review.verdict, 'READY', review.text);
+  assert.ok(review.commands > 1, 'the check ran its Git commands');
+});
+
+test('the check of a snapshot is bounded by 60 s (#460)', async t => {
+  const within = await reviewWithCheck(t, 'repo-check-59s', { onCheckCommand: checkTakes(59000) });
+  assert.equal(within.verdict, 'READY', within.text);
+  const over = await reviewWithCheck(t, 'repo-check-61s', { onCheckCommand: checkTakes(61000) });
+  assert.equal(over.verdict, 'BLOCKED', over.text);
+  assert.match(over.text, /Cannot verify review snapshot: Execution budget expired/);
+});
+
+test('all commands of one check of a snapshot share its deadline (#460)', async t => {
+  const review = await reviewWithCheck(t, 'repo-check-shared', { onCheckCommand: run => run.advance(25000) });
+  assert.equal(review.verdict, 'BLOCKED', review.text);
+  assert.equal(review.commands, 3, 'the third command passes the deadline, and none follows');
+});
+
+test('a changed snapshot and a check that cannot run block READY (#460)', async t => {
+  const changed = await reviewWithCheck(t, 'repo-check-changed', {
+    duringTurn: ({ cwd }) => fs.writeFileSync(path.join(cwd, 'a.ts'), 'export const a = 3;\n'),
+  });
+  assert.equal(changed.verdict, 'BLOCKED', changed.text);
+  assert.match(changed.text, /changed files in the snapshot/);
+  const failed = await reviewWithCheck(t, 'repo-check-failed', {
+    duringTurn: ({ repo }) => fs.renameSync(path.join(repo, '.git'), path.join(repo, 'git-moved')),
+  });
+  assert.equal(failed.verdict, 'BLOCKED', failed.text);
+});
+
+test('a cancellation ends the check of a snapshot (#460)', async t => {
+  const review = await reviewWithCheck(t, 'repo-check-cancelled', { onCheckCommand: run => run.abort() });
+  assert.notEqual(review.verdict, 'READY', review.text);
+  assert.equal(review.commands, 1, 'no command starts after the cancellation');
+});
+
+test('after the execution time is used up the check has only the teardown allowance (#460)', async t => {
+  // The turn ends past the execution deadline of 585 s, with 15 s of the call left.
+  const times = { turnEndsAtMs: 585000, teardownMs: 15000 };
+  const within = await reviewWithCheck(t, 'repo-check-teardown-14s', { ...times, onCheckCommand: checkTakes(14000) });
+  assert.equal(within.verdict, 'READY', within.text);
+  const over = await reviewWithCheck(t, 'repo-check-teardown-16s', { ...times, onCheckCommand: checkTakes(16000) });
+  assert.equal(over.verdict, 'BLOCKED', over.text);
 });
 
 test('Issue #20: handleReview on agy recovers automatically from an initial sandbox command denial and passes the State Envelope gate', async () => {
