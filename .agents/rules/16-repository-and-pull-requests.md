@@ -160,16 +160,16 @@ and PR; implementation subtasks are not automatically separate pull requests.
 | Branch | Purpose | Created from | Merges into | Lifetime |
 | --- | --- | --- | --- | --- |
 | `develop` | Default branch. Integration of the next version; betas are tagged here | - | - | Permanent |
-| `X.Y.x` (for example `1.0.x`) | Release line of version X.Y: its release candidates (for 1.0 the previews after feature freeze, from `0.9.0`), the final `X.Y.0` and patches `X.Y.Z` | `develop` at feature freeze (the release commit of the first release candidate) | - (receives backports) | Until the line's end of support |
+| `X.Y.x` (for example `1.0.x`) | Release line of version X.Y: its release candidates (for 1.0 the previews after feature freeze, from `0.10.0`), the final `X.Y.0` and patches `X.Y.Z` | `develop` at feature freeze (the release commit of the first release candidate) | - (receives backports) | Until the line's end of support |
 | Topic branch | One change | `develop` (a backport branch: the line) | Its source branch | Until merged |
 
 * There is **no `main` branch** (owner decision 2026-10-10). The repository's
   front page is `develop`; released states are tags and GitHub Releases.
 * Release stages are **tags**, never branches, named `vX.Y.Z` after the version
   ([rule 12](12-release-workflow.md#4-versioning)): betas `v0.6.0` -> `v0.7.0`
-  -> `v0.8.0` (on `develop`) -> release candidates `v0.9.0` -> `v1.0.0` ->
-  `v1.0.1` (on `1.0.x`). How many betas and release candidates there are follows
-  the roadmap's release acceptance; each preview takes the next minor. A tag
+  -> `v0.8.0` -> `v0.9.0` (on `develop`) -> release candidates `v0.10.0` ->
+  `v1.0.0` -> `v1.0.1` (on `1.0.x`). How many betas and release candidates
+  there are follows the roadmap's release acceptance; each preview takes the next minor. A tag
   freezes the exact state of a stage forever.
 * The first release is `v0.6.0` (prepared as 1.0.0-beta.2), the first squash
   commit of that work on `develop`. The npm name placeholder `1.0.0-beta.1` holds
