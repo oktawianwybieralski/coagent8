@@ -132,6 +132,8 @@ jobs:
       # The full suite runs once, under coverage (AUD-P2-15). Development regression floor:
       # statements/lines/branches >=70%, functions >=75%; all src modules, no exclusions.
       # This is not the RC safety-branch acceptance gate.
+      # The coverage of the processes is merged one by one: all at once needs more memory
+      # than a macOS runner gives Node.js (#479).
       - name: Run test suite with source coverage
         run: npm run test:coverage
 
