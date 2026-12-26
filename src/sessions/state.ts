@@ -52,8 +52,9 @@ async function openMigrated(dataDir: string, sessionsDir: string, abortSignal: A
 }
 
 async function openToRead(dataDir: string, abortSignal: AbortSignal): Promise<StateStore> {
-  // After an export the retired database can still be in its place.
-  const isInFiles = !(await hasDatabase(dataDir)) || (await readIntent(dataDir))?.state === 'exported';
+  const state = (await readIntent(dataDir))?.state;
+  // After an export the retired database can still be in its place; after a finished migration a missing one is lost.
+  const isInFiles = state === 'exported' || (state !== 'done' && !(await hasDatabase(dataDir)));
   return isInFiles ? { ...openFileStore(dataDir), isCurrent: () => false } : openDatabaseStore(dataDir, { readOnly: true, abortSignal });
 }
 
@@ -119,7 +120,10 @@ export async function openSettledState(): Promise<boolean> {
   }
 }
 
-/** Cancels every opening that runs, and waits until its migration has put the folders back or has finished. */
+/**
+ * Cancels every opening that runs, and waits for its end: the migration has put the folders back or, once the database is
+ * published, leaves what is still to do to the next opening.
+ */
 export async function stopOpening(): Promise<void> {
   const running = [...opening.values()];
   for (const { controller } of running) controller.abort(new Error('CoAgent8 is shutting down.'));

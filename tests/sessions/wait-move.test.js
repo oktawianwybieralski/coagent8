@@ -177,3 +177,27 @@ test('a wait tries a refused database again, and reports one that stays refused 
   assert.match(refused.text, /newer version of CoAgent8/);
   assert.ok(performance.now() - started < 30_000);
 });
+
+test('a wait reports a database that is gone after the migration, once a restored one had its time', async t => {
+  const data = newCase();
+  await migrate(data);
+  const file = path.join(data.dataDir, DATABASE_FILE);
+  fs.renameSync(file, `${file}.away`);
+  let ahead = 0;
+  const now = performance.now.bind(performance);
+  t.mock.method(performance, 'now', () => now() + ahead);
+  const restored = startWait(data, TASK);
+  await restored.paused();
+  fs.renameSync(`${file}.away`, file);
+  assert.equal((await restored.ended).code, 0);
+  closeState();
+
+  for (const suffix of ['', '-wal', '-shm']) fs.rmSync(file + suffix, { force: true });
+  const lost = startWait(data, TASK);
+  await lost.paused();
+  ahead = 10_000;
+  const { code, text } = await lost.ended;
+  assert.equal(code, 1);
+  assert.match(text, /coagent8\.db" does not exist\. Check .* restore it/);
+  assert.equal(fs.existsSync(file), false);
+});

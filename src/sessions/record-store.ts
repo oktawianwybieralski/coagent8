@@ -3,7 +3,7 @@
  *
  * @remarks
  * A record is a JSON object. Whoever owns it validates it: a store refuses at most what it cannot
- * keep or interpret. Reads are synchronous, because decisions between two awaits rest on them.
+ * keep or interpret. Records are read synchronously, because decisions between two awaits rest on them; histories are not.
  *
  * @packageDocumentation
  */

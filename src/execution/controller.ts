@@ -4,10 +4,10 @@
  * @remarks
  * ## Lifecycle & Architecture Contract
  * - **Provider Resolution & Policy Governance**: Dynamically resolves the active CLI backend
- *   via `resolveBackend` (Codex, agy / Gemini CLI, or Claude Code). A model the governance
- *   policy prices as expensive, unknown or approximate (`consentFor`), requested or the
- *   backend's default, runs only after the user approves it through {@link ConsentPrompt};
- *   without one the turn fails with `POLICY_DENIED`.
+ *   via `resolveBackend` (Codex, agy / Gemini CLI, or Claude Code). The user's own rule for a model
+ *   decides first, whatever it costs: allowed, ask or denied. Without a rule, a model whose price is
+ *   high, unknown or approximate, requested or the backend's default, runs only after the user
+ *   approves it through {@link ConsentPrompt}; without approval the turn fails with `POLICY_DENIED`.
  * - **Price Limit** (`AX-002`): `output_price_below` is checked for the concrete model, separately
  *   from consent, before the user is asked and again right before the session is acquired;
  *   a model without a verified price below the limit fails with `PRICE_LIMIT`, never
@@ -21,7 +21,8 @@
  *   If no events arrive within 10 seconds, background heartbeats notify the orchestrator with
  *   elapsed seconds and active phase.
  * - **Defensive Protocol Validation**: Validates adapter terminal results (`TerminalExecutionResult`).
- *   Contradictory or missing results fail safely as `PROTOCOL_ERROR`, discarding untrusted output.
+ *   Contradictory or missing results fail and their output is discarded, with the adapter's own error
+ *   or, without one, `PROTOCOL_ERROR`.
  * - **State Envelope Gate Enforcement**: Evaluates review-only reported verdicts
  *   via evaluateStateEnvelopeGate, returning structured review evaluation in TaskExecutionResult.
  *   The review handler supplies completeness, snapshot identity and check requirements;

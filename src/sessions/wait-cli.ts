@@ -18,9 +18,9 @@ import { finishedTaskText, isTaskFinished, readTask } from './tasks.js';
 
 const USAGE = 'Usage: coagent8 wait <task_handle> [--data-dir <dir>] [--notes-dir <dir>] [--timeout-ms <ms>]';
 const POLL_MS = 500;
-/** A client's background task should end by itself: a day is longer than any delegation. */
+/** A client's background task should end by itself: a day is the longest time a turn can be given. */
 const DEFAULT_TIMEOUT_MS = 24 * 3600 * 1000;
-/** How long reading can keep failing: longer than another process holds a file or the database, and short for a person who waits. */
+/** How long reading can keep failing: enough for most short holds by another process, though not for a long export, and short for a person who waits. */
 const REFUSED_MS = 10_000;
 
 /** Reads the task where it is now. A failed opening is thrown by the read, unless an end note answers for the task. */

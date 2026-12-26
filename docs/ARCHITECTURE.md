@@ -806,7 +806,7 @@ or inside `transact`; a refusal commits what it counted before it is thrown. A p
 a new record whose creation depends on others: the file store then takes a lock that the group shares,
 while a transaction keeps every other change out anyway.
 
-`openState()` is the only way to the database; files need no opening. The server awaits it in each call of
+`openState()` opens the database for every read and change of the state; files need no opening. The server awaits it in each call of
 a tool other than `doctor` and `issue`, after the arguments are checked and before a consent form or a
 turn, and when a resource is read. Neither the server start nor these two tools load `node:sqlite`.
 
@@ -818,19 +818,19 @@ The activity file of the waiting call names the format `sqlite`, so that servers
 migration do not wait for each other.
 
 A client asks for lists by itself, so a list moves nothing: `tools/list` and `resources/templates/list` need no state, and
-`resources/list` opens the database only when the migration has finished. Otherwise it shows the history index alone.
+`resources/list` opens the database only when the migration has finished. Otherwise it shows `coagent8://sessions` alone.
 
 An open database stays open until the process ends, or until it is retired by an export, or moved, deleted or replaced,
 which only POSIX allows. The transaction that notices this fails, and the next call opens the state again: it uses the database
 that is there then, or reports what is wrong. Nothing polls for it.
 
 `coagent8 session` opens the state as the server does. `coagent8 wait` only reads and moves nothing: until a
-database is published it reads the files, and each look at the task chooses again, so a wait goes on while the data is
+database is published it reads the files, after a finished migration a missing database is an error, and each look at the task chooses again, so a wait goes on while the data is
 moved. While the folders are on their way a task that is not found is waited for, until the deadline of the wait. A
 database that cannot be used is tried again for 10 s and then reported, unless an end note answers for the task.
 
 The shutdown of the server and the end of `coagent8 session` first cancel a migration that runs and wait until it has put the folders
-back, or has finished if the database was already published. Then they close the state, as the end of `coagent8 wait` does; an open one
+back. Once the database is published the migration can end before its last step, which the next call completes. Then they close the state, as the end of `coagent8 wait` does; an open one
 keeps no process alive.
 
 In the database store:
@@ -858,8 +858,8 @@ and histories in either one.
 
 ### Migration of the 0.8 files
 
-The first call that needs [the state](#where-the-state-is-kept) runs it, where the database is in use. No command starts a migration or an
-export yet (#475).
+The first call that needs [the state](#where-the-state-is-kept) runs it, where the database is in use. There is no command yet that only migrates
+or exports (#475).
 
 **Reading.** `readLegacyState` (`src/sessions/migration/legacy.ts`) reads the folders `sessions`,
 `delegations` and `history` that 0.8 writes, each given as a path, since they can have other names by then. It

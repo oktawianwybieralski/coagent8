@@ -294,7 +294,10 @@ export class Database {
     this.#check = check;
   }
 
-  /** Whether a transaction found the database retired, or its file moved, deleted or replaced. Only a new connection can go on then. */
+  /**
+   * Whether a transaction ever found the database retired, or its file moved, deleted or replaced. It stays true when that
+   * is taken back, although the connection works again then.
+   */
   get isWithdrawn(): boolean {
     return this.#check.isWithdrawn;
   }
