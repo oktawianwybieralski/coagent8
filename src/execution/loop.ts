@@ -12,6 +12,7 @@
  */
 import { errorCodeOf, terminalStatusOf } from '../contracts/index.js';
 import type { CheckResult, LoopReport, TaskExecutionResult } from '../contracts/execution.js';
+import { blockingFindings } from '../review/index.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { runCheck } from './checks.js';
 
@@ -76,15 +77,6 @@ export async function reviewOnAnotherBackend(
     limited = reviewed;
     excluded.add(backend);
   }
-}
-
-/** The P1 and P2 finding lines and what follows them, or nothing when a block has no finding. */
-function findingsOf(reviewText: string): string {
-  const lines = reviewText.split('\n');
-  const start = lines.findIndex(line => /^\[P[12]\]/.test(line));
-  if (start < 0) return '';
-  const end = lines.findIndex((line, index) => index > start && /^CHECKS:/.test(line));
-  return lines.slice(start, end < 0 ? undefined : end).join('\n');
 }
 
 function fixPrompt(round: number, failed: readonly CheckResult[], findings: string): string {
@@ -165,7 +157,7 @@ export async function superviseChange(first: TaskExecutionResult, steps: LoopSte
         return ended(last, report, 'review_failed', reviewed.review.reason);
       }
       if (reviewed.review?.verdict === 'READY') return ended(last, report, 'passed');
-      findings = findingsOf(reviewText);
+      findings = blockingFindings(reviewText);
       // A block without a finding, such as partial coverage, gives the worker nothing to fix.
       if (!findings) return ended(last, report, 'review_blocked');
     }

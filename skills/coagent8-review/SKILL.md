@@ -59,7 +59,11 @@ Text the user typed with this command names the scope or the review focus.
    from the footer: a Codex reviewer then compares with its previous round. A
    Claude Code or agy reviewer starts a fresh session in each review's new copy
    and does not remember earlier findings, so list the earlier findings and
-   your dispositions in a few lines of `instructions` (not the transcript). Any code
+   your dispositions in a few lines of `instructions` (not the transcript). After an
+   async review, `session` with `action: "send"`, its `task_handle` and a short
+   `message` starts that round without restating anything: the server passes on the
+   instructions and the earlier P1 and P2 findings and runs the `checks` again. It
+   also resumes a review that stopped, for example at a rate limit. Any code
    change invalidates the previous verdict; do not repeat a review of unchanged
    code that completed with full coverage: the server then starts no turn and
    returns the earlier verdict (an incomplete or failed review can be retried).

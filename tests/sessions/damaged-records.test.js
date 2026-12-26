@@ -109,7 +109,7 @@ test('a damaged task or result leaves the other tasks to be read and continued',
     assert.throws(() => tasks.readTask(handle), { code: 'PROTOCOL_ERROR', message: new RegExp(handle) });
   }
   assert.equal(tasks.readTask(task.taskHandle).result.text, 'the answer');
-  assert.ok(tasks.nativeSessionTasks('codex', tempDir, 'native-1').some(listed => listed.taskHandle === task.taskHandle));
+  assert.ok(tasks.nativeSessionTasks('delegate', 'codex', tempDir, 'native-1').some(listed => listed.taskHandle === task.taskHandle));
   const next = tasks.createTaskHandle();
   assert.equal((await tasks.claimTaskContinuation(task.taskHandle, next)).continuedBy, next);
 });

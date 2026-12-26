@@ -39,12 +39,17 @@ export interface DelegationTask {
   depth?: number;
   /** Workspace-relative paths the worker may change; empty or absent means the whole workspace. */
   scope?: readonly string[];
-  /** The checks the caller gave a `delegate` task, restated when it has to be continued. */
+  /** The checks the caller gave a `delegate` or `review` task, used again when it is continued. */
   checks?: readonly string[];
   /** Whether a `delegate` task runs the server-owned loop; absent on records written before #330. */
   loop?: boolean;
-  /** Original task text of a `delegate` task, kept to seed a fresh session or brief a loop reviewer (#330). */
+  /**
+   * What the caller asked: the task of a `delegate`, the question of a `consult`, the instructions of a
+   * `review`, empty for none (#330, #477).
+   */
   originalTask?: string;
+  /** What a `review` reviews and whether its reviewer may run checks, to collect and ask the same again (#477). */
+  reviewRequest?: { target: string; reviewerChecks: 'none' | 'run' };
   /** Follow-up texts of this task chain, without those in `queuedMessages` (#330). */
   messages?: readonly string[];
   /** Follow-up messages accepted for a running `delegate` task and not yet delivered (#330). */
@@ -61,10 +66,10 @@ export interface DelegationTask {
   continuedByIdentity?: string;
   /** Explicit reasoning effort passed to the task, kept for continuations and seeds (#330). */
   reasoningEffort?: string;
-  /** The CLI's own session id when a `delegate` task ended, so it can continue after the session record expired (#330). */
+  /** The CLI's own session id when a `delegate` or `consult` task ended, so it can continue after the session record expired (#330). */
   nativeSessionId?: string;
   /**
-   * What the CLI's session held when a `delegate` task ended, stored with `nativeSessionId` (#363):
+   * What the CLI's session held when the task ended, stored with `nativeSessionId` (#363):
    * the hash of the project instructions, or null for none. Absent, or a hash that no text has, means
    * not known.
    */

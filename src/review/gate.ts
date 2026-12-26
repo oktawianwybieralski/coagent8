@@ -374,6 +374,20 @@ export function evaluateStateEnvelopeGate(
 }
 
 /**
+ * The first P1 or P2 finding of a review and what follows it up to `CHECKS`, or nothing without one.
+ * @param reviewText - The reviewer's answer, or a stored result: an answer cut off before `CHECKS`
+ * ends there with its frame or the footer.
+ */
+export function blockingFindings(reviewText: string): string {
+  const lines = reviewText.split(/\r?\n/);
+  const checks = lines.findIndex(line => /^CHECKS:/i.test(line));
+  const end = checks >= 0 ? checks : lines.findIndex(line => /^(?:`{3,}$|CoAgent8: )/.test(line));
+  const answer = end < 0 ? lines : lines.slice(0, end);
+  const start = answer.findIndex(line => /^\W*\[P[12]\]/i.test(line) || UNBRACKETED_BLOCKER.test(line.trim()));
+  return start < 0 ? '' : answer.slice(start).join('\n').trimEnd();
+}
+
+/**
  * Appends the server-owned terminator to an envelope the gate found complete without one.
  * @param output - The reviewer's text after redaction.
  * @param evaluation - The gate's evaluation of that text.

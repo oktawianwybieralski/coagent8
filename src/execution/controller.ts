@@ -814,7 +814,8 @@ async function executeTaskInternal(
             handle,
             {
               threadId: raw.nativeSessionId || raw.threadId || null,
-              ...(turnSucceeded && (options.snapshotName || options.freshNativeSession) ? { snapshotName: options.snapshotName } : {}),
+              // Belongs to the stored thread, also one of a stopped turn: it says where that thread can go on.
+              ...(options.snapshotName || options.freshNativeSession ? { snapshotName: options.snapshotName } : {}),
               ...instructionUpdate,
               ...(backendRan ? { resumeAfter: rateLimitResumeAfter } : {}),
               model: raw.model || model,

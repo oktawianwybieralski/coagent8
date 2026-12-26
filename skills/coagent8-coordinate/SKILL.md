@@ -66,4 +66,4 @@ the user's authority.
 
 When a backend hits a quota or rate limit, tell the user immediately instead of
 silently switching roles or backends; once the limit resets, resume the ended
-`delegate` task with `session` (`action: "send"` and its `task_handle`). See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#reference) for the full tool and configuration reference.
+async task, whatever its role, with `session` (`action: "send"` and its `task_handle`). See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#reference) for the full tool and configuration reference.

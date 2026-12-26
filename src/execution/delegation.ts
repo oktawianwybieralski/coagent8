@@ -887,8 +887,8 @@ export interface BackgroundTaskStart {
   root?: { handle?: string; parentTask?: string; continuesTask?: string; freshSession?: boolean; limits?: Partial<RootLimits> };
   /** Configured turn timeout limits; defaults to `resolveExecutionLimits(loadConfig())`. */
   limits?: Partial<ExecutionLimits>;
-  /** Extra delegation continuation fields persisted on the task record (#330). */
-  taskMetadata?: Pick<DelegationTask, 'loop' | 'originalTask' | 'messages' | 'continues' | 'outputPriceBelow'>;
+  /** Request and continuation fields persisted on the task record (#330). */
+  taskMetadata?: Pick<DelegationTask, 'loop' | 'originalTask' | 'reviewRequest' | 'messages' | 'continues' | 'outputPriceBelow'>;
   /** Runs before the task reserves a root or starts a turn; e.g. claims `continuedBy` under lock (#330). */
   beforeLaunch?: (taskHandle: string) => Promise<void>;
   /** Runs when the start fails before a turn begins, undoing `beforeLaunch` (#330). */
@@ -898,6 +898,17 @@ export interface BackgroundTaskStart {
   options: Pick<TaskOptions, 'askConsent' | 'requireEnvelope' | 'warnings' | 'clock' | 'recordedSelection'>;
   /** Executes the role's operation under the task's budget, signal, and hooks. */
   run: (env: BackgroundTaskRunEnv) => Promise<TaskExecutionResult>;
+}
+
+/** What a task that continues an ended one adds to its start (#330). */
+export interface TaskContinuation extends Pick<
+  BackgroundTaskStart,
+  'customFingerprint' | 'taskMetadata' | 'beforeLaunch' | 'rollbackLaunch'
+> {
+  root?: Omit<NonNullable<BackgroundTaskStart['root']>, 'limits'>;
+  /** The model and effort are the ones the earlier task ran with. */
+  recordedSelection?: boolean;
+  startWarnings?: readonly string[];
 }
 
 /** A request for one asynchronous delegation. */
@@ -1236,7 +1247,8 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     /** Never rejects: a waiter must learn the end, and nobody awaits this but the shutdown. */
     const finish = async (update: Pick<DelegationTask, 'state' | 'result' | 'sessionHandle' | 'review' | 'resumeAfter'>) => {
       if (!task) return;
-      const session = start.role === 'delegate' ? sessionAtEnd(update.sessionHandle) : null;
+      // A review's CLI session can belong to its copy of the change, which is gone.
+      const session = start.role !== 'review' ? sessionAtEnd(update.sessionHandle) : null;
       const native = session?.threadId
         ? { nativeSessionId: session.threadId, projectInstructionsHash: session.projectInstructionsHash ?? null }
         : {};
@@ -1355,6 +1367,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
         ...(start.checks?.length ? { checks: [...start.checks] } : {}),
         ...(metadata?.loop !== undefined ? { loop: metadata.loop } : {}),
         ...(metadata?.originalTask !== undefined ? { originalTask: metadata.originalTask } : {}),
+        ...(metadata?.reviewRequest ? { reviewRequest: metadata.reviewRequest } : {}),
         ...(metadata?.messages?.length ? { messages: [...metadata.messages] } : {}),
         ...(metadata?.continues ? { continues: metadata.continues } : {}),
         ...(turn.reasoningEffort ? { reasoningEffort: turn.reasoningEffort } : {}),

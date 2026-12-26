@@ -43,7 +43,7 @@ export type { SendTaskMessageOptions };
 
 export const sessionToolDefinition = {
   name: CANONICAL_TOOL_NAMES.SESSION,
-  description: 'List/history/close sessions; read task/root; send to delegate task.',
+  description: 'List/history/close sessions; read task/root; send to task (may edit).',
   inputSchema: {
     type: 'object',
     properties: {
@@ -88,7 +88,7 @@ export function publicSessionRecord(record: SessionRecord): SessionRecord {
 
 /**
  * Lists, pages history, closes sessions, reads tasks/roots, or sends a follow-up message to a
- * `delegate` task.
+ * task.
  * @param args - Validated session-tool arguments.
  * @param workspace - Workspace resolved by the server; direct callers default from the argument/cwd.
  * @param sendOptions - Execution options (budget, consent prompts, client name) used by action `send`.
@@ -133,6 +133,7 @@ export async function handleSession(
     const {
       checks: _checks,
       originalTask: _originalTask,
+      reviewRequest: _reviewRequest,
       nativeSessionId: _nativeSessionId,
       projectInstructionsHash: _projectInstructionsHash,
       messages: _messages,

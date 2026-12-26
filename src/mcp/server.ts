@@ -50,6 +50,7 @@ import { getHistory } from '../sessions/history/index.js';
 import type { MoveBounds } from '../sessions/migration/locks.js';
 import { openSettledState, openState, state, type OpenStateOptions } from '../sessions/state.js';
 import { readTask } from '../sessions/tasks.js';
+import type { DelegationTask } from '../sessions/task-record.js';
 import { continuedTimeoutMs } from './tools/task-message.js';
 import { composeExecutionCancellation, type ConsentPrompt } from '../execution/controller.js';
 import { CHECK_APPROVAL_REMEDY, type CheckApprovalPrompt } from '../execution/checks.js';
@@ -194,10 +195,10 @@ export function validateToolArguments(value: unknown, schema: Schema, field = 'a
 /** Bound on the client's answer to roots/list. */
 const ROOTS_TIMEOUT_MS = 5000;
 
-/** The explicit timeout the task of a `send` call was started with, within today's limit. */
-function recordedTimeoutMs(args: { task_handle?: string }): number | undefined {
+/** The task a `send` call names, or null. */
+function messagedTask(args: { task_handle?: string }): DelegationTask | null {
   const handle = args.task_handle?.trim();
-  return handle ? continuedTimeoutMs(readTask(handle)) : undefined;
+  return handle ? readTask(handle) : null;
 }
 
 export function createServer(options?: { clock?: MonotonicClock; moveBounds?: Partial<MoveBounds> }): Server {
@@ -413,6 +414,7 @@ export function createServer(options?: { clock?: MonotonicClock; moveBounds?: Pa
     const progress = createProgressReporter(server, request.params._meta?.progressToken);
     let budget: ExecutionBudget | undefined;
     let endActivity: (() => void) | undefined;
+    let messaged: DelegationTask | null = null;
     try {
       const definition = getAllCallableToolDefinitions().find(tool => tool.name === name);
       if (!definition) throw new ToolError('INPUT_LIMIT', `Unknown tool: ${name}`);
@@ -462,7 +464,8 @@ export function createServer(options?: { clock?: MonotonicClock; moveBounds?: Pa
       }
       const mode = isSessionSend ? 'async' : resolveExecutionMode(args.mode, name === CANONICAL_TOOL_NAMES.DELEGATE ? 'async' : 'sync');
       // A continued task keeps the timeout it was started with, so this call's budget must not cut it (#330).
-      const requestedMs = isSessionSend ? recordedTimeoutMs(args as { task_handle?: string }) : args.timeout_ms;
+      if (isSessionSend) messaged = messagedTask(args as { task_handle?: string });
+      const requestedMs = isSessionSend ? continuedTimeoutMs(messaged) : args.timeout_ms;
       const resolvedTimeoutMs = resolveTurnTimeout(mode, requestedMs, resolveExecutionLimits());
       budget = createExecutionBudget({
         totalBudgetMs: resolvedTimeoutMs,
@@ -487,7 +490,7 @@ export function createServer(options?: { clock?: MonotonicClock; moveBounds?: Pa
               abortSignal: extra.signal,
               ...execOptions,
               clientName: server.getClientVersion()?.name,
-              askChecks: checkApprovalPrompt(budget),
+              askChecks: checkApprovalPrompt(budget, messaged?.role === 'review' ? 'review' : 'delegate'),
             }),
             workspace,
           );
@@ -555,7 +558,12 @@ export function createServer(options?: { clock?: MonotonicClock; moveBounds?: Pa
           '',
           sanitizeHandle(typeof raw?.session_handle === 'string' ? raw.session_handle : null),
           { turn: 0, toolCount: 0, durationMs: elapsedMs, totalMs: elapsedMs, historyAvailable: false },
-          { requireEnvelope: name === CANONICAL_TOOL_NAMES.REVIEW || (name === CANONICAL_TOOL_NAMES.RUN && raw?.action === 'review') },
+          {
+            requireEnvelope:
+              name === CANONICAL_TOOL_NAMES.REVIEW ||
+              (name === CANONICAL_TOOL_NAMES.RUN && raw?.action === 'review') ||
+              messaged?.role === 'review',
+          },
         );
       }
       return { isError: true, content: [{ type: 'text', text: `${BRAND.NAME}: ${message}` }] };

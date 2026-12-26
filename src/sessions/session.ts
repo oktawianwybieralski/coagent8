@@ -275,7 +275,7 @@ export async function createSession(
 }
 
 /**
- * The record under which a `delegate` turn continues a CLI's own session: a live one of that session, or
+ * The record under which a turn of `role` continues a CLI's own session: a live one of that session, or
  * a new one when there is none. The look and the creation are one change, so servers that call this at
  * once get the same record, and its turn lease keeps their turns apart. Nobody can continue a damaged record, so
  * one counts for none.
@@ -285,12 +285,13 @@ export async function createSession(
  * @throws What {@link updateRecord} throws; nothing is stored then.
  */
 export async function continueNativeSession(
+  role: TaskRole,
   backend: string,
   workspace: string,
   nativeSessionId: string,
   known: Pick<Partial<SessionRecord>, 'model' | 'projectInstructionsHash'> = {},
 ): Promise<{ session: SessionRecord; created: boolean }> {
-  const fresh = newSessionRecord({ backend, workspace, threadId: nativeSessionId, profile: 'workspace-write', role: 'delegate' });
+  const fresh = newSessionRecord({ backend, workspace, threadId: nativeSessionId, profile: roleProfile(role), role });
   const { sessionHandle } = fresh;
   const complete = parseSession({ ...fresh, ...known }, sessionHandle);
   if (!complete) throw new Error('Invalid native session.');
