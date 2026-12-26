@@ -126,7 +126,8 @@ class Migration {
           isWritten = true;
         }
         for (const name of FOLDERS) {
-          await fences[name].raise(assertNone);
+          // An older backup is from before the export and out of date: its folder was deleted since then.
+          await fences[name].raise(assertNone, intent.previous && Date.parse(intent.previous.exportedAt!));
           // A turn can have begun between the look and the move; it shows in the record it wrote.
           if (name === 'sessions') await assertNone();
         }
@@ -206,7 +207,7 @@ class Migration {
     for (const name of FOLDERS) {
       // A folder outside that nothing connects with this migration can be in use by another data directory.
       if (isWithin(this.dataDir, this.folders[name]) || (await fences[name].isMoved())) {
-        await fences[name].raise(() => Promise.resolve(), false);
+        await fences[name].raise(() => Promise.resolve(), Infinity);
       }
     }
     if (intent?.state === 'done') return entry;

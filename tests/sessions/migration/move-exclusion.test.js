@@ -59,7 +59,7 @@ async function assertExcludes(t, data, run, isKilled) {
   return answer;
 }
 
-/** The bounds of a call that has to get the locks without a wait for their age. */
+/** For a call that finds the locks free: it fails when somebody still holds one. */
 const AT_ONCE = { bounds: { lockMs: 1000 } };
 
 async function operationsOf(t, data, run) {

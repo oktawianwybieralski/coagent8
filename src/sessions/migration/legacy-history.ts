@@ -180,9 +180,10 @@ export async function readLegacyHistory(directory: string, handle: string, files
   if (snapshot && !stored) report(files.snapshot!, replayed ? 'log-used' : 'damaged', replayed ? {} : { writtenAt });
   if (replayed?.tornLine !== undefined) report(files.log!, 'torn-line', { line: replayed.tornLine });
   if (log && (!replayed || damagedLine !== undefined)) {
+    const damage = log.content ? { line: damagedLine, lostLines: linesFrom(log.content.raw, damagedLine!) } : {};
     // What is before the damaged line is in the snapshot then.
-    if (isSnapshotEnough) report(files.log!, 'snapshot-used', log.content ? { line: damagedLine } : {});
-    else if (replayed) report(files.log!, 'damaged-line', { line: damagedLine, lostLines: linesFrom(replayed.raw, damagedLine!) });
+    if (isSnapshotEnough) report(files.log!, 'snapshot-used', damage);
+    else if (replayed) report(files.log!, 'damaged-line', damage);
     else report(files.log!, 'damaged', { writtenAt });
   }
 

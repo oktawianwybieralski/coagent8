@@ -16,7 +16,7 @@ const { createHistoryWriter } = require('../../../src/sessions/history/index.ts'
 const { canonicalPath } = require('../../../src/workspace/identity.ts');
 const { DATABASE_FILE, openDatabase } = require('../../../src/storage/database.ts');
 const { everything, useState } = require('../../helpers/current-state.cjs');
-const { interceptOperations } = require('../../helpers/disk-operations.cjs');
+const { interceptOperations, refusalOf } = require('../../helpers/disk-operations.cjs');
 const { isInUse, temporaryIn } = require('../../helpers/export-case.cjs');
 const { diskState, foldersOf, readAll } = require('../../helpers/legacy-folders.cjs');
 const { unpackDataSet } = require('../../helpers/migration-data.cjs');
@@ -378,6 +378,69 @@ test('the migration after an export reads the sessions from where they were expo
   assert.equal(readFence(own.folders.sessions).migration, readIntent(two.dataDir).id);
   assert.equal((await exportState(two)).sharedSessionsDir, undefined);
   assert.equal((await migrate(one)).isNew, false);
+});
+
+test('a folder that was deleted after an export is empty for the next migration', async () => {
+  const data = createCase(newRoot());
+  const { dataDir, folders } = data;
+  const { id } = (await migrate(data)).entry;
+  await exportState(data);
+  const backup = `${folders.history}.backup-0.8-${id}`;
+  const before = diskState(backup);
+  fs.rmSync(folders.history, { recursive: true });
+  const { entry } = await migrate(data, { isAfterExport: true });
+  assert.deepEqual(entry.counts, { session: 2, task: 1, root: 1, history: 0 });
+  assert.deepEqual(rowsOf(dataDir).history_events, []);
+  assert.deepEqual(diskState(backup), before);
+});
+
+test('a migration after an export finds the shared sessions that another directory had moved when it stopped', async () => {
+  const root = newRoot();
+  const sessionsDir = path.join(root, 'shared', 'sessions');
+  // Both before the export, because the folder then gets an old time.
+  const [one, two] = ['one', 'two'].map(name => createCase(path.join(root, name), { sessionsDir }));
+  const { id } = (await migrate(two)).entry;
+  const { exportedAt } = await exportState(two);
+  let isStopped = false;
+  const restore = interceptOperations({
+    before(operation) {
+      isStopped ||= operation.name === 'link' && operation.target.endsWith(` > ${sessionsDir}`);
+      if (isStopped) throw refusalOf(operation, 'ENOSPC');
+    },
+  });
+  await assert.rejects(migrate(one), /not every old folder could be put back/).finally(restore);
+  assert.equal(fs.existsSync(sessionsDir), false);
+  const writtenAt = name => fs.statSync(`${sessionsDir}.backup-0.8-${name}`).mtimeMs;
+  assert.ok(writtenAt(id) < Date.parse(exportedAt), 'the backup of the first migration is older than the export');
+  assert.ok(writtenAt(readIntent(one.dataDir).id) > Date.parse(exportedAt), 'the exported folder is newer, also after its rename');
+
+  assert.equal((await migrate(two, { isAfterExport: true })).entry.counts.session, 2);
+  const { counts, sharedSessions } = (await migrate(one)).entry;
+  assert.equal(counts.session, 2);
+  assert.equal(sharedSessions.isBackupMissing, false);
+});
+
+test('a migration after an export that stops between a rename and its fence goes on with its own backup', async () => {
+  const data = createCase(newRoot());
+  const { dataDir, folders } = data;
+  await migrate(data);
+  await exportState(data);
+  let isStopped = false;
+  const restore = interceptOperations({
+    before(operation) {
+      isStopped ||= operation.name === 'link' && operation.target.endsWith(` > ${folders.history}`);
+      if (isStopped) throw refusalOf(operation, 'ENOSPC');
+    },
+  });
+  await assert.rejects(migrate(data, { isAfterExport: true }), /not every old folder could be put back/).finally(restore);
+  const { id, state: step, previous } = readIntent(dataDir);
+  assert.deepEqual([step, previous.state], ['intent', 'exported']);
+  assert.equal(fs.existsSync(folders.history), false);
+  assert.equal(isFolder(`${folders.history}.backup-0.8-${id}`), true);
+
+  const { entry } = await migrate(data);
+  assert.equal(entry.id, id);
+  assert.deepEqual(entry.counts, { session: 2, task: 1, root: 1, history: 1 });
 });
 
 test('exported sessions that the user moved are read from the given folder', async () => {

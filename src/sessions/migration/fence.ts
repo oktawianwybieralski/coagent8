@@ -161,16 +161,17 @@ export class Fence {
   /**
    * Moves the folder and lets the fence stand; what is already done is left as it is.
    * @param beforeMove - Asked each time before an existing folder is moved; prevents it by throwing.
-   * @param isRecovering - Whether a backup of another migration without its folder is taken for the folder.
+   * @param since - A missing folder is replaced by the newest backup of another migration that was last written after this
+   * time, in epoch milliseconds (default: any).
    * @throws ToolError that names the folder, when the system keeps refusing or the folder keeps coming back.
    */
-  raise(beforeMove: () => Promise<void>, isRecovering = true): Promise<void> {
+  raise(beforeMove: () => Promise<void>, since = -Infinity): Promise<void> {
     return this.#inSteps(async () => {
       const place = await this.#look();
       if (typeof place === 'object') return place.migration === this.context.id ? this.#discardPrepared() : this.#meet(place);
       const hasBackup = await isFolder(this.backup);
-      if (place === 'nothing' && !hasBackup && isRecovering) {
-        const left = await this.#newestBackup();
+      if (place === 'nothing' && !hasBackup) {
+        const left = await this.#newestBackup(since);
         if (left) {
           await fs.rename(left, this.folder);
           return false;
@@ -247,12 +248,12 @@ export class Fence {
     return false;
   }
 
-  /** The backup of any migration that was written last. */
-  async #newestBackup(): Promise<string | undefined> {
+  /** The backup of any migration that was written last, if that was after `since`. */
+  async #newestBackup(since: number): Promise<string | undefined> {
     let newest: { file: string; mtimeMs: number } | undefined;
     for (const file of await this.#siblings(BACKUP)) {
       const stats = await lookAt(file);
-      if (stats?.isDirectory() && stats.mtimeMs > (newest?.mtimeMs ?? -1)) newest = { file, mtimeMs: stats.mtimeMs };
+      if (stats?.isDirectory() && stats.mtimeMs > (newest?.mtimeMs ?? since)) newest = { file, mtimeMs: stats.mtimeMs };
     }
     return newest?.file;
   }

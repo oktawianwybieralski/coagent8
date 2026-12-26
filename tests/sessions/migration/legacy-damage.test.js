@@ -276,7 +276,7 @@ for (const { name, files, events, findings = [], isLoaded = false } of [
     name: 'a damaged line and a snapshot that reaches further',
     files: { [LOG]: damaged, [SNAPSHOT]: snapshotOf(COMBINED, 5) },
     events: COMBINED,
-    findings: [[LOG, 'snapshot-used', { line: 4 }]],
+    findings: [[LOG, 'snapshot-used', { line: 4, lostLines: 2 }]],
   },
   {
     name: 'a damaged line in a log that was begun next to its snapshot',

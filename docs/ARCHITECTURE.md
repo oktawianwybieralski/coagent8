@@ -901,7 +901,7 @@ checks that. It puts these names on the disk:
 
 The sequence runs under two [locks of the operating system](#locks-of-the-operating-system), first the one of the data
 directory and then the one beside the sessions folder, because several data directories can share that one. Another
-process gives up after 2 minutes with `SESSION_BUSY` and has changed nothing. The steps are:
+process waits up to 2 minutes for each of them, then gives up with `SESSION_BUSY` and has changed nothing. The steps are:
 
 1. Wait up to 30 s for running work, which is read from activity files, sessions, tasks and claims, and until the last
    write is 5 s old.
@@ -977,6 +977,8 @@ aside, and a migration with a new id begins. If that one is undone, the state is
 The `exported` state records the folders that got the data. The migration after it refuses to begin when it is to read another
 sessions folder while the recorded one still exists, because the sessions in that one would be left out; both are named. When
 the recorded one is gone, the user has moved it, and the given folder is read.
+A folder that is missing then is empty, unless there is a backup of it that was last written after the export. Such a
+backup is of another data directory that was interrupted while it moved the shared sessions folder.
 
 ### History
 
