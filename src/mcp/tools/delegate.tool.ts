@@ -1,5 +1,5 @@
 /**
- * The `delegate` tool (`DELEGATE-001w`): another backend makes a change in the workspace, and
+ * The `delegate` tool (`DELEGATE-001w`): another agent makes a change in the workspace, and
  * the result reports what the server observed changing, separate from the worker's report.
  *
  * @packageDocumentation

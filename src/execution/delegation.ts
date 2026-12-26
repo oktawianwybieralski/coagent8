@@ -1244,7 +1244,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     };
     /** Whether the final state was stored; a reader cannot learn the end when it was not. */
     let finalStored = false;
-    /** Never rejects: a waiter must learn the end, and nobody awaits this but the shutdown. */
+    /** Never rejects: a waiter must learn the end, also when it could not be stored. */
     const finish = async (update: Pick<DelegationTask, 'state' | 'result' | 'sessionHandle' | 'review' | 'resumeAfter'>) => {
       if (!task) return;
       // A review's CLI session can belong to its copy of the change, which is gone.

@@ -2297,7 +2297,8 @@ form counted from the error, `resumeAfter`. A `rate_limited` task's session stay
 `resumeAfter` (bounded to at most 8 days past `lastUsedAt`) plus the normal 2-hour idle lifetime,
 both on read and in the expiration sweep, and `resumeAfter` is preserved if a later start fails
 before the backend turn runs. The task text says when the limit resets and to continue the
-task with `session` (`action: "send"` and `task_handle`), or to choose another backend; nothing
+task with `session` (`action: "send"` and `task_handle`) when its record holds the request, otherwise to
+call the tool again with its `session_handle`, or to choose another backend; nothing
 resumes it automatically.
 
 `session` with `action: "send"` accepts running `delegate` tasks and ended tasks of every role. A
@@ -2347,9 +2348,11 @@ gets a new round through the async start of `review`, with the recorded target, 
 `checks`: the target is collected and the checks run again under the same consent, and the verdict comes from that
 round alone. The messages are part of the review instructions and so of the repeat check, so an unchanged tree is not
 answered with the old verdict. The reviewer also gets the P1 and P2 findings of the last round that
-judged the change, and of the rounds after it that stopped, as data to verify, which no message can
-waive; an earlier record that cannot be read is named in a warning. What follows on sessions, roots,
-successors and `request_id` holds for every role.
+judged the whole change (a complete answer with COVERAGE: COMPLETE), and of the rounds after it, as data
+to verify, which no message can waive; an earlier record that cannot be read is named in a warning.
+What follows on successors, `request_id`, roots, model and effort holds for every role. Continuing the
+CLI's session through `nativeSessionId` and seeding a new one hold for `delegate` and `consult`; a
+`review` whose session record cannot be used starts a new session with the full review request.
 
 For an ended `delegate` task, `send` (`delivery: "continued"`) runs through the same server
 execution setup, consent, price limit, writer claim, nested-turn refusal, job helper requirement

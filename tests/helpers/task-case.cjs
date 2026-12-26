@@ -6,9 +6,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
-/** What a test of asynchronous tasks with the CLI fixtures starts from; load it before any module under `src`. */
+/** What a test of asynchronous tasks with the CLI fixtures starts from. */
 
-/** Points the data, the end notes and the fixtures' captures of this process into `dir`. */
+/**
+ * Points the data, the end notes and the fixtures' captures of this process into `dir`. Call it before the
+ * Codex adapter is loaded, which reads `CODEX_CONFIG_PATH` then.
+ */
 function useTaskDirectory(dir) {
   process.env.coagent8_DIR = path.join(dir, 'data');
   process.env.coagent8_END_NOTES_DIR = path.join(dir, 'notes');
@@ -54,7 +57,7 @@ function lastTurn(backend) {
   return { prompt: seen.prompt, resumed: after(seen.args, '--conversation') };
 }
 
-/** How each fixture is made to end a turn; what is not listed here a fixture cannot do. */
+/** How each fixture is made to end a turn; the Claude one has no scenario for a provider's limit. */
 const ENDINGS = {
   codex: {
     completed: {},

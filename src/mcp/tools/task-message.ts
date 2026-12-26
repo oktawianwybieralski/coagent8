@@ -82,7 +82,7 @@ function seededRequest(role: TaskRole, originalTask: string, earlierMessages: re
 
 /**
  * The P1 and P2 findings a new review round has to check again: those of the last round that judged the
- * change, and what later rounds reported before they stopped.
+ * whole change, and what later rounds reported.
  * @param warnings - Gets a warning when an earlier round cannot be read any more.
  */
 function earlierFindings(last: DelegationTask, warnings: string[]): string {
@@ -90,7 +90,8 @@ function earlierFindings(last: DelegationTask, warnings: string[]): string {
   for (let round = last; ;) {
     const findings = blockingFindings(round.result?.text ?? '');
     if (findings) found.add(findings);
-    if (round.review?.verdict === 'READY' || round.review?.verdict === 'BLOCKED' || !round.continues) break;
+    // A BLOCKED can also come from an answer that was cut off or did not cover the change.
+    if ((round.review?.judged && round.review.coverage === 'COMPLETE') || !round.continues) break;
     let earlier: DelegationTask | null = null;
     try {
       earlier = readTask(round.continues);

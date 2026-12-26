@@ -2,8 +2,7 @@
  * State Envelope verdict gate for review responses.
  *
  * @remarks
- * AI-to-AI communication between Author (Antigravity) and Reviewer (Codex) uses structured envelopes.
- * The reviewer answers with:
+ * A reviewer, on any backend, answers with a structured envelope:
  *
  * ```text
  * REVIEW: <turn>
@@ -26,8 +25,8 @@
  * truncation, changed snapshot or workspace, or an incomplete envelope makes the server verdict
  * `BLOCKED`. Errors, refusals before the turn, timeouts, cancellations and rate limits where no
  * turn was judged report `NOT_RUN` (`#284`). A required check reported `NOT_RUN` does not block
- * in either `reviewer_checks` mode: READY then says which checks did not run, and the author and
- * CI run them (rule 13). A reviewer with `reviewer_checks: "none"` is only told not to run
+ * in either `reviewer_checks` mode: READY then names it, or only says that the reviewer ran no
+ * checks when the server ran some, and the author and CI run it (rule 13). A reviewer with `reviewer_checks: "none"` is only told not to run
  * project checks.
  *
  * @packageDocumentation
@@ -109,7 +108,7 @@ export interface ReviewGateContext {
  * @param completion - The turn's completion evidence; without it only a model-written
  * `END_REVIEW` terminates the envelope.
  * @returns The server verdict and, when blocked, every cause; a reviewer READY it overrides is
- * named, and a READY names the required checks that did not run.
+ * named, and a READY says when required checks were reported as not run.
  * @remarks Literal P1/P2 markers, P1/P2 finding headers without brackets, partial coverage
  * and malformed/truncated output block.
  * With context, input must be complete and the verified workspace/snapshot unchanged

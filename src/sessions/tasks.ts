@@ -36,7 +36,7 @@ export const MAX_TASK_MESSAGE_BYTES = 64 * 1024;
 export const MAX_STORED_TASK_CHAIN_BYTES = 512 * 1024;
 /** Maximum number of follow-up messages in one task chain (#330). */
 export const MAX_TASK_MESSAGES = 100;
-/** Finished records older than this are removed when a new task starts. */
+/** Finished records older than this are removed when a new task starts, a `rate_limited` one not before its own deadline. */
 const TASK_RETENTION_MS = 7 * 24 * 3600 * 1000;
 
 /**

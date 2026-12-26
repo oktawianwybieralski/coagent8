@@ -4,9 +4,9 @@
  *
  * @remarks
  * Later turns get no consent form, because the call that could ask has ended: a model that needs
- * approval ends the loop with `needs_input`, and the change stays for the caller. Every round runs
- * the checks and the review again, because a later change invalidates earlier evidence. Findings
- * are returned to the worker as leads; nothing here merges or commits.
+ * approval ends the loop with `needs_input`, and the change stays for the caller. Every round starts
+ * the checks again, and the review once they pass, because a later change invalidates earlier
+ * evidence. Findings are returned to the worker as leads; nothing here merges or commits.
  *
  * @packageDocumentation
  */

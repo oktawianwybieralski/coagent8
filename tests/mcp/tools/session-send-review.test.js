@@ -103,6 +103,25 @@ test('the target is collected again, and a round that judged nothing passes the 
   for (const text of ['b.ts', 'First message', 'Second message', P1, P2]) assert.ok(prompt.includes(text), text);
 });
 
+for (const [name, answer] of [
+  ['cut off', envelope('BLOCKED').split('\nCHECKS')[0]],
+  ['partial', envelope('BLOCKED').replace('COMPLETE', 'PARTIAL')],
+]) {
+  test(`a round with a ${name} answer and no finding passes the earlier findings on`, async () => {
+    await saveConfig({ ...CONFIG, review: { maxContinuations: 0 } });
+    const repo = newRepo();
+    replies(envelope('BLOCKED', P2));
+    const first = await finishedTask(await review(repo));
+    replies(answer);
+    const second = await sent(first, repo, 'First message');
+    assert.equal(second.review.verdict, 'BLOCKED');
+    assert.doesNotMatch(second.result.text, /No test covers it/);
+    replies(envelope('READY'));
+    await sent(second, repo, 'Second message');
+    assert.ok(lastTurn('codex').prompt.includes(P2));
+  });
+}
+
 test('the recorded target and reviewer_checks are used, not the defaults', async () => {
   const repo = newRepo();
   const first = await finishedTask(await review(repo, { scope: 'HEAD', reviewer_checks: 'run' }));

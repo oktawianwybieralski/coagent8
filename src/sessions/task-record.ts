@@ -89,6 +89,9 @@ export interface DelegationTask {
     verdict: ReviewVerdict;
     reason?: string;
     snapshot?: string;
+    /** Whether the answer was a complete, uncut envelope; absent when none was evaluated. */
+    judged?: boolean;
+    coverage?: 'COMPLETE' | 'PARTIAL';
   };
   /** The complete result as the tool formats it, written before the state turns terminal. */
   result?: { text: string; isError: boolean };

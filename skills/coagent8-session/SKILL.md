@@ -19,7 +19,7 @@ description: List CoAgent8 sessions, read a session's history, close a session o
   - A client's permission for `session` also covers these turns, including those that edit files.
 - Continue: call consult, review or delegate again with the same `session_handle`. That
   keeps the other agent's context; a call without it starts from nothing. A
-  review on Claude Code or agy is the exception: each review runs in a new
+  review on Claude Code or agy is the exception: a review normally runs in a new
   copy, where these CLIs start a fresh session.
 - Cancel: call `cancel` with `session_handle` to stop the running turn (the
   session is not closed), `task_handle` to stop one async task, or `root_handle` to

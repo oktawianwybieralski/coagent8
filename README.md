@@ -383,8 +383,8 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   `checks`, the CLI's own session id (not for a `review`) and task metadata even when
   `coagent8_HISTORY=off`. A later `send` uses that id to continue the CLI's
   session after the session handle expired; closing the session removes it.
-  Finished records are pruned after seven days (or, for `rate_limited` tasks
-  with `resumeAfter`, after `resumeAfter` capped at eight days plus two hours).
+  Finished records are pruned after seven days, those of `rate_limited` tasks with
+  `resumeAfter` also not before `resumeAfter` (capped at eight days) plus two hours.
   Calling `session` with `action: "close"` and `delete_history: true` removes
   the stored text, the reviewed target and delivered or queued follow-up messages
   from that session's finished task records (also when `coagent8_HISTORY=off`); a
@@ -485,7 +485,7 @@ reason.
 | Tool | Purpose |
 | --- | --- |
 | `consult` | A second opinion on a question, design, plan or bug; optional architecture, debugging or implementation analysis; synchronous by default, or `mode: "async"` for a task handle |
-| `review` | An independent review of Git changes with a verdict CoAgent8 derives; the reviewer reads the whole change itself in one turn (0.8.2), and `checks` CoAgent8 runs first (0.8.0); synchronous by default, or `mode: "async"` for a task handle whose result includes the verdict |
+| `review` | An independent review of Git changes with a verdict CoAgent8 derives; the reviewer reads the whole change itself (0.8.2), with more turns only when it reports partial coverage, and `checks` CoAgent8 runs first (0.8.0); synchronous by default, or `mode: "async"` for a task handle whose result includes the verdict |
 | `delegate` (0.8.0) | Another agent makes a code change in the workspace, asked to keep to the `scope` paths (changes outside them are reported, not prevented) and to run `checks`; with `loop: true` CoAgent8 runs the checks and an independent review and returns failures to the agent. The call returns once the agent runs, with a task handle and a `wait` command; `mode: "sync"` waits instead; the result adds the files CoAgent8 saw change in Git, with warnings for changes outside the scope, to files that already had uncommitted changes, and commits. Agents in a work tree must have disjoint `scope`s: an overlapping start is refused, and no `scope` or `loop: true` takes the whole work tree. `root_handle` puts agents under one budget; it never commits |
 | `doctor` | Models, efforts, output prices, defaults and approval per backend; `scope: "health"` checks installation, versions, sign-in and quota; `detail: "full"` returns data |
 | `session` | List the workspace's sessions (`mine: true` for your own), page a session's history (`cursor` and `limit`, from the start or with `from: "end"` from the latest events) or its messages only, read a task with its progress (latest events, the tool running now, files changed so far; `rate_limited` with the reset time), send a follow-up message to an ended async `consult`, `review` or `delegate` task, or to a running `delegate` task, without restating it, or close a session |
