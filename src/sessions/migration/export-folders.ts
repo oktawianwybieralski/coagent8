@@ -23,6 +23,7 @@ import { SESSION_LIMIT, TOTAL_LIMIT, type History } from '../history/types.js';
 import { DamagedRecordError, type StateStore } from '../record-store.js';
 import type { ExportContent, ExportFinding } from './export-entry.js';
 import { historySteps, TABLES } from './import-item.js';
+import type { LegacyKind } from './legacy-files.js';
 import { readLegacyHistory } from './legacy-history.js';
 import { IS_VALID, ROOTS, readLegacyState, type LegacyFolders, type LegacyHistory, type LegacyRecord } from './legacy.js';
 
@@ -242,7 +243,8 @@ export class FolderExport {
       }
       if (!isSame || !kind) {
         const what = kind ? `${kind} ${handle}` : `file ${item.type === 'finding' ? item.file : handle}`;
-        throw new ToolError('PROTOCOL_ERROR', `The ${what} came back from the exported folders different from the database.`);
+        const cause = kind && handle && item.writtenAt !== undefined ? this.#coarseTimes(kind, handle, item.writtenAt) : '';
+        throw new ToolError('PROTOCOL_ERROR', `The ${what} came back from the exported folders different from the database.${cause}`);
       }
       read[kind]++;
       await nextLoop();
@@ -254,6 +256,14 @@ export class FolderExport {
       );
     }
     return findings;
+  }
+
+  /** What to add to the error about an item, when its file has a time in whole seconds and the database another one. */
+  #coarseTimes(kind: LegacyKind, handle: string, writtenAt: number): string {
+    const stored =
+      kind === 'history' ? this.#histories().find(row => row.handle === handle)?.updated_at : this.#recordFile(kind, handle).writtenAt;
+    if (writtenAt === stored || writtenAt % 1000 !== 0) return '';
+    return ' The likely cause is a disk that keeps file times only in whole seconds, such as HFS+ or ext3. Move the data directory to a disk with exact times and export it there.';
   }
 
   async #isHistorySame({ handle, history, writtenAt }: LegacyHistory, hasSnapshot: boolean, findings: ExportFinding[]): Promise<boolean> {

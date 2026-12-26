@@ -120,6 +120,11 @@ export interface OpenDatabaseOptions extends FileLockOptions {
   readOnly?: boolean;
   /** Create a database that does not exist (default: true unless `readOnly`). */
   create?: boolean;
+  /**
+   * Open for a short look that leaves no file behind, also when the schema lacks a step. It implies `readOnly`. Without a
+   * log beside the database, changes that another process makes meanwhile are not noticed.
+   */
+  inspect?: boolean;
   /** The schema to apply (default: {@link SCHEMA_STEPS}). */
   steps?: readonly SchemaStep[];
   /** What a database that this call creates holds from the start (default: nothing). */
@@ -467,12 +472,14 @@ export class Database {
 }
 
 /** Opens a connection to an existing file and sets what SQLite does not store in it. */
-async function connect(file: string, readOnly: boolean, wait: StorageWait): Promise<DatabaseSync> {
+async function connect(file: string, readOnly: boolean, wait: StorageWait, isImmutable = false): Promise<DatabaseSync> {
   assertSafeSqlite(process.versions.sqlite);
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
   // Without a mode, SQLite creates a file that disappeared since it was checked.
   const url = pathToFileURL(file);
   url.searchParams.set('mode', readOnly ? 'ro' : 'rw');
+  // Otherwise a connection that only reads creates the side files and cannot remove them (measured with SQLite 3.53).
+  if (isImmutable) url.searchParams.set('immutable', '1');
   const connection = new DatabaseSync(url, { readOnly, timeout: 0 });
   try {
     // Every statement on a new connection, whatever it reads, can meet the recovery by another process.
@@ -725,6 +732,20 @@ async function createDatabase(file: string, wait: StorageWait, options: OpenData
 }
 
 /**
+ * Refuses a place for a database that several computers can share.
+ * @param directory - An existing directory: the one of `file`, or the nearest one above it.
+ * @throws DatabaseError `network`; `unavailable` when the system does not tell; `missing` without the directory. The
+ * errors of the file system and of `wait` as they are.
+ */
+export async function assertLocal(file: string, directory: string, wait: StorageWait): Promise<void> {
+  const filesystem = await networkFilesystem(directory, wait).catch((err: NodeJS.ErrnoException) => {
+    if (err instanceof MountListError) throw unavailableDatabase(file, err.message, err);
+    throw err.code === 'ENOENT' ? missingDatabase(file, err) : err;
+  });
+  if (filesystem) throw networkDatabase(file, filesystem);
+}
+
+/**
  * Opens the database of a data directory, and creates it when there is none.
  *
  * @param dataDir - The data directory.
@@ -734,7 +755,7 @@ async function createDatabase(file: string, wait: StorageWait, options: OpenData
  * @throws `LockTimeoutError`, or ToolError `ABORTED` or `TIMEOUT`, when the wait ends first.
  */
 export async function openDatabase(dataDir: string, options: OpenDatabaseOptions = {}): Promise<Database> {
-  const { readOnly = false, create = !readOnly, steps = SCHEMA_STEPS, content, acceptRetired } = options;
+  const { inspect = false, readOnly = inspect, create = !readOnly, steps = SCHEMA_STEPS, content, acceptRetired } = options;
   const directory = path.resolve(dataDir);
   const file = path.join(directory, DATABASE_FILE);
   let wait = storageWait(options);
@@ -745,11 +766,7 @@ export async function openDatabase(dataDir: string, options: OpenDatabaseOptions
   assertSafeSqlite(process.versions.sqlite);
   try {
     if (create && !readOnly) await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-    const filesystem = await networkFilesystem(directory, wait).catch((err: NodeJS.ErrnoException) => {
-      if (err instanceof MountListError) throw unavailableDatabase(file, err.message, err);
-      throw err.code === 'ENOENT' ? missingDatabase(file, err) : err;
-    });
-    if (filesystem) throw networkDatabase(file, filesystem);
+    await assertLocal(file, directory, wait);
 
     let found = await lookAt(file);
     if (!found) {
@@ -774,7 +791,9 @@ export async function openDatabase(dataDir: string, options: OpenDatabaseOptions
       await removeLeftovers(file, found);
     }
 
-    const connection = await connect(file, readOnly, wait);
+    // With a log its side files exist, and the database alone can lack the last commits.
+    const isImmutable = inspect && (await lookAt(`${file}-wal`)) === null;
+    const connection = await connect(file, readOnly, wait, isImmutable);
     const check = connectionCheck(file, file, found, connection, steps, acceptRetired);
     try {
       // Without fullfsync a sync on macOS leaves the content in the cache of the drive.
@@ -783,7 +802,7 @@ export async function openDatabase(dataDir: string, options: OpenDatabaseOptions
         unlessBusy(() => {
           if (pragma(connection, 'application_id') !== APPLICATION_ID) throw foreignDatabase(file);
           const version = check.all();
-          if (readOnly && version < targetVersion(steps)) throw olderDatabase(file, version);
+          if (readOnly && !inspect && version < targetVersion(steps)) throw olderDatabase(file, version);
           return version;
         }),
       );

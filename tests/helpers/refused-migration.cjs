@@ -51,7 +51,8 @@ async function assertRefusalsHarmless(t, root, code, refusalFrom) {
     assertOneAuthority(data, message);
     if (error && !hasDatabase(data.dataDir)) {
       // Only a step of the undo that is refused as well leaves something behind, and the error says so.
-      if (!/not every old folder could be put back/.test(error.message)) {
+      if (/migration\.json could not be removed/.test(error.message)) assert.deepEqual(contentsOf(data.folders), contents, message);
+      else if (!/not every old folder could be put back/.test(error.message)) {
         undone++;
         assert.deepEqual(contentsOf(data.folders), contents, message);
         assert.equal(fs.existsSync(path.join(data.dataDir, 'migration.json')), false, message);

@@ -12,7 +12,9 @@ const { diskState, foldersOf } = require('../../helpers/legacy-folders.cjs');
 const { unpackDataSet } = require('../../helpers/migration-data.cjs');
 const { startWorker, startWorkers } = require('../../helpers/worker.cjs');
 const {
+  ROOT,
   SESSIONS,
+  TASK,
   ageFolders,
   assertMigrated,
   assertOneAuthority,
@@ -20,11 +22,13 @@ const {
   createCase,
   hasDatabase,
   isFolder,
+  linkFolder,
   migrate,
   namesIn,
   readFence,
   readIntent,
   rowsOf,
+  writeOld,
 } = require('../../helpers/migration-case.cjs');
 
 const WORKER = path.join(__dirname, '../../fixtures/migration/migrate-worker.cjs');
@@ -330,4 +334,103 @@ test('a fence that was deleted is put back', async () => {
   fs.rmSync(data.folders.delegations);
   assert.equal((await migrate(data)).isNew, false);
   assertMigrated(data, { rows: rowsOf(data.dataDir), contents });
+});
+
+test('a link with the name of a record whose target is gone counts as damaged, and the rest is imported', async () => {
+  const data = createCase(newRoot());
+  const { sessions, delegations, history } = data.folders;
+  const links = [
+    [sessions, SESSIONS[1], '.json'],
+    [delegations, TASK, '.json'],
+    [path.join(delegations, 'roots'), ROOT, '.json'],
+    [history, SESSIONS[1], '.jsonl'],
+  ];
+  for (const [folder, handle, extension] of links) {
+    fs.rmSync(path.join(folder, handle + extension), { force: true });
+    linkFolder(path.join(folder, handle + extension), path.join(data.dataDir, 'nowhere', 'gone'));
+  }
+  const { entry } = await migrate(data, { bounds: { quietMs: 0 } });
+  assert.deepEqual(
+    entry.findings.others.map(({ kind, handle, reason }) => [kind, handle, reason]),
+    [
+      ['session', SESSIONS[1], 'damaged'],
+      ['task', TASK, 'damaged'],
+      ['root', ROOT, 'damaged'],
+      ['history', SESSIONS[1], 'damaged'],
+    ],
+  );
+  assert.deepEqual(entry.counts, { session: 2, task: 1, root: 1, history: 1 });
+});
+
+test('a folder with the name of a record is no obstacle, also through a link', async () => {
+  const data = createCase(newRoot());
+  const { sessions, delegations } = data.folders;
+  const names = [path.join(sessions, `syn_sess_${'e'.repeat(24)}.json`), path.join(delegations, `task_${'e'.repeat(32)}.json`)];
+  fs.mkdirSync(names[0]);
+  const target = path.join(data.dataDir, 'target');
+  fs.mkdirSync(target);
+  fs.symlinkSync(target, names[1], process.platform === 'win32' ? 'junction' : 'dir');
+  const { entry } = await migrate(data, { bounds: { quietMs: 0 } });
+  assert.deepEqual(
+    entry.findings.others.map(({ file, reason }) => [file, reason]),
+    names.map(name => [path.basename(name), 'not-a-file']),
+  );
+});
+
+test('a foreign file that is met while nothing is moved gives its own reason, without backups that do not exist', async t => {
+  const data = createCase(newRoot());
+  // Right after the intent, when no folder is moved yet.
+  const { operations } = await (await startWorker(t, WORKER)).call('migrate', createCase(newRoot()));
+  const killAfter = operations.find(({ name, target }) => name === 'rename' && target.endsWith('migration.json')).n;
+  await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...data, killAfter }), /the worker ended/);
+  const { sessions, history } = data.folders;
+  fs.rmSync(history, { recursive: true });
+  fs.writeFileSync(history, 'mine');
+  await assert.rejects(migrate(data), err => {
+    assert.ok(err.message.includes(`There is a file at "${history}"`), err.message);
+    assert.doesNotMatch(err.message, /backup|put back/);
+    return true;
+  });
+  assert.equal(isFolder(sessions), true);
+  assert.equal(fs.readFileSync(history, 'utf8'), 'mine');
+  assert.deepEqual(namesIn(data.dataDir), ['delegations', 'history', 'sessions']);
+});
+
+test('migration.json says at the end what was taken over and found, with a bounded number of names', async () => {
+  const data = createCase(newRoot());
+  const { sessions, delegations } = data.folders;
+  for (let n = 0; n < 60; n++) writeOld(path.join(sessions, `${String(n).padStart(3, '0')}.txt`), '');
+  writeOld(path.join(delegations, `${TASK}.json.starting`), '{}');
+  ageFolders(data.folders);
+  const { entry } = await migrate(data);
+  const { report } = readIntent(data.dataDir);
+  assert.deepEqual(report.counts, entry.counts);
+  assert.deepEqual(report.findings.byReason, { claim: 1, 'unknown-name': 60 });
+  assert.deepEqual(report.findings.named, entry.findings.others.slice(0, 50));
+  assert.equal(report.sharedSessions, undefined);
+
+  // A file without the report, as an earlier build wrote it, stays valid; one with a damaged report does not.
+  const file = path.join(data.dataDir, 'migration.json');
+  const { report: _report, dataDirectory: _directory, ...older } = readIntent(data.dataDir);
+  fs.writeFileSync(file, JSON.stringify(older));
+  assert.equal((await migrate(data)).isNew, false);
+  fs.writeFileSync(file, JSON.stringify({ ...older, report: { counts: {} } }));
+  await assert.rejects(migrate(data), /migration\.json" is not valid/);
+});
+
+test('names of the greatest length do not make migration.json longer than what is read', async () => {
+  const data = createCase(newRoot());
+  await migrate(data);
+  const finding = { type: 'finding', folder: 'sessions', file: '\u0001'.repeat(255), reason: 'unknown-name' };
+  const intent = readIntent(data.dataDir);
+  intent.report.findings.named = Array.from({ length: 50 }, () => finding);
+  fs.writeFileSync(path.join(data.dataDir, 'migration.json'), JSON.stringify(intent, null, 2));
+  assert.equal((await migrate(data)).isNew, false);
+});
+
+test('the report says that another data directory shares the sessions folder', async () => {
+  const [one, two] = createSharing();
+  const { entry } = await migrate(one);
+  await migrate(two);
+  assert.deepEqual(readIntent(two.dataDir).report.sharedSessions, { migration: entry.id, isBackupMissing: false });
 });

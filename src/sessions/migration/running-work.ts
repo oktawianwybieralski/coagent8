@@ -118,18 +118,18 @@ export class WorkOnFiles {
     let work = pid === undefined ? undefined : `a server of an older version (process ${pid}) is working`;
     let newest = 0;
     const written = async (target: string) => {
-      const time = (await lastWrite(target))?.mtimeMs ?? 0;
-      newest = Math.max(newest, time);
-      return time;
+      const stats = await lastWrite(target);
+      newest = Math.max(newest, stats?.mtimeMs ?? 0);
+      return stats;
     };
     const visit = async (directory: string, kinds: { what: string; files: (typeof RECORD_FILES)['tasks']; holderIn: HolderIn }[]) => {
       await written(directory);
       for (const { name } of await listFolder(directory)) {
         const file = path.join(directory, name);
-        const mtimeMs = await written(file);
+        const stats = await written(file);
         const kind = kinds.find(({ files }) => handleIn(name, files) !== undefined);
-        if (!kind || work) continue;
-        const holder = await this.#holder(file, mtimeMs, kind.files.limit, kind.holderIn);
+        if (!kind || work || !stats?.isFile()) continue;
+        const holder = await this.#holder(file, stats.mtimeMs, kind.files.limit, kind.holderIn);
         if (holder) work = `the ${kind.what} ${handleIn(name, kind.files)} is still running in process ${String(holder.pid)}`;
       }
     };

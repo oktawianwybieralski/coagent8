@@ -546,7 +546,14 @@ test('a database of another program, a newer schema and a retired database are r
   const other = raw(t, dataDir);
   const refusals = [
     [2000, isRefusal('newer', 'PROTOCOL_ERROR', /newer version of CoAgent8 \(schema 2000\).*Update CoAgent8/)],
-    [-1, isRefusal('retired', 'PROTOCOL_ERROR', /exported to an older version.*Continue with that older version/)],
+    [
+      -1,
+      isRefusal(
+        'retired',
+        'PROTOCOL_ERROR',
+        /export to an older version.*has finished, continue with that older version.*still runs or was taken back.*interrupted, repeat it/,
+      ),
+    ],
   ];
   for (const [version, refusal] of refusals) {
     other.exec(`PRAGMA user_version = ${version}`);
@@ -570,7 +577,7 @@ test('only with its option a retired database opens, unchanged, and can be put i
   assert.equal(await pragma(exporter, 'synchronous'), 2, 'its commits are on the disk when they return');
   assert.equal(await pragma(exporter, 'fullfsync'), 1, 'also on macOS');
   assert.equal(await exporter.transact(prepare => replaceVersion(prepare, -1)), 1000);
-  const refusal = isRefusal('retired', 'PROTOCOL_ERROR', /exported to an older version/);
+  const refusal = isRefusal('retired', 'PROTOCOL_ERROR', /export to an older version/);
   await assert.rejects(put(server, 'late'), refusal);
   await assert.rejects(openDatabase(dataDir), refusal);
 
@@ -1028,4 +1035,25 @@ test('node:sqlite is loaded by the first database, not by the module', () => {
     { encoding: 'utf8', windowsHide: true },
   );
   assert.equal(child.stdout.trim(), '[false,true]', child.stderr);
+});
+
+test('a database that is only inspected gets no file beside it, and its log is read when there is one', async () => {
+  const dataDir = dataDirectory();
+  const read = async () => {
+    const database = await openDatabase(dataDir, { inspect: true });
+    try {
+      assert.throws(() => database.readNow(prepare => prepare("INSERT INTO meta VALUES ('y', 'z')").run()));
+      return database.readNow(prepare => prepare('SELECT count(*) AS n FROM meta').get().n);
+    } finally {
+      database.close();
+    }
+  };
+  await assert.rejects(read(), isRefusal('missing', 'PROCESS_ERROR', /does not exist/));
+  const server = await openDatabase(dataDir);
+  await server.transact(prepare => prepare("INSERT INTO meta (key, value) VALUES ('x', 'y')").run());
+  assert.equal(await read(), 1);
+  server.close();
+  const before = fs.readdirSync(dataDir);
+  assert.equal(await read(), 1);
+  assert.deepEqual(fs.readdirSync(dataDir), before);
 });

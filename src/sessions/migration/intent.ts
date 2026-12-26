@@ -3,7 +3,7 @@
  * its data was exported again.
  *
  * @remarks
- * It holds only what the disk cannot tell. Where an interrupted migration stopped is seen from the folders,
+ * Of the progress it holds only what the disk cannot tell. Where an interrupted migration stopped is seen from the folders,
  * their backups and the database.
  *
  * @packageDocumentation
@@ -11,11 +11,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ToolError } from '../../contracts/error.js';
+import { hasDatabase } from '../../storage/database.js';
 import { atomicWrite } from '../../storage/lock.js';
 import { canonicalPath, isSameOrInside } from '../../workspace/identity.js';
 import { isFolders, isObject, isText } from './entry.js';
 import { readText } from './legacy-files.js';
+import { fencesOf, isAnyMoved } from './fence.js';
 import type { LegacyFolders } from './legacy.js';
+import { isReport, type MigrationReport } from './report.js';
 
 /** What `migration.json` says. */
 export interface MigrationIntent {
@@ -33,18 +36,26 @@ export interface MigrationIntent {
   exportedAt?: string;
   /** The exported state this migration takes back; its undo returns to that. */
   previous?: MigrationIntent;
+  /**
+   * The real path of the data directory. Without it, the parent of `delegations` counts as that, which is wrong when
+   * that folder is a link.
+   */
+  dataDirectory?: string;
   /** Absolute paths of the folders of 0.8, which hold a fence once they are moved; with `exported` those that got the data. */
   folders: LegacyFolders;
+  /** What the migration took over and found, from its end on. */
+  report?: MigrationReport;
 }
 
-const MAX_BYTES = 64 * 1024;
+/** A report names up to 50 files, each with up to 255 characters that JSON can write as six bytes. */
+const MAX_BYTES = 512 * 1024;
 const MIGRATION_ID = /^[\w-]{1,80}$/;
 
 const fileIn = (dataDir: string) => path.join(dataDir, 'migration.json');
 
 function isIntent(value: unknown): value is MigrationIntent {
   if (!isObject(value)) return false;
-  const { schemaVersion, id, state, startedAt, exportedAt, previous, folders } = value;
+  const { schemaVersion, id, state, startedAt, exportedAt, previous, dataDirectory, folders, report } = value;
   const isState = state === 'intent' || state === 'done' || (state === 'exported' && isText(exportedAt));
   return (
     schemaVersion === 1 &&
@@ -52,6 +63,8 @@ function isIntent(value: unknown): value is MigrationIntent {
     isState &&
     isText(startedAt) &&
     isFolders(folders) &&
+    (dataDirectory === undefined || (isText(dataDirectory) && path.isAbsolute(dataDirectory))) &&
+    (report === undefined || isReport(report)) &&
     (previous === undefined || (isIntent(previous) && previous.state === 'exported'))
   );
 }
@@ -81,6 +94,17 @@ export async function readIntent(dataDir: string): Promise<MigrationIntent | nul
   );
 }
 
+/**
+ * What the data directory is at: `migration.json`, but a migration after an export that has moved nothing counts as
+ * that export. Its undo leaves the file like this when the disk is too full to write it.
+ */
+export async function currentIntent(dataDir: string): Promise<MigrationIntent | null> {
+  const intent = await readIntent(dataDir);
+  if (intent?.state !== 'intent' || !intent.previous || (await hasDatabase(dataDir))) return intent;
+  const fences = fencesOf(intent.folders, { id: intent.id, dataDir, refusedMs: 0 });
+  return (await isAnyMoved(fences)) ? intent : intent.previous;
+}
+
 /** Stores `migration.json`; it survives a power loss once the call returned. */
 export function writeIntent(dataDir: string, intent: MigrationIntent): Promise<void> {
   return atomicWrite(fileIn(dataDir), `${JSON.stringify(intent, null, 2)}\n`, { isDurable: true });
@@ -91,7 +115,7 @@ export function removeIntent(dataDir: string): Promise<void> {
 }
 
 /** The real path of a folder that may not exist: two spellings of a shared folder have to give one lock and one backup. */
-async function realLocation(location: string): Promise<string> {
+export async function realLocation(location: string): Promise<string> {
   const absolute = path.resolve(location);
   try {
     return await fs.realpath(absolute);
@@ -105,9 +129,12 @@ async function realLocation(location: string): Promise<string> {
 /** Whether `inner` is `outer` or lies in it. */
 export const isWithin = (outer: string, inner: string): boolean => isSameOrInside(canonicalPath(inner), canonicalPath(outer));
 
+const dataDirectoryOf = ({ dataDirectory, folders }: MigrationIntent) => dataDirectory ?? path.dirname(folders.delegations);
+
 /** Where the sessions folder of an intent is, also after its data directory was moved. */
-export function sessionsDirOf(dataDir: string, { folders: { sessions, delegations } }: MigrationIntent): string {
-  const before = path.dirname(delegations);
+export function sessionsDirOf(dataDir: string, intent: MigrationIntent): string {
+  const { sessions } = intent.folders;
+  const before = dataDirectoryOf(intent);
   return isSameOrInside(sessions, before) ? path.join(dataDir, path.relative(before, sessions)) : sessions;
 }
 
@@ -119,12 +146,12 @@ export function sessionsDirOf(dataDir: string, { folders: { sessions, delegation
  */
 export async function foldersOf(dataDir: string, sessionsDir: string, intent: MigrationIntent | null): Promise<LegacyFolders> {
   if (!intent) return oldFolders(dataDir, sessionsDir);
-  const isHere = canonicalPath(path.dirname(intent.folders.delegations)) === canonicalPath(dataDir);
+  const isHere = canonicalPath(dataDirectoryOf(intent)) === canonicalPath(dataDir);
   if (isHere) return intent.folders;
   if (intent.state !== 'intent') return oldFolders(dataDir, sessionsDir);
   throw new ToolError(
     'PROTOCOL_ERROR',
-    `The migration ${intent.id} in "${dataDir}" was interrupted while this data directory was at "${path.dirname(intent.folders.delegations)}". Nothing was changed. Move the directory back there and start again; if this one is a copy, make it again after the migration of the original has finished.`,
+    `The migration ${intent.id} in "${dataDir}" was interrupted while this data directory was at "${dataDirectoryOf(intent)}". Nothing was changed. Move the directory back there and start again; if this one is a copy, make it again after the migration of the original has finished.`,
   );
 }
 
