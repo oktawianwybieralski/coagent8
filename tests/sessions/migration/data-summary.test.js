@@ -44,14 +44,13 @@ async function summaryOf(dataDir) {
   return lines?.join('\n');
 }
 
-test('counts, findings by reason with ten names, backups with their paths and last day, also without the database', async () => {
+test('counts, findings by reason with ten names, backups with their paths and last day, which they lack without the database', async () => {
   const data = newCase();
   const { dataDir, folders } = data;
   for (let n = 0; n < 13; n++) writeOld(path.join(folders.history, `notes-${String(n).padStart(2, '0')}.txt`), 'mine');
   writeOld(path.join(folders.sessions, `syn_sess_${'e'.repeat(24)}.json`), 'damaged');
   assert.equal(await summaryOf(dataDir), undefined, 'nothing before the migration');
   await migrate(data);
-  fs.rmSync(path.join(dataDir, DATABASE_FILE));
   const { id } = readIntent(dataDir);
   const text = await summaryOf(dataDir);
   for (const part of [dataDir, '3 sessions, 1 task, 1 root, 1 history', '1 damaged', '13 with a name', 'and 4 more'])
@@ -61,6 +60,9 @@ test('counts, findings by reason with ten names, backups with their paths and la
   const end = new Date(Date.parse(readIntent(dataDir).finishedAt) + 7 * 86_400_000).toISOString().slice(0, 10);
   assert.ok(text.includes(`until ${end}`), text);
   assert.ok(Buffer.byteLength(text) < 2000, `${Buffer.byteLength(text)} bytes`);
+  // Without it nothing removes them.
+  fs.rmSync(path.join(dataDir, DATABASE_FILE));
+  assert.equal(await summaryOf(dataDir), text.replace(`kept until ${end}:`, 'kept:'));
   for (const folder of Object.values(folders)) fs.rmSync(`${folder}.backup-0.8-${id}`, { recursive: true });
   assert.doesNotMatch(await summaryOf(dataDir), /[Bb]ackup/);
 });
@@ -114,6 +116,21 @@ test('the other states, shared sessions and a damaged file', async () => {
   assert.match(await summaryOf(second.dataDir), /has not finished/);
   fs.writeFileSync(file, '{');
   assert.match(await summaryOf(second.dataDir), /migration\.json.* is not valid/);
+});
+
+test('a migration after an export that was stopped before it moved a folder is shown as the export', async () => {
+  const data = newCase();
+  const { dataDir, folders } = data;
+  await migrate(data);
+  await exportState(data);
+  const text = await summaryOf(dataDir);
+  const previous = readIntent(dataDir);
+  const begun = { ...previous, id: 'begun', state: 'intent', exportedAt: undefined, report: undefined, previous };
+  fs.writeFileSync(path.join(dataDir, 'migration.json'), JSON.stringify(begun));
+  assert.equal(await summaryOf(dataDir), text);
+  await assert.rejects(migrate(data), /does not take it back by itself/, 'as the next call treats it');
+  fs.renameSync(folders.sessions, `${folders.sessions}.backup-0.8-begun`);
+  assert.match(await summaryOf(dataDir), /has not finished/);
 });
 
 test('the health view of the tool and the command has the section; the files say nothing', async () => {

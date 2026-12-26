@@ -8,7 +8,7 @@ import { getDataDir } from '../../paths.js';
 import { usesDatabase } from '../state-choice.js';
 import { backupsEndAt, isEnding } from './backups.js';
 import { FOLDERS, fencesOf, isFolder } from './fence.js';
-import { foldersOf, readIntent, sessionsDirOf, type MigrationIntent } from './intent.js';
+import { currentIntent, foldersOf, sessionsDirOf, type MigrationIntent } from './intent.js';
 import { countsText, dayOf, findingLines, sharedLines } from './texts.js';
 
 const STATES: Record<MigrationIntent['state'], (intent: MigrationIntent) => string> = {
@@ -42,7 +42,7 @@ export async function dataSummary(dataDir = getDataDir()): Promise<string[] | un
   if (!usesDatabase()) return undefined;
   const directory = path.resolve(dataDir);
   try {
-    const intent = await readIntent(directory);
+    const intent = await currentIntent(directory);
     if (!intent) return undefined;
     const { report } = intent;
     return [

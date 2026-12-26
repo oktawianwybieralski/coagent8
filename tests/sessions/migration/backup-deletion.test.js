@@ -292,6 +292,27 @@ test('what a killed write left goes as well, and is named when nothing says whos
   assert.ok(other.text.includes(`${lone}.json${TEMPORARY}`) && other.text.includes('which workspace'), other.text);
 });
 
+const NOT_NAMED = /nothing beside it says that it belongs to this data directory/;
+
+test('a copy beside a folder elsewhere whose fence was deleted is named with a reason that is true', async () => {
+  const sessionsDir = path.join(newRoot(), 'shared');
+  const data = createCase(newRoot(), { sessionsDir });
+  await migrate(data);
+  const record = path.join(`${sessionsDir}.backup-0.8-${readIntent(data.dataDir).id}`, `${HANDLE}.json`);
+  process.env.coagent8_SESSIONS_DIR = sessionsDir;
+  try {
+    await useState(data.dataDir, 'database');
+    fs.rmSync(sessionsDir);
+    const { text, isError } = await closeWithHistory();
+    assert.equal(isError, true, text);
+    assert.equal(fs.existsSync(record), true);
+    assert.ok(text.includes(path.basename(path.dirname(record))), text);
+    assert.match(text, NOT_NAMED);
+  } finally {
+    delete process.env.coagent8_SESSIONS_DIR;
+  }
+});
+
 for (const isMoved of [true, false]) {
   test(`copies outside a ${isMoved ? 'moved' : 'copied'} data directory are named and stay`, async () => {
     const root = newRoot();
@@ -322,7 +343,7 @@ for (const isMoved of [true, false]) {
         assert.equal(fs.existsSync(file), true);
         assert.ok(text.includes(path.join(path.basename(path.dirname(file)), path.basename(file))), text);
       }
-      assert.match(text, /moved or copied/);
+      assert.match(text, NOT_NAMED);
       assert.ok(!text.includes(OTHERS), text);
       assert.deepEqual([copiesOf(dataDir), holdersOf(dataDir, MINE)], [[], []], 'what is in the data directory goes');
     } finally {

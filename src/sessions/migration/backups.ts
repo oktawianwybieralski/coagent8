@@ -16,7 +16,7 @@
 import type { Dirent } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { DATABASE_FILE, openDatabase } from '../../storage/database.js';
+import { DATABASE_FILE, hasDatabase, openDatabase } from '../../storage/database.js';
 import { storageWait, syncDirectory } from '../../storage/lock.js';
 import { canonicalPath } from '../../workspace/identity.js';
 import { readBoundedFile } from '../../storage/read.js';
@@ -110,12 +110,13 @@ async function leftOf(dataDir: string, fences: Fences, current: string | undefin
   return { all, ending: all.filter(({ id, isOutside }) => !isOutside && accounted.has(id)) };
 }
 
-/** Whether the folders are those of this migration. They are not when the files of an earlier one were put back. */
-const areFencesOwn = async ({ delegations, history }: Fences) => (await delegations.isOwn()) && (await history.isOwn());
+/** Whether there is a database, and the folders are those of this migration. They are not when the files of an earlier one were put back. */
+const isInUse = async (dataDir: string, { delegations, history }: Fences) =>
+  (await hasDatabase(dataDir)) && (await delegations.isOwn()) && (await history.isOwn());
 
 /** Whether {@link removeEndedBackups} removes the backup of a folder when its time is over. */
 export const isEnding = async (dataDir: string, fences: Fences, name: keyof LegacyFolders): Promise<boolean> =>
-  (await areFencesOwn(fences)) && (await isInside(dataDir, fences[name]));
+  (await isInUse(dataDir, fences)) && (await isInside(dataDir, fences[name]));
 
 const fencesFor = async (dataDir: string, sessionsDir: string, intent: MigrationIntent | null): Promise<Fences> =>
   fencesOf(await foldersOf(dataDir, sessionsDir, intent), { id: intent?.id ?? '', dataDir, refusedMs: 0 });
@@ -158,7 +159,7 @@ export async function removeEndedBackups(
   const isDue = (intent: MigrationIntent | null) => intent?.state === 'done' && Date.now() >= backupsEndAt(intent);
   const findLeft = async (intent: MigrationIntent | null) => {
     const fences = await fencesFor(directory, sessionsDir, intent);
-    return (await areFencesOwn(fences)) ? (await leftOf(directory, fences, intent?.id)).ending : [];
+    return (await isInUse(directory, fences)) ? (await leftOf(directory, fences, intent?.id)).ending : [];
   };
 
   const seen = await readIntent(directory);
@@ -195,7 +196,7 @@ export interface BackupDeletion {
 
 const NOT_YOURS = 'it belongs to another workspace';
 const NOBODYS = 'nothing readable says which workspace it belongs to';
-const OUTSIDE = 'the data directory was moved or copied, so it can belong to another one';
+const OUTSIDE = 'nothing beside it says that it belongs to this data directory';
 const reasonOf = (err: unknown) => (err as NodeJS.ErrnoException).code ?? (err as Error).message;
 /** The name a file was to get, when a killed write left it with a temporary one. */
 const finalName = (name: string) => name.replace(TEMPORARY, '');

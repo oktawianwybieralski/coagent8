@@ -1832,7 +1832,7 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
      `#295`); lower versions do not overwrite the pointer of a verified copy (downgrade guard), while a missing or corrupt
      one is replaced. An explicit persisted pin (`coagent8 runtime rollback|pin`) holds its version until `coagent8 runtime unpin`.
    - Where the database is in use, `rollback` and `pin` refuse a runtime older than 0.9.0, or one that does not tell its version, while
-     `migration.json` of the data directory (`coagent8_DIR`, otherwise `~/.coagent8`) says `done` or `intent`, or is missing beside a `coagent8.db`. The error names the export, and
+     `migration.json` of the data directory (`coagent8_DIR`, otherwise `~/.coagent8`) says `done` or `intent`, or is missing beside a `coagent8.db`. An `intent` after an export counts once it has moved a folder; until then the files of 0.8 are in place. The error names the export, and
      without `done` first `coagent8 data migrate --apply`, because the export refuses a migration that has not finished or has no `migration.json`. A file that is not
      valid refuses too (#475). The version is the one in the code of the bundle, then the one in `version.json`; `--version=` labels the
      pointer, and a `version.json` that the call creates. A prerelease of 0.9.0 passes. No option overrides this.

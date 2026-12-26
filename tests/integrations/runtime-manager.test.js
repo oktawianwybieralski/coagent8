@@ -824,8 +824,8 @@ test('a rollback to a version that cannot read the database is refused until the
   const silent = install('silent', '');
   fs.rmSync(path.join(path.dirname(silent.runtimePath), 'version.json'));
   const folders = Object.fromEntries(['sessions', 'delegations', 'history'].map(name => [name, path.join(root, name)]));
-  const says = (state, dataDir = root) => {
-    const intent = { schemaVersion: 1, id: 'x', state, startedAt: 'x', exportedAt: 'x', dataDirectory: dataDir, folders };
+  const says = (state, dataDir = root, more = {}) => {
+    const intent = { schemaVersion: 1, id: 'x', state, startedAt: 'x', exportedAt: 'x', dataDirectory: dataDir, folders, ...more };
     fs.mkdirSync(dataDir, { recursive: true });
     fs.writeFileSync(path.join(dataDir, 'migration.json'), JSON.stringify(intent));
   };
@@ -864,11 +864,24 @@ test('a rollback to a version that cannot read the database is refused until the
   await refused({ digest: old.digest }, /0\.8\.4/, { advice: FINISH });
   fs.rmSync(path.join(root, 'coagent8.db'));
 
+  // A migration after an export that was stopped: once a folder is moved, 0.8 has no data any more.
+  says('exported');
+  const previous = JSON.parse(fs.readFileSync(path.join(root, 'migration.json'), 'utf8'));
+  const saysBegun = () => says('intent', root, { id: 'begun', exportedAt: undefined, previous });
+  saysBegun();
+  const backup = `${folders.sessions}.backup-0.8-begun`;
+  fs.mkdirSync(backup);
+  await refused({ digest: old.digest }, /0\.8\.4/, { advice: FINISH });
+  fs.rmdirSync(backup);
+
   says('done');
   assert.equal((await pin({ digest: next.digest })).digest, next.digest);
-  says('exported');
-  assert.equal((await pin({ digest: old.digest })).action, 'updated');
-  assert.equal(readRuntimePointer(root, 'current').digest, old.digest);
+  for (const saysExported of [() => says('exported'), saysBegun]) {
+    saysExported();
+    assert.equal((await pin({ digest: old.digest })).action, 'updated');
+    assert.equal(readRuntimePointer(root, 'current').digest, old.digest);
+    await pin({ digest: next.digest });
+  }
 });
 
 test('updater lock serializes concurrent failing updates, restores pin on unpin launcher failure, and releases lock on success', async t => {

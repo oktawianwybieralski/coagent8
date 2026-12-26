@@ -20,7 +20,7 @@ import { BRAND } from '../brand.js';
 import { resolveCliCommand } from '../execution/cli-resolver.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { findNodeRefusal } from '../contracts/node-requirement.js';
-import { readIntent } from '../sessions/migration/intent.js';
+import { currentIntent } from '../sessions/migration/intent.js';
 import { dataCommand } from '../sessions/migration/texts.js';
 import { usesDatabase } from '../sessions/state-choice.js';
 import { hasDatabase } from '../storage/database.js';
@@ -358,7 +358,7 @@ async function assertReadsData(runtimePath: string, root: string, env: NodeJS.Pr
   if (!usesDatabase()) return;
   const dataDir = path.resolve(env.coagent8_DIR || root);
   // Without migration.json the fences beside the database still stop 0.8.
-  const state = (await readIntent(dataDir))?.state ?? ((await hasDatabase(dataDir)) ? 'intent' : undefined);
+  const state = (await currentIntent(dataDir))?.state ?? ((await hasDatabase(dataDir)) ? 'intent' : undefined);
   if (state !== 'done' && state !== 'intent') return;
   const version = versionInBundle(runtimePath) ?? versionInMetadata(runtimePath);
   const parsed = version ? parseSemver(version) : null;
