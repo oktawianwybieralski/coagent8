@@ -76,9 +76,6 @@ const executionNames = new Set<string>([
   CANONICAL_TOOL_NAMES.RUN,
 ]);
 
-/** Tools that neither read nor change sessions, tasks or roots. */
-const statelessNames = new Set<string>([CANONICAL_TOOL_NAMES.DOCTOR, CANONICAL_TOOL_NAMES.ISSUE]);
-
 /** Opens the state for a resource request, whose error the client shows as it is. */
 async function openStateForResource(options: OpenStateOptions): Promise<void> {
   await openState(options).catch((cause: Error) => {
@@ -431,11 +428,13 @@ export function createServer(options?: { clock?: MonotonicClock; onToolCall?: ()
       }
       const args = validateToolArguments(request.params.arguments, definition.inputSchema as Schema) as ToolArguments;
       const isSessionSend = name === CANONICAL_TOOL_NAMES.SESSION && args.action === 'send';
-      const startsTurns = isSessionSend || (executionNames.has(name) && !(name === CANONICAL_TOOL_NAMES.RUN && args.action === 'issue'));
+      const isIssue = name === CANONICAL_TOOL_NAMES.ISSUE || (name === CANONICAL_TOOL_NAMES.RUN && args.action === 'issue');
+      const startsTurns = isSessionSend || (executionNames.has(name) && !isIssue);
       // Refused here, before anything is reserved, when no activity file can show the turn (#379).
       endActivity = beginServerActivity({ required: startsTurns });
-      // State that cannot be used is reported here, before a consent form or a turn.
-      if (!statelessNames.has(name)) await openState({ abortSignal: extra.signal, bounds: options?.moveBounds });
+      // State that cannot be used is reported here, before a consent form or a turn. A readiness check and a bug
+      // report need no state, and have to work when it cannot be opened.
+      if (name !== CANONICAL_TOOL_NAMES.DOCTOR && !isIssue) await openState({ abortSignal: extra.signal, bounds: options?.moveBounds });
 
       switch (name) {
         case CANONICAL_TOOL_NAMES.DOCTOR:

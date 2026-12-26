@@ -761,7 +761,7 @@ test('an open connection refuses a file that was moved, deleted or replaced', { 
   const moved = isRefusal(
     'missing',
     'PROCESS_ERROR',
-    /was moved, deleted or replaced while it was open.* The next call opens the file that is there by then\. Only if you put another file/,
+    /was moved, deleted or replaced while it was open.* A later call opens the file that is there by then\. Only if you put another file/,
   );
   const changes = {
     moved: file => fs.renameSync(file, `${file}.old`),
@@ -968,7 +968,7 @@ test('errors of the file system and of SQLite have a defined form', () => {
   }
   assert.match(
     toDatabaseError(sqlite(1032), file).message,
-    /The next call opens the file .* Only if you put another file .* move the -wal and -shm files/,
+    /A later call opens the file .* Only if you put another file .* move the -wal and -shm files/,
   );
   const other = new Error('of the caller');
   assert.equal(toDatabaseError(other, file), other);

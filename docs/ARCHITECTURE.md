@@ -807,8 +807,8 @@ a new record whose creation depends on others: the file store then takes a lock 
 while a transaction keeps every other change out anyway.
 
 `openState()` opens the database for every read and change of the state; files need no opening. The server awaits it in each call of
-a tool other than `doctor` and `issue`, after the arguments are checked and before a consent form or a
-turn, and when a resource is read. Neither the server start nor these two tools load `node:sqlite`.
+a tool other than `doctor` and `issue` (also as `run` with `action: "issue"`), after the arguments are checked and before a
+consent form or a turn, and when a resource is read. Neither the server start nor these two tools load `node:sqlite`.
 
 **The first opening moves the data** of 0.8 into the database (see [Moving](#migration-of-the-08-files)), or
 creates an empty database when there is none. Calls that arrive meanwhile join the same opening. A cancelled call ends only its own

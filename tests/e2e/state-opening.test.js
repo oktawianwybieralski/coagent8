@@ -71,6 +71,7 @@ test('lists, doctor and issue leave the data of 0.8 as it is; the sessions are l
   assert.equal((await server.request('resources/templates/list', {})).result.resourceTemplates.length, 1);
   assertWorks(await server.call('doctor', {}));
   assertWorks(await server.call('issue', { title: 'a title' }));
+  assertWorks(await server.call('run', { action: 'issue', title: 'a title', workspace_path: root }));
   const after = diskState(data.dataDir);
   const names = new Set(before.map(([name]) => name));
   assert.deepEqual(
