@@ -350,7 +350,7 @@ const extractVersionFromBundle = (runtimeSource: string) => versionInMetadata(ru
 /**
  * Refuses a runtime that cannot read the database while the data of the data directory is in it (#475).
  * @param runtimePath - The bundle. What its code says goes before the file beside it, which can hold a label of a caller.
- * @throws Error that names the export; ToolError when `migration.json` is not valid.
+ * @throws Error that names the export, after an interrupted migration also how to finish it; ToolError when `migration.json` is not valid.
  */
 async function assertReadsData(runtimePath: string, root: string, env: NodeJS.ProcessEnv): Promise<void> {
   if (!usesDatabase()) return;
@@ -364,8 +364,11 @@ async function assertReadsData(runtimePath: string, root: string, env: NodeJS.Pr
   const reason = parsed
     ? `version ${version} cannot read it`
     : 'the chosen runtime does not say which version it is, so it is not known whether it can read it';
+  // The export refuses a migration that has not finished.
   throw new Error(
-    `The data in "${dataDir}" is in the new database, and ${reason}. Nothing was changed. To go back to the files of 0.8, run "coagent8 data export --to-0.8" first, then repeat this command.`,
+    state === 'intent'
+      ? `The move of the data in "${dataDir}" to the new database has not finished, and ${reason}. Nothing was changed. To go back to the files of 0.8, finish the move with "coagent8 data migrate --apply", then run "coagent8 data export --to-0.8" and repeat this command.`
+      : `The data in "${dataDir}" is in the new database, and ${reason}. Nothing was changed. To go back to the files of 0.8, run "coagent8 data export --to-0.8" first, then repeat this command.`,
   );
 }
 

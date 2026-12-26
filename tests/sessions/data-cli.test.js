@@ -8,6 +8,7 @@ const path = require('node:path');
 
 const { runDataCli } = require('../../src/sessions/data-cli.ts');
 const { BACKUP_DAYS } = require('../../src/sessions/migration/fence.ts');
+const { redactHomePath } = require('../../src/security/redaction.ts');
 const { DATABASE_FILE } = require('../../src/storage/database.ts');
 const {
   SESSIONS,
@@ -102,6 +103,10 @@ test('export --to-0.8 writes the files back, and migrate takes them again only w
   assert.deepEqual([code, err], [0, '']);
   assert.match(out, /2 sessions, 1 task, 1 root, 1 history/);
   assert.match(out, /coagent8 runtime rollback/);
+  const retired = path.join(dataDir, `${DATABASE_FILE}.retired-${readIntent(dataDir).id}`);
+  assert.equal(fs.existsSync(retired), true);
+  assert.ok(out.includes(redactHomePath(retired)), out);
+  assert.match(out, /later migration removes .* after 7 days\. You can delete .* yourself once 0\.8 works\.\n$/);
   assert.ok(Object.values(folders).every(isFolder));
   const preview = await runUnchanged(dataDir, 'migrate');
   assert.equal(preview.code, 0);

@@ -997,8 +997,14 @@ What cannot be removed is named in a warning, and the next process tries again. 
 Closing a session with `delete_history` removes its record, log and snapshot from these backups, and the session and its history from the retired
 databases with the deletion of their stores (`deleteFromBackups`). It waits up to 5 s for the locks. One copy that names another
 workspace keeps all copies of that migration, and so does the lack of any copy that names one. Each copy that stays is named with its path and the reason, and the
-answer is an error; the history in use is deleted nevertheless. The backup of another data directory is named and not changed. The
-task texts in the backups of `delegations` and in the tasks of a retired database stay until these are removed.
+answer is an error; the history in use is deleted nevertheless. The backup of another data directory is named and not changed.
+
+The tasks of the session go as well, since they hold its prompts and answers: the whole task file from the backups of `delegations` and their
+`.older-0.8-` files, and the whole task from a retired database. Each call reads every task file there once, under the locks. A task goes only when its
+record names the session and the workspace of the caller. One of another workspace, and a file that cannot be read, stays and is
+named. A damaged file is named only when the handle of the session is in it, since otherwise each deletion would name it. While another
+process holds the locks, the backups of `delegations` are named without a look inside. A later export or migration does not
+miss these tasks: the export writes the database in use, and the migration reads the folders in use.
 
 **Exporting.** `exportLegacyState` (`src/sessions/migration/export.ts`) writes the database of a finished migration back
 to the old folders, where 0.8.3 and 0.8.4 go on with it. It adds these names:
@@ -1022,6 +1028,10 @@ The id is the one of the migration. The sequence runs under the two locks of the
    No turn of an old server starts without `sessions`.
 5. Write `exported`, and move the database aside. Windows refuses that while a program has it open; the database
    then stays where it is, retired.
+
+While 0.8 is in use, nothing removes the retired database and the backups of earlier migrations, because the new version does not run
+there. They go 7 days after a later migration. `coagent8 data export` ends with the path of the database, and says that the user can delete it
+once 0.8 works.
 
 A failure or a cancellation before the first fence is removed puts the database in use again and removes the written
 folders. Once the first fence is removed there is only forward: a repeated call goes on, and writes no folder again that is in its place.
@@ -1812,7 +1822,8 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
      `#295`); lower versions never overwrite the pointer (downgrade guard) unless an explicit
      persisted pin (`coagent8 runtime rollback|pin`) overrides it until `coagent8 runtime unpin`.
    - Where the database is in use, `rollback` and `pin` refuse a runtime older than 0.9.0, or one that does not tell its version, while
-     `migration.json` of the data directory (`coagent8_DIR`, otherwise `~/.coagent8`) says `done` or `intent`, and name the export; a file that is not
+     `migration.json` of the data directory (`coagent8_DIR`, otherwise `~/.coagent8`) says `done` or `intent`. The error names the export, and with `intent` first
+     `coagent8 data migrate --apply`, because the export refuses a migration that has not finished. A file that is not
      valid refuses too (#475). The version is the one in the code of the bundle, then the one in `version.json`; `--version=` only labels the
      pointer. A prerelease of 0.9.0 passes. No option overrides this.
    - Each VS Code window tracks its own serving bundle and digest (used by `syncProfile` and

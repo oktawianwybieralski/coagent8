@@ -830,19 +830,24 @@ test('a rollback to a version that cannot read the database is refused until the
     fs.writeFileSync(path.join(dataDir, 'migration.json'), JSON.stringify(intent));
   };
   const pin = (target, more) => rollbackOrPinRuntime({ home, version: '1.0.0', nodePath: process.execPath, env, ...target, ...more });
-  const refused = async (target, reason, more) => {
+  const EXPORT = /is in the new database.*run "coagent8 data export --to-0\.8" first/;
+  const FINISH = /has not finished.*"coagent8 data migrate --apply".*then.*"coagent8 data export --to-0\.8"/;
+  const refused = async (target, reason, { advice = EXPORT, ...more } = {}) => {
     await assert.rejects(pin(target, more), err => {
       assert.match(err.message, reason);
-      assert.match(err.message, /coagent8 data export --to-0\.8/);
+      assert.match(err.message, advice);
       return true;
     });
     assert.equal(readRuntimePointer(root, 'current')?.digest, undefined);
   };
-  for (const state of ['done', 'intent']) {
+  for (const [state, advice] of [
+    ['done', EXPORT],
+    ['intent', FINISH],
+  ]) {
     says(state);
-    await refused({ digest: old.digest }, /0\.8\.4/);
-    await refused({ runtimeSource: path.join(home, 'old.cjs') }, /0\.8\.4/);
-    await refused({ digest: silent.digest }, /does not say which version/);
+    await refused({ digest: old.digest }, /0\.8\.4/, { advice });
+    await refused({ runtimeSource: path.join(home, 'old.cjs') }, /0\.8\.4/, { advice });
+    await refused({ digest: silent.digest }, /does not say which version/, { advice });
   }
   fs.writeFileSync(path.join(root, 'migration.json'), '{');
   await assert.rejects(pin({ digest: old.digest }), /migration\.json" is not valid/);

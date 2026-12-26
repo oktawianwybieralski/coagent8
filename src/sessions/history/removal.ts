@@ -27,7 +27,7 @@ export async function deleteHistory(handle: string, workspace: string, recordedW
 }
 
 /**
- * Permanently removes a session, its record and its history, from what the migration of its data directory left: the
+ * Permanently removes a session, its record, its history and its tasks, from what the migration of its data directory left: the
  * backups of the old folders and the databases that an export retired. In files there is nothing of that.
  *
  * @param recordedWorkspace - Workspace in the session's own record, when there is one.

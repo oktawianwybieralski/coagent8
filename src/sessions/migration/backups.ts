@@ -18,13 +18,16 @@ import path from 'node:path';
 import { DATABASE_FILE, openDatabase } from '../../storage/database.js';
 import { storageWait, syncDirectory } from '../../storage/lock.js';
 import { canonicalPath } from '../../workspace/identity.js';
+import { readBoundedFile } from '../../storage/read.js';
 import { databaseStore } from '../database-store.js';
+import { RECORD_FILES } from '../file-store.js';
 import { storedWorkspace } from '../history/file-removal.js';
 import { sanitizeHandle } from '../identity.js';
+import { DamagedRecordError, type StateStore } from '../record-store.js';
 import { isObject, isText } from './entry.js';
 import { BACKUP, BACKUP_DAYS, FOLDERS, OLDER, fencesOf, type Fences } from './fence.js';
 import { currentIntent, foldersOf, isWithin, readIntent, type MigrationIntent } from './intent.js';
-import { UUID, type LegacyFolders } from './legacy.js';
+import { UUID, handleIn, type LegacyFolders } from './legacy.js';
 import { underBothLocks } from './locks.js';
 import { settledEntry } from './published.js';
 
@@ -191,6 +194,22 @@ async function copiesIn(left: Left[], handle: string): Promise<string[]> {
   return copies;
 }
 
+/** Deletes one file of what a migration left. */
+async function deleteCopy(file: string, result: BackupDeletion): Promise<boolean> {
+  try {
+    const directory = path.dirname(file);
+    // The time of a backup tells which one is the newest.
+    const { atime, mtime } = await fs.stat(directory);
+    await fs.rm(file, { force: true });
+    result.removed.push(file);
+    await fs.utimes(directory, atime, mtime).catch(() => {});
+    return true;
+  } catch (err) {
+    result.kept.push({ path: file, reason: reasonOf(err) });
+    return false;
+  }
+}
+
 /**
  * Deletes the files of a session. One that names another workspace is enough to refuse all of them. A file that names the
  * workspace goes last, so that what is left can still be told to belong to the caller.
@@ -217,48 +236,127 @@ async function deleteCopies(files: string[], workspace: string, recorded: string
       keep([file], 'kept to show whose session it is');
       continue;
     }
-    const directory = path.dirname(file);
-    // The time of a backup tells which one is the newest.
-    const { atime, mtime } = await fs.stat(directory);
-    try {
-      await fs.rm(file, { force: true });
-      result.removed.push(file);
-    } catch (err) {
-      isRefused = true;
-      keep([file], reasonOf(err));
-    }
-    await fs.utimes(directory, atime, mtime).catch(() => {});
+    if (!(await deleteCopy(file, result))) isRefused = true;
   }
 }
 
-/** Deletes a session from a retired database, with the deletion of its store. */
+/** Whether a task is one of the session, and why it stays if it is one that is not the caller's. */
+function claimOf(record: unknown, handle: string, workspace: string): { isOfSession: boolean; refusal?: string } {
+  if (!isObject(record) || record.sessionHandle !== handle) return { isOfSession: false };
+  if (!isText(record.workspace)) return { isOfSession: true, refusal: NOBODYS };
+  return { isOfSession: true, refusal: canonicalPath(record.workspace) === canonicalPath(workspace) ? undefined : NOT_YOURS };
+}
+
+/** Deletes a task file when it is of the session. A damaged one counts only when the handle of the session is in it. */
+async function deleteTaskFile(file: string, handle: string, workspace: string, result: BackupDeletion): Promise<void> {
+  let text: string;
+  try {
+    // One try for each file: a folder that cannot be read would hold the locks for long.
+    text = await readBoundedFile(file, RECORD_FILES.tasks.limit);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      result.kept.push({ path: file, reason: `it could not be read to see whose it is: ${reasonOf(err)}` });
+    }
+    return;
+  }
+  let record: unknown;
+  try {
+    record = JSON.parse(text);
+  } catch {
+    if (text.includes(handle)) result.kept.push({ path: file, reason: 'it is damaged and has the handle of the session in it' });
+    return;
+  }
+  const { isOfSession, refusal } = claimOf(record, handle, workspace);
+  if (refusal) result.kept.push({ path: file, reason: refusal });
+  else if (isOfSession) await deleteCopy(file, result);
+}
+
+const isTaskName = (name: string) => handleIn(name, RECORD_FILES.tasks) !== undefined;
+
+/** Deletes the tasks of a session from the backups of `delegations`, with a read of every task file in them. */
+async function deleteTaskFiles(left: Left[], handle: string, workspace: string, result: BackupDeletion): Promise<void> {
+  for (const { path: target, kind } of left) {
+    if (kind === 'older') {
+      await deleteTaskFile(target, handle, workspace, result);
+      continue;
+    }
+    try {
+      for (const entry of await listed(target)) {
+        if (!entry.isDirectory() && isTaskName(entry.name)) await deleteTaskFile(path.join(target, entry.name), handle, workspace, result);
+      }
+    } catch (err) {
+      result.kept.push({ path: target, reason: reasonOf(err) });
+    }
+  }
+}
+
+/** Deletes the tasks of a session from a store. A damaged one is passed over: the import stores no text of it. */
+async function deleteTasks(store: StateStore, handle: string, workspace: string): Promise<{ isDeleted: boolean; refusal?: string }> {
+  let isDeleted = false;
+  let refusal: string | undefined;
+  for (const { handle: task, read } of store.tasks.entries({ sessionHandle: handle })) {
+    let record: unknown;
+    try {
+      record = read();
+    } catch (err) {
+      if (err instanceof DamagedRecordError) continue;
+      throw err;
+    }
+    const claim = claimOf(record, handle, workspace);
+    if (claim.refusal) refusal = `a task of the session stays in it: ${claim.refusal}`;
+    else if (claim.isOfSession) {
+      await store.tasks.remove(task);
+      isDeleted = true;
+    }
+  }
+  return { isDeleted, refusal };
+}
+
+/** Deletes the record and the history of a session from a store, unless they are not the caller's. */
+async function deleteSession(
+  store: StateStore,
+  handle: string,
+  workspace: string,
+  recorded: string | undefined,
+): Promise<{ isDeleted: boolean; refusal?: string }> {
+  const isStored = store.sessions.has(handle);
+  let record: unknown;
+  try {
+    record = isStored ? store.sessions.read(handle) : undefined;
+  } catch (err) {
+    if (store.isStoreFailure(err)) throw err;
+    // A damaged record names nobody.
+  }
+  const owner = isObject(record) && isText(record.workspace) ? record.workspace : recorded;
+  if (owner && canonicalPath(owner) !== canonicalPath(workspace)) return { isDeleted: false, refusal: NOT_YOURS };
+  const removed = await store.history.remove(handle, workspace, owner);
+  if (isStored && !owner && !removed.length) return { isDeleted: false, refusal: NOBODYS };
+  if (isStored) await store.sessions.remove(handle);
+  return { isDeleted: isStored || removed.length > 0 };
+}
+
+/** Deletes a session and its tasks from a retired database, with the deletions of its store. */
 async function deleteFromDatabase(file: string, handle: string, workspace: string, recorded: string | undefined): Promise<boolean> {
   const options = { create: false, acceptRetired: true, name: path.basename(file) };
   const store = databaseStore(await openDatabase(path.dirname(file), options));
   try {
-    const isStored = store.sessions.has(handle);
-    let record: unknown;
-    try {
-      record = isStored ? store.sessions.read(handle) : undefined;
-    } catch (err) {
-      if (store.isStoreFailure(err)) throw err;
-      // A damaged record names nobody.
-    }
-    const owner = isObject(record) && isText(record.workspace) ? record.workspace : recorded;
-    if (owner && canonicalPath(owner) !== canonicalPath(workspace)) throw new Error(NOT_YOURS);
-    const removed = await store.history.remove(handle, workspace, owner);
-    if (isStored && !owner && !removed.length) throw new Error(NOBODYS);
-    if (isStored) await store.sessions.remove(handle);
+    const tasks = await deleteTasks(store, handle, workspace);
+    const session = await deleteSession(store, handle, workspace, recorded);
     // Also after an earlier call that was interrupted before it.
     if (!(await store.eraseRemoved())) throw new Error('another process reads it, so the deleted content can still be on the disk');
-    return isStored || removed.length > 0;
+    const refusal = session.refusal ?? tasks.refusal;
+    if (refusal) throw new Error(refusal);
+    return session.isDeleted || tasks.isDeleted;
   } finally {
     store.close();
   }
 }
 
 /**
- * Deletes the record and the history of a session from the backups and the retired databases of a data directory.
+ * Deletes the record, the history and the tasks of a session from the backups and the retired databases of a data
+ * directory. A task goes as a whole, with its texts and its answer.
+ * @remarks A damaged task file is named only when the handle of the session is in it. While another process holds the
+ * locks, the backups of `delegations` are named without a look at whether they have a task of the session.
  * @param recordedWorkspace - Workspace in the session's own record, when there is one.
  * @returns What was deleted, and each copy that was not with the reason; that is no error of the call.
  * @throws ToolError when `migration.json` is not valid, and the errors of the file system from listing the backups.
@@ -293,9 +391,15 @@ export async function deleteFromBackups(
     }
     const { path: backup, sharedWith } = await fences.sessions.source();
     const shared = sharedWith ? await copiesIn([{ id: sharedWith, path: backup, kind: 'backup', folder: 'sessions' }], handle) : [];
-    return { copies: copies.filter(files => files.length), databases, shared };
+    const tasks = left.filter(({ folder, kind, file }) => folder === 'delegations' && (kind !== 'older' || isTaskName(file!)));
+    return { copies: copies.filter(files => files.length), tasks, databases, shared };
   };
-  const all = ({ copies, databases, shared }: Awaited<ReturnType<typeof find>>) => [...copies.flat(), ...databases, ...shared];
+  const all = ({ copies, tasks, databases, shared }: Awaited<ReturnType<typeof find>>) => [
+    ...copies.flat(),
+    ...tasks.map(({ path: target }) => target),
+    ...databases,
+    ...shared,
+  ];
 
   const seen = all(await find(await currentIntent(directory)));
   if (!seen.length) return result;
@@ -305,8 +409,9 @@ export async function deleteFromBackups(
       { timeoutMs: lockMs },
       intent => foldersOf(directory, sessionsDir, intent),
       async intent => {
-        const { copies, databases, shared } = await find(intent);
+        const { copies, tasks, databases, shared } = await find(intent);
         for (const files of copies) await deleteCopies(files, workspace, recorded, result);
+        await deleteTaskFiles(tasks, handle, workspace, result);
         for (const file of databases) {
           await deleteFromDatabase(file, handle, workspace, recorded).then(
             isDeleted => void (isDeleted && result.removed.push(file)),

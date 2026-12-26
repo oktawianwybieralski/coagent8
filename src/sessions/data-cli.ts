@@ -7,6 +7,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getDataDir } from '../paths.js';
 import { redactDiagnostic, redactHomePath, stripTerminalSequences } from '../security/redaction.js';
+import { DATABASE_FILE } from '../storage/database.js';
 import { getSessionsDir } from './activity.js';
 import { backupsEndAt } from './migration/backups.js';
 import type { ExportFinding } from './migration/export-entry.js';
@@ -116,8 +117,9 @@ const EXPORT_REASONS: Record<ExportFinding['reason'], string> = {
 const MAX_EXPORT_FINDINGS = 10;
 
 async function exportBack(dataDir: string, abortSignal: AbortSignal): Promise<string[]> {
-  const { counts, findings, folders, sharedSessionsDir, isDatabaseMoved } = await exportLegacyState(dataDir, { abortSignal });
+  const { id, counts, findings, folders, sharedSessionsDir, isDatabaseMoved } = await exportLegacyState(dataDir, { abortSignal });
   const more = findings.length - MAX_EXPORT_FINDINGS;
+  const database = path.join(dataDir, isDatabaseMoved ? `${DATABASE_FILE}.retired-${id}` : DATABASE_FILE);
   return [
     `The data in ${dataDir} was written back to the files of 0.8:`,
     `  ${countsText(counts)}`,
@@ -132,6 +134,7 @@ async function exportBack(dataDir: string, abortSignal: AbortSignal): Promise<st
     ...(isDatabaseMoved ? [] : ['A program still has the old database open. It is no longer used and does no harm.']),
     'Next, go back to the older version: run "coagent8 runtime rollback <sha256>" ("coagent8 runtime status" lists the installed ones), or start version 0.8.3 or 0.8.4.',
     'To use the database again later, run "coagent8 data migrate --apply" with the new version.',
+    `The database is kept as ${database}. A later migration removes it after ${BACKUP_DAYS} days. You can delete it yourself once 0.8 works.`,
   ];
 }
 
