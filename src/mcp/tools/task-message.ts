@@ -32,8 +32,8 @@ import {
   readTask,
   releaseTaskContinuation,
   taskMessageRefusal,
-  type DelegationTask,
 } from '../../sessions/tasks.js';
+import type { DelegationTask } from '../../sessions/task-record.js';
 import type { SessionRecord } from '../../sessions/types.js';
 import { normalizeScopeEntry } from '../../workspace/changes.js';
 import { canonicalPath } from '../../workspace/identity.js';

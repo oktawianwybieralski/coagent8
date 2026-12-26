@@ -66,11 +66,11 @@ export function olderDatabase(file: string, version: number): DatabaseError {
   );
 }
 
-/** An export to an older version has retired the database. */
+/** An export to an older version has retired the database. It can still run, have stopped in between, or be taken back later. */
 export function retiredDatabase(file: string): DatabaseError {
   return new DatabaseError(
     'retired',
-    `The data in "${file}" was exported to an older version of CoAgent8, so this database is no longer used. Continue with that older version.`,
+    `An export to an older version of CoAgent8 has taken the database "${file}" out of use. If the export has finished, continue with that older version. If it still runs or was taken back, wait for its end and try again. If it was interrupted, repeat it.`,
   );
 }
 

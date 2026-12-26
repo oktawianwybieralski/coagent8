@@ -85,6 +85,21 @@ function createCase(root, { sessionsDir } = {}) {
   return { dataDir, folders };
 }
 
+/** Puts a link in the place of a folder, which goes to `target`. Windows makes a junction without special rights. */
+function linkFolder(folder, target) {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  if (fs.existsSync(folder)) fs.renameSync(folder, target);
+  fs.symlinkSync(target, folder, process.platform === 'win32' ? 'junction' : 'dir');
+}
+
+/** A case whose folder `delegations` is a link to one outside the data directory; `folders` has the real one. */
+function createLinkedCase(root, options) {
+  const data = createCase(root, options);
+  const delegations = path.join(root, 'elsewhere', 'tasks');
+  linkFolder(data.folders.delegations, delegations);
+  return { ...data, folders: { ...data.folders, delegations } };
+}
+
 const migrate = ({ dataDir, folders }, { bounds, ...options } = {}) =>
   migrateLegacyState(dataDir, folders.sessions, { bounds: { ...BOUNDS, ...bounds }, ...options });
 
@@ -177,10 +192,12 @@ module.exports = {
   contentOf,
   contentsOf,
   createCase,
+  createLinkedCase,
   exportState,
   forEachOperation,
   hasDatabase,
   isFolder,
+  linkFolder,
   migrate,
   namesIn,
   readFence,

@@ -7,7 +7,7 @@
  *
  * @packageDocumentation
  */
-import type { Dirent } from 'node:fs';
+import type { Dirent, Stats } from 'node:fs';
 import fs from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ToolError } from '../../contracts/error.js';
@@ -22,7 +22,7 @@ export type LegacyKind = 'session' | 'task' | 'root' | 'history';
 
 /** Why a file is not taken over as it is. */
 export type LegacyReason =
-  /** Its content is not valid, or it is too long. Nothing is given for the handle. */
+  /** Its content is not valid, it is too long, or it is a link without a target. Nothing is given for the handle. */
   | 'damaged'
   /** The last line of the log was cut and is left out. */
   | 'torn-line'
@@ -38,6 +38,8 @@ export type LegacyReason =
   | 'vanished'
   /** A folder has the name of a record. */
   | 'not-a-file'
+  /** An old server created the folder again after the migration; its files are not imported. */
+  | 'merged-folder'
   /** A claim on a request id. */
   | 'claim'
   | 'lock'
@@ -52,7 +54,7 @@ export type LegacyReason =
 export interface LegacyFinding {
   type: 'finding';
   folder: LegacyFolder;
-  /** Name of the file in its folder. */
+  /** Name of the file in its folder, or of the folder itself with `merged-folder`. */
   file: string;
   reason: LegacyReason;
   /** What the file should hold, and for which handle, when its name tells. */
@@ -102,15 +104,22 @@ export async function listFolder(directory: string): Promise<Dirent[]> {
   return entries.sort((a, b) => (a.name < b.name ? -1 : 1));
 }
 
-/** The time of the last write as the system gives it, or undefined when the file is gone. */
-export async function lastWrite(file: string): Promise<{ mtimeMs: number } | undefined> {
-  return askSystem(file, () => fs.stat(file));
+/** The link at a path whose target does not exist: its folder goes on listing it, so it is no file that is gone. */
+async function brokenLink(file: string): Promise<Stats | undefined> {
+  const stats = await askSystem(file, () => fs.lstat(file));
+  return stats?.isSymbolicLink() ? stats : undefined;
 }
 
-/** The text of a file, null when it is longer than `limit` bytes, or undefined when it is gone. */
+/** What is at a path, with the time of its last write as the system gives it, or undefined when it is gone. A link without a target is given itself. */
+export async function lastWrite(file: string): Promise<Stats | undefined> {
+  return (await askSystem(file, () => fs.stat(file))) ?? brokenLink(file);
+}
+
+/** The text of a file, null when it is longer than `limit` bytes or a link without a target, or undefined when it is gone. */
 export async function readText(file: string, limit: number): Promise<string | null | undefined> {
   try {
-    return await askSystem(file, () => readBoundedFile(file, limit));
+    const text = await askSystem(file, () => readBoundedFile(file, limit));
+    return text === undefined && (await brokenLink(file)) ? null : text;
   } catch (err) {
     if (err instanceof BufferLimitError) return null;
     throw err;

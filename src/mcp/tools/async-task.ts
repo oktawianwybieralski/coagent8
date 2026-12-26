@@ -5,7 +5,8 @@
  */
 import { ToolError, type TaskExecutionResult, type TaskRole } from '../../contracts/index.js';
 import { getDataDir, getRuntimePath } from '../../paths.js';
-import { endNotesPath, isTaskFinished, type DelegationTask } from '../../sessions/tasks.js';
+import type { DelegationTask } from '../../sessions/task-record.js';
+import { endNotesPath, isTaskFinished } from '../../sessions/tasks.js';
 import { formatExecutionResult, TIMEOUT_BOUND_LABELS } from '../result.js';
 
 /** Clients observed to start a new agent turn when a background command exits (`DELEGATE-001a`). */

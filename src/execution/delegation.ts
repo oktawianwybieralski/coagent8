@@ -1,16 +1,16 @@
 /**
- * Synchronous write delegation (`DELEGATE-001w`): one `workspace-write` turn with the
+ * Synchronous write delegation (`DELEGATE-001w`): `workspace-write` turns with the
  * workspace's writer slot held and its Git state compared before and after.
  *
  * @remarks
- * The order is: Git work tree check, writer slot, snapshot, turn, snapshot, release. The slot
+ * The order is: Git work tree check, writer slot, snapshot, turns, snapshot, release. The slot
  * is taken before consent and session acquisition, so a second writer is refused before it
  * asks the user anything. The second snapshot runs after failed, cancelled and timed-out turns
  * too, with its own Git deadlines instead of the call's spent budget; a failed snapshot is
  * reported in the result instead of replacing it, and so is a failed release.
  *
  * Asynchronous delegation (`DELEGATE-001e`) runs the same operation under its own cancellation
- * and deadline. The call returns once the backend turn starts, so consent still uses the open
+ * and deadline. The call returns once the first backend turn starts, so consent still uses the open
  * request and a refusal is still the call's error. The result is persisted before the slot is
  * released, and a waiter sees it only then.
  *
@@ -56,8 +56,8 @@ import {
   undeliveredNotice,
   writeFinalTask,
   writeTask,
-  type DelegationTask,
 } from '../sessions/tasks.js';
+import type { DelegationTask } from '../sessions/task-record.js';
 import {
   bindRootTask,
   cancelRoot,

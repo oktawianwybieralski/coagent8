@@ -2,7 +2,7 @@
  * Reads the state that 0.8 keeps in files, for its import into the database (#383).
  *
  * @remarks
- * It changes nothing on the disk and takes no lock, so no server may write to the folders meanwhile.
+ * It changes nothing on the disk and takes no lock, so an import needs that no server writes to the folders meanwhile.
  * Records are given as they are stored: whoever reads them later validates and completes them, so a field
  * of a version not known here is kept. Expired ones are given too, since their time tells when they go.
  *
@@ -12,9 +12,9 @@ import path from 'node:path';
 import { RECORD_FILES, type RecordFiles } from '../file-store.js';
 import type { History } from '../history/types.js';
 import { sanitizeHandle } from '../identity.js';
-import { isRootShaped } from '../roots.js';
-import { parseSession } from '../session.js';
-import { isTaskShaped } from '../tasks.js';
+import { isRootShaped } from '../root-record.js';
+import { parseSession } from '../session-record.js';
+import { isTaskShaped } from '../task-record.js';
 import { lastWrite, listFolder, readText, type LegacyFinding, type LegacyFolder, type LegacyKind } from './legacy-files.js';
 import { readLegacyHistory, type HistoryFiles } from './legacy-history.js';
 
@@ -89,10 +89,12 @@ interface RecordSource {
 async function readRecord({ kind, folder, directory, files }: RecordSource, name: string, handle: string): Promise<LegacyItem> {
   const finding = { type: 'finding', folder, file: name, kind, handle } as const;
   const file = path.join(directory, name);
-  const time = await lastWrite(file);
-  const text = time && (await readText(file, files.limit));
-  if (!time || text === undefined) return { ...finding, reason: 'vanished' };
-  const writtenAt = Math.round(time.mtimeMs);
+  const stats = await lastWrite(file);
+  if (!stats) return { ...finding, reason: 'vanished' };
+  const writtenAt = Math.round(stats.mtimeMs);
+  if (stats.isDirectory()) return { ...finding, reason: 'not-a-file', writtenAt };
+  const text = await readText(file, files.limit);
+  if (text === undefined) return { ...finding, reason: 'vanished' };
   let record: unknown;
   try {
     record = text === null ? undefined : JSON.parse(text);
@@ -103,21 +105,13 @@ async function readRecord({ kind, folder, directory, files }: RecordSource, name
   return { type: 'record', kind, handle, record, writtenAt };
 }
 
-/** Reports a folder that has the name of a record. */
-async function folderInPlace({ kind, folder, directory }: RecordSource, name: string, handle: string): Promise<LegacyFinding> {
-  const finding = { type: 'finding', folder, file: name, kind, handle } as const;
-  const time = await lastWrite(path.join(directory, name));
-  return time ? { ...finding, reason: 'not-a-file', writtenAt: Math.round(time.mtimeMs) } : { ...finding, reason: 'vanished' };
-}
-
 async function* readRecords(source: RecordSource): AsyncGenerator<LegacyItem> {
-  const { kind, folder, directory, files } = source;
+  const { folder, directory, files } = source;
   for (const entry of await listFolder(directory)) {
     const { name } = entry;
     if (folder === 'delegations' && name === ROOTS && entry.isDirectory()) continue;
     const handle = handleIn(name, files);
     if (handle === undefined) yield otherFile(folder, name);
-    else if (entry.isDirectory()) yield await folderInPlace(source, name, handle);
     else yield await readRecord(source, name, handle);
   }
 }

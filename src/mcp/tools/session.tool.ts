@@ -32,8 +32,8 @@ import {
   readTaskState,
   forgetNativeSession,
   stripSessionTaskTexts,
-  type DelegationTask,
 } from '../../sessions/tasks.js';
+import type { DelegationTask } from '../../sessions/task-record.js';
 import { isRootTaskActive, readRoot, rootGraceMinutes, rootNow, rootRunningMs, runningTasks } from '../../sessions/roots.js';
 import type { SessionRecord } from '../../sessions/types.js';
 import { handleSendTaskMessage, type SendTaskMessageOptions } from './task-message.js';

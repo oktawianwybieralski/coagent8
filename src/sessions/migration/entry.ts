@@ -42,11 +42,21 @@ export interface MigrationEntry {
 export const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 export const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
-const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+export const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
 
 /** Whether a stored value names the three folders by absolute paths. */
 export const isFolders = (value: unknown): value is LegacyFolders =>
   isObject(value) && [value.sessions, value.delegations, value.history].every(folder => isText(folder) && path.isAbsolute(folder));
+
+export const isCounts = (value: unknown): value is MigrationEntry['counts'] =>
+  isObject(value) && [value.session, value.task, value.root, value.history].every(isCount);
+
+export const isSharedSessions = (value: unknown): value is MigrationEntry['sharedSessions'] =>
+  isObject(value) && isText(value.migration) && typeof value.isBackupMissing === 'boolean';
+
+/** Whether a stored value is a list of findings that name their file and reason. */
+export const areFindings = (value: unknown): value is LegacyFinding[] =>
+  Array.isArray(value) && value.every(finding => isObject(finding) && [finding.folder, finding.file, finding.reason].every(isText));
 
 function isMigrationEntry(value: unknown): value is MigrationEntry {
   if (!isObject(value)) return false;
@@ -57,15 +67,12 @@ function isMigrationEntry(value: unknown): value is MigrationEntry {
     isText(importedAt) &&
     Number.isFinite(Date.parse(importedAt)) &&
     isFolders(folders) &&
-    (sharedSessions === undefined ||
-      (isObject(sharedSessions) && isText(sharedSessions.migration) && typeof sharedSessions.isBackupMissing === 'boolean')) &&
-    isObject(counts) &&
-    [counts.session, counts.task, counts.root, counts.history].every(isCount) &&
+    (sharedSessions === undefined || isSharedSessions(sharedSessions)) &&
+    isCounts(counts) &&
     isObject(findings) &&
     isObject(findings.routine) &&
     Object.values(findings.routine).every(isCount) &&
-    Array.isArray(findings.others) &&
-    findings.others.every(finding => isObject(finding) && [finding.folder, finding.file, finding.reason].every(isText))
+    areFindings(findings.others)
   );
 }
 

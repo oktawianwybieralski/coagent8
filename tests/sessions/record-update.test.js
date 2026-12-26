@@ -19,6 +19,8 @@ const { updateRecord, recordedProcessAlive } = require('../../src/sessions/recor
 const sessions = require('../../src/sessions/session.ts');
 const tasks = require('../../src/sessions/tasks.ts');
 const roots = require('../../src/sessions/roots.ts');
+const { DamagedRecordError } = require('../../src/sessions/record-store.ts');
+const { state } = require('../../src/sessions/state.ts');
 const { acquireWriterLease, WRITER_RECORD_FILE, WRITERS_DIRECTORY } = require('../../src/sessions/writer.ts');
 const {
   sessionRecord,
@@ -387,3 +389,41 @@ test('a write of a new session that fails once the caller gave up is reported as
   }
   assert.deepEqual(storedNames('sessions'), before);
 });
+
+/** Lets the first read that finds a turn of this process fail, which is the one right after the turn was acquired. */
+function failReadOfTurn(t, error) {
+  const table = state().sessions;
+  const { read } = table;
+  let isDone = false;
+  t.mock.method(table, 'read', handle => {
+    const record = read(handle);
+    if (isDone || record?.activePid !== process.pid) return record;
+    isDone = true;
+    throw error;
+  });
+  return () => assert.ok(isDone, 'the read after the turn was acquired failed');
+}
+
+for (const { name, error, isThrown } of [
+  { name: 'throws', error: new Error('the wait is used up'), isThrown: true },
+  { name: 'finds nothing', error: new DamagedRecordError('record', Object.assign(new Error('refused'), { code: 'EACCES' })) },
+]) {
+  test(`when the read right after a turn was acquired ${name}, the turn is given back and a new session is discarded`, async t => {
+    const { sessionHandle } = await sessions.createSession('codex', tempDir);
+    const before = storedNames('sessions');
+    for (const handle of [sessionHandle, null]) {
+      const assertFailed = failReadOfTurn(t, error);
+      const acquired = sessions.acquireAndResolveSession(handle, 'codex', tempDir);
+      if (isThrown) await assert.rejects(acquired, error);
+      else assert.match((await acquired).error, /could not be read.*turn was given back/);
+      assertFailed();
+      t.mock.restoreAll();
+      assert.deepEqual(storedNames('sessions'), before);
+    }
+    const { state: step, activePid, turnToken, turnCount } = storedRecord(sessionHandle);
+    assert.deepEqual([step, activePid, turnToken, turnCount], ['idle', null, null, 0]);
+    const { session } = await sessions.acquireAndResolveSession(sessionHandle, 'codex', tempDir);
+    assert.equal(session.state, 'running');
+    await sessions.releaseSessionTurn(sessionHandle);
+  });
+}
