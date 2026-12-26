@@ -319,24 +319,51 @@ export function beginServerActivity(options: { required?: boolean } = {}): () =>
   return end;
 }
 
-/** Waits before an unreadable record is judged by its name, 35 ms in total: a replacement is brief. */
+/** Waits between the tries of a read, 35 ms in total: a file is refused only briefly while it is replaced. */
 const READ_BACKOFF_MS = [5, 10, 20];
+
+const isMissing = (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT';
+
+/** Runs `read` again for a short time while it fails, except with `ENOENT`. Throws its last error. */
+function readWithRetrySync<T>(read: () => T): T {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return read();
+    } catch (err) {
+      if (isMissing(err) || attempt >= READ_BACKOFF_MS.length) throw err;
+    }
+    Atomics.wait(SLEEP_BUFFER, 0, 0, READ_BACKOFF_MS[attempt]);
+  }
+}
 
 type ActivityRead = { pid: number; identity: string | null; active: number; storage: string } | 'gone' | 'unreadable';
 
 function readActivityRecord(file: string): ActivityRead {
-  for (let attempt = 0; ; attempt++) {
-    try {
+  try {
+    return readWithRetrySync(() => {
       const rec = JSON.parse(readBoundedFileSync(file, 4096)) as Partial<Record<keyof ServerActivityRecord, unknown>> | null;
-      if (typeof rec?.pid === 'number' && typeof rec.active === 'number' && Number.isFinite(rec.active)) {
-        const identity = typeof rec.identity === 'string' ? rec.identity : null;
-        return { pid: rec.pid, identity, active: rec.active, storage: typeof rec.storage === 'string' ? rec.storage : FILES_FORMAT };
+      if (typeof rec?.pid !== 'number' || typeof rec.active !== 'number' || !Number.isFinite(rec.active)) {
+        throw new Error('Not an activity record.');
       }
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 'gone';
-    }
-    if (attempt >= READ_BACKOFF_MS.length) return 'unreadable';
-    Atomics.wait(SLEEP_BUFFER, 0, 0, READ_BACKOFF_MS[attempt]);
+      const identity = typeof rec.identity === 'string' ? rec.identity : null;
+      return { pid: rec.pid, identity, active: rec.active, storage: typeof rec.storage === 'string' ? rec.storage : FILES_FORMAT };
+    });
+  } catch (err) {
+    return isMissing(err) ? 'gone' : 'unreadable';
+  }
+}
+
+/** The names in an activity folder; none when there is no folder. Any other failure says nothing about work (#464). */
+function listActivityFolder(dir: string): string[] {
+  try {
+    return readWithRetrySync(() => fs.readdirSync(dir));
+  } catch (cause) {
+    if (isMissing(cause)) return [];
+    throw new ToolError(
+      'PROCESS_ERROR',
+      `The activity folder ${dir} cannot be read (${(cause as NodeJS.ErrnoException).code ?? 'unknown error'}), so CoAgent8 cannot tell whether a server works. Check the permissions of the folder and close the programs that hold it.`,
+      { cause },
+    );
   }
 }
 
@@ -354,14 +381,8 @@ function isNamedServerAlive(name: string): boolean {
  */
 function* activeServers(dataDir: string): Generator<{ pid: number; storage: string }> {
   const dir = activityDirForDataDir(dataDir);
-  let names: string[];
-  try {
-    names = fs.readdirSync(dir);
-  } catch {
-    return;
-  }
   // A writer's `*.tmp` is not a record yet: the file it replaces, if any, still stands.
-  for (const name of names) {
+  for (const name of listActivityFolder(dir)) {
     if (!name.endsWith('.json')) continue;
     const record = readActivityRecord(path.join(dir, name));
     if (record === 'gone') continue;
@@ -380,6 +401,8 @@ function* activeServers(dataDir: string): Generator<{ pid: number; storage: stri
  * @param dataDir - CoAgent8 data directory to inspect; defaults to {@link getDataDir}.
  * @returns True when at least one activity record reports `active > 0` for a live process, or cannot
  * be read while the process its name gives lives: this check reads no other record of that work (#379).
+ * @throws ToolError `PROCESS_ERROR` that names the folder and the system's code when the folder exists and
+ * cannot be listed: the answer is then not known (#464).
  */
 export function hasActiveServerCalls(dataDir = getDataDir()): boolean {
   return !activeServers(dataDir).next().done;
@@ -388,6 +411,8 @@ export function hasActiveServerCalls(dataDir = getDataDir()): boolean {
 /**
  * The process of another server of `dataDir` that works now, or undefined when there is none.
  * @param format - Leaves out the servers that keep sessions and tasks in another one.
+ * @throws ToolError `PROCESS_ERROR` that names the folder and the system's code when the folder exists and
+ * cannot be listed: the answer is then not known (#464).
  */
 export function otherActiveServer(dataDir: string, format?: string): number | undefined {
   for (const { pid, storage } of activeServers(dataDir)) if (pid !== process.pid && (format ?? storage) === storage) return pid;

@@ -1723,8 +1723,8 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
      `provideMcpServerDefinitions` so config refreshes during a wait never restart the server
      early). When `vscode.extensions.onDidChange` sees an on-disk digest differing from the
      window's serving digest (in a local window, also not previously refused for the current pin
-     state), it polls until no activity file (below) shows work in either data directory (showing
-     one notice when the wait starts). A local window then adopts the shared pointer if another
+     state), it polls until the activity files (below) show no work in either data directory (showing
+     one notice when it first sees work). A local window then adopts the shared pointer if another
      window already switched or otherwise verifies and selects the new runtime, re-checks for
      tasks right before firing the MCP definition change, and notifies the user with the build
      version and 8-hex digest (`#295`). A remote window instead copies the bundle into its
@@ -1756,7 +1756,11 @@ record without it means the same). A call that can start a turn is refused when 
 written. Before the VS Code extension writes its `mcp.json` entry for a switched runtime and fires the
 change that makes VS Code restart the server, it decides from these files alone, in its storage and in
 `~/.coagent8`; a file it cannot read counts as work while the process its name gives lives. Servers
-before 0.8.2 write none, so their running work is not seen.
+before 0.8.2 write none, so their running work is not seen. A missing folder means no work. One that
+exists and still cannot be listed after a few short retries does not tell (#464): the extension then waits as for
+work, with one warning that names the folder and the reason, and goes on by itself once it can read the
+folder; the migration of the 0.8 files and the export do not wait for it, but end with an error that names it
+and leave the data as it was.
 
 #### Owned-entry migration semantics
 

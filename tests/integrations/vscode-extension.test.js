@@ -76,6 +76,42 @@ class MockPathAdapter {
 }
 
 /**
+ * Puts a file where the activity folder of a data directory belongs: every system refuses to list it, also for root.
+ * @returns `looks` counts the refused listings; `end` lets the folder be read again.
+ */
+function blockActivity(t, dataDir) {
+  const folder = path.join(dataDir, 'activity');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(folder, '');
+  const list = fs.readdirSync;
+  let looks = 0;
+  const { mock } = t.mock.method(fs, 'readdirSync', (target, ...rest) => {
+    if (path.resolve(String(target)) === path.resolve(folder)) looks++;
+    return list(target, ...rest);
+  });
+  return {
+    looks: () => looks,
+    end() {
+      mock.restore();
+      fs.rmSync(folder);
+    },
+  };
+}
+
+/** Waits until `isTrue`; the limit is far above what a loaded machine needs. */
+async function waitUntil(isTrue, what) {
+  for (const deadline = Date.now() + 15_000; !isTrue();) {
+    assert.ok(Date.now() < deadline, `not in time: ${what}`);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
+const aboutActivity = warnings => warnings.filter(message => /activity/.test(message));
+const aboutRunningTasks = notifications => notifications.filter(({ message }) => /running CoAgent8 tasks/.test(message));
+/** More listings than one look with its repeated tries makes, so that several polls have passed. */
+const SEVERAL_LOOKS = 16;
+
+/**
  * Activates the bundled extension against a scripted VS Code API and runs one command.
  * @param steps - Answers for the pickers in order: `{ client }`, `{ action }` or `{ label }` (a
  * string or RegExp) accepts that line, `{ names }` accepts those packages of a multi-select
@@ -750,6 +786,7 @@ async function runExtension({
         whenIdle: () => module.exports.whenIdle(),
         getDefinitionChanges: () => definitionChanges,
         notifications,
+        warnings,
         reports,
         setInstalledExtension(next) {
           selfExtension = next;
@@ -5253,6 +5290,145 @@ test('activation initial syncProfile defers writing mcp.json while a task runs a
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('an activity folder that cannot be read defers the runtime switch with one warning, and the switch goes on by itself (#464)', async t => {
+  const bundleV2 = respondingBundle('unreadable-build-2');
+  const seen = {};
+  const result = await runExtension({
+    activationOnly: true,
+    runtimeBundle: respondingBundle('unreadable-build-1'),
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, homeDir, fireExtensionsChange, getDefinitionChanges, notifications, warnings }) => {
+      const pointerFile = path.join(homeDir, '.coagent8', 'runtime', 'current', 'pointer.json');
+      const pointerBefore = fs.readFileSync(pointerFile, 'utf8');
+      const blocked = blockActivity(t, path.join(homeDir, '.coagent8'));
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), bundleV2);
+
+      const pending = fireExtensionsChange();
+      await waitUntil(() => blocked.looks() >= SEVERAL_LOOKS || getDefinitionChanges() > 0, 'several polls');
+      Object.assign(seen, {
+        isPointerKept: fs.readFileSync(pointerFile, 'utf8') === pointerBefore,
+        definitionChanges: getDefinitionChanges(),
+        warnings: aboutActivity(warnings),
+        notices: [...notifications],
+      });
+
+      blocked.end();
+      await pending;
+      seen.isPointerSwitched = fs.readFileSync(pointerFile, 'utf8') !== pointerBefore;
+    },
+  });
+
+  assert.equal(seen.definitionChanges, 0, 'no restart while the folder cannot be read');
+  assert.equal(seen.isPointerKept, true, 'the new build is not selected');
+  assert.equal(seen.warnings.length, 1, 'one warning in several polls');
+  assert.match(seen.warnings[0], /\.coagent8[\\/]activity/, 'it names the folder');
+  assert.match(seen.warnings[0], /ENOTDIR/, 'it names the reason');
+  assert.match(seen.warnings[0], /goes on by itself/);
+  assert.deepEqual(seen.notices, [], 'nothing speaks of running tasks');
+  assert.equal(seen.isPointerSwitched, true);
+  assert.equal(result.definitionChanges, 1, 'it went on by itself');
+  assert.equal(aboutActivity(result.warnings).length, 1);
+  assert.deepEqual(aboutRunningTasks(result.notifications), []);
+  assert.deepEqual(result.errors, []);
+});
+
+test('real work is told as such beside an activity folder that cannot be read, and each time it becomes unreadable is told once (#464)', async t => {
+  const result = await runExtension({
+    activationOnly: true,
+    remoteName: 'ssh-remote',
+    runtimeBundle: respondingBundle('mixed-build-1'),
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, homeDir, storage, fireExtensionsChange, getDefinitionChanges, notifications, warnings }) => {
+      const other = path.join(homeDir, '.coagent8');
+      let blocked = blockActivity(t, storage);
+      const endActivity = writeActivity(other);
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), respondingBundle('mixed-build-2'));
+
+      const pending = fireExtensionsChange();
+      await waitUntil(() => blocked.looks() >= SEVERAL_LOOKS, 'several polls beside real work');
+      assert.equal(aboutRunningTasks(notifications).length, 1, 'the ordinary notice');
+      assert.deepEqual(aboutActivity(warnings), [], 'real work is the reason of the wait');
+
+      endActivity();
+      await waitUntil(() => aboutActivity(warnings).length === 1, 'the warning once only the folder is left');
+
+      const endAgain = writeActivity(other);
+      blocked.end();
+      // One whole poll sees the folder readable: a second listing of the other one begins after it.
+      const list = fs.readdirSync;
+      let looks = 0;
+      const { mock } = t.mock.method(fs, 'readdirSync', (target, ...rest) => {
+        if (path.resolve(String(target)) === path.join(path.resolve(other), 'activity')) looks++;
+        return list(target, ...rest);
+      });
+      await waitUntil(() => looks >= 2, 'a poll that reads both folders');
+      mock.restore();
+      blocked = blockActivity(t, storage);
+      endAgain();
+      await waitUntil(() => aboutActivity(warnings).length === 2, 'a new warning after the folder could be read');
+      assert.equal(getDefinitionChanges(), 0);
+
+      blocked.end();
+      await pending;
+    },
+  });
+  assert.equal(result.definitionChanges, 1);
+  assert.equal(aboutRunningTasks(result.notifications).length, 1);
+  assert.equal(aboutActivity(result.warnings).length, 2);
+});
+
+test('work that is seen once the activity folder can be read gets the ordinary notice (#464)', async t => {
+  const result = await runExtension({
+    activationOnly: true,
+    remoteName: 'ssh-remote',
+    runtimeBundle: respondingBundle('then-work-1'),
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, storage, fireExtensionsChange, getDefinitionChanges, notifications, warnings }) => {
+      const blocked = blockActivity(t, storage);
+      fs.writeFileSync(path.join(extensionRoot, 'dist', 'index.cjs'), respondingBundle('then-work-2'));
+      const pending = fireExtensionsChange();
+      await waitUntil(() => aboutActivity(warnings).length === 1, 'the warning');
+      assert.deepEqual(aboutRunningTasks(notifications), []);
+
+      // Without a pause in between, so that no poll finds an empty folder.
+      blocked.end();
+      const endActivity = writeActivity(storage);
+      await waitUntil(() => aboutRunningTasks(notifications).length === 1, 'the ordinary notice');
+      assert.equal(getDefinitionChanges(), 0);
+      endActivity();
+      await pending;
+    },
+  });
+  assert.equal(result.definitionChanges, 1);
+  assert.equal(aboutActivity(result.warnings).length, 1);
+});
+
+test('activation with an activity folder that cannot be read warns once, writes no entry, and writes it once it can be read (#464)', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-act-unreadable-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const blocked = blockActivity(t, path.join(home, '.coagent8'));
+  const result = await runExtension({
+    home,
+    activationOnly: true,
+    runtimeSwitchTimings: { pollMs: 25 },
+    onAfterActivate: async ({ extensionRoot, fireConfigurationChange, getDefinitionChanges, warnings }) => {
+      const mcpFile = path.join(extensionRoot, 'User', 'mcp.json');
+      const configured = fireConfigurationChange();
+      await waitUntil(() => blocked.looks() >= SEVERAL_LOOKS || fs.existsSync(mcpFile), 'several polls');
+      assert.equal(fs.existsSync(mcpFile), false, 'no entry while the folder cannot be read');
+      assert.equal(getDefinitionChanges(), 0);
+      assert.equal(aboutActivity(warnings).length, 1, 'one warning for all that wait');
+
+      blocked.end();
+      await configured;
+      await waitUntil(() => fs.existsSync(mcpFile), 'the entry');
+    },
+  });
+  assert.equal(aboutActivity(result.warnings).length, 1);
+  assert.deepEqual(aboutRunningTasks(result.notifications), []);
+  assert.deepEqual(result.errors, []);
 });
 
 test('failed syncProfile during runtime switch keeps previous bundle, fires no change, and retries (#295)', async () => {

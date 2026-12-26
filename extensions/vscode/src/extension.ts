@@ -595,17 +595,40 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     if (!refusedSwitch || refusedSwitch.digest !== digest) return false;
     return refusedSwitch.pinKey === pointerPinKey(bundleVersion);
   }
-  function hasActiveCoagentTasks(): boolean {
+  /** The data directories whose unreadable activity folder the user was told about, until it can be read again. */
+  const toldUnreadable = new Set<string>();
+  /**
+   * Whether CoAgent8 tasks run or may run: an activity folder that cannot be read does not say (#464).
+   * @param notifyWait - Called when a task is known to run. When only an unreadable folder is the reason, a
+   * warning names it instead, once until it can be read again.
+   */
+  function mayTasksRun(notifyWait?: () => void): boolean {
+    let isRunning = false;
+    const unreadable = new Map<string, unknown>();
     for (const root of new Set([storage, coagentRootForHome(os.homedir())])) {
-      if (hasActiveServerCalls(root)) return true;
+      try {
+        if (hasActiveServerCalls(root)) isRunning = true;
+        toldUnreadable.delete(root);
+      } catch (error) {
+        unreadable.set(root, error);
+      }
     }
-    return false;
+    if (isRunning) {
+      notifyWait?.();
+      return true;
+    }
+    for (const [root, error] of unreadable) {
+      if (toldUnreadable.has(root)) continue;
+      toldUnreadable.add(root);
+      const reason = redactDiagnostic(error instanceof Error ? error.message : 'The activity folder cannot be read.');
+      void vscode.window.showWarningMessage(
+        `CoAgent8: ${reason} CoAgent8 waits with its update or restart until it can read the folder, and then goes on by itself.`,
+      );
+    }
+    return unreadable.size > 0;
   }
   async function waitForRunningTasksToFinish(notifyWait: () => void): Promise<boolean> {
-    while (!isDeactivating && hasActiveCoagentTasks()) {
-      notifyWait();
-      await sleepCancellable(runtimeSwitchPollMs);
-    }
+    while (!isDeactivating && mayTasksRun(notifyWait)) await sleepCancellable(runtimeSwitchPollMs);
     return !isDeactivating;
   }
   let profileRegistration: VscodeRegistration | undefined;
@@ -665,14 +688,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       if (isDeactivating) return { switched: false, wrote: false };
       const prevBundle = servingBundle;
       servingBundle = nextBundle;
-      const reg = await syncProfile(false, false, () => {
-        if (isDeactivating) return false;
-        if (hasActiveCoagentTasks()) {
-          notifyWait();
-          return false;
-        }
-        return true;
-      });
+      const reg = await syncProfile(false, false, () => !isDeactivating && !mayTasksRun(notifyWait));
       if (isDeactivating) return { switched: false, wrote: false };
       if (reg === undefined || reg === 'error') {
         servingBundle = prevBundle;
@@ -695,7 +711,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       "CoAgent8 is registered in this workspace's .vscode/mcp.json and in your user MCP servers, so VS Code lists it twice. Remove one of them.",
     );
   }
-  const beforeActivationWrite = () => !isDeactivating && !hasActiveCoagentTasks();
+  const beforeActivationWrite = () => !isDeactivating && !mayTasksRun();
   const activated = syncProfile(false, false, beforeActivationWrite, showActivationError).then(reg => {
     if (reg === 'deferred' && !isDeactivating) {
       const noWaitNotice = () => {};
@@ -713,7 +729,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     vscode.workspace.onDidChangeConfiguration(event => {
       if (!event.affectsConfiguration('coagent8')) return undefined;
       clearCliResolverCache();
-      const synced = syncProfile(false, false, () => !isDeactivating && !hasActiveCoagentTasks()).then(reg => {
+      const synced = syncProfile(false, false, () => !isDeactivating && !mayTasksRun()).then(reg => {
         if (reg === 'deferred' && !isDeactivating) {
           void scheduleClientExtensionRefresh();
           return reg;
@@ -748,7 +764,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     return runtimeSwitch;
   }
   function syncProfileGated(): Promise<void> {
-    return syncProfile(false, false, () => !isDeactivating && !hasActiveCoagentTasks()).then(reg => {
+    return syncProfile(false, false, () => !isDeactivating && !mayTasksRun()).then(reg => {
       if (reg === 'deferred' && !isDeactivating) {
         return scheduleClientExtensionRefresh();
       }
