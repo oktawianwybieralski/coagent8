@@ -203,6 +203,8 @@ test('two processes that import for one migration publish one database, and both
   const results = await Promise.all(workers.map(worker => worker.call('import', { dataDir: data, id: 'one', meeting, together: 2 })));
   assert.deepEqual(results.map(({ isNew }) => isNew).sort(), [false, true]);
   assert.deepEqual(results[0].entry, results[1].entry);
+  // Two connections that close at once can both leave -wal and -shm; the next one that closes alone removes them.
+  assert.equal((await runImport(data)).isNew, false);
   assert.deepEqual(databaseFiles(data), [DATABASE_FILE]);
 });
 
