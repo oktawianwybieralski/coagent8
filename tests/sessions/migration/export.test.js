@@ -341,6 +341,68 @@ test('sessions whose folder another data directory moved go to the own data dire
   assert.equal(isFolder(shared), true);
 });
 
+/** The second of two sharing directories after its export, with a session that 0.8 wrote then. */
+async function createExportedSharing(root) {
+  const [one, two] = await createSharing(root, false);
+  const { folders } = await exportState(two);
+  const added = `syn_sess_${'e'.repeat(24)}`;
+  writeOld(path.join(folders.sessions, `${added}.json`), JSON.stringify(sessionRecord({ sessionHandle: added })));
+  return { one, two, own: { ...two, folders }, added };
+}
+const handlesIn = dataDir => rowsOf(dataDir).sessions.map(({ handle }) => handle);
+
+test('the migration after an export reads the sessions from where they were exported to', async () => {
+  const { one, two, own, added } = await createExportedSharing(newRoot());
+  const shared = one.folders.sessions;
+  const intent = readIntent(two.dataDir);
+  assert.deepEqual(intent.folders, own.folders);
+
+  const lookAt = () => [readIntent(two.dataDir), contentsOf(own.folders), readFence(shared), fs.readdirSync(two.dataDir).sort()];
+  const before = lookAt();
+  await assert.rejects(migrate(two, { isAfterExport: true }), err => {
+    assert.equal(err.code, 'PROTOCOL_ERROR');
+    for (const part of [`"${shared}"`, `"${own.folders.sessions}"`, 'coagent8_SESSIONS_DIR', 'Nothing was changed'])
+      assert.ok(err.message.includes(part), err.message);
+    return true;
+  });
+  assert.deepEqual(lookAt(), before);
+
+  const controller = new AbortController();
+  const restore = interceptOperations({ after: ({ name }) => name === 'commit' && controller.abort() });
+  await assert.rejects(migrate(own, { isAfterExport: true, abortSignal: controller.signal }), { code: 'ABORTED' }).finally(restore);
+  assert.deepEqual(lookAt(), before, 'the undo returns to the recorded state');
+
+  assert.equal((await migrate(own, { isAfterExport: true })).entry.sharedSessions, undefined);
+  assert.deepEqual(handlesIn(two.dataDir), [...SESSIONS, added]);
+  assert.equal(readFence(own.folders.sessions).migration, readIntent(two.dataDir).id);
+  assert.equal((await exportState(two)).sharedSessionsDir, undefined);
+  assert.equal((await migrate(one)).isNew, false);
+});
+
+test('exported sessions that the user moved are read from the given folder', async () => {
+  const { two, own, added } = await createExportedSharing(newRoot());
+  const sessions = path.join(path.dirname(two.dataDir), 'mine');
+  fs.renameSync(own.folders.sessions, sessions);
+  await migrate({ ...two, folders: { ...two.folders, sessions } }, { isAfterExport: true });
+  assert.deepEqual(handlesIn(two.dataDir), [...SESSIONS, added]);
+  assert.equal(readFence(sessions).migration, readIntent(two.dataDir).id);
+});
+
+test('a data directory that was moved after its export is migrated where it is', async () => {
+  const { two, own, added } = await createExportedSharing(newRoot());
+  const dataDir = path.join(path.dirname(two.dataDir), 'moved');
+  fs.renameSync(two.dataDir, dataDir);
+  await assert.rejects(exportState({ dataDir }), /was already exported/);
+  const folders = foldersOf(dataDir);
+  await assert.rejects(migrate({ dataDir, folders: { ...folders, sessions: two.folders.sessions } }, { isAfterExport: true }), err =>
+    err.message.includes(`"${folders.sessions}"`),
+  );
+  await migrate({ dataDir, folders }, { isAfterExport: true });
+  assert.deepEqual(handlesIn(dataDir), [...SESSIONS, added]);
+  assert.equal(readFence(folders.sessions).migration, readIntent(dataDir).id);
+  assert.equal(fs.existsSync(own.folders.sessions), false);
+});
+
 test('without a place for the sessions nothing is retired', async () => {
   const [, two] = await createSharing(newRoot(), true);
   const rows = rowsOf(two.dataDir);

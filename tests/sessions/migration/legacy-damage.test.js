@@ -276,13 +276,13 @@ for (const { name, files, events, findings = [], isLoaded = false } of [
     name: 'a damaged line and a snapshot that reaches further',
     files: { [LOG]: damaged, [SNAPSHOT]: snapshotOf(COMBINED, 5) },
     events: COMBINED,
-    findings: [[LOG, 'snapshot-used', { line: 4, lostLines: 0 }]],
+    findings: [[LOG, 'snapshot-used', { line: 4 }]],
   },
   {
-    name: 'a damaged line in a log that does not go back to the first event',
+    name: 'a damaged line in a log that was begun next to its snapshot',
     files: { [LOG]: damagedLater, [SNAPSHOT]: OLDER },
-    events: [EVENTS[0]],
-    findings: [[LOG, 'snapshot-used', { line: 3, lostLines: 1 }]],
+    events: BEFORE_DAMAGE,
+    findings: [[LOG, 'damaged-line', { line: 3, lostLines: 2 }]],
   },
   {
     name: 'a damaged line without a snapshot',

@@ -50,7 +50,7 @@ function cacheHistory(handle: string, entry: CachedHistorySnapshot): void {
 }
 
 /** Whether the snapshot holds the latest state: there is no log, or it was written at the same time as the log or later. */
-export function isSnapshotCurrent(snapshot: { mtimeMs: number } | null, log: { mtimeMs: number } | null): boolean {
+function isSnapshotCurrent(snapshot: { mtimeMs: number } | null, log: { mtimeMs: number } | null): boolean {
   return snapshot !== null && (!log || snapshot.mtimeMs >= log.mtimeMs);
 }
 

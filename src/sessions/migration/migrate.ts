@@ -24,11 +24,21 @@ import { ToolError } from '../../contracts/error.js';
 import { DatabaseError } from '../../storage/database-error.js';
 import { hasDatabase, openDatabase, removeUnpublishedDatabases } from '../../storage/database.js';
 import { storageWait, syncDirectory } from '../../storage/lock.js';
+import { canonicalPath } from '../../workspace/identity.js';
 import { readMigrationEntry, type MigrationEntry } from './entry.js';
 import { moveRetiredAside } from './export-entry.js';
-import { FOLDERS, fencesOf, type Fences } from './fence.js';
+import { FOLDERS, fencesOf, isFolder, type Fences } from './fence.js';
 import { importLegacyState } from './import.js';
-import { isMigrationId, foldersOf, isWithin, readIntent, removeIntent, writeIntent, type MigrationIntent } from './intent.js';
+import {
+  isMigrationId,
+  foldersOf,
+  isWithin,
+  readIntent,
+  removeIntent,
+  sessionsDirOf,
+  writeIntent,
+  type MigrationIntent,
+} from './intent.js';
 import { BOUNDS, LeaseLostError, explained, underBothLeases, type Held, type MoveBounds } from './leases.js';
 import { RunningWork, RunningWorkError, WorkOnFiles } from './running-work.js';
 
@@ -71,6 +81,7 @@ class Migration {
     const intent = previous ? null : found;
     if (previous) {
       if (!isAfterExport) throw exportedError(this.dataDir, previous);
+      await this.#assertExportedSessions(previous);
       await this.held.guard();
       await this.#clearRetired(previous);
     }
@@ -248,6 +259,21 @@ class Migration {
     return entry;
   }
 
+  /**
+   * Makes sure that the sessions are read from the folder they were exported to, as long as it is there.
+   * @throws ToolError `PROTOCOL_ERROR` when 0.8 is to use another one: its sessions would be taken for all.
+   */
+  async #assertExportedSessions(previous: MigrationIntent): Promise<void> {
+    const { sessions } = this.held.folders;
+    const exported = sessionsDirOf(this.dataDir, previous);
+    if (canonicalPath(exported) === canonicalPath(sessions) || !(await isFolder(exported))) return;
+    const isFenced = await this.#fences(previous.id).sessions.stands();
+    throw new ToolError(
+      'PROTOCOL_ERROR',
+      `The sessions of "${this.dataDir}" were exported to "${exported}", but the sessions folder is "${sessions}" now, so sessions would be left out. Nothing was changed. Set coagent8_SESSIONS_DIR to "${exported}" and start again${isFenced ? '' : `; or, to use the other folder, move the files of "${exported}" there and remove that folder, so that only one is left`}.`,
+    );
+  }
+
   /** Moves the database of an export out of the way of a new one. */
   async #clearRetired({ id }: MigrationIntent): Promise<void> {
     if (await moveRetiredAside(this.dataDir, id, this.held.guard)) return;
@@ -321,7 +347,7 @@ export async function migrateLegacyState(
     underBothLeases(
       directory,
       wait,
-      // After an export the data can be in another sessions folder than before.
+      // After an export the user can have moved the sessions; the migration compares the folder with the recorded one.
       intent => foldersOf(directory, sessionsDir, intent?.state === 'exported' ? null : (intent ?? lost)),
       held => section(new Migration(directory, held, abortSignal, bounds), held.intent),
     );

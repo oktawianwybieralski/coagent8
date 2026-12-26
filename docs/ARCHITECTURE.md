@@ -851,9 +851,10 @@ gives the records, then the histories, one after another with the time of the la
 nothing on the disk: it takes no lock, cuts no torn line and keeps no cache, so nobody may write there meanwhile.
 
 - A record is given as it is stored, checked by the validator of its owner; an expired one is given too.
-- A history is what the file store would load. Where that fails on a damaged file, the other file of the
-  history is used if it is whole, and otherwise the events before the damaged line of the log. Those are also used
-  instead of a whole snapshot when the log goes back to the first event and they reach further.
+- A history has every event that its log or its snapshot gives, whatever the times of the two files say: one of them
+  can be a restored copy, and a log that was begun next to a snapshot lacks the earlier events. Events are the same by
+  turn, number and id; of a message that both have, the later state counts. Where the snapshot has everything, the
+  history is the snapshot. A damaged log gives the events before its damaged line.
 - An event whose number is not greater than the one before it, which two processes writing to one session leave, gets
   the next number.
 - What is wrong with a file, or why it is left out, comes as a finding with its name and the reason
@@ -862,7 +863,8 @@ nothing on the disk: it takes no lock, cuts no torn line and keeps no cache, so 
   an error that names it.
 
 `tests/fixtures/migration/` holds what the published 0.8.3 and 0.8.4 stored with the fixture CLIs, and the
-script that records it. The time of each file is part of the data, because it decides which file of a history is newer.
+script that records it. The time of each file is part of the data, because the retention counts from it and the file store
+reads the newer file of a history.
 
 **Import.** `importLegacyState` (`src/sessions/migration/import.ts`) creates the database of a data directory
 with everything the reader gives, as the initial content of a new database (see
@@ -971,6 +973,9 @@ report says so. When it stands at that very place, the export is refused before 
 After an export `migrateLegacyState` fails until its caller sets `isAfterExport`, so that a client of the new version
 that is still open does not take the data back. With it, a retired database that is still in its place is moved
 aside, and a migration with a new id begins. If that one is undone, the state is `exported` again.
+The `exported` state records the folders that got the data. The migration after it refuses to begin when it is to read another
+sessions folder while the recorded one still exists, because the sessions in that one would be left out; both are named. When
+the recorded one is gone, the user has moved it, and the given folder is read.
 
 ### History
 

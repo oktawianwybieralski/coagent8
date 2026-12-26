@@ -74,7 +74,7 @@ const lookAt = (target: string) =>
     throw err;
   });
 
-const isFolder = async (target: string) => (await lookAt(target))?.isDirectory() ?? false;
+export const isFolder = async (target: string) => (await lookAt(target))?.isDirectory() ?? false;
 
 /** The fence of one folder. */
 export class Fence {

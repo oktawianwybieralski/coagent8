@@ -18,12 +18,12 @@ import { BRAND } from '../../brand.js';
 import { ToolError } from '../../contracts/error.js';
 import { DATABASE_FILE, hasDatabase, openDatabase, type Database } from '../../storage/database.js';
 import { storageWait } from '../../storage/lock.js';
-import { canonicalPath, isSameOrInside } from '../../workspace/identity.js';
+import { canonicalPath } from '../../workspace/identity.js';
 import { readMigrationEntry } from './entry.js';
 import { moveRetiredAside, readExportEntry, type ExportContent, type ExportEntry } from './export-entry.js';
 import { FolderExport } from './export-folders.js';
 import { fencesOf, type Fences } from './fence.js';
-import { foldersOf, writeIntent, type MigrationIntent } from './intent.js';
+import { foldersOf, sessionsDirOf, writeIntent, type MigrationIntent } from './intent.js';
 import { BOUNDS, LeaseLostError, explained, underBothLeases, type Held, type MoveBounds } from './leases.js';
 import type { LegacyFolders } from './legacy.js';
 import { migrateLegacyState } from './migrate.js';
@@ -89,7 +89,7 @@ class Export {
     }
     await this.#place(fences, writer, entry);
     await this.held.guard();
-    await writeIntent(this.dataDir, { ...intent, state: 'exported', exportedAt: entry.exportedAt });
+    await writeIntent(this.dataDir, { ...intent, state: 'exported', exportedAt: entry.exportedAt, folders });
     const { sessions: sharedSessionsDir } = this.held.folders;
     return {
       id: intent.id,
@@ -264,12 +264,9 @@ class Export {
 
 /** Removes what a call that ended or was stopped too early left of a complete export: the folders are in their places. */
 async function clearExported(dataDir: string, { folders, guard }: Held, id: string): Promise<void> {
-  const places = [folders, { ...folders, sessions: path.join(dataDir, 'sessions') }];
-  for (const place of places) {
-    for (const { exported } of Object.values(fencesOf(place, { id, dataDir, guard, refusedMs: 0 }))) {
-      await guard();
-      await fs.rm(exported, { recursive: true, force: true });
-    }
+  for (const { exported } of Object.values(fencesOf(folders, { id, dataDir, guard, refusedMs: 0 }))) {
+    await guard();
+    await fs.rm(exported, { recursive: true, force: true });
   }
   await moveRetiredAside(dataDir, id, guard);
 }
@@ -295,14 +292,6 @@ async function exportable(dataDir: string, held: Held): Promise<MigrationIntent>
   );
 }
 
-/** Where the sessions folder of a migration is, also after its data directory was moved. */
-function sessionsDirOf(dataDir: string, intent: MigrationIntent | null): string {
-  if (!intent) return path.join(dataDir, 'sessions');
-  const { sessions, delegations } = intent.folders;
-  const before = path.dirname(delegations);
-  return isSameOrInside(sessions, before) ? path.join(dataDir, path.relative(before, sessions)) : sessions;
-}
-
 /**
  * Exports the state of a data directory, so that a server of 0.8.3 or 0.8.4 can go on with it in the old folders.
  *
@@ -317,7 +306,7 @@ export async function exportLegacyState(dataDir: string, { abortSignal, bounds: 
   const attempt = randomUUID();
   let sessionsDir = '';
   const findFolders = (intent: MigrationIntent | null) => {
-    sessionsDir = sessionsDirOf(directory, intent);
+    sessionsDir = intent ? sessionsDirOf(directory, intent) : path.join(directory, 'sessions');
     return foldersOf(directory, sessionsDir, intent);
   };
   const withDatabase = async <T>(held: Held, section: (work: Export) => Promise<T>): Promise<T> => {

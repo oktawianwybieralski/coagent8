@@ -26,7 +26,7 @@ export type LegacyReason =
   | 'damaged'
   /** The last line of the log was cut and is left out. */
   | 'torn-line'
-  /** The history ends before this line of its log. */
+  /** The events from this line of the log on are only there as far as the snapshot has them. */
   | 'damaged-line'
   /** The log is damaged, so the history is the one of the snapshot. */
   | 'snapshot-used'
@@ -62,10 +62,7 @@ export interface LegacyFinding {
   writtenAt?: number;
   /** The line of the log that is torn or damaged, counted from 1. */
   line?: number;
-  /**
-   * With `damaged-line` the lines of the log from `line` to the end; with `snapshot-used` how far the numbers of the
-   * events before `line` go beyond the snapshot.
-   */
+  /** With `damaged-line`: how many lines the log has from `line` to the end. */
   lostLines?: number;
   /** How many events got another number, with `renumbered`. */
   events?: number;

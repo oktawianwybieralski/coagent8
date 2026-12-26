@@ -33,7 +33,7 @@ export interface MigrationIntent {
   exportedAt?: string;
   /** The exported state this migration takes back; its undo returns to that. */
   previous?: MigrationIntent;
-  /** Absolute paths of the folders of 0.8, which hold a fence once they are moved. */
+  /** Absolute paths of the folders of 0.8, which hold a fence once they are moved; with `exported` those that got the data. */
   folders: LegacyFolders;
 }
 
@@ -104,6 +104,12 @@ async function realLocation(location: string): Promise<string> {
 
 /** Whether `inner` is `outer` or lies in it. */
 export const isWithin = (outer: string, inner: string): boolean => isSameOrInside(canonicalPath(inner), canonicalPath(outer));
+
+/** Where the sessions folder of an intent is, also after its data directory was moved. */
+export function sessionsDirOf(dataDir: string, { folders: { sessions, delegations } }: MigrationIntent): string {
+  const before = path.dirname(delegations);
+  return isSameOrInside(sessions, before) ? path.join(dataDir, path.relative(before, sessions)) : sessions;
+}
 
 /**
  * The folders a migration works on: those of its intent while they are in this data directory, otherwise the ones 0.8
