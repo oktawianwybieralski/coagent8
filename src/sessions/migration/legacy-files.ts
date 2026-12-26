@@ -32,6 +32,8 @@ export type LegacyReason =
   | 'snapshot-used'
   /** The snapshot is damaged, so the history is the one of the log. */
   | 'log-used'
+  /** Events whose number was not greater than the one before got the numbers after it. */
+  | 'renumbered'
   /** It was listed, and gone when it was read. */
   | 'vanished'
   /** A folder has the name of a record. */
@@ -65,6 +67,8 @@ export interface LegacyFinding {
    * `snapshot-used` those before `line` that the snapshot does not have.
    */
   lostLines?: number;
+  /** How many events got another number, with `renumbered`. */
+  events?: number;
 }
 
 /** Error codes of a refusal that can pass. */

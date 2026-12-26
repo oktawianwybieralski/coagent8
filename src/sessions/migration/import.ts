@@ -19,6 +19,8 @@ import type { LegacyFinding, LegacyReason } from './legacy-files.js';
 import { readLegacyState, type LegacyFolders, type LegacyHistory } from './legacy.js';
 
 export interface ImportOptions {
+  /** Said in the entry when the sessions come from the backup of another migration. */
+  sharedSessions?: MigrationEntry['sharedSessions'];
   /** Cancels the import between two steps. */
   abortSignal?: AbortSignal;
   /** Runs when the database is complete, as the last step before it is published; it prevents that by throwing. */
@@ -46,7 +48,7 @@ function damagedRecord({ kind, handle, reason, writtenAt }: LegacyFinding): Impo
 /** Stores everything from the folders, then the entry `identity` belongs to. */
 async function fill(
   database: Database,
-  identity: Pick<MigrationEntry, 'id' | 'attempt' | 'folders'>,
+  identity: Pick<MigrationEntry, 'id' | 'attempt' | 'folders' | 'sharedSessions'>,
   abortSignal: AbortSignal | undefined,
 ): Promise<void> {
   const counts = { session: 0, task: 0, root: 0, history: 0 };
@@ -111,10 +113,15 @@ export async function importLegacyState(
   dataDir: string,
   folders: LegacyFolders,
   id: string,
-  { abortSignal, beforePublish }: ImportOptions = {},
+  { abortSignal, beforePublish, sharedSessions }: ImportOptions = {},
 ): Promise<ImportResult> {
   const [sessions, delegations, history] = [folders.sessions, folders.delegations, folders.history].map(folder => path.resolve(folder));
-  const identity = { id, attempt: randomUUID(), folders: { sessions, delegations, history } };
+  const identity = {
+    id,
+    attempt: randomUUID(),
+    folders: { sessions, delegations, history },
+    ...(sharedSessions ? { sharedSessions } : {}),
+  };
   const database = await openDatabase(dataDir, {
     abortSignal,
     content: { fill: filled => fill(filled, identity, abortSignal), beforePublish },

@@ -9,7 +9,7 @@ const { spawn } = require('node:child_process');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-sessions-lock-'));
 process.env.coagent8_DIR = tempDir;
 
-const { withFileLock, inProcessLocks, LockTimeoutError } = require('../../src/storage/lock.ts');
+const { atomicWrite, withFileLock, inProcessLocks, LockTimeoutError } = require('../../src/storage/lock.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
@@ -239,6 +239,50 @@ test('the holder renews its lease, so a long critical section is not reclaimed',
     await new Promise(resolve => setTimeout(resolve, 2600));
     assert.ok(fs.statSync(`${resource}.lease`).mtimeMs > before, 'the lease modification time advances while held');
   });
+});
+
+test('a holder learns that its lease was taken over, and keeps one that only looked abandoned', async () => {
+  const resource = path.join(tempDir, 'lost-lease');
+  const abandon = () => fs.utimesSync(`${resource}.lease`, new Date(0), new Date(0));
+  await withFileLock(resource, async lease => {
+    abandon();
+    assert.equal(await lease.isHeld(), true);
+    // The question renewed it, so nobody takes it now.
+    assert.ok(Date.now() - fs.statSync(`${resource}.lease`).mtimeMs < 10_000);
+
+    const token = 'another process';
+    fs.writeFileSync(`${resource}.lease`, JSON.stringify({ token, pid: process.pid, createdAt: Date.now() }));
+    assert.equal(await lease.isHeld(), false);
+    fs.rmSync(`${resource}.lease`);
+    assert.equal(await lease.isHeld(), false);
+  });
+});
+
+test('a durable write syncs the content before it takes the name', async t => {
+  const file = path.join(tempDir, 'durable', 'state.json');
+  const steps = [];
+  const { open, rename } = fsp;
+  t.mock.method(fsp, 'open', async (...args) => {
+    const handle = await open(...args);
+    const { sync } = handle;
+    handle.sync = () => {
+      steps.push(`sync ${path.basename(String(args[0])).replace(/\.tmp\..*/, '.tmp')}`);
+      return sync.call(handle);
+    };
+    return handle;
+  });
+  t.mock.method(fsp, 'rename', (from, to) => {
+    steps.push('rename');
+    return rename(from, to);
+  });
+  for (const text of ['first', 'second']) {
+    steps.length = 0;
+    await atomicWrite(file, text, { isDurable: true });
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
+    // Windows has no sync of a directory.
+    assert.deepEqual(steps, ['sync state.json.tmp', 'rename', ...(process.platform === 'win32' ? [] : ['sync durable'])]);
+  }
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ['state.json']);
 });
 
 test('a lease is published complete: no contender ever reads an empty or partial lease', async () => {

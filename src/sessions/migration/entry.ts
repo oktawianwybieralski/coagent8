@@ -24,6 +24,11 @@ export interface MigrationEntry {
   version: string;
   /** Absolute paths of the folders the data was read from. */
   folders: LegacyFolders;
+  /**
+   * The migration of another data directory that had already moved the shared sessions folder; the sessions
+   * were read from its backup. With `isBackupMissing` that was gone, and there are none.
+   */
+  sharedSessions?: { migration: string; isBackupMissing: boolean };
   /** How many of each kind are stored, those of a damaged record included. */
   counts: Record<LegacyKind, number>;
   findings: {
@@ -34,20 +39,26 @@ export interface MigrationEntry {
   };
 }
 
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
+export const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+export const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
 const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+
+/** Whether a stored value names the three folders by absolute paths. */
+export const isFolders = (value: unknown): value is LegacyFolders =>
+  isObject(value) && [value.sessions, value.delegations, value.history].every(folder => isText(folder) && path.isAbsolute(folder));
 
 function isMigrationEntry(value: unknown): value is MigrationEntry {
   if (!isObject(value)) return false;
-  const { schemaVersion, id, attempt, importedAt, version, folders, counts, findings } = value;
+  const { schemaVersion, id, attempt, importedAt, version, folders, sharedSessions, counts, findings } = value;
   return (
     schemaVersion === 1 &&
     [id, attempt, version].every(isText) &&
     isText(importedAt) &&
     Number.isFinite(Date.parse(importedAt)) &&
-    isObject(folders) &&
-    [folders.sessions, folders.delegations, folders.history].every(folder => isText(folder) && path.isAbsolute(folder)) &&
+    isFolders(folders) &&
+    (sharedSessions === undefined ||
+      (isObject(sharedSessions) && isText(sharedSessions.migration) && typeof sharedSessions.isBackupMissing === 'boolean')) &&
     isObject(counts) &&
     [counts.session, counts.task, counts.root, counts.history].every(isCount) &&
     isObject(findings) &&

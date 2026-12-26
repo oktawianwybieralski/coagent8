@@ -85,19 +85,46 @@ export function alive(pid: number): boolean {
 }
 
 /**
+ * Creates a file whose content is on the disk when the call returns; its name is only after {@link syncDirectory}.
+ * @throws When the file exists.
+ */
+export async function createDurably(file: string, text: string): Promise<void> {
+  const handle = await fs.open(file, 'wx', 0o600);
+  try {
+    await handle.writeFile(text);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Brings the names in a directory to the disk. Windows cannot open one for this; NTFS keeps names in its journal. */
+export async function syncDirectory(directory: string): Promise<void> {
+  if (process.platform === 'win32') return;
+  const handle = await fs.open(directory, 'r');
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
  * Performs an atomic file write using an isolated temporary file followed by atomic rename.
  * Retries on transient Windows EPERM/EBUSY errors.
  *
  * @param file - Target destination file path.
  * @param text - File content string to persist.
+ * @param options - `isDurable`: the file survives a power loss from the return of the call on.
  */
-export async function atomicWrite(file: string, text: string): Promise<void> {
+export async function atomicWrite(file: string, text: string, { isDurable = false } = {}): Promise<void> {
   const temp = `${file}.tmp.${randomUUID()}`;
   try {
     for (let attempt = 0; ; attempt++) {
       try {
         await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-        await fs.writeFile(temp, text, { flag: 'wx', mode: 0o600 });
+        if (isDurable) await createDurably(temp, text);
+        else await fs.writeFile(temp, text, { flag: 'wx', mode: 0o600 });
         break;
       } catch (err) {
         if (attempt >= 100 || (err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
@@ -114,6 +141,7 @@ export async function atomicWrite(file: string, text: string): Promise<void> {
         await delay(wait);
       }
     }
+    if (isDurable) await syncDirectory(path.dirname(file));
   } finally {
     await fs.rm(temp, { force: true });
   }
@@ -315,6 +343,36 @@ async function reclaimStaleLease(leaseFile: string, judged: { owner: LeaseOwner 
   }
 }
 
+/** The lease a critical section runs under. */
+export interface HeldLease {
+  /**
+   * Whether this lease still is the one at its path. A process that was suspended can have lost it.
+   * @remarks The lease is renewed before it is read, so nobody can judge it stale for some time after a
+   * true answer. False also when the system does not let the lease be read for a while.
+   */
+  isHeld(): Promise<boolean>;
+}
+
+/** Reads that a program such as a virus scanner can refuse on Windows for a moment. */
+const LEASE_READ_ATTEMPTS = 5;
+const LEASE_READ_PAUSE_MS = 10;
+
+async function renewLease(leaseFile: string): Promise<void> {
+  const now = new Date();
+  // A lease removed or replaced meanwhile is not renewed.
+  await fs.utimes(leaseFile, now, now).catch(() => {});
+}
+
+async function isLeaseOf(leaseFile: string, token: string): Promise<boolean> {
+  for (let attempt = 1; ; attempt++) {
+    await renewLease(leaseFile);
+    const lease = await inspectLease(leaseFile);
+    if (lease) return lease.owner?.token === token;
+    if (attempt === LEASE_READ_ATTEMPTS) return false;
+    await delay(LEASE_READ_PAUSE_MS);
+  }
+}
+
 /**
  * Executes an asynchronous function within an exclusive file lease lock.
  *
@@ -324,7 +382,7 @@ async function reclaimStaleLease(leaseFile: string, judged: { owner: LeaseOwner 
  *
  * @typeParam T - Result of the asynchronous critical section.
  * @param resource - Canonical path of the resource or directory to lock.
- * @param fn - Asynchronous critical section callback.
+ * @param fn - Asynchronous critical section callback; it can ask whether its lease is still held.
  * @param timeoutMsOrOptions - Lock timeout in milliseconds, cancellation signal, options object, or read context (default: 5000ms).
  * @returns Resolves with the result of `fn`.
  * @throws {@link LockTimeoutError} if the lock cannot be acquired within the timeout.
@@ -332,7 +390,7 @@ async function reclaimStaleLease(leaseFile: string, judged: { owner: LeaseOwner 
  */
 export async function withFileLock<T>(
   resource: string,
-  fn: () => Promise<T>,
+  fn: (lease: HeldLease) => Promise<T>,
   timeoutMsOrOptions: number | AbortSignal | FileLockOptions | BackendReadContext = 5000,
 ): Promise<T> {
   const { budget } = parseFileLockOptions(timeoutMsOrOptions);
@@ -444,15 +502,10 @@ export async function withFileLock<T>(
     owned = true;
     wait.throwIfCancelled();
 
-    renewal = setInterval(() => {
-      const now = new Date();
-      fs.utimes(leaseFile, now, now).catch(() => {
-        /* A lease removed or replaced meanwhile is not renewed. */
-      });
-    }, LEASE_RENEW_MS);
+    renewal = setInterval(() => void renewLease(leaseFile), LEASE_RENEW_MS);
     renewal.unref();
 
-    return await fn();
+    return await fn({ isHeld: () => isLeaseOf(leaseFile, myToken) });
   } finally {
     if (renewal) clearInterval(renewal);
     if (owned) {

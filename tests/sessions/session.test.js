@@ -994,6 +994,30 @@ test('a required activity file that cannot be written is an error that leaves no
   assert.equal(hasActiveServerCalls(dataDir), false);
 });
 
+test('only another live server on the files of 0.8 counts as one for the migration (#383)', () => {
+  const { otherServerOnFiles } = require('../../src/sessions/activity.ts');
+  const { deadPid } = require('../helpers/dead-pid.cjs');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-activity-files-'));
+  const other = process.ppid;
+  try {
+    assert.equal(otherServerOnFiles(dataDir), undefined);
+    fs.mkdirSync(path.join(dataDir, 'activity'));
+    for (const [record, expected] of [
+      [{ pid: other, active: 1 }, other],
+      [{ pid: other, active: 1, storage: 'files-0.8' }, other],
+      [{ pid: other, active: 1, storage: 'sqlite' }, undefined],
+      [{ pid: other, active: 0 }, undefined],
+      [{ pid: deadPid(), active: 1 }, undefined],
+      [{ pid: process.pid, active: 1 }, undefined],
+    ]) {
+      fs.writeFileSync(path.join(dataDir, 'activity', 'server.json'), JSON.stringify(record));
+      assert.equal(otherServerOnFiles(dataDir), expected, JSON.stringify(record));
+    }
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('an activity file that cannot be read counts as busy only while the process its name gives lives (#379)', t => {
   const { spawn } = require('node:child_process');
   const { hasActiveServerCalls, processIdentity } = require('../../src/sessions/activity.ts');

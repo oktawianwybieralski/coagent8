@@ -9,7 +9,7 @@ const { randomUUID } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 
-const { DATABASE_FILE, assertSafeSqlite, openDatabase } = require('../../src/storage/database.ts');
+const { DATABASE_FILE, assertSafeSqlite, hasDatabase, openDatabase, removeUnpublishedDatabases } = require('../../src/storage/database.ts');
 const { DatabaseError, toDatabaseError } = require('../../src/storage/database-error.ts');
 const { LockTimeoutError, storageWait } = require('../../src/storage/lock.ts');
 const { MountListError, listMounts, macNetworkType, networkFilesystem } = require('../../src/storage/network-directory.ts');
@@ -771,6 +771,23 @@ test('a temporary name that cannot be removed does not fail the creation, and a 
   ];
   assert.deepEqual(await keys(await open(dataDir)), ['a']);
   assert.deepEqual(leftovers(), kept.sort());
+});
+
+test('databases that were not published are removed whatever their age, and then cannot be published', async () => {
+  const dataDir = dataDirectory();
+  const kept = ['notes.txt', `${DATABASE_FILE}.new-notes`];
+  const remove = async () => {
+    for (const name of kept) fs.writeFileSync(path.join(dataDir, name), '');
+    fs.writeFileSync(path.join(dataDir, `${DATABASE_FILE}.new-1-${randomUUID()}-wal`), '');
+    await removeUnpublishedDatabases(dataDir);
+  };
+  await assert.rejects(openDatabase(dataDir, { content: { fill: () => {}, beforePublish: remove } }), { code: 'PROCESS_ERROR' });
+  assert.deepEqual(fs.readdirSync(dataDir).sort(), [...kept].sort());
+  assert.equal(await hasDatabase(dataDir), false);
+
+  await open(dataDir);
+  await removeUnpublishedDatabases(dataDir);
+  assert.equal(await hasDatabase(dataDir), true);
 });
 
 test('a directory that cannot be listed does not prevent the opening', { skip: process.platform === 'win32' }, async t => {

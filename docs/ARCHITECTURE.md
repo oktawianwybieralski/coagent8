@@ -852,9 +852,12 @@ nothing on the disk: it takes no lock, cuts no torn line and keeps no cache, so 
 
 - A record is given as it is stored, checked by the validator of its owner; an expired one is given too.
 - A history is what the file store would load. Where that fails on a damaged file, the other file of the
-  history is used if it is whole, and otherwise the events before the damaged line of the log.
+  history is used if it is whole, and otherwise the events before the damaged line of the log. Those are also used
+  instead of a whole snapshot when the log goes back to the first event and they reach further.
+- An event whose number is not greater than the one before it, which two processes writing to one session leave, gets
+  the next number.
 - Each file that is not taken over as it is comes as a finding with its name and the reason: damaged, torn,
-  gone, a claim, a lock, a temporary file or an unknown name. A damaged record has its handle there.
+  gone, renumbered, a claim, a lock, a temporary file or an unknown name. A damaged record has its handle there.
 - A file that the system refuses to read is no finding: it is tried again for 2 s, and then the reading ends with
   an error that names it.
 
@@ -880,6 +883,45 @@ The caller makes sure that no server writes to the old folders.
   it in the same moment. With another id or no entry it is an error, and the database keeps its data.
 - Cancellation is noticed between two steps. Histories are stored in transactions of about 10 ms with turns of the
   event loop between them; the parsing of one history, one record and a disk sync are not divided.
+
+**Moving.** `migrateLegacyState` (`src/sessions/migration/migrate.ts`) does the whole migration of a data directory.
+It returns once the database holds the old data and no server of 0.8 can write to the old folders; a later call only
+checks that. It puts these names on the disk:
+
+| Name | What it is |
+| --- | --- |
+| `<data>/migration.json` | The id, the folders, and `intent` before the first folder is moved or `done` once the database is published |
+| `<folder>.backup-0.8-<id>` | The old folder as it was |
+| `<folder>` | The fence: a file with the id, the backup and the data directory, at which 0.8 fails |
+| `<folder>.fence-<id>` | A fence before `link` publishes it |
+| `<folder>.older-0.8-<id>-<n>-<name>` | A file that lost to a newer one of the same name |
+
+The sequence runs under two leases, `<data>/migration.lease` and then `<sessions>.migration.lease` beside the
+sessions folder, because several data directories can share that one:
+
+1. Wait up to 30 s for running work, which is read from activity files, sessions, tasks and claims, and until the last
+   write is 5 s old.
+2. Write the intent, then move and fence `sessions`, look for running work again, and do the same with
+   `delegations` and `history`. Work that began meanwhile puts the folders back, and the wait goes on.
+3. Import from the backups, publish the database if both leases are still held, and write `done`.
+
+A failure or a cancellation before the publication puts everything back, `sessions` last and then the intent; that
+needs no space on the disk. After the publication nothing is undone. A process that lost a lease changes nothing more
+and looks at the disk again. The next call goes on from what it finds:
+
+| Intent | Database | Next step |
+| --- | --- | --- |
+| none | none | Begin; a backup without its folder and without a fence becomes the folder again |
+| `intent` | none | Go on: a moved folder gets its fence, one that was created again is merged into its backup, the newer file wins |
+| none or `intent` | with an entry | Put missing fences back and write `done` |
+| `done` | with the same id | Nothing, or put a missing fence back |
+| `done` | none, or of another id | Error; never a second import |
+| any | without an entry | Error |
+| not valid | any | Error |
+
+A fence of another migration at the sessions folder means that another data directory moved it. Its backup is read and
+not changed; without that backup there are no sessions, and the entry says so. Only when that migration was
+interrupted before its database existed does this one take the folder over.
 
 ### History
 

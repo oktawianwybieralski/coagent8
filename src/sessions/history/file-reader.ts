@@ -55,10 +55,10 @@ export function isSnapshotCurrent(snapshot: { mtimeMs: number } | null, log: { m
 }
 
 /**
- * The history in the text of a `.json` snapshot.
- * @throws When it is no valid history of this session.
+ * The history in the text of a `.json` snapshot, whatever the numbers of its events.
+ * @throws When it is otherwise no valid history of this session.
  */
-export function parseHistorySnapshot(raw: string, handle: string): History {
+export function parseSnapshotEvents(raw: string, handle: string): History {
   const h = JSON.parse(raw) as History;
   if (h.revision == null) h.revision = createHash('sha256').update(raw).digest('hex');
   if (!validEventIdentifier(h.revision)) throw new Error('Invalid history revision.');
@@ -71,9 +71,18 @@ export function parseHistorySnapshot(raw: string, handle: string): History {
     !Number.isFinite(Date.parse(h.updatedAt))
   )
     throw new Error('Invalid history schema.');
+  for (const e of h.events) validateStoredEvent(e, handle);
+  return h;
+}
+
+/**
+ * The history in the text of a `.json` snapshot.
+ * @throws When it is no valid history of this session.
+ */
+export function parseHistorySnapshot(raw: string, handle: string): History {
+  const h = parseSnapshotEvents(raw, handle);
   let seq = 0;
   for (const e of h.events) {
-    validateStoredEvent(e, handle);
     if (e.sequence <= seq) throw new Error('Invalid history event.');
     seq = e.sequence;
   }

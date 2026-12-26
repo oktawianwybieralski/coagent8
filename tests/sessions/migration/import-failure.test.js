@@ -160,12 +160,6 @@ for (const { name, prepare = () => {}, options = () => {}, refusal, isSourceKept
     refusal: isRefusal(/history of session syn_sess_\w+ came back .* different/),
   },
   {
-    name: 'a history with two events of the same number',
-    prepare: data => write(data, `history/${SESSION}.jsonl`, [eventLine(1, SESSION), eventLine(1, SESSION)].join('\n')),
-    refusal: isRefusal(new RegExp(`history of session ${SESSION} cannot be stored`)),
-    repair: data => fs.rmSync(path.join(data, 'history', `${SESSION}.jsonl`)),
-  },
-  {
     name: 'a row that nothing was given for',
     options: t =>
       afterFirstRow(t, 'sessions', connection =>
@@ -187,6 +181,19 @@ for (const { name, prepare = () => {}, options = () => {}, refusal, isSourceKept
     assert.deepEqual(databaseFiles(data), [DATABASE_FILE]);
   });
 }
+
+test('a history with two events of the same number is imported whole, and the entry says that they were renumbered', async () => {
+  const data = dataDirectory();
+  write(data, `history/${SESSION}.jsonl`, [eventLine(1, SESSION), eventLine(1, SESSION)].join('\n'));
+  const { entry } = await runImport(data);
+  assert.ok(JSON.stringify(entry.findings).includes('renumbered'));
+  const database = new DatabaseSync(path.join(data, DATABASE_FILE), { readOnly: true });
+  const { count } = database
+    .prepare('SELECT count(*) AS count FROM history_events WHERE history_id = (SELECT id FROM history_sessions WHERE handle = ?)')
+    .get(SESSION);
+  database.close();
+  assert.equal(count, 2);
+});
 
 test('two processes that import for one migration publish one database, and both report it', async t => {
   const data = dataDirectory();

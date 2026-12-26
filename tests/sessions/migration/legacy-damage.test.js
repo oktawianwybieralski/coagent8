@@ -245,6 +245,8 @@ const damaged = [...LINES.slice(0, 3), 'x', ...LINES.slice(4)].join('\n');
 const invalidEvent = [...LINES.slice(0, 4), JSON.stringify({ ...EVENTS[3], sessionHandle: sessionOf('b') })].join('\n');
 const BEFORE_DAMAGE = [EVENTS[0], { ...EVENTS[1], type: 'assistant_message' }];
 const OLDER = snapshotOf([EVENTS[0]], 2);
+/** A log that was begun next to a snapshot with event 1. */
+const damagedLater = [header.replace('"nextSequence":1', '"nextSequence":2'), LINES[2], 'x', LINES[4]].join('\n');
 
 /** `isLoaded`: the file store reads this history as well, and gives the same. */
 for (const { name, files, events, findings = [], isLoaded = false } of [
@@ -265,10 +267,22 @@ for (const { name, files, events, findings = [], isLoaded = false } of [
     isLoaded: true,
   },
   {
-    name: 'a damaged line and a sound snapshot',
+    name: 'a damaged line after more events than its snapshot has',
     files: { [LOG]: damaged, [SNAPSHOT]: OLDER },
+    events: BEFORE_DAMAGE,
+    findings: [[LOG, 'damaged-line', { line: 4, lostLines: 2 }]],
+  },
+  {
+    name: 'a damaged line and a snapshot that reaches further',
+    files: { [LOG]: damaged, [SNAPSHOT]: snapshotOf(COMBINED, 5) },
+    events: COMBINED,
+    findings: [[LOG, 'snapshot-used', { line: 4, lostLines: 0 }]],
+  },
+  {
+    name: 'a damaged line in a log that does not go back to the first event',
+    files: { [LOG]: damagedLater, [SNAPSHOT]: OLDER },
     events: [EVENTS[0]],
-    findings: [[LOG, 'snapshot-used', { line: 4, lostLines: 1 }]],
+    findings: [[LOG, 'snapshot-used', { line: 3, lostLines: 1 }]],
   },
   {
     name: 'a damaged line without a snapshot',
@@ -342,6 +356,24 @@ for (const { name, files, events, findings = [], isLoaded = false } of [
     }
     if (isLoaded) assert.deepEqual(histories[0].history, await load(HANDLE));
     else await assert.rejects(load(HANDLE));
+  });
+}
+
+/** Two processes that wrote to one session numbered their events alike. */
+const TWICE = [1, 1, 2, 9].map((sequence, index) => ({ ...EVENTS[0], sequence, eventId: `event-${index}` }));
+const IN_ORDER = TWICE.map((item, index) => ({ ...item, sequence: [1, 2, 3, 9][index] }));
+for (const { name, file, text } of [
+  { name: 'log', file: LOG, text: [header, ...TWICE.map(item => JSON.stringify(item))].join('\n') },
+  { name: 'snapshot', file: SNAPSHOT, text: snapshotOf(TWICE, 3) },
+]) {
+  test(`events of a ${name} whose numbers do not rise get the next ones, and the rest keep theirs`, async () => {
+    storeHistory({ [file]: text });
+    const { histories, findings } = await readUnchanged();
+    assert.deepEqual(histories[0].history.events, IN_ORDER);
+    assert.equal(histories[0].history.nextSequence, 10);
+    assert.deepEqual(findings, [
+      { type: 'finding', folder: 'history', file, reason: 'renumbered', kind: 'history', handle: HANDLE, events: 2 },
+    ]);
   });
 }
 

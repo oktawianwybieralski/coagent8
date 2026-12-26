@@ -55,7 +55,7 @@ const LOCK = new RegExp(`\\.lease(?:\\.(?:tmp|reclaim)\\.${UUID})?$`);
 const TEMPORARY = new RegExp(`\\.tmp\\.${UUID}$`);
 
 /** The handle in the name of a record, or undefined when the name is none of this kind. */
-function handleIn(name: string, { extension, isHandle }: Pick<RecordFiles, 'extension' | 'isHandle'>): string | undefined {
+export function handleIn(name: string, { extension, isHandle }: Pick<RecordFiles, 'extension' | 'isHandle'>): string | undefined {
   if (!name.endsWith(extension)) return undefined;
   const handle = name.slice(0, -extension.length);
   return isHandle(handle) ? handle : undefined;

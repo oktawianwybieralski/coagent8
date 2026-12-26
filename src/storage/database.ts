@@ -522,6 +522,11 @@ async function lookAt(file: string): Promise<BigIntStats | null> {
   }
 }
 
+/** Whether a data directory has a database, whatever its state. */
+export async function hasDatabase(dataDir: string): Promise<boolean> {
+  return (await lookAt(path.join(dataDir, DATABASE_FILE))) !== null;
+}
+
 function isSameFile(one: BigIntStats, other: BigIntStats | null | undefined): boolean {
   return one.dev === other?.dev && one.ino === other.ino;
 }
@@ -568,6 +573,21 @@ async function removeLeftovers(file: string, database: BigIntStats): Promise<voi
     if (!stats) continue;
     const isAbandoned = Date.now() - Number(stats.mtimeMs) > LEFTOVER_AGE_MS && !alive(Number(pid));
     if (isAbandoned || isSameFile(database, stats)) await fs.rm(leftover, { force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Removes the databases of a data directory that were not published, whatever their age. One that another
+ * process has open stays on Windows.
+ * @remarks Only for a caller that keeps every other creation out: a creation whose file is removed
+ * publishes nothing.
+ */
+export async function removeUnpublishedDatabases(dataDir: string): Promise<void> {
+  const prefix = path.basename(temporaryPrefix(DATABASE_FILE));
+  const names = await fs.readdir(dataDir);
+  const files = names.filter(name => name.startsWith(prefix) && TEMPORARY_SUFFIX.test(name.slice(prefix.length)));
+  for (const file of new Set(files.map(name => name.replace(/-(?:wal|shm|journal)$/, '')))) {
+    await removeTemporary(path.join(dataDir, file), REMOVE_ATTEMPTS);
   }
 }
 
