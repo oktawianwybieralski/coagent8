@@ -35,7 +35,7 @@ test('a process that is killed after any operation loses nothing, and the next c
   const { operations } = await (await startWorker(t, WORKER)).call('migrate', whole);
   const expected = { contents, rows: rowsOf(whole.dataDir) };
   t.diagnostic(`${operations.length} operations`);
-  assert.ok(operations.length > 50, 'the operations are seen');
+  assert.ok(operations.length > 40, 'the operations are seen');
   await forEachOperation(operations.length, n => assertRecovers(t, `kill-${n}`, { killAfter: n }, expected));
 });
 

@@ -10,6 +10,7 @@ import type { Database } from '../../storage/database.js';
 import { databaseStore, storeWrittenRecord } from '../database-store.js';
 import { storeWrittenHistory } from '../history/database-store.js';
 import type { HistoryStore } from '../history/store.js';
+import type { History } from '../history/types.js';
 import { DamagedRecordError, type RecordTable } from '../record-store.js';
 import type { RecordWait } from '../record-update.js';
 import type { LegacyHistory, LegacyRecord } from './legacy.js';
@@ -20,7 +21,7 @@ export type ImportedRecord = Omit<LegacyRecord, 'record'> & { record: object | n
 /** Events that one step of a comparison reads; long texts end a step earlier. */
 const EVENTS_PER_STEP = 500;
 
-const TABLES = { session: 'sessions', task: 'tasks', root: 'roots' } as const;
+export const TABLES = { session: 'sessions', task: 'tasks', root: 'roots' } as const;
 
 /** What the store gives for a handle: the record, null when it refuses it as damaged, undefined when there is none. */
 function readBack(table: RecordTable, handle: string): unknown {
@@ -32,22 +33,30 @@ function readBack(table: RecordTable, handle: string): unknown {
   }
 }
 
-/** Compares in steps, because reading a long history at once blocks the event loop. */
+/** Reads a history of the database in steps, because a long one at once blocks the event loop; the last step has no events. */
+export async function* historySteps(store: HistoryStore, handle: string): AsyncGenerator<History> {
+  for (let after = 0; ;) {
+    const step = await store.read(handle, { direction: 'forward', after, offset: 0, limit: EVENTS_PER_STEP, messagesOnly: false });
+    if (!step) return;
+    yield step;
+    if (!step.events.length) return;
+    after = step.events[step.events.length - 1].sequence;
+    await nextLoop();
+  }
+}
+
 async function isHistoryStored(store: HistoryStore, { handle, history, writtenAt }: LegacyHistory): Promise<boolean> {
   const { schemaVersion, sessionHandle, workspace, revision, nextSequence, events } = history;
   const updatedAt = new Date(writtenAt).toISOString();
   let compared = 0;
-  for (let after = 0; ;) {
-    const read = await store.read(handle, { direction: 'forward', after, offset: 0, limit: EVENTS_PER_STEP, messagesOnly: false });
-    if (!read) return false;
-    const { events: next, ...head } = read;
+  let isEnded = false;
+  for await (const { events: next, ...head } of historySteps(store, handle)) {
     if (!isDeepStrictEqual(head, { schemaVersion, sessionHandle, workspace, updatedAt, revision, nextSequence })) return false;
-    if (!next.length) return compared === events.length;
     if (!isDeepStrictEqual(next, events.slice(compared, compared + next.length))) return false;
     compared += next.length;
-    after = next[next.length - 1].sequence;
-    await nextLoop();
+    isEnded = !next.length;
   }
+  return isEnded && compared === events.length;
 }
 
 /**

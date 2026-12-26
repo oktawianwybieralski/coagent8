@@ -1,21 +1,21 @@
 'use strict';
 
-/** A process that migrates a data directory and ends or stops at a chosen operation; tests/helpers/worker.cjs drives it. */
+/** A process that migrates or exports a data directory and ends or stops at a chosen operation; tests/helpers/worker.cjs drives it. */
 require('tsx/cjs');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const { interceptOperations, refusalOf } = require('../../helpers/disk-operations.cjs');
-const { migrate } = require('../../helpers/migration-case.cjs');
+const { exportState, migrate } = require('../../helpers/migration-case.cjs');
 
 let resume = () => {};
 
 /**
- * Migrates. All numbers count the operations that change the disk.
+ * Migrates, or exports with `isExport`. All numbers count the operations that change the disk.
  * @param killAfter - Ends the process as a crash does, right after this operation.
  * @param failAt - Refuses this operation, and each later one with the same name and target, as a full disk.
  * @param hangBefore - Stops here without renewing a lease, says `hanging` on stdout, and goes on after `resume`.
  */
-async function run({ dataDir, folders, killAfter, failAt, hangBefore }) {
+async function run({ dataDir, folders, isExport, killAfter, failAt, hangBefore }) {
   let refused;
   const operations = [];
   const keyOf = ({ name, target }) => `${name} ${target}`;
@@ -40,7 +40,7 @@ async function run({ dataDir, folders, killAfter, failAt, hangBefore }) {
     },
   });
   try {
-    const { isNew } = await migrate({ dataDir, folders });
+    const { isNew } = await (isExport ? exportState : migrate)({ dataDir, folders });
     return { isNew, operations };
   } catch (err) {
     return { error: err.message, code: err.code, operations };

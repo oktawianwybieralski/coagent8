@@ -19,6 +19,8 @@ const NEEDS_SPACE = new Set(['mkdir', 'writeFile', 'open', 'write', 'sync', 'lin
  */
 function interceptOperations({ before = () => {}, after = () => {} }) {
   let count = 0;
+  /** The commit of a transaction that only reads changes nothing. */
+  let isReading = false;
   const undo = [];
   const replace = (owner, name, make) => {
     const real = owner[name];
@@ -66,7 +68,8 @@ function interceptOperations({ before = () => {}, after = () => {} }) {
     real =>
       function (sql) {
         const run = () => real.call(this, sql);
-        return sql === 'COMMIT' || sql.includes('journal_mode') ? synchronous('commit', run) : run();
+        if (sql.startsWith('BEGIN')) isReading = sql.includes('DEFERRED');
+        return (sql === 'COMMIT' && !isReading) || sql.includes('journal_mode') ? synchronous('commit', run) : run();
       },
   );
   replace(

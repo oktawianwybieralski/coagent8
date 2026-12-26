@@ -890,7 +890,7 @@ checks that. It puts these names on the disk:
 
 | Name | What it is |
 | --- | --- |
-| `<data>/migration.json` | The id, the folders, and `intent` before the first folder is moved or `done` once the database is published |
+| `<data>/migration.json` | The id, the folders, and the state: `intent` before the first folder is moved, `done` once the database is published, `exported` after an export |
 | `<folder>.backup-0.8-<id>` | The old folder as it was |
 | `<folder>` | The fence: a file with the id, the backup and the data directory, at which 0.8 fails |
 | `<folder>.fence-<id>` | A fence before `link` publishes it |
@@ -917,11 +917,56 @@ and looks at the disk again. The next call goes on from what it finds:
 | `done` | with the same id | Nothing, or put a missing fence back |
 | `done` | none, or of another id | Error; never a second import |
 | any | without an entry | Error |
+| `done` | retired | Error: the export has to be repeated |
+| `exported` | any | Error, unless the caller asks for the data back; see the export below |
 | not valid | any | Error |
 
 A fence of another migration at the sessions folder means that another data directory moved it. Its backup is read and
 not changed; without that backup there are no sessions, and the entry says so. Only when that migration was
-interrupted before its database existed does this one take the folder over.
+interrupted before its database existed, and its data directory still exists, does this one take the folder over.
+
+**Exporting.** `exportLegacyState` (`src/sessions/migration/export.ts`) writes the database of a finished migration back
+to the old folders, where 0.8.3 and 0.8.4 go on with it. It adds these names:
+
+| Name | What it is |
+| --- | --- |
+| `<folder>.export-0.8-<id>` | The exported folder before it takes the place of the fence |
+| `coagent8.db.retired-<id>` | The database after the export, with its `-wal` and `-shm` if there are any |
+
+The id is the one of the migration. The sequence runs under the two leases of the migration:
+
+1. Wait as the migration does for running work, now from the activity of every other server and the sessions, tasks and
+   claims in the database.
+2. Retire the database in one transaction that looks for work in the records again: `user_version` becomes -1, and the
+   entry `export` in `meta` keeps the version before. Every other connection fails from its next transaction on.
+3. Write the three folders beside their places, read them back with `readLegacyState` and compare them with the
+   database. Then the entry says that they are complete.
+4. For `delegations`, `history` and `sessions`, in this order, remove the fence and rename the folder into its place.
+   No turn of an old server starts without `sessions`.
+5. Write `exported`, and move the database aside. Windows refuses that while a program has it open; the database
+   then stays where it is, retired.
+
+A failure or a cancellation before the first fence is removed puts the database in use again and removes the written
+folders. After it there is only forward: a repeated call goes on, and writes no folder again that is in its place.
+Until then neither version can use the data.
+
+Records keep the time of their last write. What 0.8 cannot take is left out or changed, and all of it but the first item is
+in the report; the retired database keeps the whole:
+
+- the mark `incomplete` of a usage, which 0.8.3 refuses;
+- a damaged record, which becomes a damaged file, so that its handle stays taken;
+- the result of a task that is longer than the 8 MiB 0.8 reads, which a note replaces;
+- the first events of a history that is longer than 10 MiB, and an earlier event of a message that is stored twice.
+
+A history is a log from its first event, because 0.8 goes on with the log. The snapshot beside it is
+written for the newest histories only as far as the files of all of them stay below the 100 MiB at which 0.8 removes some.
+
+When the fence at the sessions folder is of another data directory, the sessions go to `<data>/sessions`, and the
+report says so. When it stands at that very place, the export is refused before anything is changed.
+
+After an export `migrateLegacyState` fails until its caller sets `isAfterExport`, so that a client of the new version
+that is still open does not take the data back. With it, a retired database that is still in its place is moved
+aside, and a migration with a new id begins. If that one fails, the state is `exported` again.
 
 ### History
 

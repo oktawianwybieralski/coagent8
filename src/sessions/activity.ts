@@ -185,7 +185,7 @@ export function isSessionActive(handle: string): boolean {
 }
 
 /** Sessions and tasks in the files of 0.8. */
-const FILES_FORMAT = 'files-0.8';
+export const FILES_FORMAT = 'files-0.8';
 /**
  * Where the writing server keeps sessions and tasks. A record without it, from an earlier 0.8 server,
  * means {@link FILES_FORMAT}: servers of a later format need not wait for each other while the data is migrated
@@ -385,8 +385,11 @@ export function hasActiveServerCalls(dataDir = getDataDir()): boolean {
   return !activeServers(dataDir).next().done;
 }
 
-/** The process of another server of `dataDir` that works on the files of 0.8 now, or undefined when there is none. */
-export function otherServerOnFiles(dataDir: string): number | undefined {
-  for (const { pid, storage } of activeServers(dataDir)) if (pid !== process.pid && storage === FILES_FORMAT) return pid;
+/**
+ * The process of another server of `dataDir` that works now, or undefined when there is none.
+ * @param format - Leaves out the servers that keep sessions and tasks in another one.
+ */
+export function otherActiveServer(dataDir: string, format?: string): number | undefined {
+  for (const { pid, storage } of activeServers(dataDir)) if (pid !== process.pid && (format ?? storage) === storage) return pid;
   return undefined;
 }

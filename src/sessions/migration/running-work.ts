@@ -12,7 +12,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ToolError } from '../../contracts/error.js';
 import { storageWait } from '../../storage/lock.js';
-import { isRecordedProcessAlive, otherServerOnFiles } from '../activity.js';
+import { FILES_FORMAT, isRecordedProcessAlive, otherActiveServer } from '../activity.js';
 import { RECORD_FILES } from '../file-store.js';
 import { isObject } from './entry.js';
 import { lastWrite, listFolder, readText } from './legacy-files.js';
@@ -43,37 +43,39 @@ const TASK: HolderIn = ({ state, serverPid, serverIdentity }) =>
   state === 'running' ? { pid: serverPid, identity: serverIdentity } : undefined;
 const CLAIM: HolderIn = ({ pid, identity }) => ({ pid, identity });
 
-/** Old servers still work on the files. */
+/** Servers still work with the data. */
 export class RunningWorkError extends ToolError {
   constructor(work: string) {
     super(
       'SESSION_BUSY',
-      `CoAgent8 cannot move its data to the new database yet, because ${work}. Nothing was changed. Wait until this work ends, or close the MCP client that runs it, and try again.`,
+      `CoAgent8 cannot move its data yet, because ${work}. Nothing was changed. Wait until this work ends, or close the MCP client that runs it, and try again.`,
     );
     this.name = 'RunningWorkError';
   }
 }
 
-/** Looks for running work. A record is read again only when its file changed. */
-export class RunningWork {
-  readonly #holders = new Map<string, { mtimeMs: number; holder?: Holder }>();
+/** One look: the first work found, and the time of the last write. */
+export interface WorkSeen {
+  work?: string;
+  newest: number;
+}
 
-  /** @param locations - Asked at each look, because the folders are moved meanwhile. */
+/** Waits for the end of running work, whoever looks for it. */
+export class RunningWork {
   constructor(
-    private readonly dataDir: string,
-    private readonly locations: () => Promise<RecordLocations>,
+    private readonly look: () => Promise<WorkSeen>,
     private readonly bounds: WorkBounds,
     private readonly abortSignal?: AbortSignal,
   ) {}
 
   /** @throws RunningWorkError when there is some. */
   async assertNone(): Promise<void> {
-    const { work } = await this.#look();
+    const { work } = await this.look();
     if (work) throw new RunningWorkError(work);
   }
 
   /**
-   * Waits until no work runs and the last write to the folders is old enough. Without either, it returns at once.
+   * Waits until no work runs and the last write is old enough. Without either, it returns at once.
    * @param deadline - When the wait for running work ends, as `performance.now()` counts.
    * @throws RunningWorkError at the deadline; ToolError `ABORTED` after a cancellation.
    */
@@ -82,13 +84,13 @@ export class RunningWork {
     let seen: { newest: number; since: number } | undefined;
     for (;;) {
       storageWait({ abortSignal: this.abortSignal }).throwIfCancelled();
-      const { work, newest } = await this.#look();
+      const { work, newest } = await this.look();
       const now = performance.now();
       if (seen?.newest !== newest) seen = { newest, since: now };
       // A time in the future says nothing about the age, but that it stays the same does.
       const quietLeft = quietMs - Math.max(Date.now() - newest, now - seen.since);
       if (!work && quietLeft <= 0) return;
-      if (now >= deadline + (work ? 0 : quietMs)) throw new RunningWorkError(work ?? 'another program still writes to the old folders');
+      if (now >= deadline + (work ? 0 : quietMs)) throw new RunningWorkError(work ?? 'another program still writes');
       const pause = Math.max(1, Math.min(pollMs, work ? deadline - now : quietLeft));
       await delay(pause, undefined, { signal: this.abortSignal }).catch(err => {
         // The next look reports the cancellation with its reason.
@@ -96,11 +98,21 @@ export class RunningWork {
       });
     }
   }
+}
 
-  /** The first work found, and the time of the last write to any of the folders. */
-  async #look(): Promise<{ work?: string; newest: number }> {
+/** Looks for work in the old folders. A record is read again only when its file changed. */
+export class WorkOnFiles {
+  readonly #holders = new Map<string, { mtimeMs: number; holder?: Holder }>();
+
+  /** @param locations - Asked at each look, because the folders are moved meanwhile. */
+  constructor(
+    private readonly dataDir: string,
+    private readonly locations: () => Promise<RecordLocations>,
+  ) {}
+
+  async look(): Promise<WorkSeen> {
     const { sessions, delegations, history } = await this.locations();
-    const pid = otherServerOnFiles(this.dataDir);
+    const pid = otherActiveServer(this.dataDir, FILES_FORMAT);
     let work = pid === undefined ? undefined : `a server of an older version (process ${pid}) is working`;
     let newest = 0;
     const written = async (target: string) => {

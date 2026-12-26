@@ -49,7 +49,7 @@ export interface LegacyHistory {
 /** One thing read from the old folders. */
 export type LegacyItem = LegacyRecord | LegacyHistory | LegacyFinding;
 
-const ROOTS = 'roots';
+export const ROOTS = 'roots';
 const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const LOCK = new RegExp(`\\.lease(?:\\.(?:tmp|reclaim)\\.${UUID})?$`);
 const TEMPORARY = new RegExp(`\\.tmp\\.${UUID}$`);
@@ -71,16 +71,22 @@ function otherFile(folder: LegacyFolder, file: string): LegacyFinding {
   return claimed ? { ...finding, reason: 'claim', kind: 'task', handle: claimed } : { ...finding, reason: 'unknown-name' };
 }
 
+/** Whether a stored value is a valid record, by its kind; other values are damaged. */
+export const IS_VALID: Record<LegacyRecord['kind'], (value: unknown, handle: string) => boolean> = {
+  session: (value, handle) => parseSession(value, handle) !== null,
+  task: isTaskShaped,
+  root: isRootShaped,
+};
+
 /** The records of one kind in one folder. */
 interface RecordSource {
   kind: LegacyRecord['kind'];
   folder: LegacyFolder;
   directory: string;
   files: RecordFiles;
-  isValid(value: unknown, handle: string): boolean;
 }
 
-async function readRecord({ kind, folder, directory, files, isValid }: RecordSource, name: string, handle: string): Promise<LegacyItem> {
+async function readRecord({ kind, folder, directory, files }: RecordSource, name: string, handle: string): Promise<LegacyItem> {
   const finding = { type: 'finding', folder, file: name, kind, handle } as const;
   const file = path.join(directory, name);
   const time = await lastWrite(file);
@@ -93,7 +99,7 @@ async function readRecord({ kind, folder, directory, files, isValid }: RecordSou
   } catch {
     record = undefined;
   }
-  if (!record || !isValid(record, handle)) return { ...finding, reason: 'damaged', writtenAt };
+  if (!record || !IS_VALID[kind](record, handle)) return { ...finding, reason: 'damaged', writtenAt };
   return { type: 'record', kind, handle, record, writtenAt };
 }
 
@@ -147,15 +153,13 @@ export async function* readLegacyState({ sessions, delegations, history }: Legac
     folder: 'sessions',
     directory: sessions,
     files: RECORD_FILES.sessions,
-    isValid: (value, handle) => parseSession(value, handle) !== null,
   });
-  yield* readRecords({ kind: 'task', folder: 'delegations', directory: delegations, files: RECORD_FILES.tasks, isValid: isTaskShaped });
+  yield* readRecords({ kind: 'task', folder: 'delegations', directory: delegations, files: RECORD_FILES.tasks });
   yield* readRecords({
     kind: 'root',
     folder: 'delegations/roots',
     directory: path.join(delegations, ROOTS),
     files: RECORD_FILES.roots,
-    isValid: isRootShaped,
   });
   yield* readHistories(history);
 }

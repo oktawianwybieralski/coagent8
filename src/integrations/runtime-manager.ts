@@ -22,6 +22,7 @@ import { redactDiagnostic } from '../security/redaction.js';
 import { findNodeRefusal } from '../contracts/node-requirement.js';
 import { LockTimeoutError, withFileLock } from '../storage/lock.js';
 import { readBoundedFileSync } from '../storage/read.js';
+import { isSameOrInside } from '../workspace/identity.js';
 import { object, withStdioRpc } from './rpc.js';
 import { copyJobHelperBeside, removeRuntimeDirectory } from './runtime-files.js';
 import { compareSemver, isDevSemver, parseSemver, type RuntimeNamespace } from './runtime-version.js';
@@ -1745,11 +1746,6 @@ function parseLeaseRecord(value: unknown): RuntimeLease | null {
   };
 }
 
-function sameOrInside(target: string, dir: string): boolean {
-  const rel = path.relative(dir, target);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
 /**
  * Delay in milliseconds before retrying unreferenced runtime directories that could not be removed
  * on the first pass.
@@ -1783,7 +1779,7 @@ export async function cleanupUnreferencedRuntimes(
   const resolvedRoot = path.resolve(root);
   const runtimes = runtimeRootDir(resolvedRoot);
   const sharedRoot = coagentRootForHome(home);
-  const isSharedRoot = sameOrInside(resolvedRoot, sharedRoot) && resolvedRoot === sharedRoot;
+  const isSharedRoot = isSameOrInside(resolvedRoot, sharedRoot) && resolvedRoot === sharedRoot;
   const removePreLeaseCopies = options.removePreLeaseCopies === true;
 
   const deadline = options.leaseTimeoutMs !== undefined ? Date.now() + Math.max(1, options.leaseTimeoutMs) : undefined;
@@ -1827,7 +1823,7 @@ export async function cleanupUnreferencedRuntimes(
             const trimmed = rawValue.trim();
             if (!trimmed) return;
             const resolved = path.resolve(trimmed);
-            if (sameOrInside(resolved, runtimes) && resolved !== runtimes) {
+            if (isSameOrInside(resolved, runtimes) && resolved !== runtimes) {
               const firstSegment = path.relative(runtimes, resolved).split(path.sep)[0];
               if (!firstSegment) return;
               if (SHA256_HEX.test(firstSegment)) {

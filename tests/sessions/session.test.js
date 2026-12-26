@@ -995,12 +995,12 @@ test('a required activity file that cannot be written is an error that leaves no
 });
 
 test('only another live server on the files of 0.8 counts as one for the migration (#383)', () => {
-  const { otherServerOnFiles } = require('../../src/sessions/activity.ts');
+  const { FILES_FORMAT, otherActiveServer } = require('../../src/sessions/activity.ts');
   const { deadPid } = require('../helpers/dead-pid.cjs');
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-activity-files-'));
   const other = process.ppid;
   try {
-    assert.equal(otherServerOnFiles(dataDir), undefined);
+    assert.equal(otherActiveServer(dataDir, FILES_FORMAT), undefined);
     fs.mkdirSync(path.join(dataDir, 'activity'));
     for (const [record, expected] of [
       [{ pid: other, active: 1 }, other],
@@ -1011,7 +1011,7 @@ test('only another live server on the files of 0.8 counts as one for the migrati
       [{ pid: process.pid, active: 1 }, undefined],
     ]) {
       fs.writeFileSync(path.join(dataDir, 'activity', 'server.json'), JSON.stringify(record));
-      assert.equal(otherServerOnFiles(dataDir), expected, JSON.stringify(record));
+      assert.equal(otherActiveServer(dataDir, FILES_FORMAT), expected, JSON.stringify(record));
     }
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });

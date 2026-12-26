@@ -34,3 +34,9 @@ export function canonicalPath(value?: string | null): string {
   }
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
+
+/** Whether an absolute path is `directory` or lies in it, by their text: the caller resolves links and case first where they matter. */
+export function isSameOrInside(target: string, directory: string): boolean {
+  const relative = path.relative(directory, target);
+  return relative === '' || (!path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..');
+}

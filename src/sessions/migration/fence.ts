@@ -24,6 +24,7 @@ import { createDurably, syncDirectory } from '../../storage/lock.js';
 import { canonicalPath } from '../../workspace/identity.js';
 import { isObject, isText } from './entry.js';
 import { readText } from './legacy-files.js';
+import type { LegacyFolders } from './legacy.js';
 
 /** What a fence says; `dataDirectory` is the one whose database has the content. */
 interface FenceContent {
@@ -76,6 +77,8 @@ const isFolder = async (target: string) => (await lookAt(target))?.isDirectory()
 /** The fence of one folder. */
 export class Fence {
   readonly backup: string;
+  /** What an export wrote, before {@link Fence.replace} puts it in the place of the fence. */
+  readonly exported: string;
   /** The fence before it is published. A crash can leave it, also one of another migration. */
   readonly #prepared: string;
 
@@ -86,6 +89,7 @@ export class Fence {
     private readonly isShared: boolean,
   ) {
     this.backup = `${folder}${BACKUP}${context.id}`;
+    this.exported = `${folder}.export-0.8-${context.id}`;
     this.#prepared = `${folder}${PREPARED}${context.id}`;
   }
 
@@ -117,6 +121,23 @@ export class Fence {
   /** Whether some fence stands at the path. */
   async stands(): Promise<boolean> {
     return typeof (await this.#look()) === 'object';
+  }
+
+  /** The migration this fence is of. */
+  get migration(): string {
+    return this.context.id;
+  }
+
+  /** The migration whose fence stands at the path, if any. */
+  async owner(): Promise<string | undefined> {
+    const place = await this.#look();
+    return typeof place === 'object' ? place.migration : undefined;
+  }
+
+  /** Where the export of the folder is: `written` beside its place, `placed` there, or `missing`. */
+  async exportState(): Promise<'written' | 'placed' | 'missing'> {
+    if (await isFolder(this.exported)) return 'written';
+    return (await isFolder(this.folder)) ? 'placed' : 'missing';
   }
 
   /** Whether an old server could still write to the folder, and this migration has its backup. */
@@ -159,7 +180,7 @@ export class Fence {
       await this.#prepare();
       if (place === 'folder') {
         await beforeMove();
-        if (hasBackup) await this.#merge(this.folder);
+        if (hasBackup) await this.#merge(this.folder, this.backup);
         else await this.#change(() => fs.rename(this.folder, this.backup));
       }
       await this.#change(() => fs.link(this.#prepared, this.folder));
@@ -169,16 +190,31 @@ export class Fence {
 
   /** Takes the fence away and puts the folder back. It needs no space on the disk. */
   lower(): Promise<void> {
+    return this.#bring(this.backup, () => this.#discardPrepared());
+  }
+
+  /** Takes the fence away and puts the exported folder in its place. Files that an old server created there in that moment are kept. */
+  replace(): Promise<void> {
+    return this.#bring(this.exported, migration => {
+      throw new ToolError(
+        'PROTOCOL_ERROR',
+        `The file "${this.folder}" belongs to the migration ${migration}, so nothing was put in its place.`,
+      );
+    });
+  }
+
+  /** Renames a folder beside the path to it. The own fence goes first; `onForeign` handles another one. */
+  #bring(from: string, onForeign: (migration: string) => Promise<true>): Promise<void> {
     return this.#inSteps(async () => {
       const place = await this.#look();
       if (typeof place === 'object') {
-        if (place.migration !== this.context.id) return this.#discardPrepared();
+        if (place.migration !== this.context.id) return onForeign(place.migration);
         await this.#change(() => fs.unlink(this.folder));
         return false;
       }
-      if (!(await isFolder(this.backup))) return this.#discardPrepared();
-      if (place === 'folder') await this.#merge(this.folder);
-      await this.#change(() => fs.rename(this.backup, this.folder));
+      if (!(await isFolder(from))) return this.#discardPrepared();
+      if (place === 'folder') await this.#merge(this.folder, from);
+      await this.#change(() => fs.rename(from, this.folder));
       return false;
     });
   }
@@ -189,9 +225,10 @@ export class Fence {
   }
 
   /**
-   * Decides about the fence of another migration. One whose database exists, or that has nothing left to give,
-   * stands for this migration too. Otherwise that migration was interrupted and holds no lease now, and its backup
-   * is the only copy: it becomes the folder again.
+   * Decides about the fence of another migration. One whose database exists, whose data directory is gone, or that
+   * has nothing left to give stands for this migration too: a directory that was moved has its database with it.
+   * Otherwise that migration was interrupted and holds no lease now, and its backup is the only copy: it becomes the
+   * folder again.
    */
   async #meet({ migration, backup, dataDirectory }: FenceContent): Promise<boolean> {
     const isOwnDirectory = dataDirectory !== undefined && canonicalPath(dataDirectory) === canonicalPath(this.context.dataDir);
@@ -203,7 +240,8 @@ export class Fence {
     }
     const isBeside = path.dirname(backup) === path.dirname(this.folder);
     const canReturn = isBeside && (await isFolder(backup));
-    if (this.isShared && (!canReturn || dataDirectory === undefined || (await hasDatabase(dataDirectory)))) return true;
+    const isFinished = async (directory: string) => !(await isFolder(directory)) || (await hasDatabase(directory));
+    if (this.isShared && (!canReturn || dataDirectory === undefined || (await isFinished(dataDirectory)))) return true;
     await this.#change(() => fs.unlink(this.folder));
     if (canReturn) await this.#change(() => fs.rename(backup, this.folder));
     return false;
@@ -243,15 +281,15 @@ export class Fence {
     return true;
   }
 
-  /** Moves the content of a folder into the backup and removes the folder. Of two files the newer one is taken, the other kept. */
-  async #merge(from: string): Promise<void> {
+  /** Moves the content of the folder, or of one in it, to the same place in `into`, and removes it. Of two files the newer one is taken, the other kept. */
+  async #merge(from: string, into: string): Promise<void> {
     for (const entry of await fs.readdir(from, { withFileTypes: true })) {
       const source = path.join(from, entry.name);
       const inside = path.relative(this.folder, source);
-      const target = path.join(this.backup, inside);
+      const target = path.join(into, inside);
       const there = await lookAt(target);
       if (there?.isDirectory() && entry.isDirectory()) {
-        await this.#merge(source);
+        await this.#merge(source, into);
         continue;
       }
       if (there) {
@@ -265,7 +303,7 @@ export class Fence {
     await this.#change(() => fs.rmdir(from));
   }
 
-  /** A name beside the backup for a file that lost to a newer one: a folder for them would need space. */
+  /** A name beside the folder for a file that lost to a newer one: a folder for them would need space. */
   async #freeName(inside: string): Promise<string> {
     for (let n = 1; ; n++) {
       const name = `${this.folder}.older-0.8-${this.context.id}-${n}-${inside.replaceAll(path.sep, '-')}`;
@@ -306,3 +344,15 @@ export class Fence {
     }
   }
 }
+
+/** `sessions` is first, because every turn of an old server writes there before its backend starts. */
+export const FOLDERS = ['sessions', 'delegations', 'history'] as const;
+
+export type Fences = Record<keyof LegacyFolders, Fence>;
+
+/** The fences of the three folders in one migration. */
+export const fencesOf = ({ sessions, delegations, history }: LegacyFolders, context: FenceContext): Fences => ({
+  sessions: new Fence(sessions, context, true),
+  delegations: new Fence(delegations, context, false),
+  history: new Fence(history, context, false),
+});

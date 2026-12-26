@@ -86,12 +86,14 @@ export function alive(pid: number): boolean {
 
 /**
  * Creates a file whose content is on the disk when the call returns; its name is only after {@link syncDirectory}.
+ * @param writtenAt - Time of the last write that the file gets, in epoch milliseconds (default: now).
  * @throws When the file exists.
  */
-export async function createDurably(file: string, text: string): Promise<void> {
+export async function createDurably(file: string, text: string, writtenAt?: number): Promise<void> {
   const handle = await fs.open(file, 'wx', 0o600);
   try {
     await handle.writeFile(text);
+    if (writtenAt !== undefined) await handle.utimes(writtenAt / 1000, writtenAt / 1000);
     await handle.sync();
   } finally {
     await handle.close();

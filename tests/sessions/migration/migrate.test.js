@@ -291,6 +291,20 @@ test('without the backup of a shared sessions folder the rest is imported, and t
   assert.deepEqual([entry.counts.session, entry.counts.task], [0, 1]);
 });
 
+test('the fence of a data directory that is gone counts as finished: its backup is only read', async t => {
+  const [one, two] = createSharing();
+  await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...one, killAfter: 20 }), /the worker ended/);
+  assert.equal(hasDatabase(one.dataDir), false);
+  const fence = readFence(one.folders.sessions);
+  const before = diskState(fence.backup);
+  fs.rmSync(one.dataDir, { recursive: true });
+  const { entry } = await migrate(two);
+  assert.deepEqual(entry.sharedSessions, { migration: fence.migration, isBackupMissing: false });
+  assert.deepEqual(sessionsIn(two.dataDir), SESSIONS);
+  assert.deepEqual(readFence(one.folders.sessions), fence);
+  assert.deepEqual(diskState(fence.backup), before);
+});
+
 test('a foreign file in place of a folder is refused and stays', async () => {
   const root = newRoot();
   const data = createCase(root);

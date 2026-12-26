@@ -71,7 +71,7 @@ export function olderDatabase(file: string, version: number): DatabaseError {
 export function retiredDatabase(file: string): DatabaseError {
   return new DatabaseError(
     'retired',
-    `The data in "${file}" was exported to an older version of CoAgent8, so this database is no longer used. Continue with that older version, or ${MOVE_AWAY} to start with empty data.`,
+    `The data in "${file}" was exported to an older version of CoAgent8, so this database is no longer used. Continue with that older version.`,
   );
 }
 

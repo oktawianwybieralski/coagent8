@@ -43,7 +43,7 @@ import {
   unavailableDatabase,
   unsupportedNode,
 } from './database-error.js';
-import { LockTimeoutError, alive, storageWait, type FileLockOptions, type StorageWait } from './lock.js';
+import { LockTimeoutError, alive, storageWait, syncDirectory, type FileLockOptions, type StorageWait } from './lock.js';
 import { MountListError, networkFilesystem } from './network-directory.js';
 import { APPLICATION_ID, RETIRED_VERSION, SCHEMA_STEPS, schemaMajor, type SchemaStep } from './schema.js';
 
@@ -124,6 +124,11 @@ export interface OpenDatabaseOptions extends FileLockOptions {
   steps?: readonly SchemaStep[];
   /** What a database that this call creates holds from the start (default: nothing). */
   content?: InitialContent;
+  /**
+   * Only for the export, which retires the database and takes that back: a retired database opens like one in
+   * use, and each commit is on the disk when it returns, because files outside the database rest on it.
+   */
+  acceptRetired?: boolean;
 }
 
 /** @throws DatabaseError `unsupported-node` unless `version` is SQLite {@link MIN_SQLITE_VERSION} or newer. */
@@ -527,6 +532,42 @@ export async function hasDatabase(dataDir: string): Promise<boolean> {
   return (await lookAt(path.join(dataDir, DATABASE_FILE))) !== null;
 }
 
+/**
+ * Changes the version of a database inside a transaction of the caller. With {@link RETIRED_VERSION} every
+ * connection of another process fails from its next transaction on.
+ * @returns The version before.
+ */
+export function replaceVersion(prepare: Prepare, version: number): number {
+  const before = Number(prepare('PRAGMA user_version').get()?.user_version);
+  prepare(`PRAGMA user_version = ${version}`).run();
+  return before;
+}
+
+/**
+ * Moves a database away with its log, which can hold commits that the file lacks; a repeated call takes along what
+ * an interrupted one left.
+ * @param name - Follows `coagent8.db.` in the new name.
+ * @returns Whether the path is free now. Windows refuses while a program has the database open.
+ */
+export async function moveDatabaseAside(dataDir: string, name: string): Promise<boolean> {
+  const file = path.join(dataDir, DATABASE_FILE);
+  const aside = `${file}.${name}`;
+  // The file goes first: a log without its file is noticed, a file without its log is not.
+  for (const ending of ['', '-wal', '-shm']) {
+    if (!(await lookAt(file + ending))) continue;
+    if (await lookAt(aside + ending)) return false;
+    if (ending && !(await lookAt(aside))) return false;
+    try {
+      await fs.rename(file + ending, aside + ending);
+    } catch (err) {
+      if (['EPERM', 'EBUSY', 'EACCES'].includes((err as NodeJS.ErrnoException).code ?? '')) return false;
+      throw err;
+    }
+  }
+  await syncDirectory(dataDir);
+  return true;
+}
+
 function isSameFile(one: BigIntStats, other: BigIntStats | null | undefined): boolean {
   return one.dev === other?.dev && one.ino === other.ino;
 }
@@ -620,6 +661,7 @@ function connectionCheck(
   identity: BigIntStats,
   connection: DatabaseSync,
   steps: readonly SchemaStep[],
+  acceptRetired = false,
 ): DatabaseCheck {
   const target = targetVersion(steps);
   let userVersion: StatementSync | undefined;
@@ -634,7 +676,7 @@ function connectionCheck(
       check.inPlace();
       userVersion ??= connection.prepare('PRAGMA user_version');
       const version = Number(userVersion.get()?.user_version);
-      if (version === RETIRED_VERSION) throw retiredDatabase(file);
+      if (version === RETIRED_VERSION && !acceptRetired) throw retiredDatabase(file);
       if (schemaMajor(version) > schemaMajor(target)) throw newerDatabase(file, version);
       return version;
     },
@@ -687,7 +729,7 @@ async function createDatabase(file: string, wait: StorageWait, options: OpenData
  * @throws `LockTimeoutError`, or ToolError `ABORTED` or `TIMEOUT`, when the wait ends first.
  */
 export async function openDatabase(dataDir: string, options: OpenDatabaseOptions = {}): Promise<Database> {
-  const { readOnly = false, create = !readOnly, steps = SCHEMA_STEPS, content } = options;
+  const { readOnly = false, create = !readOnly, steps = SCHEMA_STEPS, content, acceptRetired } = options;
   const directory = path.resolve(dataDir);
   const file = path.join(directory, DATABASE_FILE);
   let wait = storageWait(options);
@@ -728,8 +770,9 @@ export async function openDatabase(dataDir: string, options: OpenDatabaseOptions
     }
 
     const connection = await connect(file, readOnly, wait);
-    const check = connectionCheck(file, file, found, connection, steps);
+    const check = connectionCheck(file, file, found, connection, steps, acceptRetired);
     try {
+      if (acceptRetired) connection.exec('PRAGMA synchronous = FULL');
       const current = await whenFree(wait, () =>
         unlessBusy(() => {
           if (pragma(connection, 'application_id') !== APPLICATION_ID) throw foreignDatabase(file);
@@ -738,7 +781,7 @@ export async function openDatabase(dataDir: string, options: OpenDatabaseOptions
           return version;
         }),
       );
-      if (!readOnly) await applySteps(connection, current, steps, check.all, wait);
+      if (!readOnly && current !== RETIRED_VERSION) await applySteps(connection, current, steps, check.all, wait);
       return new Database(file, connection, readOnly, check);
     } catch (err) {
       connection.close();

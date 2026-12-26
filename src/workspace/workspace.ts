@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ToolError } from '../contracts/error.js';
+import { isSameOrInside } from './identity.js';
 
 /**
  * Resolves workspace path strictly; errors out if explicit path does not exist.
@@ -49,11 +50,6 @@ export interface ResolvedWorkspace {
   source: WorkspaceSource;
 }
 
-function sameOrInside(child: string, parent: string): boolean {
-  const relative = path.relative(parent, child);
-  return relative === '' || (!!relative && !relative.startsWith('..') && !path.isAbsolute(relative));
-}
-
 /** Home, filesystem root and OS directories are never a project, so they are not used implicitly. */
 function isUnsuitableImplicitWorkspace(directory: string, env: NodeJS.ProcessEnv = process.env): boolean {
   // Windows paths compare case-insensitively.
@@ -64,7 +60,7 @@ function isUnsuitableImplicitWorkspace(directory: string, env: NodeJS.ProcessEnv
   const candidate = normalize(directory);
   if (candidate === normalize(path.parse(candidate).root) || candidate === normalize(os.homedir())) return true;
   const systemRoot = env.SystemRoot || env.windir;
-  return !!systemRoot && sameOrInside(candidate, normalize(systemRoot));
+  return !!systemRoot && isSameOrInside(candidate, normalize(systemRoot));
 }
 
 /**
@@ -85,7 +81,7 @@ export function chooseWorkspace(
   const directories = (roots || []).map(root => path.resolve(root)).filter(root => fs.existsSync(root) && fs.statSync(root).isDirectory());
   if (directories.length === 1) return { path: directories[0], source: 'client_root' };
   if (directories.length > 1) {
-    const containing = directories.filter(root => sameOrInside(path.resolve(serverDirectory), root));
+    const containing = directories.filter(root => isSameOrInside(path.resolve(serverDirectory), root));
     if (containing.length) return { path: containing.sort((a, b) => b.length - a.length)[0], source: 'client_root' };
     throw new ToolError('INPUT_LIMIT', `Validation Error: The client reports ${directories.length} workspace roots; pass workspace_path.`);
   }

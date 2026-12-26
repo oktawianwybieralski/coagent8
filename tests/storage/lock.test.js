@@ -9,7 +9,7 @@ const { spawn } = require('node:child_process');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-sessions-lock-'));
 process.env.coagent8_DIR = tempDir;
 
-const { atomicWrite, withFileLock, inProcessLocks, LockTimeoutError } = require('../../src/storage/lock.ts');
+const { atomicWrite, createDurably, withFileLock, inProcessLocks, LockTimeoutError } = require('../../src/storage/lock.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
@@ -283,6 +283,14 @@ test('a durable write syncs the content before it takes the name', async t => {
     assert.deepEqual(steps, ['sync state.json.tmp', 'rename', ...(process.platform === 'win32' ? [] : ['sync durable'])]);
   }
   assert.deepEqual(fs.readdirSync(path.dirname(file)), ['state.json']);
+});
+
+test('a file is created once, with the time of its last write', async () => {
+  const file = path.join(tempDir, 'created.json');
+  await createDurably(file, 'text', 1_700_000_000_123);
+  assert.equal(Math.round(fs.statSync(file).mtimeMs), 1_700_000_000_123);
+  await assert.rejects(createDurably(file, 'other'), { code: 'EEXIST' });
+  assert.equal(fs.readFileSync(file, 'utf8'), 'text');
 });
 
 test('a lease is published complete: no contender ever reads an empty or partial lease', async () => {

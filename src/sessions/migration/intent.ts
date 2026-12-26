@@ -1,5 +1,6 @@
 /**
- * The file `migration.json` of a data directory: which migration moves which folders, and that it is done.
+ * The file `migration.json` of a data directory: which migration moves which folders, and whether it is done or
+ * its data was exported again.
  *
  * @remarks
  * It holds only what the disk cannot tell. Where an interrupted migration stopped is seen from the folders,
@@ -11,7 +12,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ToolError } from '../../contracts/error.js';
 import { atomicWrite } from '../../storage/lock.js';
-import { canonicalPath } from '../../workspace/identity.js';
+import { canonicalPath, isSameOrInside } from '../../workspace/identity.js';
 import { isFolders, isObject, isText } from './entry.js';
 import { readText } from './legacy-files.js';
 import type { LegacyFolders } from './legacy.js';
@@ -21,10 +22,17 @@ export interface MigrationIntent {
   schemaVersion: 1;
   /** The migration; it is part of the names of the backups. */
   id: string;
-  /** `intent` from before the first folder is moved, `done` once the database is published. */
-  state: 'intent' | 'done';
+  /**
+   * `intent` from before the first folder is moved, `done` once the database is published, `exported` once the
+   * folders are back with the data of the database.
+   */
+  state: 'intent' | 'done' | 'exported';
   startedAt: string;
   finishedAt?: string;
+  /** Time of the export, with `exported`. */
+  exportedAt?: string;
+  /** The exported state this migration takes back; its undo returns to that. */
+  previous?: MigrationIntent;
   /** Absolute paths of the folders of 0.8, which hold a fence once they are moved. */
   folders: LegacyFolders;
 }
@@ -36,8 +44,16 @@ const fileIn = (dataDir: string) => path.join(dataDir, 'migration.json');
 
 function isIntent(value: unknown): value is MigrationIntent {
   if (!isObject(value)) return false;
-  const { schemaVersion, id, state, startedAt, folders } = value;
-  return schemaVersion === 1 && isMigrationId(id) && (state === 'intent' || state === 'done') && isText(startedAt) && isFolders(folders);
+  const { schemaVersion, id, state, startedAt, exportedAt, previous, folders } = value;
+  const isState = state === 'intent' || state === 'done' || (state === 'exported' && isText(exportedAt));
+  return (
+    schemaVersion === 1 &&
+    isMigrationId(id) &&
+    isState &&
+    isText(startedAt) &&
+    isFolders(folders) &&
+    (previous === undefined || (isIntent(previous) && previous.state === 'exported'))
+  );
 }
 
 /** Whether a text can stand in the name of a backup. */
@@ -87,10 +103,7 @@ async function realLocation(location: string): Promise<string> {
 }
 
 /** Whether `inner` is `outer` or lies in it. */
-export function isWithin(outer: string, inner: string): boolean {
-  const relative = path.relative(canonicalPath(outer), canonicalPath(inner));
-  return relative === '' || (!path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..');
-}
+export const isWithin = (outer: string, inner: string): boolean => isSameOrInside(canonicalPath(inner), canonicalPath(outer));
 
 /**
  * The folders a migration works on: those an interrupted one began with, otherwise the ones of the data directory.
@@ -101,7 +114,7 @@ export async function foldersOf(dataDir: string, sessionsDir: string, intent: Mi
   if (!intent) return oldFolders(dataDir, sessionsDir);
   const isHere = canonicalPath(path.dirname(intent.folders.delegations)) === canonicalPath(dataDir);
   if (isHere) return intent.folders;
-  if (intent.state === 'done') return oldFolders(dataDir, sessionsDir);
+  if (intent.state !== 'intent') return oldFolders(dataDir, sessionsDir);
   throw new ToolError(
     'PROTOCOL_ERROR',
     `The migration ${intent.id} in "${dataDir}" was interrupted while this data directory was at "${path.dirname(intent.folders.delegations)}". Nothing was changed. Move the directory back there and start again; if this one is a copy, make it again after the migration of the original has finished.`,

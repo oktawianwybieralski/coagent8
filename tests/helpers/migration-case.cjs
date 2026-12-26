@@ -6,7 +6,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
+const { exportLegacyState } = require('../../src/sessions/migration/export.ts');
 const { migrateLegacyState } = require('../../src/sessions/migration/migrate.ts');
+const { canonicalPath } = require('../../src/workspace/identity.ts');
 const { DATABASE_FILE } = require('../../src/storage/database.ts');
 const { diskState, foldersOf } = require('./legacy-folders.cjs');
 const { rootRecord, sessionRecord, taskRecord } = require('./records.cjs');
@@ -22,7 +24,7 @@ const at = new Date(WRITTEN_AT * 1000).toISOString();
 
 const historyLines = () =>
   [
-    { _type: 'header', schemaVersion: 1, sessionHandle: SESSIONS[0], workspace: process.cwd(), nextSequence: 1 },
+    { _type: 'header', schemaVersion: 1, sessionHandle: SESSIONS[0], workspace: canonicalPath(process.cwd()), nextSequence: 1 },
     ...['user_message', 'turn_finished'].map((type, index) => ({
       schemaVersion: 1,
       eventId: `event-${index + 1}`,
@@ -86,6 +88,9 @@ function createCase(root, { sessionsDir } = {}) {
 const migrate = ({ dataDir, folders }, { bounds, ...options } = {}) =>
   migrateLegacyState(dataDir, folders.sessions, { bounds: { ...BOUNDS, ...bounds }, ...options });
 
+const exportState = ({ dataDir }, { bounds, ...options } = {}) =>
+  exportLegacyState(dataDir, { bounds: { ...BOUNDS, ...bounds }, ...options });
+
 const isFolder = target => fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false;
 const hasDatabase = dataDir => fs.existsSync(path.join(dataDir, DATABASE_FILE));
 const readIntent = dataDir => JSON.parse(fs.readFileSync(path.join(dataDir, 'migration.json'), 'utf8'));
@@ -96,10 +101,10 @@ const contentOf = folder =>
   isFolder(folder) ? diskState(folder).map(([name, size, mtimeMs, , hash]) => [name, size, mtimeMs, hash]) : null;
 const contentsOf = folders => Object.fromEntries(Object.entries(folders).map(([name, folder]) => [name, contentOf(folder)]));
 
-/** Every row of the database but the entry, which has times of its own. */
-function rowsOf(dataDir) {
+/** Every row of the database but the entries, which have times of their own. */
+function rowsOf(dataDir, name = DATABASE_FILE) {
   // A connection that only reads would leave the side files.
-  const database = new DatabaseSync(path.join(dataDir, DATABASE_FILE));
+  const database = new DatabaseSync(path.join(dataDir, name));
   try {
     const tables = database.prepare(`SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`).all();
     return Object.fromEntries(
@@ -173,6 +178,7 @@ module.exports = {
   contentOf,
   contentsOf,
   createCase,
+  exportState,
   expireLeases,
   forEachOperation,
   hasDatabase,

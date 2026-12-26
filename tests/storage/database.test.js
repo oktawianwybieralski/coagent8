@@ -9,7 +9,15 @@ const { randomUUID } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 
-const { DATABASE_FILE, assertSafeSqlite, hasDatabase, openDatabase, removeUnpublishedDatabases } = require('../../src/storage/database.ts');
+const {
+  DATABASE_FILE,
+  assertSafeSqlite,
+  hasDatabase,
+  moveDatabaseAside,
+  openDatabase,
+  removeUnpublishedDatabases,
+  replaceVersion,
+} = require('../../src/storage/database.ts');
 const { DatabaseError, toDatabaseError } = require('../../src/storage/database-error.ts');
 const { LockTimeoutError, storageWait } = require('../../src/storage/lock.ts');
 const { MountListError, listMounts, macNetworkType, networkFilesystem } = require('../../src/storage/network-directory.ts');
@@ -552,6 +560,42 @@ test('a database of another program, a newer schema and a retired database are r
   await put(database, 'a newer minor version only adds');
   await put(await open(dataDir), 'and is not set back');
   assert.equal(await pragma(database, 'user_version'), 1007);
+});
+
+test('only with its option a retired database opens, unchanged, and can be put in use again', async () => {
+  const dataDir = dataDirectory();
+  const server = await open(dataDir);
+  await put(server, 'before');
+  const exporter = await open(dataDir, { acceptRetired: true });
+  assert.equal(await pragma(exporter, 'synchronous'), 2, 'its commits are on the disk when they return');
+  assert.equal(await exporter.transact(prepare => replaceVersion(prepare, -1)), 1000);
+  const refusal = isRefusal('retired', 'PROTOCOL_ERROR', /exported to an older version/);
+  await assert.rejects(put(server, 'late'), refusal);
+  await assert.rejects(openDatabase(dataDir), refusal);
+
+  const again = await open(dataDir, { acceptRetired: true });
+  assert.equal(await pragma(again, 'user_version'), -1);
+  await put(again, 'of the exporter');
+  assert.equal(await again.transact(prepare => replaceVersion(prepare, 1000)), -1);
+  await put(server, 'after');
+  assert.deepEqual(await keys(server), ['after', 'before', 'of the exporter']);
+});
+
+test('a database is moved aside with its log, also by the call after an interrupted one', async () => {
+  const dataDir = dataDirectory();
+  (await openDatabase(dataDir)).close();
+  const names = endings => endings.map(ending => `coagent8.db.old${ending}`);
+  for (const ending of ['-wal', '-shm']) fs.writeFileSync(fileOf(dataDir) + ending, ending);
+  fs.renameSync(fileOf(dataDir), `${fileOf(dataDir)}.old`);
+  assert.equal(await moveDatabaseAside(dataDir, 'old'), true);
+  assert.deepEqual(fs.readdirSync(dataDir).sort(), names(['', '-shm', '-wal']));
+  assert.equal(await moveDatabaseAside(dataDir, 'old'), true);
+
+  // Nothing that is there already is written over.
+  (await openDatabase(dataDir)).close();
+  assert.equal(await moveDatabaseAside(dataDir, 'old'), false);
+  assert.equal(await hasDatabase(dataDir), true);
+  assert.equal(fs.readFileSync(`${fileOf(dataDir)}.old-wal`, 'utf8'), '-wal');
 });
 
 test('a database whose log cannot be moved into the file is not published', async t => {

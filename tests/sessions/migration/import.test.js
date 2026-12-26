@@ -12,13 +12,14 @@ delete process.env.coagent8_SESSIONS_DIR;
 
 const { BRAND } = require('../../../src/brand.ts');
 const { importLegacyState } = require('../../../src/sessions/migration/import.ts');
-const { closeState, openState, state } = require('../../../src/sessions/state.ts');
+const { closeState, state } = require('../../../src/sessions/state.ts');
 const roots = require('../../../src/sessions/roots.ts');
 const sessions = require('../../../src/sessions/session.ts');
 const tasks = require('../../../src/sessions/tasks.ts');
 const { canonicalPath } = require('../../../src/workspace/identity.ts');
-const { clearHistoryCache, createHistoryWriter } = require('../../../src/sessions/history/index.ts');
+const { createHistoryWriter } = require('../../../src/sessions/history/index.ts');
 const { DATABASE_FILE } = require('../../../src/storage/database.ts');
+const { everything, useState } = require('../../helpers/current-state.cjs');
 const { recordFile, storeRecord } = require('../../helpers/file-records.cjs');
 const { diskState, foldersOf, readAll } = require('../../helpers/legacy-folders.cjs');
 const { unpackDataSet } = require('../../helpers/migration-data.cjs');
@@ -31,14 +32,11 @@ test.after(() => {
 
 let directories = 0;
 /** Begins with an empty data directory of 0.8, whose state the code under test then uses. */
-function useFiles() {
+async function useFiles() {
   const root = path.join(tempDir, `case-${++directories}`);
   const data = path.join(root, 'data');
   for (const folder of ['sessions', 'delegations/roots', 'history']) fs.mkdirSync(path.join(data, folder), { recursive: true });
-  closeState();
-  clearHistoryCache();
-  delete process.env.COAGENT8_TEST_STATE;
-  process.env.coagent8_DIR = data;
+  await useState(data, 'files');
   return { root: fs.realpathSync.native(root), data };
 }
 
@@ -52,9 +50,7 @@ async function useImport(data) {
     before,
     'the old folders are unchanged',
   );
-  closeState();
-  process.env.COAGENT8_TEST_STATE = 'sqlite';
-  await openState();
+  await useState(data, 'database');
   return entry;
 }
 
@@ -63,21 +59,6 @@ const rootOf = digit => `root_${digit.repeat(32)}`;
 const sessionOf = digit => `syn_sess_${digit.repeat(24)}`;
 const LONG_AGO = new Date(Date.now() - 30 * 24 * 3600_000);
 const age = handle => fs.utimesSync(recordFile(handle), LONG_AGO, LONG_AGO);
-
-/** Everything the current store gives, in a form that does not depend on the store. */
-async function everything(historyHandles) {
-  const store = state();
-  const valuesOf = table => table.entries().map(({ handle }) => [handle, table.read(handle)]);
-  const histories = [];
-  for (const handle of historyHandles) histories.push([handle, await store.history.read(handle)]);
-  return {
-    sessions: valuesOf(store.sessions),
-    tasks: valuesOf(store.tasks),
-    roots: valuesOf(store.roots),
-    writtenAt: store.tasks.entries().map(({ handle }) => [handle, Math.round(store.tasks.writtenAt(handle))]),
-    histories,
-  };
-}
 
 function rows(data, sql) {
   const connection = new DatabaseSync(path.join(data, DATABASE_FILE), { readOnly: true });
@@ -90,7 +71,7 @@ function rows(data, sql) {
 
 for (const version of ['0.8.3', '0.8.4']) {
   test(`the database gives everything ${version} stored as the file store does`, async () => {
-    const { root, data } = useFiles();
+    const { root, data } = await useFiles();
     unpackDataSet(version, data, root);
     const { histories } = await readAll(foldersOf(data));
     const handles = histories.map(({ handle }) => handle);
@@ -139,7 +120,7 @@ for (const store of ['files', 'the database']) {
 
   test(`with ${store}, a damaged record keeps its handle, its place and its limits`, async t => {
     for (const text of DAMAGED) {
-      const { data } = useFiles();
+      const { data } = await useFiles();
       const healthy = taskRecord({ taskHandle: taskOf('b'), sessionHandle: sessionOf('b') });
       storeRecord(healthy.taskHandle, healthy);
       for (const handle of [sessionOf('a'), taskOf('a'), rootOf('a')]) {
@@ -195,7 +176,7 @@ for (const store of ['files', 'the database']) {
   });
 
   test(`with ${store}, an end note answers for a running and for a damaged record`, async () => {
-    const { data } = useFiles();
+    const { data } = await useFiles();
     const running = taskRecord({ taskHandle: taskOf('a'), state: 'running', originalTask: 'the task' });
     const damaged = taskRecord({ taskHandle: taskOf('b') });
     for (const task of [running, damaged]) {
@@ -215,7 +196,7 @@ for (const store of ['files', 'the database']) {
   });
 
   test(`with ${store}, a result of any form is given as it was stored`, async () => {
-    const { data } = useFiles();
+    const { data } = await useFiles();
     const results = [undefined, null, false, 0, '', 'text', ['a'], {}, { text: 'the answer \0 \ud800', isError: false, later: null }];
     const expected = results.map((result, i) => taskRecord({ taskHandle: taskOf(String(i)), ...(result === undefined ? {} : { result }) }));
     for (const task of expected) storeRecord(task.taskHandle, task);
@@ -224,7 +205,7 @@ for (const store of ['files', 'the database']) {
   });
 
   test(`with ${store}, the retention of a record goes on from its last write`, async () => {
-    const { data } = useFiles();
+    const { data } = await useFiles();
     const at = LONG_AGO.toISOString();
     const old = [
       sessionRecord({ sessionHandle: sessionOf('a'), lastUsedAt: at, createdAt: at }),
@@ -272,7 +253,7 @@ function storeSnapshot(data, events, more = {}) {
 }
 
 test('an imported history goes on with the next turn', async () => {
-  const { data } = useFiles();
+  const { data } = await useFiles();
   const workspace = canonicalPath(tempDir);
   const events = [
     event(1, { type: 'user_message', text: 'question' }),
@@ -296,7 +277,7 @@ test('an imported history goes on with the next turn', async () => {
 });
 
 test('events keep every field, also one that their type does not have', async () => {
-  const { data } = useFiles();
+  const { data } = await useFiles();
   const events = [
     event(1, { type: 'user_message', text: 'NUL \0 and half a pair \ud83d', messageId: 'of a user message', later: { version: [1] } }),
     event(4, { type: 'assistant_delta', messageId: 'm', text: 'a part on its own' }),
@@ -313,7 +294,7 @@ test('events keep every field, also one that their type does not have', async ()
 });
 
 test('a damaged history is imported as far as it is read, and what is lost is in the report', async () => {
-  const { data } = useFiles();
+  const { data } = await useFiles();
   const lines = [{ _type: 'header', workspace: tempDir, nextSequence: 1 }, event(1, { type: 'user_message', text: 'kept' })];
   const log = [...lines.map(line => JSON.stringify(line)), 'x', JSON.stringify(event(2, { type: 'turn_started' }))].join('\n');
   fs.writeFileSync(path.join(data, 'history', `${HANDLE}.jsonl`), log);
@@ -332,7 +313,7 @@ test('a damaged history is imported as far as it is read, and what is lost is in
 });
 
 test('claims, locks and temporary files are counted, not imported; other files are named', async () => {
-  const { data } = useFiles();
+  const { data } = await useFiles();
   const uuid = '01234567-89ab-4cde-8f01-23456789abcd';
   for (const name of [
     `${taskOf('a')}.json.starting`,
@@ -351,7 +332,7 @@ test('claims, locks and temporary files are counted, not imported; other files a
 });
 
 test('a long history is stored in several transactions', async t => {
-  const { data } = useFiles();
+  const { data } = await useFiles();
   const events = Array.from({ length: 20_000 }, (_, i) => event(i + 1, { type: 'status', message: `step ${i}` }));
   storeSnapshot(data, events);
   const { exec } = DatabaseSync.prototype;
