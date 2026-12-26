@@ -2,8 +2,7 @@
 
 /**
  * Stops at operations of this process that change the disk: calls of `node:fs/promises` with the writes and syncs of
- * the files it opens, and of SQLite the commits and the checkpoints with `TRUNCATE`. The times of files are left out,
- * because a timer renews the one of a lease.
+ * the files it opens, and of SQLite the commits and the checkpoints with `TRUNCATE`. The times of files are left out.
  */
 const fsp = require('node:fs/promises');
 const { DatabaseSync, StatementSync } = require('node:sqlite');

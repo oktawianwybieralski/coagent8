@@ -52,7 +52,7 @@ flowchart LR
 | src/sessions/ | Workspace/provider identity, continuation, leases, archive retention/pagination |
 | src/config.ts, src/config-overrides.ts, src/paths.ts | File/editor configuration, effective overrides and canonical paths |
 | src/security/, src/contracts/ | Answer/diagnostic redaction and shared event/error/result contracts |
-| src/storage/ | File locking, atomic writes, bounded file reads and the SQLite database |
+| src/storage/ | File leases, locks of the operating system, atomic writes, bounded file reads and the SQLite database |
 | src/diagnostics/ | Doctor and sanitized issue reports |
 | src/integrations/, extensions/vscode/ | Optional registration, backups/rollback, owned runtime and editor UI |
 
@@ -83,7 +83,7 @@ and is enforced by automated verification (`tooling/scripts/check-dependencies.c
 | review/ | Review input completeness, snapshot identity and verdict evaluation. Uses workspace/contracts; neither depends on MCP nor formats its envelope. |
 | config/ | Validated file/editor overrides and data/config locations. Uses contracts (including shared syntax validators), storage and security; no models/backends implementation, session service or policy execution. |
 | workspace/ | Workspace choice, canonical paths and bounded Git evidence collection. Uses contracts and runtime primitives; no sessions or MCP imports. MCP roots arrive as neutral data. |
-| storage/ | File locking, atomic writes, bounded file reads, and opening, schema and transactions of the SQLite database. No configuration, models, sessions, transports or application policy. |
+| storage/ | File leases, locks of the operating system, atomic writes, bounded file reads, and opening, schema and transactions of the SQLite database. No configuration, models, sessions, transports or application policy. |
 | security/ | Credential/diagnostic redaction, including safe stream boundaries. No history store, provider selection or transport dependencies. |
 | contracts/ | Shared provider identity, errors, events and execution/catalog/policy contracts. No implementation or SDK imports; domain-local types stay with their owner. |
 | diagnostics/ | Readiness and sanitized issue evidence composed from domain services/adapters. No MCP envelopes or dependency back from execution to diagnostic presentation. |
@@ -852,8 +852,8 @@ nothing on the disk: it takes no lock, cuts no torn line and keeps no cache, so 
 
 - A record is given as it is stored, checked by the validator of its owner; an expired one is given too.
 - A history has every event that its log or its snapshot gives, whatever the times of the two files say: one of them
-  can be a restored copy, and a log that was begun next to a snapshot lacks the earlier events. Events are the same by
-  turn, number and id; of a message that both have, the later state counts. Where the snapshot has everything, the
+  can be a restored copy, and a log that was begun next to a snapshot lacks the earlier events. An event that both have
+  comes once; of a message that both have, the later state counts. Where the snapshot has everything, the
   history is the snapshot. A damaged log gives the events before its damaged line.
 - An event whose number is not greater than the one before it, which two processes writing to one session leave, gets
   the next number.
@@ -897,20 +897,21 @@ checks that. It puts these names on the disk:
 | `<folder>` | The fence: a file with the id, the backup and the data directory, at which 0.8 fails |
 | `<folder>.fence-<id>` | A fence before `link` publishes it |
 | `<folder>.older-0.8-<id>-<n>-<name>` | A file that lost to a newer one of the same name |
+| `<data>/migration.lock`, `<sessions>.migration.lock` | The empty files of the two locks; they stay |
 
-The sequence runs under two leases, `<data>/migration.lease` and then `<sessions>.migration.lease` beside the
-sessions folder, because several data directories can share that one:
+The sequence runs under two [locks of the operating system](#locks-of-the-operating-system), first the one of the data
+directory and then the one beside the sessions folder, because several data directories can share that one. Another
+process gives up after 2 minutes with `SESSION_BUSY` and has changed nothing. The steps are:
 
 1. Wait up to 30 s for running work, which is read from activity files, sessions, tasks and claims, and until the last
    write is 5 s old.
 2. Write the intent, then move and fence `sessions`, look for running work again, and do the same with
    `delegations` and `history`. Work that began meanwhile puts the folders back, and the wait goes on.
-3. Import from the backups, publish the database if both leases are still held, and write `done`.
+3. Import from the backups, publish the database, and write `done`.
 
 A failure or a cancellation before the publication puts everything back, `sessions` last and then the intent. Moving
-the folders back needs no space on the disk. After the publication nothing is undone. A process that lost a lease stops
-and looks at the disk again under new leases: it finishes a migration whose database is published, and leaves any other
-to the next call, which goes on from what it finds:
+the folders back needs no space on the disk. After the publication nothing is undone. When a process
+ends in between, however it ends, its locks are free, and the next call goes on from what it finds:
 
 | Intent | Database | Next step |
 | --- | --- | --- |
@@ -920,7 +921,8 @@ to the next call, which goes on from what it finds:
 | `done` | with the same id | Nothing, or put a missing fence back |
 | `done` | none, or of another id | Error; never a second import |
 | any | without an entry | Error |
-| none, `intent` or `done` | retired | Error: the export has to be repeated |
+| `done` | retired | Error: the export has to be repeated |
+| none or `intent` | retired | Error; the export is refused as well, since no finished migration is recorded. The database keeps everything |
 | `exported` | any | Error, unless the caller asks for the data back; see the export below |
 | not valid | any | Error |
 
@@ -936,7 +938,7 @@ to the old folders, where 0.8.3 and 0.8.4 go on with it. It adds these names:
 | `<folder>.export-0.8-<id>` | The exported folder before it takes the place of the fence |
 | `coagent8.db.retired-<id>` | The database after the export, with its `-wal` and `-shm` if there are any |
 
-The id is the one of the migration. The sequence runs under the two leases of the migration:
+The id is the one of the migration. The sequence runs under the two locks of the migration:
 
 1. Wait as the migration does for running work, now from the activity of every other server and the sessions, tasks and
    claims in the database.
@@ -951,8 +953,7 @@ The id is the one of the migration. The sequence runs under the two leases of th
    then stays where it is, retired.
 
 A failure or a cancellation before the first fence is removed puts the database in use again and removes the written
-folders. A process that lost a lease does the same under new leases, unless another one went on with the export. Once
-the first fence is removed there is only forward: a repeated call goes on, and writes no folder again that is in its place.
+folders. Once the first fence is removed there is only forward: a repeated call goes on, and writes no folder again that is in its place.
 Until then neither version can use the data.
 
 Tasks, roots and histories keep the time of their last write; a session gets the one of its last use. What 0.8 cannot
@@ -1036,6 +1037,23 @@ pages that are still free. A removal on request is complete once the content is 
 A sweep takes each history away through `updateRecord`, so whether a turn runs is asked before the transaction
 and compared in it. A history whose session keeps beginning new turns meanwhile stays. A removal that makes room also
 checks in its transaction that room is still missing, so servers at the limit do not each remove a history for the same room.
+
+## Locks of the operating system
+
+`withProcessLock` (`src/storage/process-lock.ts`) runs a section that no other process may enter meanwhile, also when its
+process is stopped for hours. The leases of `lock.ts` cannot do that: one that was not renewed for 30 s is taken over, and
+the last change of its owner then comes after those of the new one. So they are for short sections, and this lock is for
+the [move of the data](#migration-of-the-08-files).
+
+SQLite takes the lock, with `BEGIN EXCLUSIVE` on a file of its own. The operating system holds it for the process and
+ends it with the process. The transaction is rolled back at the end, so the file stays empty, and its journal is in memory,
+so there is no other file. Waiting is a try with a pause of up to 200 ms after it.
+
+- The file is never deleted: on POSIX a process that waits on a deleted file would get a lock that nobody else sees.
+- Nothing else in the process opens it: on POSIX, closing any descriptor of a file drops the locks of the process on it.
+- A file that the process may not write is an error, because SQLite would begin a transaction that excludes nobody.
+- Where a file system has no working locks, as some network drives, there is an error or two computers are not kept
+  apart. The data directory is refused on the ones that are known, but not a sessions folder that lies elsewhere.
 
 ## SQLite database
 

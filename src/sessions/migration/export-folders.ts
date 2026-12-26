@@ -66,9 +66,6 @@ export interface ExportSource {
   abortSignal?: AbortSignal;
 }
 
-/** Runs each change of the disk, or refuses it by throwing. */
-export type Change = <T>(change: () => Promise<T>) => Promise<T>;
-
 /** One export of a database into folders. */
 export class FolderExport {
   readonly #store: StateStore;
@@ -76,7 +73,6 @@ export class FolderExport {
   constructor(
     private readonly source: ExportSource,
     private readonly folders: LegacyFolders,
-    private readonly change: Change,
   ) {
     this.#store = databaseStore(source.database);
   }
@@ -89,7 +85,7 @@ export class FolderExport {
   async write(): Promise<ExportContent> {
     await this.remove();
     const directories = [this.folders.sessions, this.folders.delegations, this.#directoryOf('root'), this.folders.history];
-    for (const directory of directories) await this.change(() => fs.mkdir(directory, { mode: 0o700 }));
+    for (const directory of directories) await fs.mkdir(directory, { mode: 0o700 });
     const findings: ExportFinding[] = [];
     const counts = { session: 0, task: 0, root: 0, history: 0 };
     for (const kind of ['session', 'task', 'root'] as const) {
@@ -118,7 +114,7 @@ export class FolderExport {
 
   async remove(): Promise<void> {
     for (const folder of Object.values(this.folders) as string[]) {
-      await this.change(() => fs.rm(folder, { recursive: true, force: true, maxRetries: 5 }));
+      await fs.rm(folder, { recursive: true, force: true, maxRetries: 5 });
     }
   }
 
@@ -157,7 +153,7 @@ export class FolderExport {
 
   async #create(file: string, text: string, writtenAt: number): Promise<void> {
     storageWait({ abortSignal: this.source.abortSignal }).throwIfCancelled();
-    await this.change(() => createDurably(file, text, writtenAt));
+    await createDurably(file, text, writtenAt);
   }
 
   #recordFile(kind: RecordKind, handle: string): RecordFile {

@@ -41,8 +41,6 @@ export interface ExportEntry {
   schemaVersion: 1;
   /** The migration whose data is exported; a database is exported once, so this names the export too. */
   id: string;
-  /** The call that works on the export: another one that goes on with it takes its place here. */
-  attempt: string;
   /** Time at which the database was retired (ISO 8601). */
   exportedAt: string;
   /** The version of CoAgent8 that did it. */
@@ -57,10 +55,10 @@ export interface ExportEntry {
 
 function isExportEntry(value: unknown): value is ExportEntry {
   if (!isObject(value)) return false;
-  const { schemaVersion, id, attempt, exportedAt, version, userVersion, sessionsDir, content } = value;
+  const { schemaVersion, id, exportedAt, version, userVersion, sessionsDir, content } = value;
   return (
     schemaVersion === 1 &&
-    [id, attempt, exportedAt, version].every(isText) &&
+    [id, exportedAt, version].every(isText) &&
     Number.isSafeInteger(userVersion) &&
     isText(sessionsDir) &&
     path.isAbsolute(sessionsDir) &&
@@ -98,11 +96,10 @@ export function replaceExportEntry(prepare: Prepare, entry: ExportEntry | null):
 
 /**
  * Moves the database of a finished export aside as `coagent8.db.retired-<id>`.
- * @param guard - Asked before each change; prevents it by throwing.
  * @returns Whether no database is left at its place. False while a program has it open on Windows.
  * @throws ToolError `PROTOCOL_ERROR` when the database there is not the exported one; it then stays.
  */
-export async function moveRetiredAside(dataDir: string, id: string, guard: () => Promise<void>): Promise<boolean> {
+export async function moveRetiredAside(dataDir: string, id: string): Promise<boolean> {
   if (await hasDatabase(dataDir)) {
     const database = await openDatabase(dataDir, { create: false, acceptRetired: true });
     try {
@@ -116,5 +113,5 @@ export async function moveRetiredAside(dataDir: string, id: string, guard: () =>
       database.close();
     }
   }
-  return moveDatabaseAside(dataDir, `retired-${id}`, guard);
+  return moveDatabaseAside(dataDir, `retired-${id}`);
 }

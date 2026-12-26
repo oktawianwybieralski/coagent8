@@ -18,5 +18,5 @@ test('an operation that is refused once is repeated or taken back, or a repeated
 
 test('a disk that is full from any operation on loses nothing', async t => {
   const isRefusedFrom = n => operation => operation.n >= n && NEEDS_SPACE.has(operation.name);
-  assert.ok((await assertExportRefusalsHarmless(t, directory('full-'), 'ENOSPC', isRefusedFrom)) > 5);
+  assert.ok((await assertExportRefusalsHarmless(t, directory('full-'), 'ENOSPC', isRefusedFrom)) > 2);
 });

@@ -345,45 +345,6 @@ async function reclaimStaleLease(leaseFile: string, judged: { owner: LeaseOwner 
   }
 }
 
-/** The lease a critical section runs under. */
-export interface HeldLease {
-  /**
-   * Whether this lease still is the one at its path. A process that was suspended can have lost it.
-   * @remarks The lease is renewed before it is read, so nobody can judge it stale for some time after a
-   * true answer. False also when the system does not let the lease be renewed or read for a while.
-   */
-  isHeld(): Promise<boolean>;
-}
-
-/** Renewals and reads that a program such as a virus scanner can refuse on Windows for a moment. */
-const LEASE_CHECK_ATTEMPTS = 5;
-const LEASE_CHECK_PAUSE_MS = 10;
-
-/**
- * Renews the lease at the path.
- * @remarks It can be one that replaced ours. That is harmless: its owner lives, or it is judged stale one period after
- * the last renewal.
- * @returns Whether the system did it.
- */
-async function renewLease(leaseFile: string): Promise<boolean> {
-  const now = new Date();
-  return fs.utimes(leaseFile, now, now).then(
-    () => true,
-    () => false,
-  );
-}
-
-async function isLeaseOf(leaseFile: string, token: string): Promise<boolean> {
-  for (let attempt = 1; ; attempt++) {
-    const isRenewed = await renewLease(leaseFile);
-    const lease = await inspectLease(leaseFile);
-    if (lease && lease.owner?.token !== token) return false;
-    if (lease && isRenewed) return true;
-    if (attempt === LEASE_CHECK_ATTEMPTS) return false;
-    await delay(LEASE_CHECK_PAUSE_MS);
-  }
-}
-
 /**
  * Executes an asynchronous function within an exclusive file lease lock.
  *
@@ -393,7 +354,7 @@ async function isLeaseOf(leaseFile: string, token: string): Promise<boolean> {
  *
  * @typeParam T - Result of the asynchronous critical section.
  * @param resource - Canonical path of the resource or directory to lock.
- * @param fn - Asynchronous critical section callback; it can ask whether its lease is still held.
+ * @param fn - Asynchronous critical section callback.
  * @param timeoutMsOrOptions - Lock timeout in milliseconds, cancellation signal, options object, or read context (default: 5000ms).
  * @returns Resolves with the result of `fn`.
  * @throws {@link LockTimeoutError} if the lock cannot be acquired within the timeout.
@@ -401,7 +362,7 @@ async function isLeaseOf(leaseFile: string, token: string): Promise<boolean> {
  */
 export async function withFileLock<T>(
   resource: string,
-  fn: (lease: HeldLease) => Promise<T>,
+  fn: () => Promise<T>,
   timeoutMsOrOptions: number | AbortSignal | FileLockOptions | BackendReadContext = 5000,
 ): Promise<T> {
   const { budget } = parseFileLockOptions(timeoutMsOrOptions);
@@ -513,10 +474,15 @@ export async function withFileLock<T>(
     owned = true;
     wait.throwIfCancelled();
 
-    renewal = setInterval(() => void renewLease(leaseFile), LEASE_RENEW_MS);
+    renewal = setInterval(() => {
+      const now = new Date();
+      fs.utimes(leaseFile, now, now).catch(() => {
+        /* A lease removed or replaced meanwhile is not renewed. */
+      });
+    }, LEASE_RENEW_MS);
     renewal.unref();
 
-    return await fn({ isHeld: () => isLeaseOf(leaseFile, myToken) });
+    return await fn();
   } finally {
     if (renewal) clearInterval(renewal);
     if (owned) {

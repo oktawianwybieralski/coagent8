@@ -136,9 +136,11 @@ export function assertSafeSqlite(version: string | undefined): void {
   if (isOlderVersion(version, MIN_SQLITE_VERSION)) throw unsupportedNode(version);
 }
 
-const BUSY = Symbol('busy');
+/** Another connection was in the way of a step. */
+export const BUSY = Symbol('busy');
 
-function unlessBusy<T>(step: () => T): T | typeof BUSY {
+/** Runs a step of SQLite; another connection that is in the way is a result, for {@link whenFree}, and no error. */
+export function unlessBusy<T>(step: () => T): T | typeof BUSY {
   try {
     return step();
   } catch (err) {
@@ -148,7 +150,7 @@ function unlessBusy<T>(step: () => T): T | typeof BUSY {
 }
 
 /** Repeats a synchronous step while it reports `BUSY`, until the one deadline of `wait`. */
-async function whenFree<T>(wait: StorageWait, step: () => T | typeof BUSY, spinMs = SPIN_MS): Promise<T> {
+export async function whenFree<T>(wait: StorageWait, step: () => T | typeof BUSY, spinMs = SPIN_MS, maxPauseMs = MAX_PAUSE_MS): Promise<T> {
   let spinUntil = performance.now() + spinMs;
   for (;;) {
     wait.throwIfCancelled();
@@ -160,7 +162,7 @@ async function whenFree<T>(wait: StorageWait, step: () => T | typeof BUSY, spinM
       await nextLoop();
       continue;
     }
-    const pause = Math.min(1 + Math.random() * (MAX_PAUSE_MS - 1), remaining);
+    const pause = Math.min(1 + Math.random() * (maxPauseMs - 1), remaining);
     await delay(pause, undefined, wait.signal ? { signal: wait.signal } : undefined).catch(err => {
       // The next turn of the loop reports the cancellation with its reason.
       if (!wait.signal?.aborted) throw err;
@@ -547,10 +549,9 @@ export function replaceVersion(prepare: Prepare, version: number): number {
  * Moves a database away with its log, which can hold commits that the file lacks; a repeated call takes along what
  * an interrupted one left.
  * @param name - Follows `coagent8.db.` in the new name.
- * @param guard - Asked before each file is moved; prevents it by throwing.
  * @returns Whether the path is free now. Windows refuses while a program has the database open.
  */
-export async function moveDatabaseAside(dataDir: string, name: string, guard = () => Promise.resolve()): Promise<boolean> {
+export async function moveDatabaseAside(dataDir: string, name: string): Promise<boolean> {
   const file = path.join(dataDir, DATABASE_FILE);
   const aside = `${file}.${name}`;
   // The file goes first: a log without its file is noticed, a file without its log is not.
@@ -558,7 +559,6 @@ export async function moveDatabaseAside(dataDir: string, name: string, guard = (
     if (!(await lookAt(file + ending))) continue;
     if (await lookAt(aside + ending)) return false;
     if (ending && !(await lookAt(aside))) return false;
-    await guard();
     try {
       await fs.rename(file + ending, aside + ending);
     } catch (err) {

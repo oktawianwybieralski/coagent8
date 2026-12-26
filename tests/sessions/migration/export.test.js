@@ -33,6 +33,7 @@ const {
   hasDatabase,
   isFolder,
   migrate,
+  namesIn,
   readFence,
   readIntent,
   rowsOf,
@@ -357,7 +358,7 @@ test('the migration after an export reads the sessions from where they were expo
   const intent = readIntent(two.dataDir);
   assert.deepEqual(intent.folders, own.folders);
 
-  const lookAt = () => [readIntent(two.dataDir), contentsOf(own.folders), readFence(shared), fs.readdirSync(two.dataDir).sort()];
+  const lookAt = () => [readIntent(two.dataDir), contentsOf(own.folders), readFence(shared), namesIn(two.dataDir)];
   const before = lookAt();
   await assert.rejects(migrate(two, { isAfterExport: true }), err => {
     assert.equal(err.code, 'PROTOCOL_ERROR');
@@ -418,11 +419,11 @@ test('only the finished migration of this directory with its database can be exp
 
   const open = createCase(newRoot());
   await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...open, killAfter: 20 }), /the worker ended/);
-  const before = diskState(open.dataDir).filter(([name]) => !name.includes('lease'));
+  const before = diskState(open.dataDir).filter(([name]) => !name.endsWith('.lock'));
   await assert.rejects(exportState(open), /Complete the migration first/);
   assert.deepEqual(
     diskState(open.dataDir)
-      .filter(([name]) => !name.includes('lease'))
+      .filter(([name]) => !name.endsWith('.lock'))
       .map(([name]) => name),
     before.map(([name]) => name),
   );
@@ -471,4 +472,17 @@ test('an export that was interrupted has to be repeated, whatever a migration is
   for (const isAfterExport of [false, true]) await assert.rejects(migrate(data, { isAfterExport }), /did not finish. Repeat the export/);
   await exportState(data);
   assert.equal((await migrate(data, { isAfterExport: true })).isNew, true);
+});
+
+test('an unfinished export without migration.json is not advised to be repeated, which would be refused', async t => {
+  const data = createCase(newRoot());
+  await migrate(data);
+  await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...data, isExport: true, killAfter: 20 }), /the worker ended/);
+  fs.rmSync(path.join(data.dataDir, 'migration.json'));
+  await assert.rejects(exportState(data), /no finished migration/);
+  await assert.rejects(migrate(data), err => {
+    assert.match(err.message, /did not finish\. Neither version .*coagent8\.db" still has all of it/);
+    assert.doesNotMatch(err.message, /Repeat/);
+    return true;
+  });
 });

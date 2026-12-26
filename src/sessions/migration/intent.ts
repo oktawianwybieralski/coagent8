@@ -90,7 +90,7 @@ export function removeIntent(dataDir: string): Promise<void> {
   return fs.rm(fileIn(dataDir), { force: true });
 }
 
-/** The real path of a folder that may not exist: two spellings of a shared folder have to give one lease and one backup. */
+/** The real path of a folder that may not exist: two spellings of a shared folder have to give one lock and one backup. */
 async function realLocation(location: string): Promise<string> {
   const absolute = path.resolve(location);
   try {

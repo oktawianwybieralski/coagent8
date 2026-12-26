@@ -7,7 +7,7 @@ import { RETIRED_VERSION } from '../../storage/schema.js';
 import { replaceVersion, type Database } from '../../storage/database.js';
 import { otherActiveServer } from '../activity.js';
 import { recordedProcessAlive, updateRecord, type ProcessAnswers, type RecordChange, type RecordWait } from '../record-update.js';
-import { readExportEntry, replaceExportEntry, type ExportEntry } from './export-entry.js';
+import { replaceExportEntry, type ExportEntry } from './export-entry.js';
 import type { WorkSeen } from './running-work.js';
 
 /** A process that a record names for work that was running when it was written. */
@@ -66,19 +66,14 @@ export function workInDatabase(dataDir: string, database: Database): WorkSeen {
 /**
  * Retires the database in one transaction, unless a record in it names a process that works.
  * @param entry - Says whose export this is; the version before is added.
- * @returns The stored entry; or, with nothing changed, the running work, or neither when the database is retired already:
- * a process that lost its lease can have done that right before.
+ * @returns The stored entry; or, with nothing changed, the running work.
  */
 export async function retireDatabase(
   database: Database,
   entry: Omit<ExportEntry, 'userVersion'>,
   options: RecordWait,
-): Promise<{ work?: string; entry?: ExportEntry }> {
-  interface Seen {
-    isDone: boolean;
-    holders: Holder[];
-  }
-  return updateRecord<Seen, object, { work?: string; entry?: ExportEntry }>({
+): Promise<{ work: string } | { entry: ExportEntry }> {
+  return updateRecord<Holder[], object, { work: string } | { entry: ExportEntry }>({
     place: {
       name: 'of the database',
       apply<C extends RecordChange<object, unknown>>(decide: () => C | undefined, wait?: RecordWait) {
@@ -93,10 +88,9 @@ export async function retireDatabase(
         }, wait);
       },
     },
-    read: () => ({ isDone: isRetired(database), holders: holdersIn(database) }),
-    processes: ({ holders }, answers) => holders.forEach(holder => void isAlive(holder, answers)),
-    change({ isDone, holders }, answers) {
-      if (isDone) return { result: {} };
+    read: () => holdersIn(database),
+    processes: (holders, answers) => holders.forEach(holder => void isAlive(holder, answers)),
+    change(holders, answers) {
       const running = holders.find(holder => isAlive(holder, answers));
       if (running) return { result: { work: running.work } };
       const write = { ...entry } as ExportEntry;
@@ -106,18 +100,10 @@ export async function retireDatabase(
   });
 }
 
-/**
- * Changes the entry of the export that `attempt` works on, or with null ends that export: the database is in use again.
- * @returns False, with nothing changed, when another call works on the export by now. The lease alone cannot tell
- * that: a process can be stopped between the look at it and the commit.
- */
-export function changeExport(database: Database, attempt: string, change: (entry: ExportEntry) => ExportEntry | null): Promise<boolean> {
+/** Ends the export: the database is in use again. */
+export function reuseDatabase(database: Database, { userVersion }: ExportEntry): Promise<void> {
   return database.transact(prepare => {
-    const entry = readExportEntry(database);
-    if (entry?.attempt !== attempt) return false;
-    const next = change(entry);
-    replaceExportEntry(prepare, next);
-    if (!next) replaceVersion(prepare, entry.userVersion);
-    return true;
+    replaceExportEntry(prepare, null);
+    replaceVersion(prepare, userVersion);
   });
 }

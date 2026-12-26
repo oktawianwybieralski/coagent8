@@ -9,7 +9,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { DATABASE_FILE } = require('../../src/storage/database.ts');
 const { interceptOperations, refusalOf } = require('./disk-operations.cjs');
 const { readAll } = require('./legacy-folders.cjs');
-const { createCase, expireLeases, exportState, hasDatabase, isFolder, migrate, readIntent, rowsOf } = require('./migration-case.cjs');
+const { createCase, exportState, hasDatabase, isFolder, migrate, readIntent, rowsOf } = require('./migration-case.cjs');
 
 /** Whether the database is at its place and servers can use it. */
 function isInUse(dataDir) {
@@ -80,7 +80,6 @@ async function assertCompletes(data, expected, message) {
  * @returns How many of the exports left the database in use.
  */
 async function assertExportRefusalsHarmless(t, root, code, isRefusedFrom) {
-  t.mock.method(process.stderr, 'write', () => true); // A lease that cannot be released is a warning.
   const expected = await expectExport(path.join(root, 'whole'));
   const { data, reset } = await createMigrated(path.join(root, 'case'));
   const run = async isRefused => {
@@ -99,7 +98,6 @@ async function assertExportRefusalsHarmless(t, root, code, isRefusedFrom) {
       err => err,
     );
     restore();
-    expireLeases(data);
     return { count, first, error };
   };
   const { count } = await run(() => false);

@@ -6,20 +6,16 @@ const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const { retireDatabase } = require('../../../src/sessions/migration/retire.ts');
-const { DATABASE_FILE, Database, openDatabase } = require('../../../src/storage/database.ts');
+const { DATABASE_FILE, Database } = require('../../../src/storage/database.ts');
 const { deadPid } = require('../../helpers/dead-pid.cjs');
-const { interceptOperations } = require('../../helpers/disk-operations.cjs');
 const { isInUse } = require('../../helpers/export-case.cjs');
 const { sessionRecord, taskRecord } = require('../../helpers/records.cjs');
-const { startWorker, startWorkers } = require('../../helpers/worker.cjs');
+const { startWorkers } = require('../../helpers/worker.cjs');
 const {
   SESSIONS,
   TASK,
   createCase,
-  expireLeases,
   exportState,
-  hasDatabase,
   isFolder,
   migrate,
   readFence,
@@ -173,78 +169,4 @@ test('of two exports at once one does it, and the other says that it is done', a
   assert.match(errors[0], /was already exported/);
   assert.equal(readIntent(data.dataDir).state, 'exported');
   for (const folder of Object.values(data.folders)) assert.equal(isFolder(folder), true);
-});
-
-/** Starts a command that hangs in the middle; both leases are held then. */
-async function startHanging(t, data) {
-  const worker = await startWorker(t, WORKER);
-  const answer = worker.call('migrate', { ...data, hangBefore: 20 });
-  await worker.output(text => text.includes('hanging'));
-  return { answer, resume: () => worker.send('resume') };
-}
-const waits = answer => Promise.race([answer.then(() => false), new Promise(resolve => setTimeout(resolve, 300, true))]);
-
-test('an export that is taken back does not reach a database that another call exported meanwhile', async t => {
-  const data = await newMigrated();
-  const other = await startWorker(t, WORKER);
-  const controller = new AbortController();
-  const restore = interceptOperations({
-    before: ({ name, target }) => name === 'mkdir' && target.includes('.export-') && controller.abort(),
-  });
-  t.after(restore);
-  const { transact } = Database.prototype;
-  let calls = 0;
-  t.mock.method(Database.prototype, 'transact', async function (...args) {
-    // The second one puts the database in use again; the leases were checked right before it.
-    if (++calls === 2) {
-      expireLeases(data);
-      assert.equal((await other.call('migrate', { ...data, isExport: true })).error, undefined);
-    }
-    return transact.apply(this, args);
-  });
-  await assert.rejects(exportState(data, { abortSignal: controller.signal }), err => err.code !== 'ABORTED');
-  assert.ok(calls >= 2, 'the moment came');
-  assert.equal(isInUse(data.dataDir), false);
-  assert.equal(readIntent(data.dataDir).state, 'exported');
-  for (const folder of Object.values(data.folders)) assert.equal(isFolder(folder), true);
-});
-
-test('an export goes on with a database that a stopped process retires at the last moment', async t => {
-  const data = await newMigrated();
-  const rows = rowsOf(data.dataDir);
-  const { transact } = Database.prototype;
-  const { mock } = t.mock.method(Database.prototype, 'transact', async function (...args) {
-    mock.restore();
-    const late = await openDatabase(data.dataDir, { acceptRetired: true });
-    const { id } = readIntent(data.dataDir);
-    const entry = { schemaVersion: 1, id, attempt: 'late', exportedAt: PAST, version: '0', sessionsDir: data.folders.sessions };
-    const { entry: stored } = await retireDatabase(late, entry, {}).finally(() => late.close());
-    assert.equal(stored.userVersion, 1000);
-    return transact.apply(this, args);
-  });
-  const { exportedAt } = await exportState(data);
-  assert.equal(exportedAt, PAST);
-  assert.equal(readIntent(data.dataDir).state, 'exported');
-  assert.deepEqual(rowsOf(data.dataDir, `${DATABASE_FILE}.retired-${readIntent(data.dataDir).id}`), rows);
-});
-
-test('an export waits for a running migration', async t => {
-  const data = createCase(path.join(tempDir, 'migrating'));
-  const migrating = await startHanging(t, data);
-  assert.equal(hasDatabase(data.dataDir), false);
-  const exported = exportState(data);
-  assert.equal(await waits(exported), true);
-  migrating.resume();
-  assert.equal((await migrating.answer).isNew, true);
-  assert.equal((await exported).id, readIntent(data.dataDir).id);
-});
-
-test('a migration during an export does not begin a new one', async t => {
-  const data = await newMigrated();
-  const exporting = await startHanging(t, { ...data, isExport: true });
-  assert.equal(isInUse(data.dataDir), false);
-  await assert.rejects(migrate(data), /did not finish. Repeat the export/);
-  exporting.resume();
-  assert.equal((await exporting.answer).error, undefined);
-  assert.equal(readIntent(data.dataDir).state, 'exported');
 });

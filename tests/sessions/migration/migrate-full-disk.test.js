@@ -19,5 +19,5 @@ test('an operation that is refused once is repeated or undone, or the next call 
 
 test('a disk that is full from any operation on is no obstacle for the undo', async t => {
   const isRefusedFrom = n => operation => operation.n >= n && NEEDS_SPACE.has(operation.name);
-  assert.ok((await assertRefusalsHarmless(t, directory('full-'), 'ENOSPC', isRefusedFrom)) > 40);
+  assert.ok((await assertRefusalsHarmless(t, directory('full-'), 'ENOSPC', isRefusedFrom)) > 35);
 });

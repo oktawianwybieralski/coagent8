@@ -21,6 +21,7 @@ const {
   hasDatabase,
   isFolder,
   migrate,
+  namesIn,
   readFence,
   readIntent,
   rowsOf,
@@ -39,8 +40,11 @@ function newRoot() {
 const databaseOf = dataDir => path.join(dataDir, DATABASE_FILE);
 const sessionsIn = dataDir => rowsOf(dataDir).sessions.map(({ handle }) => handle);
 
-/** Everything below a folder; the time of a folder itself changes with the lease that is taken in it. */
-const filesIn = root => diskState(root).map(([name, size, ...rest]) => (rest.at(-1) === null ? name : [name, size, ...rest]));
+/** Everything below a folder but the lock files; the time of a folder itself changes when one is created in it. */
+const filesIn = root =>
+  diskState(root)
+    .filter(([name]) => !name.endsWith('.lock'))
+    .map(([name, size, ...rest]) => (rest.at(-1) === null ? name : [name, size, ...rest]));
 
 /** Asserts that a migration is refused and leaves the whole folder as it is. */
 async function refuses(data, root, refusal) {
@@ -96,7 +100,7 @@ test('a sessions folder that holds other data is refused before anything is chan
       code: 'INPUT_LIMIT',
       message: /Nothing was changed/,
     });
-    assert.deepEqual(fs.readdirSync(data.dataDir).sort(), ['delegations', 'history', 'sessions'], sessions);
+    assert.deepEqual(namesIn(data.dataDir), ['delegations', 'history', 'sessions'], sessions);
   }
 });
 
@@ -310,7 +314,7 @@ test('a foreign file in place of a folder is refused and stays', async () => {
   const data = createCase(root);
   fs.rmSync(data.folders.history, { recursive: true });
   fs.writeFileSync(data.folders.history, 'mine');
-  const contents = () => [fs.readdirSync(data.dataDir).sort(), fs.readFileSync(data.folders.history, 'utf8')];
+  const contents = () => [namesIn(data.dataDir), fs.readFileSync(data.folders.history, 'utf8')];
   const before = contents();
   await assert.rejects(migrate(data), err => err.code === 'PROTOCOL_ERROR' && err.message.includes(data.folders.history));
   assert.deepEqual(contents(), before);

@@ -114,10 +114,10 @@ for (const { name, prepare = () => {}, options = () => {}, refusal, isSourceKept
     name: 'the check before the publication',
     options: () => ({
       beforePublish: () => {
-        throw new Error('the lease is lost');
+        throw new Error('not published');
       },
     }),
-    refusal: { message: 'the lease is lost' },
+    refusal: { message: 'not published' },
   },
   { name: 'a cancellation before it begins', options: () => ({ abortSignal: AbortSignal.abort() }), refusal: { code: 'ABORTED' } },
   ...['sessions', 'tasks', 'roots', 'history_events'].map(table => ({

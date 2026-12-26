@@ -6,16 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { interceptOperations, refusalOf } = require('./disk-operations.cjs');
-const {
-  assertMigrated,
-  assertOneAuthority,
-  contentsOf,
-  createCase,
-  expireLeases,
-  hasDatabase,
-  migrate,
-  rowsOf,
-} = require('./migration-case.cjs');
+const { assertMigrated, assertOneAuthority, contentsOf, createCase, hasDatabase, migrate, rowsOf } = require('./migration-case.cjs');
 
 /** Migrates while operations are refused; `isRefused` gets each one with the first that was refused. */
 async function migrateRefused(data, code, isRefused) {
@@ -48,7 +39,6 @@ async function migrateRefused(data, code, isRefused) {
  * @returns How many of the migrations failed and were undone.
  */
 async function assertRefusalsHarmless(t, root, code, refusalFrom) {
-  t.mock.method(process.stderr, 'write', () => true); // A lease that cannot be released is a warning.
   const whole = createCase(path.join(root, 'whole'));
   const contents = contentsOf(whole.folders);
   const { count } = await migrateRefused(whole, code, () => false);
@@ -72,8 +62,6 @@ async function assertRefusalsHarmless(t, root, code, refusalFrom) {
         );
       }
     }
-    // The lease that could not be removed belongs to this process, which lives on.
-    expireLeases(data);
     await migrate(data);
     assertMigrated(data, expected, message);
   }

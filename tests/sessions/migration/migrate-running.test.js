@@ -23,6 +23,7 @@ const {
   hasDatabase,
   isFolder,
   migrate,
+  namesIn,
   readIntent,
   rowsOf,
   writeOld,
@@ -139,7 +140,7 @@ test('a turn that does not end after the rename of the sessions leaves the folde
   await assert.rejects(migrate(data, { bounds: { workMs: 300 } }), err => err.code === 'SESSION_BUSY' && err.message.includes(NEW));
   end();
   assert.equal(fs.existsSync(file), true);
-  assert.deepEqual(fs.readdirSync(data.dataDir), ['sessions']);
+  assert.deepEqual(namesIn(data.dataDir), ['sessions']);
 });
 
 test('the last write has to be some time ago; an old one costs no time, and one in the future only that time', async () => {
@@ -315,7 +316,7 @@ test('a folder that keeps coming back ends the migration, which names it and kee
 test('what is merged is on the disk before the folder it came from is removed', async t => {
   const dataDir = path.join(tempDir, 'synced');
   const folder = path.join(dataDir, 'delegations');
-  const fence = new Fence(folder, { id: 'one', dataDir, guard: () => Promise.resolve(), refusedMs: 0 }, false);
+  const fence = new Fence(folder, { id: 'one', dataDir, refusedMs: 0 }, false);
   writeOld(path.join(folder, 'new.json'), 'new');
   writeOld(path.join(folder, 'roots', 'both.json'), 'older', WRITTEN_AT - 1);
   writeOld(path.join(fence.backup, 'roots', 'both.json'), 'newer');
@@ -341,16 +342,4 @@ test('what is merged is on the disk before the folder it came from is removed', 
   assert.ok(before('delegations/roots').includes('sync .'), `the file that lost: ${steps}`);
   assert.ok(before('delegations/roots').includes(`sync ${backup}/roots`), `${steps}`);
   assert.ok(before('delegations').includes(`sync ${backup}`), `${steps}`);
-});
-
-test('a process that may change nothing more does not prepare a fence either', async () => {
-  const dataDir = path.join(tempDir, 'guarded');
-  fs.mkdirSync(dataDir);
-  const refusal = new Error('simulated');
-  const fence = new Fence(path.join(dataDir, 'history'), { id: 'one', dataDir, guard: () => Promise.reject(refusal), refusedMs: 0 }, false);
-  await assert.rejects(
-    fence.raise(() => Promise.resolve()),
-    err => err === refusal,
-  );
-  assert.deepEqual(fs.readdirSync(dataDir), []);
 });

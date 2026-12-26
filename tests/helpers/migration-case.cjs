@@ -14,7 +14,7 @@ const { diskState, foldersOf } = require('./legacy-folders.cjs');
 const { rootRecord, sessionRecord, taskRecord } = require('./records.cjs');
 
 /** Waits that a test can afford; the ones of a server are those of the module. */
-const BOUNDS = { workMs: 1500, quietMs: 60, pollMs: 10, refusedMs: 300, leaseMs: 20_000 };
+const BOUNDS = { workMs: 1500, quietMs: 60, pollMs: 10, refusedMs: 300, lockMs: 20_000 };
 const WRITTEN_AT = 1_700_000_000;
 
 const SESSIONS = ['a', 'b'].map(digit => `syn_sess_${digit.repeat(24)}`);
@@ -93,6 +93,12 @@ const exportState = ({ dataDir }, { bounds, ...options } = {}) =>
 
 const isFolder = target => fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false;
 const hasDatabase = dataDir => fs.existsSync(path.join(dataDir, DATABASE_FILE));
+/** The names in a data directory, without the lock files, which stay. */
+const namesIn = dataDir =>
+  fs
+    .readdirSync(dataDir)
+    .filter(name => !name.endsWith('.lock'))
+    .sort();
 const readIntent = dataDir => JSON.parse(fs.readFileSync(path.join(dataDir, 'migration.json'), 'utf8'));
 const readFence = folder => JSON.parse(fs.readFileSync(folder, 'utf8'));
 
@@ -150,18 +156,6 @@ function assertMigrated({ dataDir, folders }, { rows, contents }, message) {
   assert.deepEqual(left, [], `${message ?? ''} no prepared fence or database is left`);
 }
 
-const leasesOf = ({ dataDir, folders }) => [path.join(dataDir, 'migration.lease'), `${folders.sessions}.migration.lease`];
-
-/** Makes the leases look as if their holder had not renewed them for a long time. */
-function expireLeases(data) {
-  for (const lease of leasesOf(data)) if (fs.existsSync(lease)) fs.utimesSync(lease, new Date(0), new Date(0));
-}
-
-/** Takes both leases from their holder, as another process does that then ends without a change. */
-function removeLeases(data) {
-  for (const lease of leasesOf(data)) fs.rmSync(lease, { force: true });
-}
-
 /** Runs `check` for each number from 1 to `count`, a few at a time: each one starts a process. */
 async function forEachOperation(count, check) {
   let next = 0;
@@ -184,14 +178,13 @@ module.exports = {
   contentsOf,
   createCase,
   exportState,
-  expireLeases,
   forEachOperation,
   hasDatabase,
   isFolder,
   migrate,
+  namesIn,
   readFence,
   readIntent,
-  removeLeases,
   rowsOf,
   writeOld,
 };
