@@ -1,4 +1,4 @@
-/** What doctor says about the migrated data, from `migration.json` alone (#475). */
+/** What doctor says about the migrated data, without opening the database (#475). */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -54,6 +54,21 @@ test('counts, findings by reason with ten names, backups with their paths and la
   assert.ok(Buffer.byteLength(text) < 2000, `${Buffer.byteLength(text)} bytes`);
   for (const folder of Object.values(folders)) fs.rmSync(`${folder}.backup-0.8-${id}`, { recursive: true });
   assert.doesNotMatch(await summaryOf(dataDir), /[Bb]ackup/);
+});
+
+test('routine files are not shown as not taken over, and the report keeps their number', async () => {
+  const data = newCase();
+  writeOld(path.join(data.folders.history, '.capacity.meta'), '');
+  await migrate(data);
+  assert.doesNotMatch(await summaryOf(data.dataDir), /Not taken over|size cache/);
+  const mixed = newCase();
+  writeOld(path.join(mixed.folders.history, '.capacity.meta'), '');
+  writeOld(path.join(mixed.folders.history, 'notes.txt'), 'mine');
+  await migrate(mixed);
+  const text = await summaryOf(mixed.dataDir);
+  assert.match(text, /Not taken over as they were: 1 with a name that CoAgent8 does not use\./);
+  assert.doesNotMatch(text, /size cache|more/);
+  assert.equal(readIntent(mixed.dataDir).report.findings.byReason['size-cache'], 1);
 });
 
 test('the other states, shared sessions and a damaged file', async () => {

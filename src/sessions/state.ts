@@ -55,7 +55,7 @@ async function openMigrated(dataDir: string, sessionsDir: string, abortSignal: A
   return openDatabaseStore(dataDir, { create: false, abortSignal });
 }
 
-/** Begins the removal of ended backups, once in a process; nobody waits for it, and the next process tries again. */
+/** Begins the removal of ended backups, once in a process for a data directory; the opening does not wait for it. */
 function beginRemoval(dataDir: string, sessionsDir: string): void {
   if (removals.has(dataDir)) return;
   const controller = new AbortController();

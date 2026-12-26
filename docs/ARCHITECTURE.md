@@ -440,7 +440,7 @@ doctor defaults to scope models: the model view from cached probes, catalogs and
 prices (runModelReport). It reads no quota, records nothing and refreshes only an
 expired cache. scope health runs runDoctor: it forces backend/catalog refresh,
 reads quota, records an absent default and reads a day-old price list again. Where the database is in use and `migration.json`
-exists, it also has a short section `data`: the data directory, its state, the counts, the findings by reason with the first ten names, shared
+exists, it also has a short section `data`: the data directory, its state, the counts, the findings by reason (without claims, locks, temporary files and the size cache) with the first ten names, shared
 sessions, and the backups with their paths and last day (`src/sessions/migration/data-summary.ts`). It opens no
 database and takes no lock; a damaged file is a line of it. index.ts and the tool pass the reader in, since diagnostics/ does not import sessions/.
 Backend narrows either; the former quota argument is removed. detail full returns
@@ -862,7 +862,7 @@ and histories in either one.
 
 ### Migration of the 0.8 files
 
-The first call that needs [the state](#where-the-state-is-kept) runs it, where the database is in use. There `coagent8 data`
+Where the database is in use, opening [the state](#where-the-state-is-kept) runs it, unless the opening only reads. There `coagent8 data`
 (`src/sessions/data-cli.ts`, #475) shows it, runs it on its own and exports the data back; see
 [the command](#management-and-integration-commands). Where state is kept in files, the command does not exist yet.
 
@@ -982,21 +982,23 @@ interrupted before its database existed, and its data directory still exists, do
 
 **Backups.** They are kept for 7 days (`BACKUP_DAYS`), counted from `finishedAt`.
 After that `removeEndedBackups` (`src/sessions/migration/backups.ts`) deletes them, with their `.older-0.8-` files, and also the backups and the retired databases of
-earlier migrations of the same data directory. It begins once in a process, after a call has opened the state, and no call waits for it.
+earlier migrations of the same data directory. It begins once in a process for a data directory, after an opening of the state that does not only read, and
+the opening does not wait for it.
 What cannot be removed is named in a warning, and the next process tries again. The shutdown stops it between two removals.
 
 - It runs under both locks, and only when `migration.json` says `done` and the database has the entry of the same id.
 - A name is removed only when its id is one of this data directory: the id of `migration.json`, of a retired database, or of a backup of
   `delegations` or `history`. A folder outside the data directory counts only while the fence there names this directory. So the
-  backup that another data directory made of a shared sessions folder stays for that one to remove. Links are not followed.
-- A backup gets the name `.expired-0.8-` before its content is deleted, so a folder named as a backup is a whole one, wherever the
-  process ends. The retired database of a migration goes last, since it tells whose the backups are.
+  backup that another data directory made of a shared sessions folder stays for that one to remove. An earlier migration that left only a sessions
+  backup or `.older-0.8-` files is not recognised once its retired database is gone. Links are not followed.
+- An ended backup gets the name `.expired-0.8-` before its content is deleted, so that no migration takes what a stopped process left of
+  it for old data. The retired database of a migration goes last, since it tells whose the backups are.
 - The fences stay. A missing backup is no fault from then on: a call, an export and a further migration need none. A data directory that shares the
   sessions folder and migrates only then finds no sessions, and its entry says so.
 
 Closing a session with `delete_history` removes its record, log and snapshot from these backups, and the session and its history from the retired
-databases with the deletion of their stores (`deleteFromBackups`). It waits up to 5 s for the locks. One copy that names another
-workspace keeps all copies of that migration, and so does the lack of any copy that names one. Each copy that stays is named with its path and the reason, and the
+databases with the deletion of their stores (`deleteFromBackups`). It waits up to 5 s for each of the two locks. The files of one migration
+stay when one of them or the session's record names another workspace, or when none of these names one; a retired database is judged by itself. Each copy that stays is named with its path and the reason, and the
 answer is an error; the history in use is deleted nevertheless. The backup of another data directory is named and not changed.
 
 The tasks of the session go as well, since they hold its prompts and answers: the whole task file from the backups of `delegations` and their
@@ -1034,7 +1036,7 @@ there. They go 7 days after a later migration. `coagent8 data export` ends with 
 once 0.8 works.
 
 A failure or a cancellation before the first fence is removed puts the database in use again and removes the written
-folders. Once the first fence is removed there is only forward: a repeated call goes on, and writes no folder again that is in its place.
+folders; a look at that fence that fails leaves the database retired. Once the first fence is removed there is only forward: a repeated call goes on, and writes no folder again that is in its place.
 Until then neither version can use the data. When `migration.json` is lost meanwhile, the export goes on
 from the entries in the retired database.
 
@@ -1540,12 +1542,11 @@ Bare invocation and transport routing follow owner decision Option D
 ### Dispatch and lazy loading boundaries
 
 Root dispatch enforces strict isolation to prevent unnecessary initialization overhead:
-- `--help` / `-h` and `--version` / `-v` load neither the setup bundle (`setup.cjs`),
-  nor the MCP server (`stdio-server.ts`), nor backend CLI adapters (`src/backends/`).
+- `--help` / `-h` and `--version` / `-v` do not load the setup bundle (`setup.cjs`) or start the MCP server. The entry
+  imports the server (`stdio-server.ts`) and the diagnostic and session commands statically.
 - `coagent8 mcp` loads the MCP transport and execution pipeline, but never loads the
   optional setup bundle.
-- Information commands (`models`, `doctor`, `session`) load only their respective
-  diagnostic or session owners; they never load `setup.cjs` or start the MCP server.
+- Information commands (`models`, `doctor`, `session`) do not load `setup.cjs` or start the MCP server.
 - Management commands (`setup`, `repair`, `status`, `cleanup`, `skills`, `runtime`, and `data` where the database is
   in use) lazily load `setup.cjs` on first dispatch.
 
@@ -1619,8 +1620,9 @@ Loaded lazily from `setup.cjs` (`src/integrations/setup-cli.ts`):
   it the command is a usage error.
 
 Both `data` commands exist only where the database is in use (#383); elsewhere `data` is an unknown command and not in the help.
-`--data-dir` stands for the data directory of that call, whose sessions are then in `<path>/sessions` unless
-`coagent8_SESSIONS_DIR` (or the older `coagent8_SESSIONS`) is set. A path that does not exist is refused and not created. Ctrl+C cancels as the migration and the export allow.
+`--data-dir` stands for the data directory of that call. `data migrate` takes its sessions from `<path>/sessions`, or from the folder that
+`coagent8_SESSIONS_DIR` (or the older `coagent8_SESSIONS`) names; a `migration.json` made there keeps its folders, except after an export.
+`data export` takes the folder in `migration.json`, not the one of the variables. A path that does not exist is refused and not created. Ctrl+C cancels as the migration and the export allow.
 
 #### Server command
 
@@ -1804,28 +1806,28 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
      runtime lease in `<root>/runtime/leases/<pid>-<token>.json`, sets
      `Symbol.for('coagent8.runtimePath')` so `getRuntimePath()` (`wait`, `doctor`) reports
      the resolved immutable `<sha256>/index.cjs`, and `require()`s the bundle in-process.
-   - Direct launches from `<sha256>/index.cjs` (such as `wait` or legacy registrations) also
-     register a per-process runtime lease in `<runtimeRoot>/leases/`.
+   - A direct launch from `<sha256>/index.cjs` that serves MCP or runs `wait` (such as a legacy registration) also
+     registers a per-process runtime lease in `<runtimeRoot>/leases/`.
    - The installer's probes register leases too, and a forced stop runs no exit handler: once a
      probe's exit is observed, `probeRuntime` removes the lease of its PID and digest created
      while it ran; without that observation the lease stays for cleanup to judge (#418).
 2. **Pre-switch verification and SemVer precedence**:
    - Before switching `pointer.json`, the installer writes and verifies the full copy in
-     `<root>/runtime/<sha256>/`: `index.cjs` SHA-256, `version.json`, Windows
-     `coagent8-job.exe` SHA-256 (when present), and optional `setup.cjs` / `skills/`.
+     `<root>/runtime/<sha256>/`: `index.cjs` SHA-256, Windows `coagent8-job.exe` SHA-256 (when present),
+     and optional `setup.cjs` / `skills/`; `version.json` is written when missing and not verified.
      `setupClients` also probes the bundle and launcher over stdio MCP before changing any
      host registration.
-   - Full SemVer 2.0.0 precedence including prereleases (`newerVersion`) governs pointer
+   - Full SemVer 2.0.0 precedence including prereleases (`compareSemver`) governs pointer
      updates: higher wins; equal version and digest is a no-op; equal version with another
      digest keeps the incumbent and reports it (except when the VS Code extension explicitly
      replaces an unpinned equal-version pointer on `extensions.onDidChange` or activation,
-     `#295`); lower versions never overwrite the pointer (downgrade guard) unless an explicit
-     persisted pin (`coagent8 runtime rollback|pin`) overrides it until `coagent8 runtime unpin`.
+     `#295`); lower versions do not overwrite the pointer of a verified copy (downgrade guard), while a missing or corrupt
+     one is replaced. An explicit persisted pin (`coagent8 runtime rollback|pin`) holds its version until `coagent8 runtime unpin`.
    - Where the database is in use, `rollback` and `pin` refuse a runtime older than 0.9.0, or one that does not tell its version, while
      `migration.json` of the data directory (`coagent8_DIR`, otherwise `~/.coagent8`) says `done` or `intent`. The error names the export, and with `intent` first
      `coagent8 data migrate --apply`, because the export refuses a migration that has not finished. A file that is not
-     valid refuses too (#475). The version is the one in the code of the bundle, then the one in `version.json`; `--version=` only labels the
-     pointer. A prerelease of 0.9.0 passes. No option overrides this.
+     valid refuses too (#475). The version is the one in the code of the bundle, then the one in `version.json`; `--version=` labels the
+     pointer, and a `version.json` that the call creates. A prerelease of 0.9.0 passes. No option overrides this.
    - Each VS Code window tracks its own serving bundle and digest (used by `syncProfile` and
      `provideMcpServerDefinitions` so config refreshes during a wait never restart the server
      early). When `vscode.extensions.onDidChange` sees an on-disk digest differing from the
@@ -1851,9 +1853,9 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
      configs, `installs.json`, `coagent8.cmd`, active `pointer.json` targets, and active
      per-process runtime leases (`pid`, `token`, `digest`, `createdAt`, `mtimeMs` heartbeat,
      and Linux `/proc/<pid>/stat` start time or bounded aged OS identity verification).
-   - Uncertain, unreadable, or malformed references count as in use; unused `<sha256>`
-     copies are removed only when no registration, shim, pointer, or live process lease
-     references them.
+   - Uncertain, unreadable, or malformed references count as in use. A registration, shim or live process lease
+     keeps its `<sha256>` copy; a pointer keeps its copy while its namespace is referenced or kept, which the cleanup
+     of an uninstall does not do by itself.
 
 An **activity file**, `<data directory>/activity/<pid>-<identity>.json`, shows that a server works.
 Each server writes its own for every admitted `tools/call` and background task and removes it when

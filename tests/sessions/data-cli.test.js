@@ -96,6 +96,16 @@ test('migrate --apply migrates, says so, and then has nothing to do', async () =
   assert.match((await run('migrate', '--apply', `--data-dir=${dataDir}`)).out, /was already in the database/);
 });
 
+test('the preview and the report of the command leave routine files out', async () => {
+  const { dataDir, folders } = newCase();
+  writeOld(path.join(folders.history, '.capacity.meta'), '');
+  for (const args of [['migrate'], ['migrate', '--apply']]) {
+    const { code, out } = await run(...args, `--data-dir=${dataDir}`);
+    assert.equal(code, 0);
+    assert.doesNotMatch(out, /Not taken over|size cache/);
+  }
+});
+
 test('export --to-0.8 writes the files back, and migrate takes them again only with --apply', async () => {
   const { dataDir, folders } = newCase();
   await run('migrate', '--apply', `--data-dir=${dataDir}`);

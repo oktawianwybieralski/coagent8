@@ -131,8 +131,8 @@ export interface OpenDatabaseOptions extends FileLockOptions {
   /** What a database that this call creates holds from the start (default: nothing). */
   content?: InitialContent;
   /**
-   * A retired database opens like one in use, and each commit is on the disk when it returns, because files outside
-   * the database rest on it (default: a retired database is refused).
+   * A retired database is accepted and gets no schema steps, and each commit is on the disk when it returns, because
+   * files outside the database rest on it (default: a retired database is refused).
    */
   acceptRetired?: boolean;
   /** Name of the file in the data directory, for one that was moved aside (default: {@link DATABASE_FILE}). */

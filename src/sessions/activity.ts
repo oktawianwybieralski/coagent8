@@ -20,7 +20,7 @@ import { readBoundedFileSync } from '../storage/read.js';
 import { ToolError } from '../contracts/error.js';
 
 /**
- * Returns the resolved directory path where session metadata files are stored.
+ * Returns the directory where session metadata files are stored.
  * @param dataDir - The data directory whose sessions are asked for, unless the environment names their folder.
  */
 export function getSessionsDir(dataDir = getDataDir()): string {

@@ -3,14 +3,14 @@
  * write there; and the way back.
  *
  * @remarks
- * Nothing is noted about the progress. The path holds the folder, a fence or nothing, the backup exists or
- * not, and each combination has one next step, so both ways can begin at whatever an interrupted call left:
+ * Nothing is noted about the progress. What is at the path and whether the backup exists tell the next step, so
+ * both ways can begin at whatever an interrupted call left. The table has no row for what is neither a folder nor a fence:
  *
  * | Path | Backup | Meaning | Next step forward |
  * | --- | --- | --- | --- |
  * | folder | no | not moved | rename it to the backup |
- * | nothing | no | there was no folder, or only the backup of another migration is left | fence; with such a backup, rename it to the path first |
- * | nothing | yes | stopped between the rename and the fence, or on the way back | fence |
+ * | nothing | no | there was no folder, or only the backup of another migration is left | fence; first rename such a backup to the path, if it was written after `since` |
+ * | nothing | yes | the fence is missing | fence |
  * | folder | yes | an old server created it again | merge it into the backup |
  * | own fence | any | moved; without a backup there was no folder, or the backup has ended | none |
  * | fence of another migration | any | that one moved the folder | keep, refuse or remove it |

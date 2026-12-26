@@ -581,7 +581,7 @@ export async function handleCancelSession(args: {
  * @remarks The removals are independent: a failure of one does not keep what another removes.
  * @returns What was and what was not removed; `isError` when a requested removal failed, also for a
  * damaged task record that may be one of this session. The texts of a running task, and removed content that
- * another process keeps in the database files, are named without it.
+ * another process keeps in the files of the database in use, are named without it.
  * @throws When the handle is missing or invalid, the session is busy, its record names another
  * workspace, or its lock stays held: the session is then not closed. Also when the CLI's session id
  * cannot be removed from the task records: the session is then already closed, and closing it again

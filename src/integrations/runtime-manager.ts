@@ -329,7 +329,7 @@ function versionInMetadata(runtimeSource: string): string | null {
       if (typeof parsed?.version === 'string' && parsed.version.length > 0) return parsed.version;
     }
   } catch {
-    // The bundle can still tell.
+    // A file that cannot be read names no version.
   }
   return null;
 }
@@ -780,9 +780,9 @@ export function renderStableLauncher(): string {
  * Installs and verifies a full content-addressed runtime copy under `<root>/runtime/<sha256>/`.
  *
  * @remarks
- * Verifies the copied `index.cjs` SHA-256, `version.json`, Windows `coagent8-job.exe` SHA-256
- * (when present beside `runtimeSource`), and optional `setup.cjs` / `skills/` support files
- * before any pointer switch may reference the copy.
+ * Verifies the copied `index.cjs` SHA-256, Windows `coagent8-job.exe` SHA-256 (when present beside
+ * `runtimeSource`) and `setup.cjs` SHA-256 (when present) before it returns. `version.json` is written
+ * when missing and not verified.
  *
  * @param options - Home boundary, source bundle, optional version and arch override.
  * @returns Verified runtime copy metadata.
@@ -1561,10 +1561,10 @@ export async function installAndSelectVerifiedRuntime(options: VerifiedRuntimeIn
  * Explicitly pins/rolls back a namespace pointer to a verified `<sha256>` copy or source bundle.
  *
  * @param options - Target home, namespace, digest or runtime source, optional reason, and probe configuration.
- * `version` only labels the pointer.
+ * `version` labels the pointer, and the `version.json` of a `runtimeSource` copy that has none yet.
  * @returns Verified pointer selection result.
- * @throws Error, with nothing changed, when the target is older than 0.9.0 or does not tell its version, and the data was
- * moved into the database and not exported.
+ * @throws Error, with nothing changed, when the target is older than 0.9.0 (a prerelease of it passes) or does not tell
+ * its version, and the data was moved into the database and not exported.
  */
 export async function rollbackOrPinRuntime(options: {
   home: string;

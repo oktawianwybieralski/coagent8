@@ -4,8 +4,9 @@
  * @remarks
  * Two commits divide it. The first retires the database: from then on no server writes to it. The second says that
  * the folders are complete; it is on the disk before the first fence goes, so a folder in the place of a fence
- * always means that nothing has to be written again. Before the first fence is removed a failure takes the first
- * commit back; after it there is only forward, because an old server can work in the folders from then on.
+ * always means that nothing has to be written again. Before the first fence is removed a failure to write or place the
+ * folders takes the first commit back; after it there is only forward, because an old server can work in the folders
+ * from then on. A look at that fence that fails leaves the first commit.
  *
  * `delegations` and `history` come before `sessions`, since no turn of an old server starts without that one.
  *
@@ -305,8 +306,9 @@ async function exportable(dataDir: string, intent: MigrationIntent | null, folde
  * Exports the state of a data directory, so that a server of 0.8.3 or 0.8.4 can go on with it in the old folders.
  *
  * @returns The report, once the folders are in place. The database stays, retired, beside them.
- * @throws ToolError that says what to do. Until the first fence is gone, everything is taken back then,
- * as far as the message does not say otherwise; after it a repeated call completes the export.
+ * @throws ToolError that says what to do. When the folders cannot be written or placed before the first fence is gone,
+ * everything is taken back, unless the message says otherwise or a file that is no fence is in that fence's place;
+ * after it a repeated call completes the export.
  * @throws DatabaseError when the database cannot be used.
  */
 export async function exportLegacyState(dataDir: string, { abortSignal, bounds: given }: ExportOptions = {}): Promise<ExportReport> {

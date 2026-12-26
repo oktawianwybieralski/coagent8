@@ -1,5 +1,5 @@
 /**
- * `coagent8 data`: moves the data of 0.8 into the database after a preview, and exports it back.
+ * `coagent8 data`: shows or runs the move of the data of 0.8 into the database, and exports it back.
  *
  * @packageDocumentation
  */

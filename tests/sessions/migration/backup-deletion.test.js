@@ -38,7 +38,7 @@ async function closeWithHistory(handle = HANDLE, from = workspace) {
   return { text: content[0].text, isError: isError ?? false };
 }
 
-/** Each file with the handle in its name, and each retired database that has a row of it. */
+/** Each file with the handle in its name, and each retired database with a session or history row of it. */
 function copiesOf(dataDir, handle = HANDLE) {
   const files = fs.readdirSync(dataDir, { recursive: true }).filter(name => name.includes(handle));
   const databases = fs.readdirSync(dataDir).filter(name => /\.retired-[\w-]{36}$/.test(name));

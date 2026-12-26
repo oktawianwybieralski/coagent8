@@ -31,7 +31,8 @@ type DoctorScope = (typeof VALID_SCOPES)[number];
  * @param err - Standard error stream.
  * @param signal - Optional cancellation signal.
  * @param readData - As for {@link runDoctor}.
- * @returns The process exit code: 0 for success, 2 for invalid arguments, 130 on cancellation.
+ * @returns The process exit code: 0 for success, 1 for an unsupported Node.js or a failure, 2 for invalid arguments, 130 on
+ * cancellation.
  */
 export async function runDoctorCli(
   args: string[],

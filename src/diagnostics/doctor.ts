@@ -200,7 +200,7 @@ export interface DoctorReport {
   windowsJobHelper?: 'ready' | 'unavailable';
   installed_backends: ProviderId[];
   /**
-   * Backends whose CLI is installed, authenticated and has execution capability and quota headroom.
+   * Backends in state `ready` in `readiness`.
    * Does not probe or imply workspace filesystem access permissions, which are scoped per workspace.
    */
   ready_backends: ProviderId[];

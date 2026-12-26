@@ -11,7 +11,7 @@ import { ROUTINE } from './tally.js';
 
 /** Findings that are shown with their file. */
 const MAX_NAMED = 10;
-/** Longest shown name of a file: the one of a history has 38 characters. */
+/** Longest shown name of a file, with its folder; that of a history fits. */
 const MAX_NAME = 80;
 
 const KINDS: [LegacyKind, string, string][] = [
@@ -48,18 +48,18 @@ export const dayOf = (time: string | number): string => {
 export const countsText = (counts: Record<LegacyKind, number>): string =>
   KINDS.map(([kind, one, many]) => `${counts[kind]} ${counts[kind] === 1 ? one : many}`).join(', ');
 
-/** The numbers of the findings by reason, and the first of them with their file; empty without findings. */
+/** The numbers of the findings that are not routine, and the first of them with their file; empty without one. */
 export function findingLines({ byReason, named }: MigrationReport['findings']): string[] {
-  const numbers = Object.entries(byReason).filter(([, count]) => count);
+  // Of a routine file nothing has to be kept, so it would read like a loss.
+  const numbers = Object.entries(byReason).filter(([reason, count]) => count && !ROUTINE.has(reason as LegacyReason));
   if (!numbers.length) return [];
   const lines = [`Not taken over as they were: ${numbers.map(([reason, count]) => `${count} ${wordsFor(reason)}`).join(', ')}.`];
-  // Claims, locks and the like are counted and not named.
-  const others = numbers.reduce((sum, [reason, count]) => sum + (ROUTINE.has(reason as LegacyReason) ? 0 : count), 0);
+  const total = numbers.reduce((sum, [, count]) => sum + count, 0);
   const shown = named.slice(0, MAX_NAMED).map(({ folder, file, reason }) => {
     const name = stripTerminalSequences(reason === 'merged-folder' ? file : `${folder}/${file}`).replace(/\s+/g, ' ');
     return name.length > MAX_NAME ? `${name.slice(0, MAX_NAME)}...` : name;
   });
-  if (shown.length) lines.push(`  ${shown.join(', ')}${others > shown.length ? `, and ${others - shown.length} more` : ''}`);
+  if (shown.length) lines.push(`  ${shown.join(', ')}${total > shown.length ? `, and ${total - shown.length} more` : ''}`);
   return lines;
 }
 /** A reason of a newer version has no words here. */

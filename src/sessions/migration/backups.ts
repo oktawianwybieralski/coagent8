@@ -3,12 +3,13 @@
  * they are kept, their removal, and the removal of one session from them.
  *
  * @remarks
- * This deletes data, so only a name that a migration of this data directory made is touched. The id in the name tells
- * that: it is the one of `migration.json`, of a retired database, or of a backup of `delegations` or `history`, which no
- * two data directories share. The sessions folder can be shared, and other ids beside it belong to somebody else.
+ * This deletes data, so a name is touched when its id is one of this data directory: that of `migration.json`, of a
+ * retired database, or of a backup of `delegations` or `history`. The sessions folder can be shared, and other ids beside
+ * it can belong to somebody else. So an earlier migration that left a sessions backup or `.older-0.8-` files and none of
+ * these is not recognised once its retired database is gone.
  *
- * A backup gets another name before its content is deleted. So a folder with the name of a backup is always a whole one,
- * wherever the process ends, and no migration takes the rest of one for old data.
+ * Before an ended backup is deleted, it gets another name, so that no migration takes what a stopped process left of it
+ * for old data.
  *
  * @packageDocumentation
  */
@@ -50,7 +51,7 @@ interface Left {
   kind: 'backup' | 'expired' | 'older' | 'database';
   /** The old folder it is of. */
   folder?: keyof LegacyFolders;
-  /** With `older`, the name the file had in the folder. */
+  /** With `older`, the path the file had in the folder, with `-` for each separator. */
   file?: string;
 }
 
@@ -60,7 +61,7 @@ const listed = (directory: string): Promise<Dirent[]> =>
     throw err;
   });
 
-/** What is beside one old folder, of any migration. A link is none of it. */
+/** What is beside one old folder, of any migration. A link is no backup. */
 async function leftBeside(folder: string, name: keyof LegacyFolders): Promise<Left[]> {
   const directory = path.dirname(folder);
   const base = path.basename(folder);
@@ -82,7 +83,7 @@ async function leftBeside(folder: string, name: keyof LegacyFolders): Promise<Le
   return left;
 }
 
-/** All that migrations of this data directory left. One folder outside it counts only while its fence names this directory. */
+/** What is left of the migrations with an id of this data directory. A folder outside it counts while its fence names this directory. */
 async function leftOf(dataDir: string, fences: Fences, current: string | undefined): Promise<Left[]> {
   const databases = (await listed(dataDir)).flatMap((entry): Left[] => {
     const id = entry.isFile() ? RETIRED.exec(entry.name)?.[1] : undefined;
@@ -108,7 +109,7 @@ async function removeLeft({ path: target, kind, id }: Left): Promise<void> {
   if (kind !== 'backup') return discard(target);
   const expired = target.slice(0, -(BACKUP.length + id.length)) + EXPIRED + id;
   await fs.rename(target, expired);
-  // After a power loss the backup must not have its old name and a part of its files.
+  // After a power loss the backup must not have its old name and a part of its files. On Windows the sync does nothing.
   await syncDirectory(path.dirname(target));
   await discard(expired);
 }
@@ -118,15 +119,15 @@ const ORDER: Record<Left['kind'], number> = { expired: 0, older: 1, backup: 2, d
 
 export interface RemovalOptions {
   abortSignal?: AbortSignal;
-  /** Longest wait for a process that moves the data (default: 5000 ms). */
+  /** Longest wait for each of the two locks (default: 5000 ms). */
   lockMs?: number;
 }
 
 /**
- * Removes the backups and retired databases of a data directory, those of earlier migrations too, once the last
- * migration finished {@link BACKUP_DAYS} days ago and its database is there. Otherwise it does nothing. The fences stay.
- * @throws Error that names what could not be removed, after the rest is; ToolError `SESSION_BUSY` when another process
- * moves the data, and what reading `migration.json` throws. A later call goes on.
+ * Removes the backups and retired databases of a data directory, those of earlier migrations too, when the last
+ * migration finished {@link BACKUP_DAYS} days ago, its database has its entry and its fences stand. The fences stay.
+ * @throws Error that names what could not be removed; what comes after it of the same migration is left. ToolError
+ * `SESSION_BUSY` when another process moves the data, and what reading `migration.json` throws. A later call goes on.
  */
 export async function removeEndedBackups(
   dataDir: string,
@@ -247,7 +248,7 @@ function claimOf(record: unknown, handle: string, workspace: string): { isOfSess
   return { isOfSession: true, refusal: canonicalPath(record.workspace) === canonicalPath(workspace) ? undefined : NOT_YOURS };
 }
 
-/** Deletes a task file when it is of the session. A damaged one counts only when the handle of the session is in it. */
+/** Deletes a task file of the session and the workspace. A damaged one stays, and is named when the handle of the session is in it. */
 async function deleteTaskFile(file: string, handle: string, workspace: string, result: BackupDeletion): Promise<void> {
   let text: string;
   try {

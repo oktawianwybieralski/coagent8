@@ -260,7 +260,7 @@ class Migration {
 const exportedError = (dataDir: string, { exportedAt }: MigrationIntent) =>
   new ToolError(
     'PROTOCOL_ERROR',
-    `The data in "${dataDir}" was exported to the files of 0.8 on ${exportedAt} and is in the old folders now. This version of CoAgent8 does not take it back by itself, and changed nothing. Continue with the old version, or ask for the migration explicitly.`,
+    `The data in "${dataDir}" was exported to the files of 0.8 on ${exportedAt} and is in the old folders now. This version of CoAgent8 does not take it back by itself, and changed nothing. Continue with the old version, or run "coagent8 data migrate --apply" to move it into the database again.`,
   );
 
 /**
