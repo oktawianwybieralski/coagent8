@@ -3,17 +3,17 @@
  * they are kept, their removal, and the removal of one session from them.
  *
  * @remarks
- * This deletes data, so a name is touched when its id is one of this data directory: that of `migration.json`, of a
- * retired database, or of a backup of `delegations` or `history`. The sessions folder can be shared, and other ids beside
- * it can belong to somebody else. So an earlier migration that left a sessions backup or `.older-0.8-` files and none of
- * these is not recognised once its retired database is gone.
+ * This deletes data, so a name is touched when its id is one of this data directory. The time ends only what the id of
+ * `migration.json` or of a retired database accounts for: any other backup can be the only copy of its data. A session is
+ * also removed from the migrations that a backup of `delegations` or `history` names. The sessions folder can be shared,
+ * and other ids beside it can belong to somebody else.
  *
  * Before an ended backup is deleted, it gets another name, so that no migration takes what a stopped process left of it
  * for old data.
  *
  * @packageDocumentation
  */
-import type { Dirent, Stats } from 'node:fs';
+import type { Dirent } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DATABASE_FILE, openDatabase } from '../../storage/database.js';
@@ -26,9 +26,9 @@ import { storedWorkspace } from '../history/file-removal.js';
 import { sanitizeHandle } from '../identity.js';
 import { DamagedRecordError, type StateStore } from '../record-store.js';
 import { isObject, isText } from './entry.js';
-import { BACKUP, BACKUP_DAYS, FOLDERS, OLDER, fencesOf, type Fences } from './fence.js';
+import { BACKUP, BACKUP_DAYS, EXPORTED, FOLDERS, OLDER, fencesOf, type Fence, type Fences } from './fence.js';
 import { currentIntent, foldersOf, isWithin, readIntent, type MigrationIntent } from './intent.js';
-import { UUID, handleIn, type LegacyFolders } from './legacy.js';
+import { TEMPORARY, UUID, handleIn, type LegacyFolders } from './legacy.js';
 import { underBothLocks } from './locks.js';
 import { settledEntry } from './published.js';
 
@@ -48,11 +48,14 @@ export const backupsEndAt = ({ finishedAt }: MigrationIntent): number => Date.pa
 interface Left {
   id: string;
   path: string;
-  kind: 'backup' | 'expired' | 'older' | 'database';
+  /** `exported` is what an export wrote and did not put in place; `side` is a side file of a retired database. */
+  kind: 'backup' | 'expired' | 'exported' | 'older' | 'side' | 'database';
   /** The old folder it is of. */
   folder?: keyof LegacyFolders;
   /** With `older`, the path the file had in the folder, with `-` for each separator. */
   file?: string;
+  /** It is beside a folder that can be in use by another data directory. */
+  isOutside?: boolean;
 }
 
 const listed = (directory: string): Promise<Dirent[]> =>
@@ -73,6 +76,7 @@ async function leftBeside(folder: string, name: keyof LegacyFolders): Promise<Le
     for (const [kind, prefix] of [
       ['backup', BACKUP],
       ['expired', EXPIRED],
+      ['exported', EXPORTED],
     ] as const) {
       const id = rest.startsWith(prefix) ? rest.slice(prefix.length) : '';
       if (entry.isDirectory() && IS_UUID.test(id)) left.push({ ...item, kind, id });
@@ -83,21 +87,35 @@ async function leftBeside(folder: string, name: keyof LegacyFolders): Promise<Le
   return left;
 }
 
-/** What is left of the migrations with an id of this data directory. A folder outside it counts while its fence names this directory. */
-async function leftOf(dataDir: string, fences: Fences, current: string | undefined): Promise<Left[]> {
+/** Whether what is beside a folder is of this data directory: the folder is in it, or its fence names it. After a move the fence names the old path. */
+const isInside = async (dataDir: string, fence: Fence) => isWithin(dataDir, fence.folder) || (await fence.isOfThisDirectory());
+
+/** What is left of the migrations with an id of this data directory; `ending` is the part that goes when the time is over. */
+async function leftOf(dataDir: string, fences: Fences, current: string | undefined): Promise<{ all: Left[]; ending: Left[] }> {
   const databases = (await listed(dataDir)).flatMap((entry): Left[] => {
-    const id = entry.isFile() ? RETIRED.exec(entry.name)?.[1] : undefined;
-    return id ? [{ id, path: path.join(dataDir, entry.name), kind: 'database' }] : [];
+    const [, id, side] = (entry.isFile() && RETIRED.exec(entry.name)) || [];
+    return id ? [{ id, path: path.join(dataDir, entry.name), kind: side ? 'side' : 'database' }] : [];
   });
   const beside: Left[] = [];
   for (const name of FOLDERS) {
-    const { folder } = fences[name];
-    if (isWithin(dataDir, folder) || (await fences[name].isOfThisDirectory())) beside.push(...(await leftBeside(folder, name)));
+    const isOutside = !(await isInside(dataDir, fences[name]));
+    for (const item of await leftBeside(fences[name].folder, name)) beside.push({ ...item, isOutside });
   }
-  const ids = new Set([current, ...databases.map(({ id }) => id)]);
-  for (const { id, folder, kind } of beside) if (folder !== 'sessions' && kind !== 'older') ids.add(id);
-  return [...beside.filter(({ id }) => ids.has(id)), ...databases];
+  const accounted = new Set([current, ...databases.filter(({ kind }) => kind === 'database').map(({ id }) => id)]);
+  const known = new Set(accounted);
+  for (const { id, folder, kind, isOutside } of beside) {
+    if (!isOutside && folder !== 'sessions' && (kind === 'backup' || kind === 'expired')) known.add(id);
+  }
+  const all = [...beside.filter(({ id }) => known.has(id)), ...databases];
+  return { all, ending: all.filter(({ id, isOutside }) => !isOutside && accounted.has(id)) };
 }
+
+/** Whether the folders are those of this migration. They are not when the files of an earlier one were put back. */
+const areFencesOwn = async ({ delegations, history }: Fences) => (await delegations.isOwn()) && (await history.isOwn());
+
+/** Whether {@link removeEndedBackups} removes the backup of a folder when its time is over. */
+export const isEnding = async (dataDir: string, fences: Fences, name: keyof LegacyFolders): Promise<boolean> =>
+  (await areFencesOwn(fences)) && (await isInside(dataDir, fences[name]));
 
 const fencesFor = async (dataDir: string, sessionsDir: string, intent: MigrationIntent | null): Promise<Fences> =>
   fencesOf(await foldersOf(dataDir, sessionsDir, intent), { id: intent?.id ?? '', dataDir, refusedMs: 0 });
@@ -114,8 +132,8 @@ async function removeLeft({ path: target, kind, id }: Left): Promise<void> {
   await discard(expired);
 }
 
-/** The databases come last: they tell whose the backups are. The rest of a backup has the name the next one gets. */
-const ORDER: Record<Left['kind'], number> = { expired: 0, older: 1, backup: 2, database: 3 };
+/** The databases come last: they tell whose the rest is. The rest of a backup has the name the next one gets. */
+const ORDER: Record<Left['kind'], number> = { expired: 0, exported: 1, older: 2, backup: 3, side: 4, database: 5 };
 
 export interface RemovalOptions {
   abortSignal?: AbortSignal;
@@ -124,8 +142,9 @@ export interface RemovalOptions {
 }
 
 /**
- * Removes the backups and retired databases of a data directory, those of earlier migrations too, when the last
- * migration finished {@link BACKUP_DAYS} days ago, its database has its entry and its fences stand. The fences stay.
+ * Removes the backups and retired databases of a data directory, when the last migration finished {@link BACKUP_DAYS}
+ * days ago, its database has its entry and its own fences stand. Of an earlier migration they go while its retired
+ * database is there. The fences stay.
  * @throws Error that names what could not be removed; what comes after it of the same migration is left. ToolError
  * `SESSION_BUSY` when another process moves the data, and what reading `migration.json` throws. A later call goes on.
  */
@@ -137,7 +156,10 @@ export async function removeEndedBackups(
   const directory = path.resolve(dataDir);
   const wait = storageWait({ abortSignal });
   const isDue = (intent: MigrationIntent | null) => intent?.state === 'done' && Date.now() >= backupsEndAt(intent);
-  const findLeft = async (intent: MigrationIntent | null) => leftOf(directory, await fencesFor(directory, sessionsDir, intent), intent?.id);
+  const findLeft = async (intent: MigrationIntent | null) => {
+    const fences = await fencesFor(directory, sessionsDir, intent);
+    return (await areFencesOwn(fences)) ? (await leftOf(directory, fences, intent?.id)).ending : [];
+  };
 
   const seen = await readIntent(directory);
   if (!isDue(seen) || !(await findLeft(seen)).length) return;
@@ -173,24 +195,22 @@ export interface BackupDeletion {
 
 const NOT_YOURS = 'it belongs to another workspace';
 const NOBODYS = 'nothing readable says which workspace it belongs to';
+const OUTSIDE = 'the data directory was moved or copied, so it can belong to another one';
 const reasonOf = (err: unknown) => (err as NodeJS.ErrnoException).code ?? (err as Error).message;
-const existing = (file: string): Promise<Stats | null> =>
-  fs.lstat(file).catch((err: NodeJS.ErrnoException) => {
-    if (err.code === 'ENOENT') return null;
-    throw err;
-  });
+/** The name a file was to get, when a killed write left it with a temporary one. */
+const finalName = (name: string) => name.replace(TEMPORARY, '');
 
-/** The files of a session in what one migration left: its record, its log and its snapshot. */
+/** The files of a session in what a migration left: its record, its log and its snapshot, also from a killed write. */
 async function copiesIn(left: Left[], handle: string): Promise<string[]> {
   const copies: string[] = [];
   for (const { path: target, folder, kind, file } of left) {
     if (folder !== 'sessions' && folder !== 'history') continue;
     const names = [`${handle}.json`, ...(folder === 'history' ? [`${handle}.jsonl`] : [])];
     if (kind === 'older') {
-      if (names.includes(file!)) copies.push(target);
+      if (names.includes(finalName(file!))) copies.push(target);
       continue;
     }
-    for (const name of names) if (await existing(path.join(target, name))) copies.push(path.join(target, name));
+    for (const { name } of await listed(target)) if (names.includes(finalName(name))) copies.push(path.join(target, name));
   }
   return copies;
 }
@@ -248,8 +268,17 @@ function claimOf(record: unknown, handle: string, workspace: string): { isOfSess
   return { isOfSession: true, refusal: canonicalPath(record.workspace) === canonicalPath(workspace) ? undefined : NOT_YOURS };
 }
 
-/** Deletes a task file of the session and the workspace. A damaged one stays, and is named when the handle of the session is in it. */
-async function deleteTaskFile(file: string, handle: string, workspace: string, result: BackupDeletion): Promise<void> {
+/**
+ * Deletes a task file of the session and the workspace. A damaged one stays, and is named when the handle of the session is in it.
+ * @param keepReason - Why a file of the session stays and is named in any case.
+ */
+async function deleteTaskFile(
+  file: string,
+  handle: string,
+  workspace: string,
+  result: BackupDeletion,
+  keepReason: string | undefined,
+): Promise<void> {
   let text: string;
   try {
     // One try for each file: a folder that cannot be read would hold the locks for long.
@@ -267,23 +296,24 @@ async function deleteTaskFile(file: string, handle: string, workspace: string, r
     if (text.includes(handle)) result.kept.push({ path: file, reason: 'it is damaged and has the handle of the session in it' });
     return;
   }
-  const { isOfSession, refusal } = claimOf(record, handle, workspace);
+  const { isOfSession, refusal = isOfSession ? keepReason : undefined } = claimOf(record, handle, workspace);
   if (refusal) result.kept.push({ path: file, reason: refusal });
   else if (isOfSession) await deleteCopy(file, result);
 }
 
-const isTaskName = (name: string) => handleIn(name, RECORD_FILES.tasks) !== undefined;
+const isTaskName = (name: string) => handleIn(finalName(name), RECORD_FILES.tasks) !== undefined;
 
 /** Deletes the tasks of a session from the backups of `delegations`, with a read of every task file in them. */
 async function deleteTaskFiles(left: Left[], handle: string, workspace: string, result: BackupDeletion): Promise<void> {
-  for (const { path: target, kind } of left) {
+  for (const { path: target, kind, isOutside } of left) {
+    const deleteFile = (file: string) => deleteTaskFile(file, handle, workspace, result, isOutside ? OUTSIDE : undefined);
     if (kind === 'older') {
-      await deleteTaskFile(target, handle, workspace, result);
+      await deleteFile(target);
       continue;
     }
     try {
       for (const entry of await listed(target)) {
-        if (!entry.isDirectory() && isTaskName(entry.name)) await deleteTaskFile(path.join(target, entry.name), handle, workspace, result);
+        if (!entry.isDirectory() && isTaskName(entry.name)) await deleteFile(path.join(target, entry.name));
       }
     } catch (err) {
       result.kept.push({ path: target, reason: reasonOf(err) });
@@ -357,7 +387,8 @@ async function deleteFromDatabase(file: string, handle: string, workspace: strin
  * Deletes the record, the history and the tasks of a session from the backups and the retired databases of a data
  * directory. A task goes as a whole, with its texts and its answer.
  * @remarks A damaged task file is named only when the handle of the session is in it. While another process holds the
- * locks, the backups of `delegations` are named without a look at whether they have a task of the session.
+ * locks, the backups of `delegations` are named without a look at whether they have a task of the session. Copies beside a
+ * folder that another data directory can use are named and stay.
  * @param recordedWorkspace - Workspace in the session's own record, when there is one.
  * @returns What was deleted, and each copy that was not with the reason; that is no error of the call.
  * @throws ToolError when `migration.json` is not valid, and the errors of the file system from listing the backups.
@@ -377,29 +408,37 @@ export async function deleteFromBackups(
   const recorded = recordedWorkspace ?? undefined;
   const find = async (intent: MigrationIntent | null) => {
     const fences = await fencesFor(directory, sessionsDir, intent);
-    const left = await leftOf(directory, fences, intent?.id);
-    const databases = left
-      .filter(({ kind, path: file }) => kind === 'database' && !/-(?:wal|shm)$/.test(file))
-      .map(({ path: file }) => file);
+    const { all: left } = await leftOf(directory, fences, intent?.id);
+    const databases = left.filter(({ kind }) => kind === 'database').map(({ path: file }) => file);
     const copies: string[][] = [];
     for (const id of new Set(left.map(item => item.id))) {
       copies.push(
         await copiesIn(
-          left.filter(item => item.id === id),
+          left.filter(item => item.id === id && !item.isOutside),
           handle,
         ),
       );
     }
     const { path: backup, sharedWith } = await fences.sessions.source();
-    const shared = sharedWith ? await copiesIn([{ id: sharedWith, path: backup, kind: 'backup', folder: 'sessions' }], handle) : [];
+    const isListed = left.some(item => item.path === backup);
+    const shared =
+      sharedWith && !isListed ? await copiesIn([{ id: sharedWith, path: backup, kind: 'backup', folder: 'sessions' }], handle) : [];
+    const outside = await copiesIn(
+      left.filter(item => item.isOutside),
+      handle,
+    );
+    const kept = [
+      ...outside.map(file => ({ path: file, reason: OUTSIDE })),
+      ...shared.map(file => ({ path: file, reason: 'the backup belongs to another data directory' })),
+    ];
     const tasks = left.filter(({ folder, kind, file }) => folder === 'delegations' && (kind !== 'older' || isTaskName(file!)));
-    return { copies: copies.filter(files => files.length), tasks, databases, shared };
+    return { copies: copies.filter(files => files.length), tasks, databases, kept };
   };
-  const all = ({ copies, tasks, databases, shared }: Awaited<ReturnType<typeof find>>) => [
+  const all = ({ copies, tasks, databases, kept }: Awaited<ReturnType<typeof find>>) => [
     ...copies.flat(),
     ...tasks.map(({ path: target }) => target),
     ...databases,
-    ...shared,
+    ...kept.map(({ path: file }) => file),
   ];
 
   const seen = all(await find(await currentIntent(directory)));
@@ -410,7 +449,7 @@ export async function deleteFromBackups(
       { timeoutMs: lockMs },
       intent => foldersOf(directory, sessionsDir, intent),
       async intent => {
-        const { copies, tasks, databases, shared } = await find(intent);
+        const { copies, tasks, databases, kept } = await find(intent);
         for (const files of copies) await deleteCopies(files, workspace, recorded, result);
         await deleteTaskFiles(tasks, handle, workspace, result);
         for (const file of databases) {
@@ -419,7 +458,7 @@ export async function deleteFromBackups(
             (err: Error) => void result.kept.push({ path: file, reason: err.message }),
           );
         }
-        for (const file of shared) result.kept.push({ path: file, reason: 'the backup belongs to another data directory' });
+        result.kept.push(...kept);
       },
     );
   } catch (err) {

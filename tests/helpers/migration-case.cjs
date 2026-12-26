@@ -106,6 +106,20 @@ const migrate = ({ dataDir, folders }, { bounds, ...options } = {}) =>
 const exportState = ({ dataDir }, { bounds, ...options } = {}) =>
   exportLegacyState(dataDir, { bounds: { ...BOUNDS, ...bounds }, ...options });
 
+/** Migrates, exports, migrates again, and puts the database and `migration.json` of the first migration back. */
+async function restoreFirst(data) {
+  const names = [DATABASE_FILE, 'migration.json'];
+  const copy = name => path.join(path.dirname(data.dataDir), `copy-${name}`);
+  await migrate(data);
+  for (const name of names) fs.copyFileSync(path.join(data.dataDir, name), copy(name));
+  await exportState(data);
+  await migrate(data, { isAfterExport: true, bounds: { quietMs: 0 } });
+  const { id } = readIntent(data.dataDir);
+  for (const ending of ['-wal', '-shm']) fs.rmSync(path.join(data.dataDir, DATABASE_FILE + ending), { force: true });
+  for (const name of names) fs.copyFileSync(copy(name), path.join(data.dataDir, name));
+  return { first: readIntent(data.dataDir).id, last: id };
+}
+
 const isFolder = target => fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false;
 const hasDatabase = dataDir => fs.existsSync(path.join(dataDir, DATABASE_FILE));
 /** The names in a data directory, without the lock files, which stay. */
@@ -202,6 +216,7 @@ module.exports = {
   namesIn,
   readFence,
   readIntent,
+  restoreFirst,
   rowsOf,
   writeOld,
 };

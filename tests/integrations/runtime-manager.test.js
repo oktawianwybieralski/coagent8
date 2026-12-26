@@ -830,8 +830,9 @@ test('a rollback to a version that cannot read the database is refused until the
     fs.writeFileSync(path.join(dataDir, 'migration.json'), JSON.stringify(intent));
   };
   const pin = (target, more) => rollbackOrPinRuntime({ home, version: '1.0.0', nodePath: process.execPath, env, ...target, ...more });
-  const EXPORT = /is in the new database.*run "coagent8 data export --to-0\.8" first/;
-  const FINISH = /has not finished.*"coagent8 data migrate --apply".*then.*"coagent8 data export --to-0\.8"/;
+  const EXPORT = /is in the new database.*run 'coagent8 data export --to-0\.8 --data-dir="[^"]+"' first/;
+  const FINISH =
+    /has not finished.*'coagent8 data migrate --apply --data-dir="[^"]+"'.*then.*'coagent8 data export --to-0\.8 --data-dir="[^"]+"'/;
   const refused = async (target, reason, { advice = EXPORT, ...more } = {}) => {
     await assert.rejects(pin(target, more), err => {
       assert.match(err.message, reason);
@@ -854,7 +855,14 @@ test('a rollback to a version that cannot read the database is refused until the
   fs.rmSync(path.join(root, 'migration.json'));
   const elsewhere = path.join(home, 'elsewhere');
   says('done', elsewhere);
-  await refused({ digest: old.digest }, /0\.8\.4/, { env: { ...env, coagent8_DIR: elsewhere } });
+  const there = { env: { ...env, coagent8_DIR: elsewhere } };
+  await refused({ digest: old.digest }, /0\.8\.4/, there);
+  await assert.rejects(pin({ digest: old.digest }, there), err => err.message.includes(`--data-dir="${elsewhere}"`));
+
+  // 0.8 would fail at the fences, although nothing says any more that the data was moved.
+  fs.writeFileSync(path.join(root, 'coagent8.db'), '');
+  await refused({ digest: old.digest }, /0\.8\.4/, { advice: FINISH });
+  fs.rmSync(path.join(root, 'coagent8.db'));
 
   says('done');
   assert.equal((await pin({ digest: next.digest })).digest, next.digest);

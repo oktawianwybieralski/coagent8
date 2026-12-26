@@ -10,7 +10,16 @@ const { runDoctorCli } = require('../../../src/diagnostics/doctor-cli.ts');
 const { handleDoctor } = require('../../../src/mcp/tools/doctor.tool.ts');
 const { DATABASE_FILE } = require('../../../src/storage/database.ts');
 const { diskState } = require('../../helpers/legacy-folders.cjs');
-const { createCase, exportState, migrate, readIntent, writeOld } = require('../../helpers/migration-case.cjs');
+const {
+  createCase,
+  createLinkedCase,
+  exportState,
+  migrate,
+  readFence,
+  readIntent,
+  restoreFirst,
+  writeOld,
+} = require('../../helpers/migration-case.cjs');
 
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-data-summary-')));
 const environment = { ...process.env };
@@ -54,6 +63,25 @@ test('counts, findings by reason with ten names, backups with their paths and la
   assert.ok(Buffer.byteLength(text) < 2000, `${Buffer.byteLength(text)} bytes`);
   for (const folder of Object.values(folders)) fs.rmSync(`${folder}.backup-0.8-${id}`, { recursive: true });
   assert.doesNotMatch(await summaryOf(dataDir), /[Bb]ackup/);
+});
+
+test('a backup that no call will remove has no last day', async () => {
+  const home = path.join(root, `case-${++cases}`);
+  const sessionsDir = path.join(home, 'shared');
+  const data = createLinkedCase(home, { sessionsDir });
+  await migrate(data);
+  const { id } = readIntent(data.dataDir);
+  // As in a copy, or after a move.
+  const outside = [sessionsDir, data.folders.delegations];
+  for (const fence of outside) fs.writeFileSync(fence, JSON.stringify({ ...readFence(fence), dataDirectory: path.join(home, 'original') }));
+  const lines = (await dataSummary(data.dataDir)).filter(line => line.startsWith('Backups'));
+  const lineOf = folder => lines.find(line => line.includes(`${folder}.backup-0.8-${id}`)) ?? '';
+  assert.match(lineOf(data.folders.history), /until \d/);
+  for (const folder of outside) assert.match(lineOf(folder), /^Backups of the old folders, kept: /);
+
+  const restored = newCase();
+  await restoreFirst(restored);
+  assert.match(await summaryOf(restored.dataDir), /Backups of the old folders, kept: /);
 });
 
 test('routine files are not shown as not taken over, and the report keeps their number', async () => {

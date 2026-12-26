@@ -126,6 +126,29 @@ test('export --to-0.8 writes the files back, and migrate takes them again only w
   assert.equal(readIntent(dataDir).state, 'done');
 });
 
+test('the printed command names the data directory and can be run as it is, also below the home folder', async t => {
+  const { dataDir, folders } = newCase();
+  t.mock.method(os, 'homedir', () => path.dirname(dataDir));
+  await run('migrate', '--apply', `--data-dir=${dataDir}`);
+  const { out } = await run('export', '--to-0.8', `--data-dir=${dataDir}`);
+  ageFolders(folders);
+  const printed = /coagent8 data migrate --apply --data-dir="([^"]+)"/.exec(out);
+  assert.ok(printed, out);
+  assert.match(printed[1], /^~/);
+  await assert.rejects(migrate({ dataDir, folders }), err => err.message.includes(`data migrate --apply --data-dir="${dataDir}"`));
+  assert.deepEqual((await run('migrate', '--apply', `--data-dir=${printed[1]}`)).err, '');
+  assert.equal(readIntent(dataDir).state, 'done');
+});
+
+test('a lost migration.json comes back with migrate --apply, and the export works then', async () => {
+  const { dataDir } = newCase();
+  await run('migrate', '--apply', `--data-dir=${dataDir}`);
+  fs.rmSync(path.join(dataDir, 'migration.json'));
+  assert.equal((await run('export', '--to-0.8', `--data-dir=${dataDir}`)).code, 1);
+  assert.equal((await run('migrate', '--apply', `--data-dir=${dataDir}`)).code, 0);
+  assert.equal((await run('export', '--to-0.8', `--data-dir=${dataDir}`)).code, 0);
+});
+
 test('an unfinished migration, a new directory and the missing sessions of another one are explained', async () => {
   const { dataDir, folders } = newCase();
   await migrate({ dataDir, folders });

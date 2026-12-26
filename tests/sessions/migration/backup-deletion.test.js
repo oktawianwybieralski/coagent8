@@ -14,7 +14,18 @@ const { closeState, state } = require('../../../src/sessions/state.ts');
 const { useState } = require('../../helpers/current-state.cjs');
 const { interceptOperations, refusalOf } = require('../../helpers/disk-operations.cjs');
 const { sessionRecord, taskRecord } = require('../../helpers/records.cjs');
-const { SESSIONS, createCase, exportState, migrate, readIntent, rowsOf, writeOld } = require('../../helpers/migration-case.cjs');
+const {
+  SESSIONS,
+  createCase,
+  createLinkedCase,
+  exportState,
+  migrate,
+  readFence,
+  readIntent,
+  restoreFirst,
+  rowsOf,
+  writeOld,
+} = require('../../helpers/migration-case.cjs');
 
 // The real path, which the migration records: on macOS the temporary folder is behind a link.
 const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-backup-deletion-')));
@@ -259,6 +270,85 @@ test('a task file that the system refuses to delete is named; the next call remo
   assert.deepEqual(holdersOf(dataDir, MINE), [path.relative(dataDir, file)]);
   assert.equal((await closeWithHistory()).isError, false);
   assert.deepEqual(holdersOf(dataDir, MINE), []);
+});
+
+const TEMPORARY = '.tmp.11111111-2222-4333-8444-555555555555';
+
+test('what a killed write left goes as well, and is named when nothing says whose it is', async () => {
+  const { dataDir, folders, id } = await createTwice();
+  const lone = `syn_sess_${'f'.repeat(24)}`;
+  const backup = name => `${folders[name]}.backup-0.8-${id}`;
+  const cut = '{"events":[{"text":"PROMPT';
+  writeOld(path.join(backup('history'), `${HANDLE}.json${TEMPORARY}`), cut);
+  writeOld(path.join(backup('history'), `${lone}.json${TEMPORARY}`), cut);
+  writeOld(path.join(backup('sessions'), `${HANDLE}.json${TEMPORARY}`), '');
+  writeOld(`${folders.history}.older-0.8-${id}-1-${HANDLE}.json${TEMPORARY}`, cut);
+  writeOld(path.join(backup('delegations'), `${MINE}.json${TEMPORARY}`), taskText(MINE));
+  const { text, isError } = await closeWithHistory();
+  assert.equal(isError, false, text);
+  assert.deepEqual([copiesOf(dataDir), holdersOf(dataDir, MINE)], [[], []]);
+  const other = await closeWithHistory(lone);
+  assert.equal(other.isError, true);
+  assert.ok(other.text.includes(`${lone}.json${TEMPORARY}`) && other.text.includes('which workspace'), other.text);
+});
+
+for (const isMoved of [true, false]) {
+  test(`copies outside a ${isMoved ? 'moved' : 'copied'} data directory are named and stay`, async () => {
+    const root = newRoot();
+    const sessionsDir = path.join(root, 'shared');
+    // Windows does not follow the link to `delegations` once a fence is at its target, so that one is not moved.
+    const data = (isMoved ? createCase : createLinkedCase)(root, { sessionsDir });
+    const { delegations } = data.folders;
+    writeOld(path.join(delegations, `${MINE}.json`), taskText(MINE));
+    writeOld(path.join(delegations, `${OTHERS}.json`), taskText(OTHERS, { sessionHandle: OTHER }));
+    await migrate(data);
+    const { id } = readIntent(data.dataDir);
+    const outside = [path.join(`${sessionsDir}.backup-0.8-${id}`, `${HANDLE}.json`)];
+    let { dataDir } = data;
+    if (isMoved) {
+      dataDir = path.join(root, 'moved');
+      fs.renameSync(data.dataDir, dataDir);
+    } else {
+      outside.push(path.join(`${delegations}.backup-0.8-${id}`, `${MINE}.json`));
+      for (const fence of [sessionsDir, delegations])
+        fs.writeFileSync(fence, JSON.stringify({ ...readFence(fence), dataDirectory: path.join(root, 'original') }));
+    }
+    process.env.coagent8_SESSIONS_DIR = sessionsDir;
+    try {
+      await useState(dataDir, 'database');
+      const { text, isError } = await closeWithHistory();
+      assert.equal(isError, true, text);
+      for (const file of outside) {
+        assert.equal(fs.existsSync(file), true);
+        assert.ok(text.includes(path.join(path.basename(path.dirname(file)), path.basename(file))), text);
+      }
+      assert.match(text, /moved or copied/);
+      assert.ok(!text.includes(OTHERS), text);
+      assert.deepEqual([copiesOf(dataDir), holdersOf(dataDir, MINE)], [[], []], 'what is in the data directory goes');
+    } finally {
+      delete process.env.coagent8_SESSIONS_DIR;
+    }
+  });
+}
+
+test('a copy that was deleted is not named as one that stays, also beside the fence of another own migration', async () => {
+  const data = createCase(newRoot());
+  await restoreFirst(data);
+  await useState(data.dataDir, 'database');
+  const { text, isError } = await closeWithHistory();
+  assert.equal(isError, false, text);
+  assert.deepEqual(copiesOf(data.dataDir), []);
+});
+
+test('the folders of an export that was taken back are searched as well', async () => {
+  const { dataDir, folders, id } = await createTwice();
+  const exported = name => `${folders[name]}.export-0.8-${id}`;
+  for (const name of ['sessions', 'history']) fs.cpSync(`${folders[name]}.backup-0.8-${id}`, exported(name), { recursive: true });
+  writeOld(path.join(exported('delegations'), `${MINE}.json`), taskText(MINE));
+  const { text, isError } = await closeWithHistory();
+  assert.equal(isError, false, text);
+  assert.deepEqual(copiesOf(dataDir), []);
+  assert.equal(fs.existsSync(path.join(exported('delegations'), `${MINE}.json`)), false);
 });
 
 test('a retired database that cannot be opened is named', async () => {

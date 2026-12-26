@@ -63,6 +63,8 @@ const NOTE = `CoAgent8 moved the folder that was here into its database. This fi
 export const BACKUP = '.backup-0.8-';
 /** The same for a file that lost to a newer one. */
 export const OLDER = '.older-0.8-';
+/** The same for what an export wrote. */
+export const EXPORTED = '.export-0.8-';
 const PREPARED = '.fence-';
 const MAX_FENCE_BYTES = 64 * 1024;
 const REFUSED = new Set(['EPERM', 'EBUSY', 'EACCES']);
@@ -95,7 +97,7 @@ export class Fence {
     private readonly isShared: boolean,
   ) {
     this.backup = `${folder}${BACKUP}${context.id}`;
-    this.exported = `${folder}.export-0.8-${context.id}`;
+    this.exported = `${folder}${EXPORTED}${context.id}`;
     this.#prepared = `${folder}${PREPARED}${context.id}`;
   }
 
@@ -124,8 +126,13 @@ export class Fence {
 
   /** Whether a backup of this migration exists, or a fence of it stands. */
   async isMoved(): Promise<boolean> {
+    return (await this.isOwn()) || (await isFolder(this.backup));
+  }
+
+  /** Whether the fence of this migration stands at the path. */
+  async isOwn(): Promise<boolean> {
     const place = await this.#place();
-    return (typeof place === 'object' && place.migration === this.context.id) || (await isFolder(this.backup));
+    return typeof place === 'object' && place.migration === this.context.id;
   }
 
   /** Whether some fence stands at the path. */

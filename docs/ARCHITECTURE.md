@@ -441,7 +441,7 @@ prices (runModelReport). It reads no quota, records nothing and refreshes only a
 expired cache. scope health runs runDoctor: it forces backend/catalog refresh,
 reads quota, records an absent default and reads a day-old price list again. Where the database is in use and `migration.json`
 exists, it also has a short section `data`: the data directory, its state, the counts, the findings by reason (without claims, locks, temporary files and the size cache) with the first ten names, shared
-sessions, and the backups with their paths and last day (`src/sessions/migration/data-summary.ts`). It opens no
+sessions, and the backups with their paths, and with a last day when they go by themselves (`src/sessions/migration/data-summary.ts`). It opens no
 database and takes no lock; a damaged file is a line of it. index.ts and the tool pass the reader in, since diagnostics/ does not import sessions/.
 Backend narrows either; the former quota argument is removed. detail full returns
 the same report as structured data with redacted strings bounded to 2,048 bytes. prices adds stale; selection lists every model of the
@@ -986,20 +986,26 @@ earlier migrations of the same data directory. It begins once in a process for a
 the opening does not wait for it.
 What cannot be removed is named in a warning, and the next process tries again. The shutdown stops it between two removals.
 
-- It runs under both locks, and only when `migration.json` says `done` and the database has the entry of the same id.
-- A name is removed only when its id is one of this data directory: the id of `migration.json`, of a retired database, or of a backup of
-  `delegations` or `history`. A folder outside the data directory counts only while the fence there names this directory. So the
-  backup that another data directory made of a shared sessions folder stays for that one to remove. An earlier migration that left only a sessions
-  backup or `.older-0.8-` files is not recognised once its retired database is gone. Links are not followed.
+- It runs under both locks, and only when `migration.json` says `done`, the database has the entry of the same id, and the fences at `delegations`
+  and `history` are of that migration. They are not after somebody put the files of an earlier migration back.
+- A name is removed only when its id is the one of `migration.json` or of a retired database that is there. Any other backup can be the only copy
+  of its data, for example after somebody deleted the database and went back to 0.8 by hand, so it stays until the user deletes it.
+  A folder outside the data directory counts only while the fence there names this directory. So the
+  backup that another data directory made of a shared sessions folder stays for that one to remove, and so does an own one after the data directory
+  was moved. Links are not followed.
+- Folders `.export-0.8-<id>` of these ids go too: an export that was taken back and then stopped leaves them.
 - An ended backup gets the name `.expired-0.8-` before its content is deleted, so that no migration takes what a stopped process left of
-  it for old data. The retired database of a migration goes last, since it tells whose the backups are.
+  it for old data. The retired database of a migration goes last, after its `-wal` and `-shm`, since it tells whose the backups are.
 - The fences stay. A missing backup is no fault from then on: a call, an export and a further migration need none. A data directory that shares the
   sessions folder and migrates only then finds no sessions, and its entry says so.
 
-Closing a session with `delete_history` removes its record, log and snapshot from these backups, and the session and its history from the retired
+Closing a session with `delete_history` removes its record, log and snapshot from these backups and folders of an export, also from the backups of an earlier migration that a
+backup of `delegations` or `history` names, and the session and its history from the retired
 databases with the deletion of their stores (`deleteFromBackups`). It waits up to 5 s for each of the two locks. The files of one migration
 stay when one of them or the session's record names another workspace, or when none of these names one; a retired database is judged by itself. Each copy that stays is named with its path and the reason, and the
 answer is an error; the history in use is deleted nevertheless. The backup of another data directory is named and not changed.
+The same holds for copies beside a folder outside the data directory whose fence does not name this directory, as after a move. A file
+`<name>.tmp.<uuid>` that a killed write of 0.8 left counts as the file it was to become.
 
 The tasks of the session go as well, since they hold its prompts and answers: the whole task file from the backups of `delegations` and their
 `.older-0.8-` files, and the whole task from a retired database. Each call reads every task file there once, under the locks. A task goes only when its
@@ -1033,7 +1039,7 @@ The id is the one of the migration. The sequence runs under the two locks of the
 
 While 0.8 is in use, nothing removes the retired database and the backups of earlier migrations, because the new version does not run
 there. They go 7 days after a later migration. `coagent8 data export` ends with the path of the database, and says that the user can delete it
-once 0.8 works.
+once 0.8 works. The commands it and the errors print name the data directory with `--data-dir`.
 
 A failure or a cancellation before the first fence is removed puts the database in use again and removes the written
 folders; a look at that fence that fails leaves the database retired. Once the first fence is removed there is only forward: a repeated call goes on, and writes no folder again that is in its place.
@@ -1620,7 +1626,7 @@ Loaded lazily from `setup.cjs` (`src/integrations/setup-cli.ts`):
   it the command is a usage error.
 
 Both `data` commands exist only where the database is in use (#383); elsewhere `data` is an unknown command and not in the help.
-`--data-dir` stands for the data directory of that call. `data migrate` takes its sessions from `<path>/sessions`, or from the folder that
+`--data-dir` stands for the data directory of that call; `~` at its start is the home folder, as the printed paths show it. `data migrate` takes its sessions from `<path>/sessions`, or from the folder that
 `coagent8_SESSIONS_DIR` (or the older `coagent8_SESSIONS`) names; a `migration.json` made there keeps its folders, except after an export.
 `data export` takes the folder in `migration.json`, not the one of the variables. A path that does not exist is refused and not created. Ctrl+C cancels as the migration and the export allow.
 
@@ -1824,8 +1830,8 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
      `#295`); lower versions do not overwrite the pointer of a verified copy (downgrade guard), while a missing or corrupt
      one is replaced. An explicit persisted pin (`coagent8 runtime rollback|pin`) holds its version until `coagent8 runtime unpin`.
    - Where the database is in use, `rollback` and `pin` refuse a runtime older than 0.9.0, or one that does not tell its version, while
-     `migration.json` of the data directory (`coagent8_DIR`, otherwise `~/.coagent8`) says `done` or `intent`. The error names the export, and with `intent` first
-     `coagent8 data migrate --apply`, because the export refuses a migration that has not finished. A file that is not
+     `migration.json` of the data directory (`coagent8_DIR`, otherwise `~/.coagent8`) says `done` or `intent`, or is missing beside a `coagent8.db`. The error names the export, and
+     without `done` first `coagent8 data migrate --apply`, because the export refuses a migration that has not finished or has no `migration.json`. A file that is not
      valid refuses too (#475). The version is the one in the code of the bundle, then the one in `version.json`; `--version=` labels the
      pointer, and a `version.json` that the call creates. A prerelease of 0.9.0 passes. No option overrides this.
    - Each VS Code window tracks its own serving bundle and digest (used by `syncProfile` and

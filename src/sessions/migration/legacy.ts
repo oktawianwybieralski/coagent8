@@ -53,7 +53,8 @@ export const ROOTS = 'roots';
 /** What `randomUUID` gives, for a regular expression. */
 export const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const LOCK = new RegExp(`\\.lease(?:\\.(?:tmp|reclaim)\\.${UUID})?$`);
-const TEMPORARY = new RegExp(`\\.tmp\\.${UUID}$`);
+/** The end of the name that a file has until its write is complete. */
+export const TEMPORARY = new RegExp(`\\.tmp\\.${UUID}$`);
 
 /** The handle in the name of a record, or undefined when the name is none of this kind. */
 export function handleIn(name: string, { extension, isHandle }: Pick<RecordFiles, 'extension' | 'isHandle'>): string | undefined {

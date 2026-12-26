@@ -34,6 +34,7 @@ import { foldersFor, preflight } from './preflight.js';
 import { fencedFolders, ownEntry, recreatedFolders, settledEntry } from './published.js';
 import { reportOf, withMerged } from './report.js';
 import { RunningWork, RunningWorkError, WorkOnFiles } from './running-work.js';
+import { dataCommand } from './texts.js';
 
 export interface MigrationOptions {
   /** Cancels the migration; the folders are then put back, unless the database is already published. */
@@ -260,7 +261,7 @@ class Migration {
 const exportedError = (dataDir: string, { exportedAt }: MigrationIntent) =>
   new ToolError(
     'PROTOCOL_ERROR',
-    `The data in "${dataDir}" was exported to the files of 0.8 on ${exportedAt} and is in the old folders now. This version of CoAgent8 does not take it back by itself, and changed nothing. Continue with the old version, or run "coagent8 data migrate --apply" to move it into the database again.`,
+    `The data in "${dataDir}" was exported to the files of 0.8 on ${exportedAt} and is in the old folders now. This version of CoAgent8 does not take it back by itself, and changed nothing. Continue with the old version, or run '${dataCommand('migrate --apply', dataDir)}' to move it into the database again.`,
   );
 
 /**

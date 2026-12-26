@@ -881,8 +881,9 @@ export function formatDoctorSummary(report: DoctorReport): string {
     const efforts = formatConfiguredEfforts(report.configuredEfforts);
     if (efforts) lines.push(efforts);
     lines.push(...formatDoctorProjects(report.projects));
-    if (report.recommendations.length) lines.push(...report.recommendations.map(text => `- ${text}`));
+    // Before the recommendations: the end is cut when the text is too long.
     lines.push(...(report.data ?? []));
+    if (report.recommendations.length) lines.push(...report.recommendations.map(text => `- ${text}`));
     return lines.join('\n');
   });
 }

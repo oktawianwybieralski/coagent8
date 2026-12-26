@@ -6,7 +6,7 @@
 import path from 'node:path';
 import { getDataDir } from '../../paths.js';
 import { usesDatabase } from '../state-choice.js';
-import { backupsEndAt } from './backups.js';
+import { backupsEndAt, isEnding } from './backups.js';
 import { FOLDERS, fencesOf, isFolder } from './fence.js';
 import { foldersOf, readIntent, sessionsDirOf, type MigrationIntent } from './intent.js';
 import { countsText, dayOf, findingLines, sharedLines } from './texts.js';
@@ -17,15 +17,20 @@ const STATES: Record<MigrationIntent['state'], (intent: MigrationIntent) => stri
   exported: ({ exportedAt }) => `exported to the files of 0.8 on ${dayOf(exportedAt!)}, and in use there.`,
 };
 
-/** The backups that this migration made and that are still there. */
+/** The backups that this migration made and that are still there, with a last day when they go by themselves. */
 async function backupLines(dataDir: string, intent: MigrationIntent): Promise<string[]> {
   const folders = await foldersOf(dataDir, sessionsDirOf(dataDir, intent), intent);
   const fences = fencesOf(folders, { id: intent.id, dataDir, refusedMs: 0 });
-  const backups: string[] = [];
-  for (const name of FOLDERS) if (await isFolder(fences[name].backup)) backups.push(fences[name].backup);
-  if (!backups.length) return [];
-  const until = intent.state === 'done' ? ` until ${dayOf(backupsEndAt(intent))}` : '';
-  return [`Backups of the old folders, kept${until}: ${backups.join(', ')}`];
+  const [ending, staying]: string[][] = [[], []];
+  for (const name of FOLDERS) {
+    const { backup } = fences[name];
+    if (!(await isFolder(backup))) continue;
+    (intent.state === 'done' && (await isEnding(dataDir, fences, name)) ? ending : staying).push(backup);
+  }
+  return [
+    ...(ending.length ? [`Backups of the old folders, kept until ${dayOf(backupsEndAt(intent))}: ${ending.join(', ')}`] : []),
+    ...(staying.length ? [`Backups of the old folders, kept: ${staying.join(', ')}`] : []),
+  ];
 }
 
 /**

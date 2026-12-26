@@ -4,6 +4,7 @@
  * @packageDocumentation
  */
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { getDataDir } from '../paths.js';
 import { redactDiagnostic, redactHomePath, stripTerminalSequences } from '../security/redaction.js';
@@ -17,7 +18,7 @@ import { readIntent } from './migration/intent.js';
 import { migrateLegacyState } from './migration/migrate.js';
 import { previewMigration, type MigrationPreview } from './migration/preview.js';
 import { reportOf, type MigrationReport } from './migration/report.js';
-import { countsText, dayOf, findingLines, sharedLines } from './migration/texts.js';
+import { countsText, dataCommand, dayOf, findingLines, sharedLines } from './migration/texts.js';
 
 const USAGE = `Usage: coagent8 data <migrate|export> [options]
   coagent8 data migrate [--apply] [--data-dir=<path>]
@@ -43,7 +44,8 @@ function parse([name, ...rest]: string[]): Command | string {
     else if (arg === '--data-dir' || arg.startsWith('--data-dir=')) {
       const value = arg === '--data-dir' ? rest[++index] : arg.slice('--data-dir='.length);
       if (!value || (arg === '--data-dir' && value.startsWith('--'))) return "Missing value for argument '--data-dir'.";
-      command.dataDir = value;
+      // The texts show the home folder like this, and no shell replaces it inside quotes.
+      command.dataDir = value.replace(/^~(?=$|[\\/])/, () => os.homedir());
     } else return `Unknown argument '${redactDiagnostic(arg, 64)}'.`;
   }
   if (name === 'export' && !command.isApplied) return 'Missing --to-0.8.';
@@ -133,7 +135,7 @@ async function exportBack(dataDir: string, abortSignal: AbortSignal): Promise<st
       : []),
     ...(isDatabaseMoved ? [] : ['A program still has the old database open. It is no longer used and does no harm.']),
     'Next, go back to the older version: run "coagent8 runtime rollback <sha256>" ("coagent8 runtime status" lists the installed ones), or start version 0.8.3 or 0.8.4.',
-    'To use the database again later, run "coagent8 data migrate --apply" with the new version.',
+    `To use the database again later, run '${dataCommand('migrate --apply', dataDir)}' with the new version.`,
     `The database is kept as ${database}. A later migration removes it after ${BACKUP_DAYS} days. You can delete it yourself once 0.8 works.`,
   ];
 }

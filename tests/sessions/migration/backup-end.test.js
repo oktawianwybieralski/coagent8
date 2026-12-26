@@ -18,11 +18,13 @@ const {
   createCase,
   createLinkedCase,
   exportState,
+  isFolder,
   linkFolder,
   migrate,
   namesIn,
   readFence,
   readIntent,
+  restoreFirst,
   rowsOf,
   writeOld,
 } = require('../../helpers/migration-case.cjs');
@@ -174,6 +176,64 @@ for (const [name, spoil] of [
     );
   });
 }
+
+test('the backups of a migration whose database is gone stay, since they can be the only copy', async () => {
+  const data = await createMigrated();
+  const { id } = readIntent(data.dataDir);
+  const before = leftOf(data).map(file => [file, contentOf(file)]);
+  assert.equal(before.length, 3);
+  // Somebody goes back by hand, and 0.8 begins with new folders.
+  for (const name of [DATABASE_FILE, 'migration.json', ...FOLDERS]) fs.rmSync(path.join(data.dataDir, name));
+  for (const folder of Object.values(data.folders)) writeOld(path.join(folder, 'new.txt'), 'new');
+  await migrate(data, { bounds: { quietMs: 0 } });
+  assert.notEqual(readIntent(data.dataDir).id, id);
+  assert.equal(leftOf(data).length, 6);
+  endPeriod(data);
+  await remove(data);
+  assert.deepEqual(
+    leftOf(data).map(file => [file, contentOf(file)]),
+    before,
+  );
+});
+
+test('nothing is removed when the database and migration.json of an earlier migration were put back', async () => {
+  const data = createCase(newRoot());
+  await restoreFirst(data);
+  endPeriod(data);
+  const before = leftOf(data).map(file => [file, contentOf(file)]);
+  assert.equal(before.length, 7);
+  await remove(data);
+  assert.deepEqual(
+    leftOf(data).map(file => [file, contentOf(file)]),
+    before,
+  );
+});
+
+test('a retired database stays as long as its log does', async () => {
+  const { data, first } = await createTwice();
+  const retired = path.join(data.dataDir, `${DATABASE_FILE}.retired-${first}`);
+  fs.writeFileSync(`${retired}-wal`, 'log');
+  endPeriod(data);
+  const restore = interceptOperations({
+    before(operation) {
+      if (operation.target === `${retired}-wal`) throw refusalOf(operation, 'EPERM');
+    },
+  });
+  await assert.rejects(remove(data).finally(restore), /-wal/);
+  assert.deepEqual(leftOf(data), [retired, `${retired}-wal`]);
+  await remove(data);
+  assert.deepEqual(leftOf(data), []);
+});
+
+test('the folders of an export that was taken back and stopped before their removal go as well', async () => {
+  const data = await createMigrated();
+  const exported = `${data.folders.history}.export-0.8-${readIntent(data.dataDir).id}`;
+  const foreign = `${data.folders.history}.export-0.8-${OTHER_ID}`;
+  for (const folder of [exported, foreign]) writeOld(path.join(folder, 'x.jsonl'), 'text');
+  endPeriod(data);
+  await remove(data);
+  assert.deepEqual([exported, foreign].map(isFolder), [false, true]);
+});
 
 test('while another process moves the data, nothing is removed', async () => {
   const data = await createMigrated();

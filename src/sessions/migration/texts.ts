@@ -38,6 +38,9 @@ const REASONS: Record<LegacyReason, string> = {
   'unknown-name': 'with a name that CoAgent8 does not use',
 };
 
+/** A `coagent8 data` command for a person to run. It names the data directory, since a shell can lack the variable a client sets. */
+export const dataCommand = (args: string, dataDir: string): string => `coagent8 data ${args} --data-dir="${dataDir}"`;
+
 /** The day of a time, in UTC. */
 export const dayOf = (time: string | number): string => {
   const date = new Date(time);

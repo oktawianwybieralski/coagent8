@@ -39,7 +39,7 @@ async function assertGoesOn({ data, rows, contents }, message) {
   const { dataDir, folders } = data;
   const isUntouched = !hasDatabase(dataDir) && Object.values(folders).every(isFolder);
   if (isUntouched) {
-    await assert.rejects(migrate(data), /does not take it back by itself.*run "coagent8 data migrate --apply"/, message);
+    await assert.rejects(migrate(data), /does not take it back by itself.*run 'coagent8 data migrate --apply --data-dir="[^"]+"'/, message);
     await assert.rejects(exportState(data), /was already exported/, message);
     assert.equal((await previewMigration(dataDir, folders.sessions)).next, 'exported', message);
     assert.deepEqual(contentsOf(folders), contents, message);
