@@ -7,7 +7,8 @@ import { collectReviewInput } from '../../review/index.js';
 import { assertReviewWorkspace, countChangedLines, countSnapshotLines, countStagedDrift, type GitScopeInfo } from '../../workspace/git.js';
 import { CANONICAL_TOOL_NAMES, HOST_TOOL_GUIDANCE, READ_ONLY_REVIEW_TOOL_GUIDANCE } from '../constants.js';
 import { formatExecutionResult } from '../result.js';
-import type { BackendReadContext } from '../../contracts/execution.js';
+import { MAX_SNAPSHOT_CHECK_MS, type BackendReadContext } from '../../contracts/execution.js';
+import { createExecutionBudget } from '../../execution/runtime/budget.js';
 import { combineSignals } from '../../storage/lock.js';
 import { errorCodeOf, ToolError, type ErrorCode, type ExecutionError } from '../../contracts/error.js';
 import { terminalStatusOf } from '../../contracts/conversation.js';
@@ -311,31 +312,23 @@ export async function executeReview(
       reviewerChecks === 'none' ? 'CHECKS: not run by the reviewer' : 'CHECKS: typecheck=<PASS|FAIL|NOT_RUN>; tests=<PASS|FAIL|NOT_RUN>',
     ].join('\n');
 
-  const teardownReadContext: BackendReadContext = {
-    ...options.context,
-    abortSignal: combineSignals(abortSignal, budget.teardownSignal) ?? undefined,
-    budget,
-    timeoutMs: budget.remainingTeardownMs(),
-    phase: 'teardown',
-  };
-
   // The snapshot the turns run in, once made: a reviewer that changed it read another state.
   let activeSnapshot: ReviewSnapshot | undefined;
-  const verifyReviewSnapshot = async () => {
+  const snapshotDifference = async (readContext: BackendReadContext) => {
     if (activeSnapshot) {
-      const changed = await snapshotChanged(activeSnapshot, teardownReadContext);
+      const changed = await snapshotChanged(activeSnapshot, readContext);
       if (changed) return changed;
     }
     // Commits do not change, and the reviewer read them in their snapshot: nothing in the work tree
     // can change what it reviewed, unless server checks ran there; then it must still hold the commit.
     if (committed) {
       if (!serverChecks?.length) return undefined;
-      return (await unchanged(teardownReadContext)) ? undefined : 'The work tree where the server checks ran changed during the turn';
+      return (await unchanged(readContext)) ? undefined : 'The work tree where the server checks ran changed during the turn';
     }
     const verifyHandle = tracker.startPhase('git_collection');
     try {
-      const after = await collectReviewInput(effectiveScope, workspaceCwd, abortSignal, tracker, teardownReadContext);
-      await assertReviewWorkspace(after.info, workspaceCwd, abortSignal, teardownReadContext);
+      const after = await collectReviewInput(effectiveScope, workspaceCwd, abortSignal, tracker, readContext);
+      await assertReviewWorkspace(after.info, workspaceCwd, abortSignal, readContext);
       // Input that was incomplete before the turn already blocks READY with its own reason;
       // only a different snapshot or a change in completeness shows a change.
       return after.context.expectedSnapshot !== snapshot || after.context.inputComplete !== context.inputComplete
@@ -343,6 +336,36 @@ export async function executeReview(
         : undefined;
     } finally {
       verifyHandle.end();
+    }
+  };
+
+  /**
+   * Checks after a turn that the reviewer read the reviewed state. All commands of one check share
+   * one deadline: the execution time left, at most {@link MAX_SNAPSHOT_CHECK_MS}, and never less
+   * than the teardown allowance, so a turn that used up the execution time can still be checked (#460).
+   */
+  const verifyReviewSnapshot = async () => {
+    const checkMs = Math.max(budget.remainingTeardownMs(), Math.min(budget.remainingExecutionMs(), MAX_SNAPSHOT_CHECK_MS));
+    // A budget cannot be made of no time; the call's own budget, then used up, refuses the commands.
+    const checkBudget =
+      checkMs > 0
+        ? createExecutionBudget({
+            totalBudgetMs: checkMs,
+            teardownAllowanceMs: checkMs,
+            clock: options.clock,
+            parentSignal: combineSignals(abortSignal, budget.teardownSignal) ?? undefined,
+          })
+        : undefined;
+    try {
+      return await snapshotDifference({
+        ...options.context,
+        abortSignal: (checkBudget ?? budget).teardownSignal,
+        budget: checkBudget ?? budget,
+        timeoutMs: checkMs,
+        phase: 'teardown',
+      });
+    } finally {
+      checkBudget?.dispose();
     }
   };
 

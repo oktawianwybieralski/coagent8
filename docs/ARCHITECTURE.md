@@ -541,9 +541,11 @@ cleanup deletes the pin refs, then the allocation directory (racing `fs.promises
 monotonic deadline from `performance.now()` bounded by the call budget's remaining teardown
 allowance and letting slow removals finish in the background); failures are logged, not thrown,
 and server checks still run in the workspace. Review Git commands (collection, snapshot
-materialization, line counting and post-turn verification) are bounded by the call's execution
-budget or teardown budget during teardown (`reviewGitTimeout`), keeping 15 s only when no budget
-exists (#286). The snapshot is a working directory, not a boundary: the reviewer is told to leave
+materialization and line counting) are bounded by the call's execution budget or teardown budget
+during teardown (`reviewGitTimeout`), keeping 15 s only when no budget exists (#286). The check
+after each turn has its own deadline, shared by all its commands: the execution time the call has
+left, at most 60 s, and never less than the teardown allowance, so that a turn that used up the
+execution time can still be checked; a cancellation ends it (#460). The snapshot is a working directory, not a boundary: the reviewer is told to leave
 the workspace alone, and nothing stops a change until #215, but after every turn the server checks
 (`snapshotChanged`) that the snapshot still shows the reviewed commit with unchanged local Git
 configuration (`.git/config`), no index flags (streamed line by line from
