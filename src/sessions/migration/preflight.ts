@@ -102,7 +102,9 @@ export async function preflight(
   if (intent?.state === 'done' || (isExported && !isAfterExport)) return { intent, folders };
   const directory = await existing(dataDir);
   await assertLocal(path.join(dataDir, DATABASE_FILE), directory, storageWait({ abortSignal }));
-  for (const target of new Set([directory, await existing(path.dirname(folders.sessions))])) await assertWritable(target);
+  // A folder behind a link gets its fence and its backup beside the target.
+  const parents = await Promise.all(Object.values(folders).map(folder => existing(path.dirname(folder))));
+  for (const target of new Set([directory, ...parents])) await assertWritable(target);
   // An interrupted migration needs no space to be undone, and a published database has its data.
   if (intent?.state === 'intent' || (!isExported && (await hasDatabase(dataDir)))) return { intent, folders };
   const fences = fencesOf(folders, { id: randomUUID(), dataDir, refusedMs: 0 });

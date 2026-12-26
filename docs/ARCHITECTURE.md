@@ -904,7 +904,7 @@ sessions came from a folder that another data directory moved. It can be shown w
 entry has the findings of the import without this limit. A `migration.json` without a report is valid.
 
 Before the first lock file is made, `preflight` refuses a new or interrupted migration that could not succeed: when the data directory is on
-a [network file system](#sqlite-database), when the data directory or the parent of the sessions folder cannot be written, or when the
+a [network file system](#sqlite-database), when the data directory or the parent of `sessions`, `delegations` or `history`, or of the target when one is a link, cannot be written, or when the
 disk has less free space than twice the size of the old files. An interrupted migration and one whose database is
 published go on without the check of the space. On Windows the check of the write permission does not see
 access control lists or a write-protected disk; there the first change fails and is undone.
@@ -938,7 +938,7 @@ ends in between, however it ends, its locks are free, and the next call goes on 
 | not valid | any | Error |
 
 Once the database is published, a folder that an old server created in the place of a deleted fence is merged into the
-backup and not imported, if it is in the data directory or this migration has its fence or backup there. That waits for running work as step 1 does. Before the merge, `migration.json` gets
+backup and not imported, if it is in the data directory or this migration has its fence or backup there. That waits for running work as step 1 does; work that is found right before the merge gives `SESSION_BUSY`. Right before each merge, `migration.json` gets
 a finding `merged-folder` with the name of the folder, and `finishedAt` begins again, because the backup has new files.
 
 `previewMigration` (`src/sessions/migration/preview.ts`) says what a migration would do now. It takes no lock, changes
@@ -1010,7 +1010,7 @@ After an export `migrateLegacyState` fails until its caller sets `isAfterExport`
 that is still open does not take the data back. With it, a retired database that is still in its place is moved
 aside, and a migration with a new id begins. If that one is undone, the state is `exported` again.
 When the disk is still too full to write that, the file keeps `intent` with the exported state in it, which counts as `exported` as long
-as no folder is moved and there is no database.
+as no folder is moved, there is no database and the data directory is where it was.
 The `exported` state records the folders that got the data. The migration after it refuses to begin when it is to read another
 sessions folder while the recorded one still exists, because the sessions in that one would be left out; both are named. When
 the recorded one is gone, the user has moved it, and the given folder is read.
