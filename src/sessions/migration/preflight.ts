@@ -3,7 +3,7 @@
  *
  * @remarks
  * No lock is held, so another process can be moving the same folders meanwhile. A folder that disappears while its
- * size is taken therefore counts as nothing, and what is found here decides only about a refusal.
+ * size is taken therefore counts as nothing, and what is found here can be out of date.
  *
  * @packageDocumentation
  */

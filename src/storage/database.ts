@@ -116,13 +116,14 @@ export interface InitialContent {
 
 /** How a database is opened; the lock options bound the wait for other processes. */
 export interface OpenDatabaseOptions extends FileLockOptions {
-  /** Open for reading; the database must exist and its schema must not lack a step. */
+  /** Open for reading; the database must exist and, without `inspect`, its schema must not lack a step. */
   readOnly?: boolean;
   /** Create a database that does not exist (default: true unless `readOnly`). */
   create?: boolean;
   /**
-   * Open for a short look that leaves no file behind, also when the schema lacks a step. It implies `readOnly`. Without a
-   * log beside the database, changes that another process makes meanwhile are not noticed.
+   * Open for a short look: read-only and without creating a database, whatever `readOnly` and `create` say, also when the
+   * schema lacks a step. Without a log beside the database no file is left behind, and changes that another process makes
+   * meanwhile are not noticed.
    */
   inspect?: boolean;
   /** The schema to apply (default: {@link SCHEMA_STEPS}). */
@@ -755,7 +756,9 @@ export async function assertLocal(file: string, directory: string, wait: Storage
  * @throws `LockTimeoutError`, or ToolError `ABORTED` or `TIMEOUT`, when the wait ends first.
  */
 export async function openDatabase(dataDir: string, options: OpenDatabaseOptions = {}): Promise<Database> {
-  const { inspect = false, readOnly = inspect, create = !readOnly, steps = SCHEMA_STEPS, content, acceptRetired } = options;
+  const { inspect = false, steps = SCHEMA_STEPS, content, acceptRetired } = options;
+  const readOnly = inspect || (options.readOnly ?? false);
+  const create = !inspect && (options.create ?? !readOnly);
   const directory = path.resolve(dataDir);
   const file = path.join(directory, DATABASE_FILE);
   let wait = storageWait(options);
@@ -791,7 +794,7 @@ export async function openDatabase(dataDir: string, options: OpenDatabaseOptions
       await removeLeftovers(file, found);
     }
 
-    // With a log its side files exist, and the database alone can lack the last commits.
+    // With a log, the database alone can lack the last commits.
     const isImmutable = inspect && (await lookAt(`${file}-wal`)) === null;
     const connection = await connect(file, readOnly, wait, isImmutable);
     const check = connectionCheck(file, file, found, connection, steps, acceptRetired);

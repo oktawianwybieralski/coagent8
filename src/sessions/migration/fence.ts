@@ -13,7 +13,7 @@
  * | nothing | yes | stopped between the rename and the fence, or on the way back | fence |
  * | folder | yes | an old server created it again | merge it into the backup |
  * | own fence | any | moved; without a backup there was no folder | none |
- * | fence of another migration | any | that one moved the folder | keep or refuse it, or put its folder back |
+ * | fence of another migration | any | that one moved the folder | keep, refuse or remove it |
  *
  * @packageDocumentation
  */
@@ -253,9 +253,9 @@ export class Fence {
 
   /**
    * Decides about the fence of another migration. At a folder that is not shared, one of another data directory is
-   * refused. At a shared one it stands for this migration too when its database exists, its data directory is gone, or
-   * it has nothing left to give: a directory that was moved has its database with it. Otherwise that migration was
-   * interrupted and holds no lock now, and its backup is the only copy: it becomes the folder again.
+   * refused. At a shared one it `stands` for this migration too when its database exists, its data directory is not
+   * named or gone (one that was moved has its database with it), or its backup is not beside it. Otherwise that
+   * migration counts as interrupted. `canReturn` says whether the backup is beside the fence.
    */
   async #judge({ migration, backup, dataDirectory }: FenceContent): Promise<{ stands: boolean; canReturn: boolean }> {
     const isOwnDirectory = dataDirectory !== undefined && canonicalPath(dataDirectory) === canonicalPath(this.context.dataDir);
@@ -271,7 +271,7 @@ export class Fence {
     return { stands: this.isShared && (!canReturn || dataDirectory === undefined || (await isFinished(dataDirectory))), canReturn };
   }
 
-  /** Leaves the fence of another migration or puts its folder back, as {@link Fence.#judge} says. */
+  /** Leaves the fence of another migration, or removes it and puts back a folder that can return, as {@link Fence.#judge} says. */
   async #meet(fence: FenceContent): Promise<boolean> {
     const { stands, canReturn } = await this.#judge(fence);
     if (stands) return true;

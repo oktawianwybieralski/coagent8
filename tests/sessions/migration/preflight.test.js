@@ -19,7 +19,7 @@ test.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 
 let roots = 0;
 const newRoot = () => fs.mkdtempSync(path.join(tempDir, `case-${++roots}-`));
 
-/** Asserts that a migration is refused, that the preview gives the same error, and that both leave the folder as it is. */
+/** Asserts that a migration is refused and leaves the folder as it is, and without `options` the same of the preview. */
 async function refuses(root, data, refusal, options) {
   const before = diskState(root);
   await assert.rejects(migrate(data, options), refusal);

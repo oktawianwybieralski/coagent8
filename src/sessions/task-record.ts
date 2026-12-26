@@ -33,7 +33,7 @@ export interface DelegationTask {
   requestFingerprint?: string;
   /** The root whose budget and cancellation this task shares; absent on a synchronous-era record. */
   rootHandle?: string;
-  /** The task the caller named as this one's parent. */
+  /** The parent of this task in its root. */
   parentTask?: string;
   /** Place in the root's tree, the first level being 1. */
   depth?: number;
@@ -45,7 +45,7 @@ export interface DelegationTask {
   loop?: boolean;
   /** Original task text of a `delegate` task, kept to seed a fresh session or brief a loop reviewer (#330). */
   originalTask?: string;
-  /** Follow-up messages delivered to this task chain so far via `session` action `send` (#330). */
+  /** Follow-up texts of this task chain, without those in `queuedMessages` (#330). */
   messages?: readonly string[];
   /** Follow-up messages accepted for a running `delegate` task and not yet delivered (#330). */
   queuedMessages?: readonly string[];

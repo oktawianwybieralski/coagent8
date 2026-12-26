@@ -25,11 +25,11 @@ export type MigrationPreview =
       MigrationEntry,
       'counts' | 'findings' | 'sharedSessions'
     >)
-  /** An interrupted migration would go on, or a finished one get back what is missing of it. `merged` names folders that an old server created again. */
+  /** An interrupted migration would go on, or a finished one get back what is missing of it. Once the database is published, `merged` names the folders that would be merged into their backups. */
   | { next: 'continue'; id: string; merged: (keyof LegacyFolders)[]; work?: string }
   /** The data was exported, and stays so until a migration is asked for. */
   | { next: 'exported'; exportedAt: string }
-  /** The migration would fail with this error before it changes anything. */
+  /** The migration would fail with this error, and the data would be as before. */
   | { next: 'refused'; error: ToolError };
 
 async function runningWork(dataDir: string, locations: () => Promise<RecordLocations>): Promise<{ work?: string }> {
