@@ -9,7 +9,7 @@ const path = require('node:path');
 const { previewMigration } = require('../../../src/sessions/migration/preview.ts');
 const { diskState, foldersOf } = require('../../helpers/legacy-folders.cjs');
 const { startWorker } = require('../../helpers/worker.cjs');
-const { createCase, exportState, hasDatabase, migrate } = require('../../helpers/migration-case.cjs');
+const { createCase, createLinkedCase, exportState, hasDatabase, migrate } = require('../../helpers/migration-case.cjs');
 
 const WORKER = path.join(__dirname, '../../fixtures/migration/migrate-worker.cjs');
 // The real path, which an error names: macOS links the temporary folder, Windows gives short names.
@@ -99,10 +99,10 @@ test('the space is no reason to refuse where the disk does not tell it, without 
 
 test('a directory that cannot be written is refused by its name', async t => {
   const root = newRoot();
-  const data = createCase(root, { sessionsDir: path.join(root, 'elsewhere', 'sessions') });
+  const data = createLinkedCase(root, { sessionsDir: path.join(root, 'shared', 'sessions') });
   const { access } = fsp;
   // A refusal that every system and also root can have; the rights themselves differ between them.
-  for (const target of [data.dataDir, path.dirname(data.folders.sessions)]) {
+  for (const target of [data.dataDir, path.dirname(data.folders.sessions), path.dirname(data.folders.delegations)]) {
     t.mock.method(fsp, 'access', async (file, mode) => {
       if (file === target && mode & fs.constants.W_OK) throw Object.assign(new Error('refused'), { code: 'EACCES', syscall: 'access' });
       return access(file, mode);
@@ -121,9 +121,12 @@ test(
   { skip: process.platform === 'win32' || process.getuid() === 0 ? 'no rights that refuse a write here' : false },
   async t => {
     const root = newRoot();
-    const data = createCase(root);
-    fs.chmodSync(data.dataDir, 0o500);
-    t.after(() => fs.chmodSync(data.dataDir, 0o700));
-    await refuses(root, data, /cannot write to the directory/);
+    const data = createLinkedCase(root);
+    for (const directory of [data.dataDir, path.dirname(data.folders.delegations)]) {
+      fs.chmodSync(directory, 0o500);
+      t.after(() => fs.chmodSync(directory, 0o700));
+      await refuses(root, data, err => err.message.includes(`cannot write to the directory "${directory}"`));
+      fs.chmodSync(directory, 0o700);
+    }
   },
 );

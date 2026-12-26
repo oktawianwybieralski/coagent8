@@ -7,6 +7,7 @@ const path = require('node:path');
 
 const { previewMigration } = require('../../../src/sessions/migration/preview.ts');
 const { NEEDS_SPACE, interceptOperations, refusalOf } = require('../../helpers/disk-operations.cjs');
+const { diskState, foldersOf } = require('../../helpers/legacy-folders.cjs');
 const { startWorker } = require('../../helpers/worker.cjs');
 const {
   contentsOf,
@@ -45,21 +46,45 @@ async function assertGoesOn({ data, rows, contents }, message) {
     await migrate(data, { isAfterExport: true });
   } else await migrate(data);
   assert.equal(readIntent(dataDir).state, 'done', message);
-  assert.deepEqual(rowsOf(dataDir).sessions, rows.sessions, message);
+  const stored = rowsOf(dataDir);
+  assert.deepEqual(stored.sessions, rows.sessions, message);
+  for (const [table, { length }] of Object.entries(rows)) assert.equal(stored[table].length, length, `${message}: ${table}`);
   return isUntouched;
 }
 
-test('a process that is killed after any operation', async t => {
+/** Asserts that a begun migration is refused, and changes nothing, while its data directory is at another place. */
+async function assertRefusedElsewhere({ dataDir }, message) {
+  const moved = `${dataDir}-moved`;
+  fs.renameSync(dataDir, moved);
+  const before = diskState(moved);
+  const data = { dataDir: moved, folders: foldersOf(moved) };
+  for (const isAfterExport of [true, false]) {
+    await assert.rejects(migrate(data, { isAfterExport }), /was interrupted while .* Move the directory back there/, message);
+  }
+  const { next, error } = await previewMigration(moved, data.folders.sessions);
+  assert.equal(next, 'refused', message);
+  assert.match(error.message, /Move the directory back there/, message);
+  assert.deepEqual(diskState(moved), before, message);
+  fs.renameSync(moved, dataDir);
+}
+
+test('a process that is killed after any operation, also when the data directory is moved then', async t => {
   const { data: whole } = await createExported('whole');
   const { operations, error } = await (await startWorker(t, WORKER)).call('migrate', whole);
   assert.equal(error, undefined);
   let untouched = 0;
+  let refused = 0;
   await forEachOperation(operations.length, async n => {
     const exported = await createExported(`kill-${n}`);
     await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...exported.data, killAfter: n }), /the worker ended/);
+    if (readIntent(exported.data.dataDir).state === 'intent') {
+      await assertRefusedElsewhere(exported.data, `killed after ${n}`);
+      refused++;
+    }
     if (await assertGoesOn(exported, `killed after ${n}`)) untouched++;
   });
-  t.diagnostic(`${operations.length} operations, ${untouched} times still exported`);
+  t.diagnostic(`${operations.length} operations, ${untouched} times still exported, ${refused} times refused elsewhere`);
+  assert.ok(refused > 10);
   assert.ok(untouched > 1 && untouched < operations.length);
 });
 

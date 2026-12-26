@@ -2,6 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -100,6 +101,60 @@ test('while work of 0.8 runs in it, the folder stays, and the error names the wo
     for (const part of [NEW, `process ${process.ppid}`, 'cannot move its data yet']) assert.ok(err.message.includes(part), err.message);
     return true;
   });
+  assert.deepEqual([contentsOf(data.folders), readIntent(data.dataDir)], before);
+});
+
+/** Takes the folders that 0.8 made away; the result puts them back. */
+function takeAway(folders, names) {
+  for (const name of names) fs.renameSync(folders[name], `${folders[name]}-later`);
+  return () => names.forEach(name => fs.renameSync(`${folders[name]}-later`, folders[name]));
+}
+
+/** Runs `act` right before the first fence is published at the sessions folder. */
+function beforeFence({ sessions }, act) {
+  let isDone = false;
+  return interceptOperations({
+    before({ name, target }) {
+      if (isDone || name !== 'link' || !target.endsWith(` > ${sessions}`)) return;
+      isDone = true;
+      act();
+    },
+  });
+}
+
+test('a folder that 0.8 creates during the wait for running work is reported too', async t => {
+  const data = await createRecreated('during the wait');
+  const rows = rowsOf(data.dataDir);
+  const putBack = takeAway(data.folders, ['delegations']);
+  const { readdir } = fsp;
+  let isWaiting = false;
+  // The first look for running work is the first to list the folder.
+  t.mock.method(fsp, 'readdir', (folder, ...rest) => {
+    if (folder === data.folders.sessions && !isWaiting) {
+      isWaiting = true;
+      putBack();
+    }
+    return readdir(folder, ...rest);
+  });
+  await migrate(data);
+  assert.equal(isWaiting, true);
+  assertMerged(data, rows);
+});
+
+test('folders that 0.8 creates after the first look are reported too', async () => {
+  const data = await createRecreated('after the look');
+  const rows = rowsOf(data.dataDir);
+  const restore = beforeFence(data.folders, takeAway(data.folders, ['sessions', 'delegations']));
+  await migrate(data).finally(restore);
+  assertMerged(data, rows);
+});
+
+test('a folder that 0.8 creates after the first look stays while work runs in it', async () => {
+  const data = await createRecreated('busy after the look');
+  writeOld(path.join(data.folders.sessions, `${NEW}.json`), session({ activePid: process.ppid }));
+  const before = [contentsOf(data.folders), readIntent(data.dataDir)];
+  const restore = beforeFence(data.folders, takeAway(data.folders, ['sessions', 'delegations']));
+  await assert.rejects(migrate(data).finally(restore), { code: 'SESSION_BUSY' });
   assert.deepEqual([contentsOf(data.folders), readIntent(data.dataDir)], before);
 });
 

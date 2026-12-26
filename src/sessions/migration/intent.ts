@@ -96,11 +96,12 @@ export async function readIntent(dataDir: string): Promise<MigrationIntent | nul
 
 /**
  * What the data directory is at: `migration.json`, but a migration after an export that has moved nothing counts as
- * that export. Its undo leaves the file like this when the disk is too full to write it.
+ * that export. Its undo leaves the file like this when the disk is too full to write it. In a data directory that was
+ * moved since, the paths of the intent do not tell what has moved, so it stays the intent.
  */
 export async function currentIntent(dataDir: string): Promise<MigrationIntent | null> {
   const intent = await readIntent(dataDir);
-  if (intent?.state !== 'intent' || !intent.previous || (await hasDatabase(dataDir))) return intent;
+  if (intent?.state !== 'intent' || !intent.previous || !isMadeHere(dataDir, intent) || (await hasDatabase(dataDir))) return intent;
   const fences = fencesOf(intent.folders, { id: intent.id, dataDir, refusedMs: 0 });
   return (await isAnyMoved(fences)) ? intent : intent.previous;
 }
@@ -131,6 +132,9 @@ export const isWithin = (outer: string, inner: string): boolean => isSameOrInsid
 
 const dataDirectoryOf = ({ dataDirectory, folders }: MigrationIntent) => dataDirectory ?? path.dirname(folders.delegations);
 
+/** Whether the intent names this data directory, which can have been moved or copied since. */
+const isMadeHere = (dataDir: string, intent: MigrationIntent) => canonicalPath(dataDirectoryOf(intent)) === canonicalPath(dataDir);
+
 /** Where the sessions folder of an intent is, also after its data directory was moved. */
 export function sessionsDirOf(dataDir: string, intent: MigrationIntent): string {
   const { sessions } = intent.folders;
@@ -146,8 +150,7 @@ export function sessionsDirOf(dataDir: string, intent: MigrationIntent): string 
  */
 export async function foldersOf(dataDir: string, sessionsDir: string, intent: MigrationIntent | null): Promise<LegacyFolders> {
   if (!intent) return oldFolders(dataDir, sessionsDir);
-  const isHere = canonicalPath(dataDirectoryOf(intent)) === canonicalPath(dataDir);
-  if (isHere) return intent.folders;
+  if (isMadeHere(dataDir, intent)) return intent.folders;
   if (intent.state !== 'intent') return oldFolders(dataDir, sessionsDir);
   throw new ToolError(
     'PROTOCOL_ERROR',

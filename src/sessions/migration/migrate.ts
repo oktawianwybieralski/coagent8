@@ -208,18 +208,22 @@ class Migration {
       folders: this.folders,
       report: intent?.report ?? reportOf(entry),
     };
-    let assertNone = () => Promise.resolve();
-    const recreated = await recreatedFolders(this.dataDir, fences);
-    if (recreated.length) {
-      const work = this.#runningWork(fences);
-      await work.waitForNone(performance.now() + this.bounds.workMs);
-      assertNone = () => work.assertNone();
-      done.finishedAt = new Date().toISOString();
-      done.report = withMerged(done.report!, this.folders, recreated);
-      // Before the merge: after it nothing on the disk tells that there was one.
-      await writeIntent(this.dataDir, { ...done, state: isDone ? 'done' : 'intent' });
+    const work = this.#runningWork(fences);
+    if ((await recreatedFolders(this.dataDir, fences)).length) await work.waitForNone(performance.now() + this.bounds.workMs);
+    for (const name of await fencedFolders(this.dataDir, fences)) {
+      let isReported = false;
+      const beforeMerge = async () => {
+        await work.assertNone();
+        // A move that the system refuses is tried again many times.
+        if (isReported) return;
+        done.finishedAt = new Date().toISOString();
+        done.report = withMerged(done.report!, this.folders, name);
+        // Before the merge: after it nothing on the disk tells that there was one.
+        await writeIntent(this.dataDir, { ...done, state: isDone ? 'done' : 'intent' });
+        isReported = true;
+      };
+      await fences[name].raise(beforeMerge, Infinity);
     }
-    for (const name of await fencedFolders(this.dataDir, fences)) await fences[name].raise(assertNone, Infinity);
     if (isDone) return entry;
     for (const name of FOLDERS) await fences[name].sync();
     await syncDirectory(this.dataDir);

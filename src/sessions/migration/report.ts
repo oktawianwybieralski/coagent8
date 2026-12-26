@@ -29,12 +29,11 @@ export function reportOf({ counts, sharedSessions, findings: { routine, others }
   return { counts, ...(sharedSessions ? { sharedSessions } : {}), findings: { byReason, named: others.slice(0, MAX_NAMED) } };
 }
 
-/** The report with the folders that are merged into their backups, each once and before the other findings. */
-export function withMerged(report: MigrationReport, folders: LegacyFolders, names: (keyof LegacyFolders)[]): MigrationReport {
+/** The report with a folder that is merged into its backup: once, and before the other findings. */
+export function withMerged(report: MigrationReport, folders: LegacyFolders, folder: keyof LegacyFolders): MigrationReport {
   const { byReason, named } = report.findings;
-  const merged = names.map((folder): LegacyFinding => ({ type: 'finding', folder, file: path.basename(folders[folder]), reason: MERGED }));
-  const others = named.filter(({ folder, reason }) => reason !== MERGED || !merged.some(finding => finding.folder === folder));
-  const all = [...merged, ...others];
+  const merged: LegacyFinding = { type: 'finding', folder, file: path.basename(folders[folder]), reason: MERGED };
+  const all = [merged, ...named.filter(finding => finding.reason !== MERGED || finding.folder !== folder)];
   return {
     ...report,
     findings: {
