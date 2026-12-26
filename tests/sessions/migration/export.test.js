@@ -2,6 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -15,6 +16,7 @@ const tasks = require('../../../src/sessions/tasks.ts');
 const { createHistoryWriter } = require('../../../src/sessions/history/index.ts');
 const { canonicalPath } = require('../../../src/workspace/identity.ts');
 const { DATABASE_FILE, openDatabase } = require('../../../src/storage/database.ts');
+const { withProcessLock } = require('../../../src/storage/process-lock.ts');
 const { everything, useState } = require('../../helpers/current-state.cjs');
 const { interceptOperations, refusalOf } = require('../../helpers/disk-operations.cjs');
 const { isInUse, temporaryIn } = require('../../helpers/export-case.cjs');
@@ -29,6 +31,7 @@ const {
   WRITTEN_AT,
   contentsOf,
   createCase,
+  createLinkedCase,
   exportState,
   hasDatabase,
   isFolder,
@@ -537,15 +540,101 @@ test('an export that was interrupted has to be repeated, whatever a migration is
   assert.equal((await migrate(data, { isAfterExport: true })).isNew, true);
 });
 
-test('an unfinished export without migration.json is not advised to be repeated, which would be refused', async t => {
+test('an interrupted export goes on without migration.json, from what the database says', async t => {
+  const [, sharing] = await createSharing(newRoot(), false);
+  const single = createCase(newRoot());
+  await migrate(single);
+  for (const data of [single, sharing]) {
+    const { dataDir } = data;
+    const { id } = readIntent(dataDir);
+    const rows = rowsOf(dataDir);
+    for (const killAfter of [5, 20]) {
+      const worker = await startWorker(t, WORKER);
+      await assert.rejects(worker.call('migrate', { ...data, isExport: true, killAfter }), /the worker ended/);
+      fs.rmSync(path.join(dataDir, 'migration.json'), { force: true });
+      assert.equal(isInUse(dataDir), false);
+      await assert.rejects(migrate(data), /did not finish\. Repeat the export/);
+    }
+    const report = await exportState(data);
+    assert.deepEqual(report.counts, { session: 2, task: 1, root: 1, history: 1 });
+    assert.equal(report.folders.sessions, path.join(dataDir, 'sessions'));
+    assert.deepEqual([readIntent(dataDir).id, readIntent(dataDir).state], [id, 'exported']);
+    assert.deepEqual(rowsOf(dataDir, retiredName(dataDir)), rows);
+    assert.equal((await migrate({ ...data, folders: report.folders }, { isAfterExport: true })).entry.counts.session, 2);
+  }
+});
+
+test('a database in use without migration.json is not exported', async () => {
   const data = createCase(newRoot());
   await migrate(data);
-  await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...data, isExport: true, killAfter: 20 }), /the worker ended/);
   fs.rmSync(path.join(data.dataDir, 'migration.json'));
   await assert.rejects(exportState(data), /no finished migration/);
-  await assert.rejects(migrate(data), err => {
-    assert.match(err.message, /did not finish\. Neither version .*coagent8\.db" still has all of it/);
-    assert.doesNotMatch(err.message, /Repeat/);
+  assert.equal(isInUse(data.dataDir), true);
+});
+
+test('an own sessions folder is not mixed with exported sessions whose shared folder another directory moved', async () => {
+  const [, two] = await createSharing(newRoot(), false);
+  const own = path.join(two.dataDir, 'sessions');
+  writeOld(path.join(own, 'old.json'), '{}');
+  const before = [diskState(own), rowsOf(two.dataDir), readIntent(two.dataDir)];
+  await assert.rejects(exportState(two), err => {
+    assert.equal(err.code, 'PROTOCOL_ERROR');
+    for (const part of [`"${own}"`, 'Nothing was changed', 'Move this folder away']) assert.ok(err.message.includes(part), err.message);
     return true;
   });
+  assert.equal(isInUse(two.dataDir), true);
+  assert.deepEqual([diskState(own), rowsOf(two.dataDir), readIntent(two.dataDir)], before);
+  fs.renameSync(own, path.join(two.dataDir, 'mine'));
+  assert.equal((await exportState(two)).folders.sessions, own);
+});
+
+test('an export into the own sessions folder waits for a directory that moves that folder', async () => {
+  const [, two] = await createSharing(newRoot(), false);
+  const own = path.join(two.dataDir, 'sessions');
+  let isRefused;
+  const refused = withProcessLock(`${own}.migration.lock`, async () => {
+    isRefused = await exportState(two, { bounds: { lockMs: 100 } }).catch(err => err);
+  });
+  await refused;
+  assert.deepEqual([isRefused.code, isRefused.message.includes(own)], ['SESSION_BUSY', true]);
+  assert.equal(isInUse(two.dataDir), true);
+  assert.equal((await exportState(two)).folders.sessions, own);
+});
+
+test('with a link in place of the tasks, sessions of a shared folder still go to the own data directory', async () => {
+  const root = newRoot();
+  const sessionsDir = path.join(root, 'shared');
+  const [one, two] = ['one', 'two'].map(name => createLinkedCase(path.join(root, name), { sessionsDir }));
+  await migrate(one);
+  await migrate(two);
+  const { folders } = await exportState(two);
+  assert.equal(folders.sessions, path.join(two.dataDir, 'sessions'));
+  assert.equal(folders.delegations, two.folders.delegations);
+  assert.equal(readFence(sessionsDir).migration, readIntent(one.dataDir).id);
+});
+
+test('an export on a disk that keeps whole seconds names the file times as the likely cause', async t => {
+  for (const [table, handle] of [
+    ['tasks', TASK],
+    ['history_sessions', SESSIONS[0]],
+  ]) {
+    const data = createCase(newRoot());
+    await migrate(data);
+    change(data.dataDir, `UPDATE ${table} SET updated_at = updated_at + 123 WHERE handle = ?`, handle);
+    const { open } = fsp;
+    t.mock.method(fsp, 'open', async (...args) => {
+      const file = await open(...args);
+      const utimes = file.utimes.bind(file);
+      file.utimes = (...times) => utimes(...times.map(Math.floor));
+      return file;
+    });
+    await assert.rejects(exportState(data), err => {
+      assert.ok(err.message.includes(handle), err.message);
+      assert.match(err.message, /likely cause .*file times only in whole seconds/);
+      return true;
+    });
+    t.mock.restoreAll();
+    assert.equal(isInUse(data.dataDir), true);
+    await exportState(data);
+  }
 });

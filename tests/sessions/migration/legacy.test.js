@@ -10,7 +10,7 @@ process.env.coagent8_END_NOTES_DIR = path.join(tempDir, 'notes');
 
 const { readLegacyState } = require('../../../src/sessions/migration/legacy.ts');
 const { state } = require('../../../src/sessions/state.ts');
-const { parseSession } = require('../../../src/sessions/session.ts');
+const { parseSession } = require('../../../src/sessions/session-record.ts');
 const { readRoot } = require('../../../src/sessions/roots.ts');
 const { readTask } = require('../../../src/sessions/tasks.ts');
 const { clearHistoryCache } = require('../../../src/sessions/history/index.ts');

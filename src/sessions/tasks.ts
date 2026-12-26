@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ToolError, type ReviewVerdict, type TaskRole, type TimeoutBound } from '../contracts/index.js';
+import { ToolError, type TaskRole } from '../contracts/index.js';
 import { getDataDir } from '../paths.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { readBoundedFileSync } from '../storage/read.js';
@@ -24,90 +24,7 @@ import { sweepRecords } from './record-sweep.js';
 import { askNow, recordedProcessAlive, updateRecord, type ProcessAnswers, type RecordChange, type RecordPlace } from './record-update.js';
 import { rateLimitRetentionDeadlineMs } from './session.js';
 import { openState, state } from './state.js';
-
-/**
- * State of a task. `rate_limited` is final like `failed`: the turn stopped at the provider's limit
- * (`RATE_LIMITED`), its work stays in the workspace, and the caller continues the session (#262).
- */
-export type TaskState = 'running' | 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'interrupted' | 'rate_limited';
-
-export interface DelegationTask {
-  schemaVersion: 1;
-  taskHandle: string;
-  state: TaskState;
-  /** Tool role that started the task; omitted in records written before `review` and `consult` added async mode. */
-  role?: TaskRole;
-  workspace: string;
-  sessionHandle: string;
-  backend: string;
-  model: string | null;
-  /** The server process that owns the worker. */
-  serverPid: number;
-  /** Identity of `serverPid`, so a reused PID is not taken for the running server. */
-  serverIdentity?: string;
-  startedAt: string;
-  finishedAt?: string;
-  /** The calling agent's own session, when its client exposes one; a label, never an authority. */
-  callerSession?: string;
-  /** Hash of the request behind a caller's request id. */
-  requestFingerprint?: string;
-  /** The root whose budget and cancellation this task shares; absent on a synchronous-era record. */
-  rootHandle?: string;
-  /** The task the caller named as this one's parent. */
-  parentTask?: string;
-  /** Place in the root's tree, the first level being 1. */
-  depth?: number;
-  /** Workspace-relative paths the worker may change; empty or absent means the whole workspace. */
-  scope?: readonly string[];
-  /** The checks the caller gave a `delegate` task, restated when it has to be continued. */
-  checks?: readonly string[];
-  /** Whether a `delegate` task runs the server-owned loop; absent on records written before #330. */
-  loop?: boolean;
-  /** Original task text of a `delegate` task, kept to seed a fresh session or brief a loop reviewer (#330). */
-  originalTask?: string;
-  /** Follow-up messages delivered to this task chain so far via `session` action `send` (#330). */
-  messages?: readonly string[];
-  /** Follow-up messages accepted for a running `delegate` task and not yet delivered (#330). */
-  queuedMessages?: readonly string[];
-  /** {@link messageRequestKey} of each message that came with a `request_id` while this task ran (#330). */
-  messageRequests?: readonly string[];
-  /** Task handle of the ended task this task continues (#330). */
-  continues?: string;
-  /** Task handle of the single successor task that continued this task (#330). */
-  continuedBy?: string;
-  /** Server process PID that claimed `continuedBy` before the successor record existed (#330). */
-  continuedByPid?: number;
-  /** Process identity of `continuedByPid`, so a reused PID is not taken for the claiming server. */
-  continuedByIdentity?: string;
-  /** Explicit reasoning effort passed to the task, kept for continuations and seeds (#330). */
-  reasoningEffort?: string;
-  /** The CLI's own session id when a `delegate` task ended, so it can continue after the session record expired (#330). */
-  nativeSessionId?: string;
-  /**
-   * What the CLI's session held when a `delegate` task ended, stored with `nativeSessionId` (#363):
-   * the hash of the project instructions, or null for none. Absent, or a hash that no text has, means
-   * not known.
-   */
-  projectInstructionsHash?: string | null;
-  /** Explicit `timeout_ms` passed to the task, kept for continuations (#330). */
-  requestedTimeoutMs?: number;
-  /** Explicit `output_price_below` passed to the task, kept for continuations and seeds (#330). */
-  outputPriceBelow?: number;
-  /** For `rate_limited`: when the provider's limit resets (ISO 8601), if its error said so. */
-  resumeAfter?: string;
-  /** Effective turn budget in milliseconds when the task started. */
-  timeoutMs?: number;
-  /** Which limit bounded `timeoutMs`. */
-  timeoutBound?: TimeoutBound;
-  /** Server-derived review verdict for `review` tasks. */
-  review?: {
-    verdict: ReviewVerdict;
-    reason?: string;
-    snapshot?: string;
-  };
-  /** The complete result as the tool formats it, written before the state turns terminal. */
-  result?: { text: string; isError: boolean };
-}
+import { isTaskShaped, type DelegationTask, type TaskState } from './task-record.js';
 
 /** Bounds reading a damaged file. */
 const MAX_TASK_BYTES = 8 * 1024 * 1024;
@@ -699,12 +616,6 @@ async function pruneEndNotes(now: number): Promise<void> {
     const modified = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
     if (modified !== undefined && now - modified >= TASK_RETENTION_MS) fs.rmSync(file, { force: true });
   });
-}
-
-/** Whether a stored value has what tells the state of a task and whose it is. */
-export function isTaskShaped(value: unknown): value is DelegationTask {
-  const task = value as Partial<DelegationTask> | null;
-  return typeof task?.state === 'string' && typeof task.workspace === 'string';
 }
 
 /**

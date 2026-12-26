@@ -848,7 +848,7 @@ No server uses this yet (#383).
 **Reading.** `readLegacyState` (`src/sessions/migration/legacy.ts`) reads the folders `sessions`,
 `delegations` and `history` that 0.8 writes, each given as a path, since they can have other names by then. It
 gives the records, then the histories, one after another with the time of the last write, and changes
-nothing on the disk: it takes no lock, cuts no torn line and keeps no cache, so nobody may write there meanwhile.
+nothing on the disk: it takes no lock, cuts no torn line and keeps no cache, so an import needs that nobody writes there meanwhile.
 
 - A record is given as it is stored, checked by the validator of its owner; an expired one is given too.
 - A history has every event that its log or its snapshot gives, whatever the times of the two files say: one of them
@@ -872,12 +872,12 @@ with everything the reader gives, as the initial content of a new database (see
 The caller makes sure that no server writes to the old folders.
 
 - Records and events are stored in the layout of the stores. Tasks, roots and histories keep the time of the last
-  write of their files, so their retention goes on. A history keeps its sequence numbers and its revision; its events are not combined again.
-- A damaged record of a session, task or root, or a folder with its name, becomes a row that its reader refuses as damaged. So
+  write of their files, so their retention goes on. A history keeps the sequence numbers that the reader gives, and its revision; its events are not combined again.
+- A damaged record of a session, task or root, or a folder or a link without a target with its name, becomes a row that its reader refuses as damaged. So
   a `request_id` stays taken, and the lookup of a root fails instead of lifting a limit.
 - Claims, locks, temporary files and the size cache are left out. End notes are not read: they answer for a
   running or damaged task in every store.
-- Each item is read back through the store and compared, and at the end the rows of each table are counted. A
+- Each item is read back through the store and compared, and at the end the sessions, tasks, roots, histories and events are counted. A
   difference, or a listed file that is gone when it is to be read, ends the import with an error that names it.
 - The last transaction stores the entry `migration` in `meta`: the id of the migration, the time, the version, the
   folders, the counts and the findings. `readMigrationEntry` reads and validates it.
@@ -892,16 +892,26 @@ checks that. It puts these names on the disk:
 
 | Name | What it is |
 | --- | --- |
-| `<data>/migration.json` | The id, the folders, and the state: `intent` before the first folder is moved, `done` once the database is published, `exported` after an export |
+| `<data>/migration.json` | The id, the folders, the data directory, and the state: `intent` before the first folder is moved, `done` once the database is published, `exported` after an export. With `done` also the report |
 | `<folder>.backup-0.8-<id>` | The old folder as it was |
 | `<folder>` | The fence: a file with the id, the backup and the data directory, at which 0.8 fails |
 | `<folder>.fence-<id>` | A fence before `link` publishes it |
 | `<folder>.older-0.8-<id>-<n>-<name>` | A file that lost to a newer one of the same name |
 | `<data>/migration.lock`, `<sessions>.migration.lock` | The empty files of the two locks; they stay |
 
+The report has the counts by kind, the number of findings by reason, the first 50 by name except for claims, locks, temporary files and the size cache, and whether the
+sessions came from a folder that another data directory moved. It can be shown without opening the database, whose
+entry has the findings of the import without this limit. A `migration.json` without a report is valid.
+
+Before the first lock file is made, `preflight` refuses a new or interrupted migration that could not succeed: when the data directory is on
+a [network file system](#sqlite-database), when the data directory or the parent of `sessions`, `delegations` or `history`, or of the target when one is a link, cannot be written, or when the
+disk has less free space than twice the size of the old files. An interrupted migration and one whose database is
+published go on without the check of the space. On Windows the check of the write permission does not see
+access control lists or a write-protected disk; there the first change fails and is undone.
+
 The sequence runs under two [locks of the operating system](#locks-of-the-operating-system), first the one of the data
 directory and then the one beside the sessions folder, because several data directories can share that one. Another
-process waits up to 2 minutes for each of them, then gives up with `SESSION_BUSY` and has changed nothing. The steps are:
+process waits up to 2 minutes for each of them, then gives up with `SESSION_BUSY` and has moved nothing. The steps are:
 
 1. Wait up to 30 s for running work, which is read from activity files, sessions, tasks and claims, and until the last
    write is 5 s old.
@@ -918,13 +928,30 @@ ends in between, however it ends, its locks are free, and the next call goes on 
 | none | none | Begin; a backup without its folder and without a fence becomes the folder again |
 | `intent` | none | Go on: a moved folder gets its fence, one that was created again is merged into its backup, the newer file wins |
 | none or `intent` | with an entry | Put missing fences back and write `done`; an error when the intent has another id and its folders are moved |
-| `done` | with the same id | Nothing, or put a missing fence back; a folder that an old server created in its place is merged into the backup and not imported |
+| `done` | with the same id | Nothing, or put a missing fence back |
 | `done` | none, or of another id | Error; never a second import |
 | any | without an entry | Error |
-| `done` | retired | Error: the export has to be repeated |
-| none or `intent` | retired | Error; the export is refused as well, since no finished migration is recorded. The database keeps everything |
+| none or `done` | retired | Error: the export has to be repeated |
+| `intent` | retired | Error; the export is refused as well, since the migration has not finished. The database keeps everything |
 | `exported` | any | Error, unless the caller asks for the data back; see the export below |
+| `intent` after an export, no folder moved | none | As `exported` |
 | not valid | any | Error |
+
+Once the database is published, a folder that an old server created in the place of a deleted fence is merged into the
+backup and not imported, if it is in the data directory or this migration has its fence or backup there. That waits for running work as step 1 does; work that is found right before the merge gives `SESSION_BUSY`. Right before each merge, `migration.json` gets
+a finding `merged-folder` with the name of the folder, and `finishedAt` begins again, because the backup has new files.
+
+`previewMigration` (`src/sessions/migration/preview.ts`) says what a migration would do now. It takes no lock, changes
+nothing, and returns data:
+
+| `next` | Meaning |
+| --- | --- |
+| `nothing` | The data is in the database; with its entry |
+| `create` | There is no old data; an empty database would be created |
+| `migrate` | There is old data; with its size, the counts and findings that the import would count, and the work that runs |
+| `continue` | An interrupted migration would go on, or missing fences would come back; with the work that runs and, once the database is published, the folders that would be merged |
+| `exported` | The data was exported and stays so until a migration is asked for |
+| `refused` | The migration would fail with this error, and the data would be as before |
 
 A fence of another migration can stand at the sessions folder, since data directories can share it. Its backup is read
 and not changed; without that backup there are no sessions, and the entry says so. Only when that migration was
@@ -938,7 +965,8 @@ to the old folders, where 0.8.3 and 0.8.4 go on with it. It adds these names:
 | `<folder>.export-0.8-<id>` | The exported folder before it takes the place of the fence |
 | `coagent8.db.retired-<id>` | The database after the export, with its `-wal` and `-shm` if there are any |
 
-The id is the one of the migration. The sequence runs under the two locks of the migration:
+The id is the one of the migration. The sequence runs under the two locks of the migration, and a third one,
+`<data>/sessions.migration.lock`, when the sessions go to a folder of the data directory instead of the shared one:
 
 1. Wait as the migration does for running work, now from the activity of every other server and the sessions, tasks and
    claims in the database.
@@ -954,9 +982,11 @@ The id is the one of the migration. The sequence runs under the two locks of the
 
 A failure or a cancellation before the first fence is removed puts the database in use again and removes the written
 folders. Once the first fence is removed there is only forward: a repeated call goes on, and writes no folder again that is in its place.
-Until then neither version can use the data.
+Until then neither version can use the data. When `migration.json` is lost meanwhile, the export goes on
+from the entries in the retired database.
 
-Tasks, roots and histories keep the time of their last write; a session gets the one of its last use. What 0.8 cannot
+Tasks, roots and histories keep the time of their last write; a session gets the one of its last use. A file system
+that stores whole seconds cannot keep them, so the comparison fails there, and the error names that cause. What 0.8 cannot
 take is left out or changed, and the retired database keeps the whole. The report has a finding for it
 (`ExportFinding`), except for the mark `incomplete`. For example:
 
@@ -969,12 +999,18 @@ A history is a log from its first event, because 0.8 goes on with the log. The s
 written for the newest histories only as far as the files of all of them stay below the 100 MiB at which 0.8 removes some.
 
 When the fence at the sessions folder is of another data directory, the sessions go to `<data>/sessions`, and the
-report says so. When it stands at that very place, the export is refused before anything is changed.
+report says so. When such a fence stands at that place, or a folder that the export did not write, the export is refused before the
+database is retired: old sessions there would be mixed with the exported ones.
+
+The export is refused in the same way when an old server has created one of the moved folders again after its fence was deleted. The
+next migration merges that folder into its backup, and the export can then be repeated. When the folder
+appears after the database is retired, the export goes on and keeps its files; of two files with one name the newer one is in the folder.
 
 After an export `migrateLegacyState` fails until its caller sets `isAfterExport`, so that a client of the new version
 that is still open does not take the data back. With it, a retired database that is still in its place is moved
-aside, and a migration with a new id begins. If that one is undone, the state is `exported` again;
-when the disk is still too full to write that, it stays `intent`, and the next call goes on with the migration.
+aside, and a migration with a new id begins. If that one is undone, the state is `exported` again.
+When the disk is still too full to write that, the file keeps `intent` with the exported state in it, which counts as `exported` as long
+as no folder is moved, there is no database and the data directory is where it was.
 The `exported` state records the folders that got the data. The migration after it refuses to begin when it is to read another
 sessions folder while the recorded one still exists, because the sessions in that one would be left out; both are named. When
 the recorded one is gone, the user has moved it, and the given folder is read.
@@ -1078,6 +1114,9 @@ container looks dead) and temporary names of the database itself. A process must
 read or copy the file itself while it has it open: on POSIX, closing any descriptor
 of it drops the locks.
 
+With the option `inspect` a database is opened for a short look: read-only, also with an older schema, and
+as `immutable` when no `-wal` is beside it, because a read-only connection would otherwise leave `-wal` and `-shm` behind.
+
 **Identity.** On POSIX a file can be moved, deleted or replaced while it is open, and
 SQLite would go on confirming commits to the old one. Every transaction and call of
 `checkpoint` therefore compares device and inode of the path with those at opening;
@@ -1132,7 +1171,7 @@ space is missing.
 | Failure | Cause |
 | --- | --- |
 | `corrupt`, `foreign` | Damaged or empty file; database of another program |
-| `newer`, `older`, `retired` | Higher major version; schema a read-only connection cannot update; version -1 |
+| `newer`, `older`, `retired` | Higher major version; schema a read-only connection without `inspect` cannot update; version -1 |
 | `missing` | No database where none may be created, a log without its database, or a file moved, deleted or replaced while open |
 | `read-only`, `full`, `unavailable` | No write permission; full disk or used up quota; any other I/O error, a path that is not a file, a failed list of mounts |
 | `network` | UNC path or mapped drive (Windows), NFS, SMB, 9p (also `/mnt/c` in WSL), AFS, Ceph, Coda or NCP (Linux), a mount without the flag `local` (macOS). FUSE mounts such as sshfs are not recognized on Linux. |
