@@ -125,7 +125,7 @@ export async function runWaitCli(
       });
     }
   } catch (error) {
-    err.write(`${redactDiagnostic((error as Error).message, 512)}\n`);
+    err.write(`${redactDiagnostic((error as Error).message)}\n`);
     return error instanceof Error && /Invalid task handle/.test(error.message) ? 2 : 1;
   }
 }

@@ -178,6 +178,15 @@ test('a wait tries a refused database again, and reports one that stays refused 
   assert.ok(performance.now() - started < 30_000);
 });
 
+test('a wait prints an error of the database to its end', async () => {
+  const data = createCase(path.join(root, `long-${'x'.repeat(80)}`));
+  fs.writeFileSync(path.join(data.dataDir, 'migration.json'), JSON.stringify({ ...intentOf(data), state: 'done' }));
+  fs.writeFileSync(path.join(data.dataDir, `${DATABASE_FILE}-wal`), '');
+  const { code, text } = await startWait(data, TASK, 0).ended;
+  assert.equal(code, 1);
+  assert.match(text, /its log .* copy a backup to its place or start with empty data\.\n$/);
+});
+
 test('a wait reports a database that is gone after the migration, once a restored one had its time', async t => {
   const data = newCase();
   await migrate(data);

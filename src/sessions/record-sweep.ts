@@ -62,6 +62,6 @@ export async function sweepAsHousekeeping(kind: string, sweep: () => Promise<voi
   try {
     await sweep();
   } catch (err) {
-    process.stderr.write(`CoAgent8: the removal of old ${kind} did not finish: ${redactDiagnostic((err as Error).message, 512)}\n`);
+    process.stderr.write(`CoAgent8: the removal of old ${kind} did not finish: ${redactDiagnostic((err as Error).message)}\n`);
   }
 }

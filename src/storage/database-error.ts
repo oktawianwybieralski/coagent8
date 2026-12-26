@@ -95,7 +95,7 @@ export function lostDatabase(file: string): DatabaseError {
 export function movedDatabase(file: string, cause?: unknown): DatabaseError {
   return new DatabaseError(
     'missing',
-    `The CoAgent8 database "${file}" was moved, deleted or replaced while it was open. Nothing more is saved to the old file. Close every MCP client that runs CoAgent8 first. The -wal and -shm files there belong to the old file: keep them only if you put that same file back, otherwise move them away. Then start the clients again.`,
+    `The CoAgent8 database "${file}" was moved, deleted or replaced while it was open. Nothing more is saved to the old file. The next call opens the file that is there by then. Only if you put another file in its place yourself, close every MCP client that runs CoAgent8 and move the -wal and -shm files of the old file away before you start them again.`,
     { cause },
   );
 }

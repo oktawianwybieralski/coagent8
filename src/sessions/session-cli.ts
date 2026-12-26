@@ -199,7 +199,7 @@ export async function runSessionCli(
         return 130;
       }
       const message = error instanceof Error ? error.message : String(error);
-      err.write(`Error: ${redactDiagnostic(message, 256)}\n`);
+      err.write(`Error: ${redactDiagnostic(message)}\n`);
       return 1;
     } finally {
       if (!signal) {
@@ -323,7 +323,7 @@ export async function runSessionCli(
         return 130;
       }
       const message = error instanceof Error ? error.message : String(error);
-      err.write(`Error: ${redactDiagnostic(message, 256)}\n`);
+      err.write(`Error: ${redactDiagnostic(message)}\n`);
       return 1;
     } finally {
       if (!signal) {

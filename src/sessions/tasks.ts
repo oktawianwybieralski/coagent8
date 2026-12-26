@@ -186,7 +186,7 @@ async function confirmTaskContinuation(taskHandle: string, successorHandle: stri
     });
   } catch (err) {
     process.stderr.write(
-      `CoAgent8: continuation confirmation on ${taskHandle} was not recorded: ${redactDiagnostic((err as Error).message, 512)}\n`,
+      `CoAgent8: continuation confirmation on ${taskHandle} was not recorded: ${redactDiagnostic((err as Error).message)}\n`,
     );
   }
 }
