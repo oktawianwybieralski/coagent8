@@ -8,6 +8,7 @@
  * @packageDocumentation
  */
 
+import { ToolError } from '../../contracts/index.js';
 import { canonicalPath } from '../../workspace/identity.js';
 import { openState, state } from '../state.js';
 import { historyToJsonl } from './jsonl.js';
@@ -22,7 +23,7 @@ async function openHistory(): Promise<HistoryStore> {
 
 /** @throws When there is no history, or it belongs to another workspace; the caller learns only that. */
 function owned<T extends { workspace: string }>(history: T | null, workspace: string): T {
-  if (history?.workspace !== canonicalPath(workspace)) throw new Error('History not found in this workspace.');
+  if (history?.workspace !== canonicalPath(workspace)) throw new ToolError('SESSION_INVALID', 'History not found in this workspace.');
   return history;
 }
 

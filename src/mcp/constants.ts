@@ -9,10 +9,10 @@ export const CANONICAL_TOOL_NAMES = {
   REVIEW: 'review',
   DOCTOR: 'doctor',
   SESSION: 'session',
-  CANCEL: 'cancel',
   ISSUE: 'issue',
   DELEGATE: 'delegate',
   // Deprecated legacy aliases maintained through 1.0.x; removal planned for v1.1.0
+  CANCEL: 'cancel',
   ANALYZE: 'analyze',
   DEBUG: 'debug',
   IMPLEMENT: 'implement',
@@ -20,7 +20,7 @@ export const CANONICAL_TOOL_NAMES = {
 } as const;
 
 /**
- * Canonical tools: the six of the SURFACE-001 public contract and `delegate` (`DELEGATE-001w`).
+ * Canonical tools: five of the SURFACE-001 public contract and `delegate` (`DELEGATE-001w`).
  */
 export const CORE_CANONICAL_TOOL_NAMES = [
   CANONICAL_TOOL_NAMES.CONSULT,
@@ -28,7 +28,6 @@ export const CORE_CANONICAL_TOOL_NAMES = [
   CANONICAL_TOOL_NAMES.DELEGATE,
   CANONICAL_TOOL_NAMES.DOCTOR,
   CANONICAL_TOOL_NAMES.SESSION,
-  CANONICAL_TOOL_NAMES.CANCEL,
   CANONICAL_TOOL_NAMES.ISSUE,
 ] as const;
 

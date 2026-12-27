@@ -24,11 +24,11 @@ const { awaitBeforeCallSettles } = require('../helpers/wait.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
-test('SURFACE-001: core canonical tools interface defines exactly 7 canonical tools', () => {
+test('SURFACE-001: core canonical tools interface defines exactly 6 canonical tools', () => {
   const coreTools = getCoreCanonicalTools();
-  assert.equal(coreTools.length, 7, 'Must define exactly 7 core canonical tools (delegate, DELEGATE-001w)');
+  assert.equal(coreTools.length, 6, 'Must define exactly 6 core canonical tools (delegate, DELEGATE-001w)');
   const names = coreTools.map(t => t.name).sort();
-  assert.deepEqual(names, ['cancel', 'consult', 'delegate', 'doctor', 'issue', 'review', 'session']);
+  assert.deepEqual(names, ['consult', 'delegate', 'doctor', 'issue', 'review', 'session']);
   assert.deepEqual([...CORE_CANONICAL_TOOL_NAMES].sort(), names);
 });
 
@@ -133,15 +133,15 @@ test('SURFACE-001: direct legacy handlers validate required parameters', async (
   }
 });
 
-test('canonical profile advertises exactly the 7 core tools, without the callable legacy aliases', () => {
+test('canonical profile advertises exactly the 6 core tools, without the callable legacy aliases', () => {
   const tools = createToolDefinitions();
 
-  assert.equal(tools.length, 7, 'Default canonical profile must advertise exactly 7 tools');
+  assert.equal(tools.length, 6, 'Default canonical profile must advertise exactly 6 tools');
   const names = tools.map(t => t.name).sort();
   assert.deepEqual(
     names,
-    ['cancel', 'consult', 'delegate', 'doctor', 'issue', 'review', 'session'],
-    'Canonical tools must match the 7 unprefixed names',
+    ['consult', 'delegate', 'doctor', 'issue', 'review', 'session'],
+    'Canonical tools must match the 6 unprefixed names',
   );
   for (const tool of tools) assert.equal(tool.icons, undefined, `${tool.name} carries no copy of the server icon`);
 
@@ -153,7 +153,7 @@ test('canonical profile advertises exactly the 7 core tools, without the callabl
   }
 });
 
-test('a legacy toolProfile setting is ignored: every client gets the same six tools', () => {
+test('a legacy toolProfile setting is ignored: every client gets the same tools', () => {
   const { loadConfig } = require('../../src/config.ts');
   const configFile = path.join(tempDir, 'legacy-profile-config.json');
   fs.writeFileSync(configFile, JSON.stringify({ schemaVersion: 1, defaultBackend: null, toolProfile: 'compact' }));
@@ -165,7 +165,7 @@ test('a legacy toolProfile setting is ignored: every client gets the same six to
       createToolDefinitions()
         .map(t => t.name)
         .sort(),
-      ['cancel', 'consult', 'delegate', 'doctor', 'issue', 'review', 'session'],
+      ['consult', 'delegate', 'doctor', 'issue', 'review', 'session'],
     );
   } finally {
     if (previous === undefined) delete process.env.coagent8_CONFIG;
@@ -197,16 +197,16 @@ test('run gateway strictly validates parameters per-action', async () => {
   );
 });
 
-test('canonical profile advertises the 7 core tools; legacy aliases stay callable only', () => {
+test('canonical profile advertises the 6 core tools; legacy tools stay callable only', () => {
   const tools = createToolDefinitions();
 
-  assert.equal(tools.length, 7);
+  assert.equal(tools.length, 6);
   const names = new Set(tools.map(t => t.name));
-  for (const name of ['consult', 'review', 'delegate', 'doctor', 'session', 'cancel', 'issue']) {
+  for (const name of ['consult', 'review', 'delegate', 'doctor', 'session', 'issue']) {
     assert.ok(names.has(name));
   }
   const callable = new Set(getAllCallableToolDefinitions().map(t => t.name));
-  for (const name of ['analyze', 'debug', 'implement', 'run']) {
+  for (const name of ['analyze', 'debug', 'implement', 'cancel', 'run']) {
     assert.ok(!names.has(name), `${name} is not advertised`);
     assert.ok(callable.has(name), `${name} stays callable`);
   }
@@ -273,7 +273,7 @@ test('server tools/call dispatches canonical tools and rejects legacy aliases as
   assert.equal(sessionCall.isError, undefined);
   assert.ok(sessionCall.content[0].text.includes(sess.sessionHandle));
 
-  // 5. Call cancel tool
+  // 5. The deprecated cancel tool stays callable, with the answer of session action cancel
   const cancelCall = await callHandler(
     {
       method: 'tools/call',
@@ -287,6 +287,11 @@ test('server tools/call dispatches canonical tools and rejects legacy aliases as
   assert.equal(cancelCall.isError, undefined);
   assert.equal(cancelCall.structuredContent.cancelled, false, 'the session had no running turn');
   assert.ok(cancelCall.content[0].text.includes('nothing to cancel'));
+  const sessionCancel = await callHandler(
+    { method: 'tools/call', params: { name: 'session', arguments: { action: 'cancel', session_handle: sess.sessionHandle } } },
+    { signal: null },
+  );
+  assert.deepEqual(sessionCancel, cancelCall);
 });
 
 test('CONTEXT-001 budgets: server instructions and model-visible tool definitions that say how to call on the first attempt', () => {
@@ -333,8 +338,7 @@ test('CONTEXT-001 budgets: server instructions and model-visible tool definition
   // PROPOSALS-001d: arguments travel as escaped JSON, so the caller names files instead of pasting them.
   assert.match(consultProperties.proposal.description, /name files instead of pasting them/);
   assert.match(consultProperties.context_files.description, /only the paths are sent/);
-  // PROPOSALS-001h: cancel says how it stops the turn, without a new tool name.
-  assert.equal(tools.find(t => t.name === 'cancel').description, 'Stop the running turn: interrupt if possible, then end the CLI.');
+  assert.ok(tools.find(t => t.name === 'session').inputSchema.properties.action.enum.includes('cancel'));
   // No model names in descriptions (owner decision of 2026-10-07): doctor lists them, and a
   // wrong name fails before any model call with the accepted ones.
   assert.match(

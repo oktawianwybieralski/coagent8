@@ -1,6 +1,6 @@
 ---
 name: coagent8-session
-description: List CoAgent8 sessions, read a session's history, close a session or cancel its running turn through the CoAgent8 session and cancel tools. Use when the user wants to continue an earlier consult or review, see what another agent answered, stop a long-running call, or clean up sessions.
+description: List CoAgent8 sessions, read a session's history, close a session or cancel its running turn through the CoAgent8 session tool. Use when the user wants to continue an earlier consult or review, see what another agent answered, stop a long-running call, or clean up sessions.
 ---
 
 # CoAgent8 sessions
@@ -21,9 +21,12 @@ description: List CoAgent8 sessions, read a session's history, close a session o
   keeps the other agent's context; a call without it starts from nothing. A
   review on Claude Code or agy is the exception: a review normally runs in a new
   copy, where these CLIs start a fresh session.
-- Cancel: call `cancel` with `session_handle` to stop the running turn (the
-  session is not closed), `task_handle` to stop one async task, or `root_handle` to
-  stop every delegated agent of that root and block new starts in it.
+- Cancel: call `session` with `action: cancel` and exactly one of `session_handle`
+  to stop the running turn (the session is not closed), `task_handle` to stop one
+  async task, or `root_handle` to stop every delegated agent of that root and block
+  new starts in it. Read the `state` in the answer: `running` means the end was not
+  observed yet. A client's permission for `session` also covers this cancel, of work
+  of any role.
 - Root: call `session` with `action: root` and the `root_handle` to see the limits,
   what they used and the state of each delegated task.
 - Close: call `session` with `action: close` when the conversation is finished.
@@ -31,4 +34,4 @@ description: List CoAgent8 sessions, read a session's history, close a session o
 
 The handle is in the footer of every consult, review or delegate result. Pass
 `workspace_path` only when the session belongs to a different repository than
-the current workspace. See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#session) and [cancel](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#cancel) for the full parameter reference.
+the current workspace. See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#session) for the full parameter reference.

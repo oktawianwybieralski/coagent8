@@ -36,7 +36,7 @@ the user's authority; the delegated agent never does.
    background command (with `wait_env` when present): you are woken when it exits,
    and its output is the result. With `wakeup: none`, read it later with the
    `session` tool, action `task`, or run `wait_argv`. Do not edit this work tree
-   meanwhile. `cancel` with the `session_handle` stops the agent; stopping the wait
+   meanwhile. `session` with `action: cancel` and the `session_handle` stops the agent; stopping the wait
    does not. Pass `mode: "sync"` only when you would wait anyway.
 7. **Read the result.** The agent's report comes first, then the block
    "Observed by CoAgent8", which the server read from Git before and after the
@@ -81,7 +81,7 @@ overlap; an overlapping start is refused with `SESSION_BUSY`, also from another
 client. No `scope` or `loop: true` takes the whole work tree. Pass the first
 result's `root_handle` to each further delegate, so they share the user's limits
 (`ROOT_LIMIT` when one is reached: wait, or ask the user; you cannot raise it) and
-`cancel` with `root_handle` stops them all. `session` with `action: root` shows them.
+`session` with `action: cancel` and `root_handle` stops them all. `session` with `action: root` shows them.
 Start one wait per task. Split only work that does not touch the same files: a scope
 is checked at the start and observed at the end, not enforced, so read each result's
 warnings. A note that another worker held a path means either may have changed it.
@@ -93,7 +93,7 @@ Git worktree on its own branch (`git worktree add ../repo-a -b task-a`) and
 the user agrees to them.
 
 **Coordinating.** You coordinate: start several workers with `root_handle`, each with
-its own `scope`, follow them with `session`, action `task`, stop one with `cancel`, and
+its own `scope`, follow them with `session`, action `task`, stop one with action `cancel`, and
 review the whole change yourself. There is no delegated coordinator any more.
 
 Every agent runs on the user's computer without a sandbox (#211) and can reach any

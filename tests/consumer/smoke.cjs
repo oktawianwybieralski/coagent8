@@ -251,7 +251,7 @@ function npmRun(args, cwd = root) {
         }
         proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
         const tools = await request('tools/list', {});
-        assert.equal(tools.result.tools.length, 7);
+        assert.equal(tools.result.tools.length, 6);
         assert.ok(
           tools.result.tools.every(tool => tool.icons === undefined),
           'the brand icon is declared once, on the server',

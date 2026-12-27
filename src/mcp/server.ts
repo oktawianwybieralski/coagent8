@@ -99,7 +99,7 @@ function buildToolDefinitionsWithSchemas(tools: ToolDefinition[]): Tool[] {
 }
 
 /**
- * Canonical domain tools: the six of the SURFACE-001 public contract and `delegate` (`DELEGATE-001w`).
+ * Canonical domain tools: five of the SURFACE-001 public contract and `delegate` (`DELEGATE-001w`).
  */
 export function getCoreCanonicalTools(): ToolDefinition[] {
   return [
@@ -108,7 +108,6 @@ export function getCoreCanonicalTools(): ToolDefinition[] {
     getCanonicalDelegateToolDefinition(),
     doctorToolDefinition,
     sessionToolDefinition,
-    cancelToolDefinition,
     issueToolDefinition,
   ];
 }
@@ -122,7 +121,7 @@ export function getLegacyAliasTools(): ToolDefinition[] {
 }
 
 export function getAllCallableToolDefinitions(): Tool[] {
-  return buildToolDefinitionsWithSchemas([...getCoreCanonicalTools(), ...getLegacyAliasTools(), runToolDefinition]);
+  return buildToolDefinitionsWithSchemas([...getCoreCanonicalTools(), ...getLegacyAliasTools(), cancelToolDefinition, runToolDefinition]);
 }
 
 /**
@@ -443,11 +442,11 @@ export function createServer(options?: { clock?: MonotonicClock; moveBounds?: Pa
         case CANONICAL_TOOL_NAMES.ISSUE:
           return await handleIssue(args);
         case CANONICAL_TOOL_NAMES.CANCEL:
-          // Without workspace_path, cancel stays unscoped: the handle alone identifies the turn.
-          return await handleCancelSession(
-            args as { session_handle?: string; task_handle?: string; root_handle?: string; workspace_path?: string },
-          );
+          return await handleCancelSession(args);
         case CANONICAL_TOOL_NAMES.SESSION: {
+          // Before any workspace is resolved: without workspace_path, cancel stays unscoped, as the
+          // handle alone identifies the turn.
+          if (args.action === 'cancel') return await handleSession(args);
           // Sessions of a deleted directory can still be listed, read and closed; action send
           // starts a turn and refuses a deleted workspace via resolveWorkspace below (#330).
           if (!isSessionSend) {
@@ -566,7 +565,9 @@ export function createServer(options?: { clock?: MonotonicClock; moveBounds?: Pa
           },
         );
       }
-      return { isError: true, content: [{ type: 'text', text: `${BRAND.NAME}: ${message}` }] };
+      const typed = name === CANONICAL_TOOL_NAMES.SESSION || name === CANONICAL_TOOL_NAMES.CANCEL;
+      const text = typed ? `Error [${errorCodeOf(err)}]: ${message}` : `${BRAND.NAME}: ${message}`;
+      return { isError: true, content: [{ type: 'text', text }] };
     } finally {
       endActivity?.();
       budget?.dispose();

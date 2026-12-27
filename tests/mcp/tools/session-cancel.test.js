@@ -1,0 +1,168 @@
+require('../../helpers/open-state.cjs');
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
+const { ListRootsRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
+
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-session-cancel-'));
+process.env.coagent8_DIR = tempDir;
+
+const { createServer } = require('../../../src/mcp/server.ts');
+const { handleSession } = require('../../../src/mcp/tools/session.tool.ts');
+const { composeExecutionCancellation } = require('../../../src/execution/controller.ts');
+const { createSession, closeSession, setExecutionCanceller } = require('../../../src/sessions/session.ts');
+const { createTaskHandle, readTask, writeTask } = require('../../../src/sessions/tasks.ts');
+const { ownProcessIdentity } = require('../../../src/sessions/activity.ts');
+const { editRecord } = require('../../helpers/records.cjs');
+
+test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+const workspaceDir = name => fs.mkdtempSync(path.join(tempDir, `${name}-`));
+
+async function writeTaskRecord(workspace, sessionHandle, overrides = {}) {
+  const taskHandle = createTaskHandle();
+  await writeTask({
+    schemaVersion: 1,
+    taskHandle,
+    state: 'running',
+    role: 'consult',
+    workspace,
+    sessionHandle,
+    backend: 'agy',
+    model: null,
+    serverPid: process.pid,
+    serverIdentity: ownProcessIdentity(),
+    startedAt: new Date().toISOString(),
+    ...overrides,
+  });
+  return taskHandle;
+}
+
+/** A client of a server whose connection has these roots. */
+async function connect(roots) {
+  const server = createServer();
+  const client = new Client({ name: 'cancel-client', version: '1' }, { capabilities: { roots: {} } });
+  client.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: roots.map(root => ({ uri: pathToFileURL(root).href })) }));
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  return {
+    call: (name, args) => client.callTool({ name, arguments: args }),
+    close: async () => {
+      await client.close();
+      await server.close();
+    },
+  };
+}
+
+test('session action cancel needs no workspace_path with several client roots, and the cancel tool answers the same (#495)', async () => {
+  const roots = [workspaceDir('first'), workspaceDir('second')];
+  const { sessionHandle } = await createSession('agy', roots[0]);
+  const connection = await connect(roots);
+  try {
+    // Every other action needs one workspace.
+    const listed = await connection.call('session', { action: 'list' });
+    assert.equal(listed.isError, true);
+    assert.match(listed.content[0].text, /^Error \[INPUT_LIMIT\]: /);
+
+    const viaSession = await connection.call('session', { action: 'cancel', session_handle: sessionHandle });
+    assert.notEqual(viaSession.isError, true, viaSession.content[0].text);
+    assert.equal(viaSession.structuredContent.cancelled, false);
+    assert.equal(viaSession.structuredContent.state, 'idle');
+    assert.deepEqual(viaSession.structuredContent.tasks, []);
+    assert.match(viaSession.content[0].text, /nothing to cancel\.\nSession state: idle/);
+    assert.deepEqual(await connection.call('cancel', { session_handle: sessionHandle }), viaSession);
+  } finally {
+    await connection.close();
+  }
+});
+
+test('session errors have a typed code (#495)', async () => {
+  const workspace = workspaceDir('typed');
+  const other = workspaceDir('typed-other');
+  const { sessionHandle } = await createSession('agy', workspace);
+  const taskHandle = await writeTaskRecord(workspace, sessionHandle);
+  const connection = await connect([workspace]);
+  const unknownTask = `task_${'0'.repeat(32)}`;
+  const foreign = await createSession('agy', workspace);
+  editRecord(foreign.sessionHandle, record => {
+    record.activePid = process.ppid;
+    record.state = 'running';
+  });
+  const foreignTask = await writeTaskRecord(workspace, sessionHandle, { serverPid: process.ppid, serverIdentity: undefined });
+  try {
+    for (const [code, args] of [
+      ['INPUT_LIMIT', { action: 'cancel' }],
+      ['INPUT_LIMIT', { action: 'cancel', task_handle: taskHandle, session_handle: sessionHandle }],
+      ['INPUT_LIMIT', { action: 'cancel', task_handle: 'task_x' }],
+      ['INPUT_LIMIT', { action: 'cancel', session_handle: 'x' }],
+      ['SESSION_INVALID', { action: 'cancel', root_handle: `root_${'0'.repeat(32)}` }],
+      ['SESSION_INVALID', { action: 'cancel', session_handle: sessionHandle, workspace_path: other }],
+      ['SESSION_INVALID', { action: 'cancel', task_handle: taskHandle, workspace_path: other }],
+      ['SESSION_BUSY', { action: 'cancel', session_handle: foreign.sessionHandle }],
+      ['SESSION_BUSY', { action: 'cancel', task_handle: foreignTask }],
+      ['SESSION_BUSY', { action: 'close', session_handle: foreign.sessionHandle }],
+      ['SESSION_INVALID', { action: 'close', session_handle: sessionHandle, workspace_path: other }],
+      ['SESSION_INVALID', { action: 'history', session_handle: sessionHandle }],
+      ['SESSION_INVALID', { action: 'task', task_handle: unknownTask }],
+      ['INPUT_LIMIT', { action: 'task' }],
+      ['INPUT_LIMIT', { action: 'unknown' }],
+    ]) {
+      const result = await connection.call('session', args);
+      assert.equal(result.isError, true, JSON.stringify(args));
+      assert.ok(result.content[0].text.startsWith(`Error [${code}]: `), `${JSON.stringify(args)}: ${result.content[0].text}`);
+    }
+  } finally {
+    await connection.close();
+  }
+});
+
+test('session action cancel reports the state a task record has and claims no cancel of an ended one (#495)', async () => {
+  const workspace = workspaceDir('ended');
+  const { sessionHandle } = await createSession('agy', workspace);
+  const ended = await writeTaskRecord(workspace, sessionHandle, { state: 'completed', finishedAt: new Date().toISOString() });
+  const result = await handleSession({ action: 'cancel', task_handle: ended });
+  assert.equal(result.structuredContent.cancelled, false);
+  assert.equal(result.structuredContent.state, 'completed');
+  assert.match(result.content[0].text, /already ended \(completed\).*\nState: completed/);
+
+  const unknown = await handleSession({ action: 'cancel', task_handle: `task_${'1'.repeat(32)}` });
+  assert.equal(unknown.structuredContent.cancelled, false);
+  assert.equal('state' in unknown.structuredContent, false, 'no state for a task that was never seen');
+});
+
+test('a session cancel whose task completed first says so instead of claiming the cancel (#495)', async () => {
+  const workspace = workspaceDir('raced');
+  const { sessionHandle } = await createSession('agy', workspace);
+  const taskHandle = await writeTaskRecord(workspace, sessionHandle);
+  setExecutionCanceller(async () => {
+    await writeTask({ ...readTask(taskHandle), state: 'completed', finishedAt: new Date().toISOString() });
+    return 'settled';
+  });
+  try {
+    const result = await handleSession({ action: 'cancel', session_handle: sessionHandle });
+    assert.equal(result.structuredContent.cancelled, false);
+    assert.deepEqual(result.structuredContent.tasks, [{ taskHandle, state: 'completed' }]);
+    assert.match(result.content[0].text, new RegExp(`was not cancelled: ${taskHandle} ended as completed`));
+  } finally {
+    composeExecutionCancellation();
+  }
+});
+
+test('a session cancel reports a task that is still running as running (#495)', async () => {
+  const workspace = workspaceDir('running');
+  const { sessionHandle } = await createSession('agy', workspace);
+  const taskHandle = await writeTaskRecord(workspace, sessionHandle);
+  const result = await handleSession({ action: 'cancel', session_handle: sessionHandle });
+  assert.deepEqual(result.structuredContent.tasks, [{ taskHandle, state: 'running' }]);
+  assert.match(result.content[0].text, new RegExp(`- ${taskHandle}: running`));
+
+  await closeSession(sessionHandle, workspace);
+  const closed = await handleSession({ action: 'cancel', session_handle: sessionHandle });
+  assert.equal(closed.structuredContent.state, 'closed');
+});

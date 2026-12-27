@@ -6,7 +6,7 @@
 
 import type { History, HistoryPage, HistoryPageOptions, PaginatedHistoryEvent } from './types.js';
 import type { ConversationEvent } from '../../contracts/index.js';
-import { validEventIdentifier } from '../../contracts/index.js';
+import { ToolError, validEventIdentifier } from '../../contracts/index.js';
 
 export const PAGE_LIMIT = 240 * 1024;
 
@@ -30,20 +30,20 @@ const LATEST_TIME = Date.parse('9999-12-31T23:59:59.999Z');
 export type HistoryPageRange = PagePosition & { limit: number; messagesOnly: boolean; since?: string };
 
 function decodeHistoryCursor(cursor: string, handle: string): PagePosition {
-  if (cursor.length > 512) throw new Error('Invalid history cursor.');
+  if (cursor.length > 512) throw new ToolError('INPUT_LIMIT', 'Invalid history cursor.');
   let parsed: unknown;
   try {
     parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
   } catch {
-    throw new Error('Invalid history cursor.');
+    throw new ToolError('INPUT_LIMIT', 'Invalid history cursor.');
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid history cursor.');
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new ToolError('INPUT_LIMIT', 'Invalid history cursor.');
   const c = parsed as Record<string, unknown>;
-  if (c.handle !== handle || !validEventIdentifier(c.revision)) throw new Error('Invalid history cursor.');
+  if (c.handle !== handle || !validEventIdentifier(c.revision)) throw new ToolError('INPUT_LIMIT', 'Invalid history cursor.');
 
   const hasAfter = c.after !== undefined;
   const hasBefore = c.before !== undefined;
-  if (hasAfter === hasBefore) throw new Error('Invalid history cursor.');
+  if (hasAfter === hasBefore) throw new ToolError('INPUT_LIMIT', 'Invalid history cursor.');
 
   if (hasAfter) {
     if (
@@ -52,7 +52,7 @@ function decodeHistoryCursor(cursor: string, handle: string): PagePosition {
       c.after < 0 ||
       (c.offset != null && (typeof c.offset !== 'number' || !Number.isSafeInteger(c.offset) || c.offset < 0))
     ) {
-      throw new Error('Invalid history cursor.');
+      throw new ToolError('INPUT_LIMIT', 'Invalid history cursor.');
     }
     return { direction: 'forward', after: c.after, offset: c.offset || 0, revision: c.revision };
   }
@@ -63,7 +63,7 @@ function decodeHistoryCursor(cursor: string, handle: string): PagePosition {
     c.before < 0 ||
     (c.offset != null && (typeof c.offset !== 'number' || !Number.isSafeInteger(c.offset) || c.offset <= 0))
   ) {
-    throw new Error('Invalid history cursor.');
+    throw new ToolError('INPUT_LIMIT', 'Invalid history cursor.');
   }
   return { direction: 'backward', before: c.before, offset: c.offset || 0, revision: c.revision };
 }
@@ -92,14 +92,15 @@ export function isBackwardHistoryCursor(cursor?: string): boolean {
  */
 export function historyPageRange(handle: string, cursor?: string, limit = 50, options: HistoryPageOptions = {}): HistoryPageRange {
   const { from, messagesOnly = false, since } = options;
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('History limit must be 1..100.');
-  if (from !== undefined && from !== 'start' && from !== 'end') throw new Error('History from must be "start" or "end".');
-  if (since !== undefined && !Number.isFinite(Date.parse(since))) throw new Error('History since must be a time.');
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new ToolError('INPUT_LIMIT', 'History limit must be 1..100.');
+  if (from !== undefined && from !== 'start' && from !== 'end')
+    throw new ToolError('INPUT_LIMIT', 'History from must be "start" or "end".');
+  if (since !== undefined && !Number.isFinite(Date.parse(since))) throw new ToolError('INPUT_LIMIT', 'History since must be a time.');
   const wanted = from === 'end' ? 'backward' : 'forward';
   let position: PagePosition = wanted === 'backward' ? { direction: wanted, offset: 0 } : { direction: wanted, after: 0, offset: 0 };
   if (cursor) {
     position = decodeHistoryCursor(cursor, handle);
-    if (from !== undefined && position.direction !== wanted) throw new Error('Invalid history cursor.');
+    if (from !== undefined && position.direction !== wanted) throw new ToolError('INPUT_LIMIT', 'Invalid history cursor.');
   }
   if (since === undefined) return { ...position, limit, messagesOnly };
   // Stored times have the ISO form, so they can be compared as text. A later year begins with a plus sign, which sorts first.
@@ -311,7 +312,7 @@ function paginateBackward(
   } else if (offset > 0) {
     endIdx = findEventIndexBySequence(sourceEvents, before);
     if (endIdx < 0 || (sourceEvents[endIdx].type !== 'assistant_message' && sourceEvents[endIdx].type !== 'user_message')) {
-      throw new Error('Invalid history cursor.');
+      throw new ToolError('INPUT_LIMIT', 'Invalid history cursor.');
     }
   } else {
     endIdx = findLastEventIndexBefore(sourceEvents, before);

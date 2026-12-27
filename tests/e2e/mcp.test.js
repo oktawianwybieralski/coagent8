@@ -45,7 +45,7 @@ test('MCP stdio exposes unified schema; two fixture turns, public history, fallb
   }
   c.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
   const list = await c.request('tools/list', {});
-  assert.equal(list.result.tools.length, 7);
+  assert.equal(list.result.tools.length, 6);
   assert.ok(list.result.tools.some(x => x.name === 'issue'));
   assert.ok(
     list.result.tools.every(tool => tool.icons === undefined),

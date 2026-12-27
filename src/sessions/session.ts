@@ -467,9 +467,10 @@ export async function closeSession(
 ): Promise<boolean> {
   const locked = await changeSession<boolean>(handle, (s, answers) => {
     if (!s) return { result: false };
-    if (workspace && canonicalPath(s.workspace) !== canonicalPath(workspace)) throw new Error('Session workspace mismatch.');
+    if (workspace && canonicalPath(s.workspace) !== canonicalPath(workspace))
+      throw new ToolError('SESSION_INVALID', 'Session workspace mismatch.');
     if (s.state === 'closed' || (options.onlyUnused && (s.turnCount ?? 0) > 0)) return { result: false };
-    if (active(s, answers)) throw new Error('Cannot close session: busy executing another turn.');
+    if (active(s, answers)) throw new ToolError('SESSION_BUSY', 'Cannot close session: busy executing another turn.');
     s.state = 'closed';
     s.threadId = null;
     s.turnToken = null;
@@ -582,9 +583,9 @@ export function sessionWorkspace(handle: string): string | null {
  */
 export function assertSessionWorkspace(handle: string, workspace: string): void {
   const sanitized = sanitizeHandle(handle);
-  if (!sanitized) throw new Error(`Invalid session handle: '${handle}'.`);
+  if (!sanitized) throw new ToolError('INPUT_LIMIT', `Invalid session handle: '${handle}'.`);
   const stored = sessionWorkspace(sanitized);
-  if (stored && canonicalPath(stored) !== canonicalPath(workspace)) throw new Error('Session workspace mismatch.');
+  if (stored && canonicalPath(stored) !== canonicalPath(workspace)) throw new ToolError('SESSION_INVALID', 'Session workspace mismatch.');
 }
 
 /**
@@ -597,9 +598,12 @@ export function assertSessionWorkspace(handle: string, workspace: string): void 
  * to another live CoAgent8 server process, cancellation is refused rather than
  * signalling a foreign process.
  */
-export async function cancelSession(handle: string, workspace?: string): Promise<{ cancelled: boolean; message: string }> {
+export async function cancelSession(
+  handle: string,
+  workspace?: string,
+): Promise<{ cancelled: boolean; message: string; state?: SessionRecord['state'] }> {
   const sanitized = sanitizeHandle(handle);
-  if (!sanitized) throw new Error(`Invalid session handle: '${handle}'.`);
+  if (!sanitized) throw new ToolError('INPUT_LIMIT', `Invalid session handle: '${handle}'.`);
 
   await openState();
   const stored = readRecord(sanitized);
@@ -608,11 +612,11 @@ export async function cancelSession(handle: string, workspace?: string): Promise
   }
 
   if (workspace && canonicalPath(stored.workspace) !== canonicalPath(workspace)) {
-    throw new Error('Session workspace mismatch.');
+    throw new ToolError('SESSION_INVALID', 'Session workspace mismatch.');
   }
   // Closing releases the turn, so a closed session never has one to cancel.
   if (stored.state === 'closed') {
-    return { cancelled: false, message: `Session '${sanitized}' is closed; nothing to cancel.` };
+    return { cancelled: false, message: `Session '${sanitized}' is closed; nothing to cancel.`, state: stored.state };
   }
 
   const targetToken = stored.turnToken;
@@ -620,15 +624,19 @@ export async function cancelSession(handle: string, workspace?: string): Promise
   // 1. Cancel active execution in this process and wait for clean turn release
   const outcome = executionCanceller ? await executionCanceller(sanitized) : 'none';
   if (outcome === 'timed_out') {
-    throw new Error(`Session '${sanitized}' execution cancellation timed out; active processes may still be running.`);
+    throw new ToolError('TIMEOUT', `Session '${sanitized}' execution cancellation timed out; active processes may still be running.`);
   }
 
   // 2. Validate external process and reset running state under session lock
+  let left: SessionRecord['state'] | undefined;
   const locked = await changeSession<boolean>(sanitized, (s, answers) => {
     if (!s) return { result: false };
 
     if (s.activePid && s.activePid !== process.pid && active(s, answers)) {
-      throw new Error(`Cannot cancel session '${sanitized}': actively running in another CoAgent8 server process (PID ${s.activePid}).`);
+      throw new ToolError(
+        'SESSION_BUSY',
+        `Cannot cancel session '${sanitized}': actively running in another CoAgent8 server process (PID ${s.activePid}).`,
+      );
     }
 
     const release = targetToken ? s.turnToken === targetToken : !s.turnToken && Boolean(s.state === 'running' || s.activePid);
@@ -639,6 +647,7 @@ export async function cancelSession(handle: string, workspace?: string): Promise
       s.activeTurnAt = null;
       s.lastUsedAt = new Date().toISOString();
     }
+    left = s.state;
     return {
       ...(release ? { write: s } : {}),
       result: release,
@@ -652,9 +661,10 @@ export async function cancelSession(handle: string, workspace?: string): Promise
     throw locked.cause instanceof ToolError ? new ToolError(locked.cause.code, message, { cause: locked.cause }) : new Error(message);
   }
 
+  const state = left ? { state: left } : {};
   return outcome === 'settled' || locked.data
-    ? { cancelled: true, message: `Session '${sanitized}' execution cancelled and resources released.` }
-    : { cancelled: false, message: `Session '${sanitized}' has no running turn; nothing to cancel.` };
+    ? { cancelled: true, message: `Session '${sanitized}' execution cancelled and resources released.`, ...state }
+    : { cancelled: false, message: `Session '${sanitized}' has no running turn; nothing to cancel.`, ...state };
 }
 
 /**

@@ -42,7 +42,7 @@ flowchart LR
 | Owner | Responsibility |
 | --- | --- |
 | src/index.ts, src/mcp/stdio-server.ts | Entry dispatch, stdio transport, Node.js requirement and shutdown |
-| src/mcp/server.ts | Seven tools, strict arguments, client roots, human elicitation, workspace resources |
+| src/mcp/server.ts | Six tools, strict arguments, client roots, human elicitation, workspace resources |
 | src/mcp/tools/, src/mcp/result.ts | Task prompts, management and transport result formatting |
 | src/execution/ | Turn lifecycle, routing, model selection and consent orchestration |
 | src/execution/runtime/, runtime primitives | Owned processes, cancellation, decoding and buffer bounds |
@@ -115,11 +115,10 @@ The retired src/constants.ts forwarding module has no compatibility exemption.
 | review | Git review the reviewer reads itself in one turn (REVIEW-002, #282), `scope` (alias `target`), State Envelope and server-derived READY/BLOCKED/NOT_RUN (#284); approved `checks` run by the server first (REVIEW-003); `reviewer_checks` (`none` \| `run`, #296) and `request_id` (async idempotency per workspace) |
 | delegate | Host turn (after consent) that edits the work tree, with `task`, `scope`, `checks`, `request_id` (async idempotency per workspace), `root_handle` and `parent_task`; disjoint writers per work tree under a root budget; observed Git changes reported apart from the answer ([DELEGATE-001w](#write-delegation-delegate-001w)); returns a task handle at once, `wait` and caller wake-up, optional server-owned `loop` ([DELEGATE-001c](#asynchronous-delegation-and-caller-wake-up-delegate-001c)) |
 | doctor | Default model view (cached): per backend its models, efforts, output prices, default and approval need; scope health: installation/auth/profile evidence, server version and runtime build (`version (short digest)`), runtime path, defaults, quotas |
-| session | Workspace-scoped list (`mine`), history or messages only (`from: start|end`, `cursor`, `limit`), a delegation's task record with a progress view (elapsed time against the budget; from a backward history scan of at most 4 pages of 50 events, redacted like diagnostics: the running tool matched by tool id, the latest 10 events and the last assistant text, redacted whole before its end is taken and omitted when only a fragment was read; for a running delegate the files changed so far, by Git status entries compared both ways with the status at its start plus committed paths, no file content read, every Git read lock-free under one 5 s deadline; a part that cannot be read or established is `unavailable`), a root's limits and tasks, close (with optional `delete_history`); continuation uses session_handle |
-| cancel | Stops a known active/abandoned session turn (`session_handle`), a single async task (`task_handle`), idle returns false; or every task of a root (`root_handle`, [parallel workers](#parallel-workers-159-to-162)) |
+| session | Workspace-scoped list (`mine`), history or messages only (`from: start|end`, `cursor`, `limit`), a delegation's task record with a progress view (elapsed time against the budget; from a backward history scan of at most 4 pages of 50 events, redacted like diagnostics: the running tool matched by tool id, the latest 10 events and the last assistant text, redacted whole before its end is taken and omitted when only a fragment was read; for a running delegate the files changed so far, by Git status entries compared both ways with the status at its start plus committed paths, no file content read, every Git read lock-free under one 5 s deadline; a part that cannot be read or established is `unavailable`), a root's limits and tasks, close (with optional `delete_history`), and `action: cancel` (#495, owner decision 2026-12-23), by exactly one handle: a known active or abandoned session turn (`session_handle`), a single async task (`task_handle`), idle returns false, or every task of a root (`root_handle`, [parallel workers](#parallel-workers-159-to-162)); it reports the state each cancelled record then has, `running` when no end was observed. A client's permission for `session` therefore covers cancelling work of any role, and `send` can start turns that edit files. Its errors carry a typed code (`Error [CODE]`); continuation uses session_handle |
 | issue | Fills in the GitHub bug report form link with a sanitized report (`include_doctor` default `true`, CLI versions only) and returns it for review; opens the browser only with `open_browser: true` (the CLI asks first on a terminal, or takes `--open`); does not submit it |
 
-Deprecated analyze/debug/implement and legacy run remain callable, unadvertised.
+Deprecated analyze/debug/implement and legacy run remain callable, unadvertised, as does, for one release, the tool `cancel`, which answers as `session` with `action: cancel`.
 Implement still means advice without edits, an instruction to the agent that is not enforced. Unknown arguments are rejected; there is
 no per-call history or session_mode argument today; delegation task records are read through `session`. Execution tools
 accept output_price_below ([price limit](#price-limit)).
@@ -128,7 +127,7 @@ Client-independent discovery requires no installer or recognized client name.
 Execution results are one Markdown block plus isError, without outputSchema or
 structuredContent: answer or typed error/secured partial answer; backend, resolved
 model, duration, operation count and session state; review verdict when applicable;
-price evidence when the call set a price limit; warnings and fallback workspace. Full doctor, session list/history, cancel and
+price evidence when the call set a price limit; warnings and fallback workspace. Full doctor, session list/history and cancel, and
 issue return structured data; session close is text-only.
 
 The footer duration (`durationMs` / `totalMs` in `ExecutionMeta`) reflects total elapsed
@@ -154,7 +153,7 @@ Session list/history/close and coagent8://sessions resources enforce workspace
 ownership. An absolute workspace_path that no longer exists still names the sessions
 that ran there, so they can be listed, read and closed after the directory was
 deleted; other tools still require an existing directory. Resource history is not
-the paginated session API. Cancel without
+the paginated session API. `session` with `action: cancel` without
 workspace_path remains unscoped; an initial session handle arrives only at return,
 so use host request cancellation during the first call.
 
@@ -2197,7 +2196,7 @@ commands the worker runs before it reports. Shared execution parameters:
 `backend`, `model`, `reasoning_effort`, `output_price_below`,
 `session_handle` (a fix round in the same worker session), `workspace_path`,
 `timeout_ms`. Model consent, price limits, routing and cancellation are the
-existing ones; `cancel` stops a running worker.
+existing ones; `session` with `action: cancel` stops a running worker.
 
 **Preconditions.** The workspace is a Git work tree. Writers of a work tree hold
 disjoint paths ([parallel workers](#parallel-workers-159-to-162)); without a `scope`
@@ -2266,7 +2265,7 @@ claimed before anything else happens.
 
 **Task contract.** Start is `delegate`, inspect is `session` with `action: task` or `root`, continue
 or queue is `session` with `action: send` (for a running or ended task of any role, #330, #477, #494) or
-`delegate` with `session_handle`, and cancel is `cancel`. Task records live in the [database](#where-the-state-is-kept)
+`delegate` with `session_handle`, and cancel is `session` with `action: cancel`. Task records live in the [database](#where-the-state-is-kept)
 and carry `taskHandle`, `rootHandle`, optional `parentTask`, `depth`, `scope`, `sessionHandle`,
 actual backend and model, plus the continuation metadata added for `send` (`loop`, bounded
 `originalTask` up to 256 KiB: the task, the question of a consult or the instructions of a review,
@@ -2341,7 +2340,7 @@ a turn, and after one refused before it starts, for whatever reason, the message
 the reason; so does the end of a task that failed, was cancelled or ran out of time with messages
 waiting. The task closes the list in the same tick in which it sees nothing waiting: a message
 that comes later waits for the task to end and is answered with `SESSION_BUSY`, starting nothing,
-so it cannot undo a `cancel`. A task of another live server process is refused with
+so it cannot undo a cancel. A task of another live server process is refused with
 `SESSION_BUSY`.
 
 For a running `review` that next turn is a new round in the same task (owner decision 2026-12-27, #494),
@@ -2522,7 +2521,7 @@ interrupted, as its record says. A task of a dead server stops counting as runni
 record shows no worker that is still ending (#186). A task whose process tree could not be confirmed
 ended keeps its place in the root until its server ends, like its writer slot, and a cancel reports it as still stopping.
 
-**Cancel.** `cancel` with `root_handle` marks the root cancelled in such a transaction, so no
+**Cancel.** `session` with `action: cancel` and `root_handle` marks the root cancelled in such a transaction, so no
 reservation succeeds from then on, aborts this server's tasks at once, and waits up to 15
 seconds for each to store its evidence and end. Every running delegation also reads its root once
 a second, which reaches other server processes and also stops the checks and reviews of a loop. So
@@ -2541,7 +2540,7 @@ build of an earlier commit does, and must be restarted.
 
 Removed (owner decision 2026-11-24, #212). The calling agent is the coordinator: it starts
 workers with `delegate` and `root_handle`, follows them with `session` and stops one with
-`cancel` ([parallel workers](#parallel-workers-159-to-162)). A call that passes `coordinate`
+its `action: cancel` ([parallel workers](#parallel-workers-159-to-162)). A call that passes `coordinate`
 is refused with that replacement. The gateway, its ledger and the coordinator's turns are gone.
 
 ## Windows per-call containment (WINDOWS-001)
@@ -2789,7 +2788,7 @@ prepare/approve -> acquire writer, register -> execute -> stop descendants
 Today the MCP handler passes the request's abort signal and call budget and
 disposes the budget on return, and `executeDelegation` releases the writer
 when the request ends; asynchronous execution needs task-owned cancellation and
-deadlines, and shutdown and `cancel` await the whole operation, evidence and
+deadlines, and shutdown and a cancel await the whole operation, evidence and
 release included. The writer is never released because the response returned
 or cancellation was requested. After a crash the task is `interrupted`; partial
 changes stay and are inspected before a retry. The writer record is taken over
