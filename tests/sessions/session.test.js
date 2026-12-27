@@ -10,8 +10,7 @@ const { spawn } = require('node:child_process');
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-sessions-session-'));
 process.env.coagent8_DIR = tempDir;
-const tempSessionsFile = path.join(tempDir, 'sessions.json');
-process.env.coagent8_SESSIONS = tempSessionsFile;
+delete process.env.coagent8_SESSIONS;
 
 const {
   createSession,
