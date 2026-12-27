@@ -1570,7 +1570,7 @@ The root parser recognizes the following global flags:
   wrong argument before it stays an error; `mcp` takes it only as its first argument.
 - `--version`, `-v`: displays the current package version and exits with code 0.
 - `--json`: requests machine-readable JSON output on stdout for commands that support
-  structured reporting (`models`, `doctor`, `session`). `setup`, `repair`, `status`,
+  structured reporting (`models`, `doctor`, `session`, `issue`). `setup`, `repair`, `status`,
   `cleanup` and `skills` always print JSON and refuse the flag.
 
 Argument parsing rules:
