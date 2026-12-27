@@ -66,6 +66,9 @@ function createTestEnvironment(base = process.env) {
   env.PATH = [...new Set([path.dirname(process.execPath), ...(git ? [git] : []), ...systemPath(base)])].join(path.delimiter);
   Object.assign(env, {
     [MARKER]: root,
+    // tsx looks for tsconfig.json from the working directory; without it src/ loads without "use strict", and the
+    // V8 coverage offsets that c8 merges by path differ between processes (#496).
+    TSX_TSCONFIG_PATH: path.resolve(__dirname, '../../tsconfig.json'),
     HOME: home,
     USERPROFILE: home,
     APPDATA: path.join(root, 'appdata'),
