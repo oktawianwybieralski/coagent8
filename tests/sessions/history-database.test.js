@@ -102,6 +102,8 @@ function randomTurns(seed) {
 
 test('the database gives the same events, pages, order and cursor positions as the files', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-01T00:00:00Z') });
+  // The fence of the migration stands where the file store makes its folder.
+  fs.rmSync(path.join(process.env.coagent8_DIR, 'history'));
   const stores = [openFileHistory(), state().history];
   for (let seed = 1; seed <= 12; seed++) {
     const handle = newHandle();

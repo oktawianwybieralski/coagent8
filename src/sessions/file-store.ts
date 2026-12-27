@@ -105,6 +105,7 @@ export function openFileStore(dataDir: string): StateStore {
     eraseRemoved: () => Promise.resolve(true),
     // Each record has a file and a lock of its own.
     isStoreFailure: () => false,
+    isCurrent: () => true,
     close: () => {},
   };
 }

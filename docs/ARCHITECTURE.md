@@ -779,11 +779,11 @@ its mark of a starting worker until a later write or the release, and that mark 
 ### Where the state is kept
 
 Sessions, tasks, roots, the claims on a request id (#381) and the history (#382) have two stores
-behind the interface of `src/sessions/record-store.ts`. `state.ts` chooses one for each data directory, once:
+behind the interface of `src/sessions/record-store.ts`. `state-choice.ts` names the store that is in use, and `state.ts` opens it:
 
 - **Files** (`file-store.ts`): one JSON file and one lock for each record, in `sessions/`,
-  `delegations/` and `delegations/roots/`, and the history in `history/`. Every user has this store until their data is
-  migrated (#383), which removes it.
+  `delegations/` and `delegations/roots/`, and the history in `history/`. Every user has this store until the
+  database is switched on for them (#383), which removes it.
 - **SQLite** (`database-store.ts`, next section): one row for each record. It is chosen only
   when `COAGENT8_TEST_STATE=sqlite` and the marker of the test environment,
   `COAGENT8_TEST_ENVIRONMENT`, are both set. The variable alone changes nothing, so it cannot
@@ -806,16 +806,31 @@ or inside `transact`; a refusal commits what it counted before it is thrown. A p
 a new record whose creation depends on others: the file store then takes a lock that the group shares,
 while a transaction keeps every other change out anyway.
 
-`openState()` is the only way to the database; files need no opening. The server awaits it in each call of
-a tool other than `doctor` and `issue`, after the arguments are checked and before a consent form or a
-turn, and at the start of a request that lists or reads resources. Neither the server start nor these two
-tools load `node:sqlite`. A database that cannot be used therefore fails the call with its
-`DatabaseError`; nothing is written to files instead, and the next call tries again, so after a failed
-opening a repaired database needs no restart. Once open, the database stays open until the process ends:
-when its file is moved, deleted or replaced, which only POSIX allows, each read and change of the state
-fails until the same file is back or the server is restarted. `coagent8 session` opens the state in
-the same way. `coagent8 wait` opens it read-only, creates nothing, and reports a failure unless an end
-note answers for the task. The shutdown of the server and the end of both commands close it; an open one
+`openState()` opens the database for every read and change of the state; files need no opening. The server awaits it in each call of
+a tool other than `doctor` and `issue` (also as `run` with `action: "issue"`), after the arguments are checked and before a
+consent form or a turn, and when a resource is read. Neither the server start nor these two tools load `node:sqlite`.
+
+**The first opening moves the data** of 0.8 into the database (see [Moving](#migration-of-the-08-files)), or
+creates an empty database when there is none. Calls that arrive meanwhile join the same opening. A cancelled call ends only its own
+wait; the migration goes on for the others and for the next call. A migration or database that fails, fails the call with
+its error; nothing is written to files instead, and the next call tries again, so no restart is needed.
+The activity file of the waiting call names the format `sqlite`, so that servers which wait for the same
+migration do not wait for each other.
+
+A client asks for lists by itself, so a list moves nothing: `tools/list` and `resources/templates/list` need no state, and
+`resources/list` opens the database only when the migration has finished. Otherwise it shows `coagent8://sessions` alone.
+
+An open database stays open until the process ends, or until it is retired by an export, or moved, deleted or replaced,
+which only POSIX allows. The transaction that notices this fails, and the next call opens the state again: it uses the database
+that is there then, or reports what is wrong. Nothing polls for it.
+
+`coagent8 session` opens the state as the server does. `coagent8 wait` only reads and moves nothing: until a
+database is published it reads the files, after a finished migration a missing database is an error, and each look at the task chooses again, so a wait goes on while the data is
+moved. While the folders are on their way a task that is not found is waited for, until the deadline of the wait. A
+database that cannot be used is tried again for 10 s and then reported, unless an end note answers for the task.
+
+The shutdown of the server and the end of `coagent8 session` first cancel a migration that runs and wait until it has put the folders
+back. Once the database is published the migration can end before its last step, which the next call completes. Then they close the state, as the end of `coagent8 wait` does; an open one
 keeps no process alive.
 
 In the database store:
@@ -826,7 +841,7 @@ In the database store:
 - `updated_at` and `created_at` take the place of the file times for the retention;
 - a record or result over 8 MiB is refused when it is written, so a task whose result is
   longer ends with the short note of `writeFinalTask`;
-- `coagent8_SESSIONS_DIR` has no effect.
+- `coagent8_SESSIONS_DIR` only names the folder of 0.8 whose sessions are moved into the database.
 
 Closing a session with `delete_history` ends with a checkpoint, so that the removed history and task
 texts are neither in the database nor in its log. When another process still reads after 5 s, the
@@ -843,7 +858,8 @@ and histories in either one.
 
 ### Migration of the 0.8 files
 
-No server uses this yet (#383).
+The first call that needs [the state](#where-the-state-is-kept) runs it, where the database is in use. There is no command yet that only migrates
+or exports (#475).
 
 **Reading.** `readLegacyState` (`src/sessions/migration/legacy.ts`) reads the folders `sessions`,
 `delegations` and `history` that 0.8 writes, each given as a path, since they can have other names by then. It
@@ -1007,7 +1023,7 @@ next migration merges that folder into its backup, and the export can then be re
 appears after the database is retired, the export goes on and keeps its files; of two files with one name the newer one is in the folder.
 
 After an export `migrateLegacyState` fails until its caller sets `isAfterExport`, so that a client of the new version
-that is still open does not take the data back. With it, a retired database that is still in its place is moved
+that is still open does not take the data back; its calls fail with that error. With it, a retired database that is still in its place is moved
 aside, and a migration with a new id begins. If that one is undone, the state is `exported` again.
 When the disk is still too full to write that, the file keeps `intent` with the exported state in it, which counts as `exported` as long
 as no folder is moved, there is no database and the data directory is where it was.
@@ -1790,8 +1806,8 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
 An **activity file**, `<data directory>/activity/<pid>-<identity>.json`, shows that a server works.
 Each server writes its own for every admitted `tools/call` and background task and removes it when
 none is left. Its fields are `pid`, `identity` (null when the system does not tell), `active` (the
-count), `updatedAt` and `storage`, the format the server keeps sessions and tasks in (`files-0.8`; a
-record without it means the same). A call that can start a turn is refused when the file cannot be
+count), `updatedAt` and `storage`, the format the server keeps sessions and tasks in (`files-0.8`, or
+`sqlite` with the database; a record without it means `files-0.8`). A call that can start a turn is refused when the file cannot be
 written. Before the VS Code extension writes its `mcp.json` entry for a switched runtime and fires the
 change that makes VS Code restart the server, it decides from these files alone, in its storage and in
 `~/.coagent8`; a file it cannot read counts as work while the process its name gives lives. Servers

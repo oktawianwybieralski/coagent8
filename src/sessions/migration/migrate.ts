@@ -1,5 +1,5 @@
 /**
- * Moves the state of a data directory from the files of 0.8 into its database (#383). The server does not call it yet.
+ * Moves the state of a data directory from the files of 0.8 into its database (#383).
  *
  * @remarks
  * The publication of the database is the one point after which nothing is undone. Why an interrupted

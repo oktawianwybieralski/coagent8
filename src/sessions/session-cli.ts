@@ -176,7 +176,7 @@ export async function runSessionCli(
         return 130;
       }
       const resolvedWorkspace = workspace ? resolveWorkspacePath(workspace) : resolveWorkspacePath();
-      await openState();
+      await openState({ abortSignal: effectiveSignal });
       const sessions = listSessions(resolvedWorkspace).map(publicSessionRecord);
 
       if (effectiveSignal.aborted) {
@@ -199,7 +199,7 @@ export async function runSessionCli(
         return 130;
       }
       const message = error instanceof Error ? error.message : String(error);
-      err.write(`Error: ${redactDiagnostic(message, 256)}\n`);
+      err.write(`Error: ${redactDiagnostic(message)}\n`);
       return 1;
     } finally {
       if (!signal) {
@@ -296,6 +296,7 @@ export async function runSessionCli(
         return 130;
       }
       const resolvedWorkspace = workspace ? resolveWorkspacePath(workspace) : resolveWorkspacePath();
+      await openState({ abortSignal: effectiveSignal });
       const history = await sessionHistory(handle, resolvedWorkspace, cursor, limit);
 
       if (effectiveSignal.aborted) {
@@ -322,7 +323,7 @@ export async function runSessionCli(
         return 130;
       }
       const message = error instanceof Error ? error.message : String(error);
-      err.write(`Error: ${redactDiagnostic(message, 256)}\n`);
+      err.write(`Error: ${redactDiagnostic(message)}\n`);
       return 1;
     } finally {
       if (!signal) {

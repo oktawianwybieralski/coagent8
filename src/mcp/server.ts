@@ -47,7 +47,8 @@ import { canonicalPath } from '../workspace/identity.js';
 import { sanitizeHandle } from '../sessions/identity.js';
 import { beginServerActivity } from '../sessions/activity.js';
 import { getHistory } from '../sessions/history/index.js';
-import { openState } from '../sessions/state.js';
+import type { MoveBounds } from '../sessions/migration/locks.js';
+import { openSettledState, openState, state, type OpenStateOptions } from '../sessions/state.js';
 import { readTask } from '../sessions/tasks.js';
 import { continuedTimeoutMs } from './tools/task-message.js';
 import { composeExecutionCancellation, type ConsentPrompt } from '../execution/controller.js';
@@ -75,12 +76,9 @@ const executionNames = new Set<string>([
   CANONICAL_TOOL_NAMES.RUN,
 ]);
 
-/** Tools that neither read nor change sessions, tasks or roots. */
-const statelessNames = new Set<string>([CANONICAL_TOOL_NAMES.DOCTOR, CANONICAL_TOOL_NAMES.ISSUE]);
-
 /** Opens the state for a resource request, whose error the client shows as it is. */
-async function openStateForResource(): Promise<void> {
-  await openState().catch((cause: Error) => {
+async function openStateForResource(options: OpenStateOptions): Promise<void> {
+  await openState(options).catch((cause: Error) => {
     throw new ToolError(errorCodeOf(cause), redactDiagnostic(cause.message), { cause });
   });
 }
@@ -202,7 +200,7 @@ function recordedTimeoutMs(args: { task_handle?: string }): number | undefined {
   return handle ? continuedTimeoutMs(readTask(handle)) : undefined;
 }
 
-export function createServer(options?: { clock?: MonotonicClock; onToolCall?: () => void }): Server {
+export function createServer(options?: { clock?: MonotonicClock; onToolCall?: () => void; moveBounds?: Partial<MoveBounds> }): Server {
   const serverClock = options?.clock;
   composeExecutionCancellation();
   const server = new Server(
@@ -334,13 +332,15 @@ export function createServer(options?: { clock?: MonotonicClock; onToolCall?: ()
   // Resources show only the sessions of the connection's workspace (client root or server
   // directory), the same scope the session tool enforces.
   server.setRequestHandler(ListResourcesRequestSchema, async () => {
-    await openStateForResource();
     let sessions: ReturnType<typeof listSessions> = [];
-    try {
-      sessions = listSessions((await resolveWorkspace(undefined)).path);
-    } catch (err) {
-      // Without one workspace (several roots, or a home-directory launch) only the index is listed.
-      if (!(err instanceof ToolError && err.code === 'INPUT_LIMIT')) throw err;
+    // A client can list resources by itself, so this moves no data; a read of one tells why there are no sessions.
+    if (await openSettledState()) {
+      try {
+        sessions = listSessions((await resolveWorkspace(undefined)).path);
+      } catch (err) {
+        // Without one workspace (several roots, or a home-directory launch) only the index is listed.
+        if (!(err instanceof ToolError && err.code === 'INPUT_LIMIT') && !state().isStoreFailure(err)) throw err;
+      }
     }
     const resources: Resource[] = [
       {
@@ -371,8 +371,8 @@ export function createServer(options?: { clock?: MonotonicClock; onToolCall?: ()
     return { resourceTemplates };
   });
 
-  server.setRequestHandler(ReadResourceRequestSchema, async request => {
-    await openStateForResource();
+  server.setRequestHandler(ReadResourceRequestSchema, async (request, extra) => {
+    await openStateForResource({ abortSignal: extra.signal, bounds: options?.moveBounds });
     const uri = request.params.uri;
     const workspace = (await resolveWorkspace(undefined)).path;
     if (uri === 'coagent8://sessions') {
@@ -428,11 +428,13 @@ export function createServer(options?: { clock?: MonotonicClock; onToolCall?: ()
       }
       const args = validateToolArguments(request.params.arguments, definition.inputSchema as Schema) as ToolArguments;
       const isSessionSend = name === CANONICAL_TOOL_NAMES.SESSION && args.action === 'send';
-      const startsTurns = isSessionSend || (executionNames.has(name) && !(name === CANONICAL_TOOL_NAMES.RUN && args.action === 'issue'));
+      const isIssue = name === CANONICAL_TOOL_NAMES.ISSUE || (name === CANONICAL_TOOL_NAMES.RUN && args.action === 'issue');
+      const startsTurns = isSessionSend || (executionNames.has(name) && !isIssue);
       // Refused here, before anything is reserved, when no activity file can show the turn (#379).
       endActivity = beginServerActivity({ required: startsTurns });
-      // State that cannot be used is reported here, before a consent form or a turn.
-      if (!statelessNames.has(name)) await openState();
+      // State that cannot be used is reported here, before a consent form or a turn. A readiness check and a bug
+      // report need no state, and have to work when it cannot be opened.
+      if (name !== CANONICAL_TOOL_NAMES.DOCTOR && !isIssue) await openState({ abortSignal: extra.signal, bounds: options?.moveBounds });
 
       switch (name) {
         case CANONICAL_TOOL_NAMES.DOCTOR:

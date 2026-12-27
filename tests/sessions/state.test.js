@@ -10,8 +10,9 @@ const { DatabaseSync } = require('node:sqlite');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-state-'));
 const { DATABASE_FILE } = require('../../src/storage/database.ts');
+const { withProcessLock } = require('../../src/storage/process-lock.ts');
 const { createHistoryWriter } = require('../../src/sessions/history/index.ts');
-const { closeState, openState, state, usesDatabase } = require('../../src/sessions/state.ts');
+const { closeState, isStateOpen, openSettledState, openState, state, stopOpening, usesDatabase } = require('../../src/sessions/state.ts');
 const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
 const { cancelTaskHandle, captureDelegation, startBackgroundTask } = require('../../src/execution/delegation.ts');
 const { runTask } = require('../../src/execution/task.ts');
@@ -81,10 +82,8 @@ test('with the variable in the test environment all state is in the database', a
   const task = taskRecord({ taskHandle: createTaskHandle(), sessionHandle });
   await writeTask(task);
   assert.equal(readTask(task.taskHandle).sessionHandle, sessionHandle);
-  assert.deepEqual(
-    fs.readdirSync(process.env.coagent8_DIR).filter(name => !name.startsWith(DATABASE_FILE)),
-    [],
-  );
+  const folders = fs.readdirSync(process.env.coagent8_DIR, { withFileTypes: true }).filter(entry => entry.isDirectory());
+  assert.deepEqual(folders, [], 'only fences are at the places of the old folders');
   closeState();
   assert.throws(() => state(), /before it was opened/);
   await openState();
@@ -109,6 +108,57 @@ test('a database that cannot be used stays a failure until the cause is gone', a
   }
   await openState();
   assert.equal(getSession(sessionHandle).sessionHandle, sessionHandle);
+});
+
+/** Keeps every migration of the data directory waiting until the returned function is called. */
+async function holdMigration() {
+  let release;
+  let section;
+  const held = new Promise(resolve => {
+    section = withProcessLock(path.join(process.env.coagent8_DIR, 'migration.lock'), () => {
+      resolve();
+      return new Promise(end => (release = end));
+    });
+  });
+  await held;
+  return () => {
+    release();
+    return section;
+  };
+}
+
+test('a cancelled call ends with its own reason while the opening goes on, and the end of the process ends the opening', async () => {
+  const release = await holdMigration();
+  await assert.rejects(openState({ abortSignal: AbortSignal.abort() }), { name: 'ToolError', code: 'ABORTED' });
+  const controller = new AbortController();
+  const cancelled = openState({ abortSignal: controller.signal });
+  const patient = openState();
+  controller.abort(new Error('cancelled by the client'));
+  await assert.rejects(cancelled, { name: 'ToolError', code: 'ABORTED', message: 'cancelled by the client' });
+  assert.equal(isStateOpen(), false);
+  await release();
+  await patient;
+  assert.equal(isStateOpen(), true);
+  closeState();
+
+  fs.rmSync(path.join(process.env.coagent8_DIR, 'migration.json'));
+  const releaseAgain = await holdMigration();
+  const stopped = assert.rejects(openState(), { code: 'ABORTED', message: /shutting down/ });
+  await stopOpening();
+  await stopped;
+  await releaseAgain();
+  await openState();
+});
+
+test('the state is opened for a list only when no data has to be moved', async () => {
+  assert.equal(await openSettledState(), false);
+  assert.deepEqual(fs.readdirSync(process.env.coagent8_DIR), []);
+  await openState();
+  closeState();
+  assert.equal(await openSettledState(), true);
+  closeState();
+  fs.rmSync(path.join(process.env.coagent8_DIR, 'history'));
+  assert.equal(await openSettledState(), false, 'a fence is missing');
 });
 
 test('state that cannot be used refuses a turn with its own error, not with a warning about the sweep', async t => {
@@ -224,7 +274,7 @@ test('wait opens the database only to read, and an end note answers when it cann
   const task = taskRecord({ result: { text: 'the answer', isError: false } });
   const none = await wait(task.taskHandle);
   assert.equal(none.code, 1);
-  assert.match(none.err, /database/);
+  assert.match(none.err, /^No task /);
   assert.deepEqual(fs.readdirSync(process.env.coagent8_DIR), [], 'a wait creates nothing');
 
   await openState();

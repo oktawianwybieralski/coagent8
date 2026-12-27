@@ -181,6 +181,7 @@ export function databaseStore(database: Database): StateStore {
     history: openDatabaseHistory(database, sessions),
     eraseRemoved: () => database.checkpoint(),
     isStoreFailure: err => err instanceof DatabaseError || err instanceof LockTimeoutError,
+    isCurrent: () => !database.isWithdrawn,
     close: () => database.close(),
   };
 }

@@ -3,7 +3,7 @@
  *
  * @remarks
  * A record is a JSON object. Whoever owns it validates it: a store refuses at most what it cannot
- * keep or interpret. Reads are synchronous, because decisions between two awaits rest on them.
+ * keep or interpret. Records are read synchronously, because decisions between two awaits rest on them; histories are not.
  *
  * @packageDocumentation
  */
@@ -110,5 +110,7 @@ export interface StateStore {
   eraseRemoved(): Promise<boolean>;
   /** Whether an error concerns the whole store, so that the same work on another record would fail as well. */
   isStoreFailure(err: unknown): boolean;
+  /** False when a further call has to open the state again, because it can be in another place by now. */
+  isCurrent(): boolean;
   close(): void;
 }

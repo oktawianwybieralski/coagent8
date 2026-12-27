@@ -31,9 +31,13 @@ const {
 const { withFileLock } = require('../../src/storage/lock.ts');
 const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
+const { usesDatabase } = require('../../src/sessions/state.ts');
 const { editRecord, holdRecord, interceptWrites, storeRecord, storedNames, storedRecord } = require('../helpers/records.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+/** With the database a fence stands where the folder with these files was. */
+const inFilesOnly = { skip: usesDatabase() && 'the store has no session files' };
 
 test('atomic file lease replaces .claims directory and prevents race conditions', async () => {
   const resource = path.join(tempDir, 'atomic-lease-test');
@@ -74,7 +78,7 @@ test('stale lease with dead process is atomically reclaimed', async () => {
   assert.ok(!fs.existsSync(leaseFile), 'Lease file must be cleaned up');
 });
 
-test('the session sweep leaves leases to the lease protocol (AUD-P1-9)', async () => {
+test('the session sweep leaves leases to the lease protocol (AUD-P1-9)', inFilesOnly, async () => {
   // The sweep once deleted every dead owner's `.json.lease` by name, outside the token
   // protocol, and could delete a newer lease that replaced it meanwhile. It now reaches
   // leases only through withFileLock on a session record, which verifies the owner.
@@ -218,9 +222,9 @@ test('pruneExpiredSessions removes expired sessions and preserves legacy artifac
     lastUsedAt: twoHoursAndTenMinsAgo,
   });
 
-  // Create an expired busy lock
-  const expiredBusy = path.join(sessionsDir, `${expiredHandle}.busy`);
-  fs.mkdirSync(sessionsDir, { recursive: true });
+  // Create an expired busy lock, in the database store beside the fence that has the place of the folder
+  const expiredBusy = path.join(usesDatabase() ? path.dirname(sessionsDir) : sessionsDir, `${expiredHandle}.busy`);
+  fs.mkdirSync(path.dirname(expiredBusy), { recursive: true });
   fs.writeFileSync(expiredBusy, JSON.stringify({ pid: 9999999, lockedAt: Date.now() - 130 * 60 * 1000 }), 'utf8');
 
   assert.ok(storedRecord(expiredHandle));
@@ -297,7 +301,7 @@ test('active session turn is strictly immune from TTL expiration while executing
   assert.equal(storedRecord(sess.sessionHandle), null, 'Expired idle session record should be removed');
 });
 
-test('dead legacy lock is preserved while the new unique-claim protocol acquires the turn', async () => {
+test('dead legacy lock is preserved while the new unique-claim protocol acquires the turn', inFilesOnly, async () => {
   const sess = await createSession('codex', path.join(tempDir, 'competing-reclaim'));
   const sessionsDir = getSessionsDir();
   const lockFile = path.join(sessionsDir, `${sess.sessionHandle}.json.lock`);
@@ -895,7 +899,7 @@ test('hasActiveServerCalls tracks nested beginServerActivity and ignores dead PI
   assert.equal(files.length, 1);
   const written = JSON.parse(fs.readFileSync(path.join(activityDir, files[0]), 'utf8'));
   assert.equal(written.active, 2);
-  assert.equal(written.storage, 'files-0.8');
+  assert.equal(written.storage, usesDatabase() ? 'sqlite' : 'files-0.8');
   assert.equal(hasActiveServerCalls(dataDir), true);
 
   done1();

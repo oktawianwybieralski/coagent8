@@ -7,8 +7,8 @@ const { once } = require('node:events');
  * Starts a fixture script that answers each message `{ command, ...arguments }` on the Node.js IPC
  * channel with `{ result }` or `{ error }`, and reports once when it is ready. The end of the test kills it.
  */
-async function startWorker(t, script) {
-  const child = fork(script, { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true });
+async function startWorker(t, script, args = []) {
+  const child = fork(script, args, { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true });
   const exited = once(child, 'exit');
   let stdout = '';
   let stderr = '';
@@ -35,6 +35,13 @@ async function startWorker(t, script) {
   await reply();
   return {
     kill,
+    /** The exit code and the signal, once the process has ended. */
+    exited,
+    /** Sends SIGINT as Ctrl+C does; on Windows a message, for which the script raises it itself. */
+    interrupt() {
+      if (process.platform === 'win32') child.send('interrupt');
+      else child.kill('SIGINT');
+    },
     stdout: () => stdout,
     /** Sends a message that has no answer of its own. */
     send: command => void child.send({ command }),

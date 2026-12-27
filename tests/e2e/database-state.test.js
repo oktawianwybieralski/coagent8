@@ -7,54 +7,22 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 
-const { DATABASE_FILE, openDatabase } = require('../../src/storage/database.ts');
-const { connect } = require('../helpers/stdio.cjs');
+const { migrateLegacyState } = require('../../src/sessions/migration/migrate.ts');
+const { DATABASE_FILE } = require('../../src/storage/database.ts');
+const { startStateServer } = require('../helpers/state-server.cjs');
 const { readResult } = require('../helpers/result.cjs');
 
-const SERVER = path.join(__dirname, '..', 'fixtures', 'storage', 'state-server.cjs');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-database-state-'));
 test.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 
-/** A server on a data directory, with `command` in front of its own command line if given. */
-async function serve(t, dataDir, { command = [], ...env } = {}) {
-  const capture = path.join(fs.mkdtempSync(path.join(root, 'turn-')), 'capture.json');
-  const [executable, ...args] = [...command, process.execPath, SERVER];
-  const client = connect(executable, args, {
-    env: {
-      ...process.env,
-      coagent8_DIR: dataDir,
-      COAGENT8_TEST_STATE: 'sqlite',
-      coagent8_FIXTURE_CAPTURE: capture,
-      ...env,
-    },
-  });
-  t.after(client.cleanup);
-  await client.request('initialize', {
-    protocolVersion: '2025-11-25',
-    capabilities: {},
-    clientInfo: { name: 'fixture-client', version: '1' },
-  });
-  client.proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
-  const call = async (name, args) => (await client.request('tools/call', { name, arguments: args })).result;
-  return {
-    request: client.request,
-    call,
-    consult: () => call('consult', { proposal: 'a question', backend: 'agy', workspace_path: root }),
-    turnStarted: () => fs.existsSync(capture),
-    /** Ends the server as a client does, and returns what it wrote to stderr. */
-    async end() {
-      client.proc.stdin.end();
-      await client.waitForExit(20_000);
-      return client.getStderr();
-    },
-  };
-}
+const serve = (t, dataDir, options) => startStateServer(t, root, dataDir, options);
 
 const newDirectory = () => fs.mkdtempSync(path.join(root, 'data-'));
+const hasSessionsFolder = dataDir => fs.statSync(path.join(dataDir, 'sessions'), { throwIfNoEntry: false })?.isDirectory() ?? false;
 const fileOf = dataDir => path.join(dataDir, DATABASE_FILE);
 async function directoryWithDatabase() {
   const dataDir = newDirectory();
-  (await openDatabase(dataDir)).close();
+  await migrateLegacyState(dataDir, path.join(dataDir, 'sessions'));
   return dataDir;
 }
 
@@ -85,7 +53,7 @@ test('the server loads and creates the database at the first call that needs sta
   assert.equal(answer.isError, false, JSON.stringify(answer));
   assert.equal(first.turnStarted(), true);
   assert.match(await first.end(), /sqlite loaded: true/);
-  assert.equal(fs.existsSync(path.join(dataDir, 'sessions')), false);
+  assert.equal(hasSessionsFolder(dataDir), false);
 
   const second = await serve(t, dataDir);
   const { sessionHandle } = readResult(answer);
@@ -101,7 +69,7 @@ test('a damaged database is reported at the first state call and not changed', a
   await assertRefusal(server, 'PROTOCOL_ERROR', /is damaged\. CoAgent8 did not repair or replace it\./);
   await server.end();
   assert.equal(fs.readFileSync(fileOf(dataDir), 'utf8'), 'not a database');
-  assert.equal(fs.existsSync(path.join(dataDir, 'sessions')), false, 'no session went to files instead');
+  assert.equal(hasSessionsFolder(dataDir), false, 'no session went to files instead');
 });
 
 test('a newer database is reported, and used once its version fits again', async t => {

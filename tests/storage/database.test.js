@@ -761,7 +761,7 @@ test('an open connection refuses a file that was moved, deleted or replaced', { 
   const moved = isRefusal(
     'missing',
     'PROCESS_ERROR',
-    /was moved, deleted or replaced while it was open.*-wal and -shm files there belong to the old file: keep them only if you put that same file back, otherwise move them away/,
+    /was moved, deleted or replaced while it was open.* A later call opens the file that is there by then\. Only if you put another file/,
   );
   const changes = {
     moved: file => fs.renameSync(file, `${file}.old`),
@@ -966,6 +966,10 @@ test('errors of the file system and of SQLite have a defined form', () => {
     assert.equal(mapped.cause, err);
     assert.ok(!redactDiagnostic(mapped).includes(os.homedir()), 'the shown text does not name the home directory');
   }
+  assert.match(
+    toDatabaseError(sqlite(1032), file).message,
+    /A later call opens the file .* Only if you put another file .* move the -wal and -shm files/,
+  );
   const other = new Error('of the caller');
   assert.equal(toDatabaseError(other, file), other);
 });
