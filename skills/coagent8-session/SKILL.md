@@ -16,7 +16,6 @@ description: List CoAgent8 sessions, read a session's history, close a session o
   - `consult`: goes on in its session, or in a fresh one seeded with the question.
   - `review`: a new round. The target is collected and the checks run again, the reviewer gets the instructions, your messages and the results with P1 or P2 findings from the last round that judged the whole change on, and only the new verdict counts. In a running task the result keeps the earlier rounds, and checks approved at its start are not asked about again.
   - A synchronous call has no task; continue it with `session_handle`.
-  - A client's permission for `session` also covers these turns, including those that edit files.
 - Continue: call consult, review or delegate again with the same `session_handle`. That
   keeps the other agent's context; a call without it starts from nothing. A
   review on Claude Code or agy is the exception: a review normally runs in a new
@@ -25,8 +24,9 @@ description: List CoAgent8 sessions, read a session's history, close a session o
   to stop the running turn (the session is not closed), `task_handle` to stop one
   async task, or `root_handle` to stop every delegated agent of that root and block
   new starts in it. Read the `state` in the answer: `running` means the end was not
-  observed yet. A client's permission for `session` also covers this cancel, of work
-  of any role.
+  observed yet.
+- Permission: a client's permission for `session` also covers cancel, of work of
+  any role, and the turns `send` starts, including those that edit files.
 - Root: call `session` with `action: root` and the `root_handle` to see the limits,
   what they used and the state of each delegated task.
 - Close: call `session` with `action: close` when the conversation is finished.

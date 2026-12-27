@@ -82,6 +82,13 @@ test('session action cancel needs no workspace_path with several client roots, a
   }
 });
 
+test('a session cancel takes an empty handle as one that was not passed (#495)', async () => {
+  const { sessionHandle } = await createSession('agy', workspaceDir('empty'));
+  const result = await handleSession({ action: 'cancel', session_handle: sessionHandle, task_handle: '' });
+  assert.equal(result.structuredContent.sessionHandle, sessionHandle);
+  assert.equal(result.structuredContent.cancelled, false);
+});
+
 test('session errors have a typed code (#495)', async () => {
   const workspace = workspaceDir('typed');
   const other = workspaceDir('typed-other');

@@ -557,7 +557,8 @@ export function captureDelegation(sessionHandle: string): (waitMs?: number) => P
  * @param taskHandle - Task handle to cancel.
  * @param workspace - Optional workspace path; rejects mismatches against the recorded task workspace.
  * @returns Cancellation status and human-readable summary.
- * @throws `INPUT_LIMIT` for a malformed handle, or an error when the workspace mismatches or another live server owns the task.
+ * @throws `INPUT_LIMIT` for a malformed handle, `SESSION_INVALID` when the workspace mismatches, `SESSION_BUSY` when
+ * another live server owns the task.
  */
 export async function cancelTaskHandle(taskHandle: string, workspace?: string): Promise<{ cancelled: boolean; message: string }> {
   if (!/^task_[a-f0-9]{32}$/.test(taskHandle)) {
@@ -568,7 +569,7 @@ export async function cancelTaskHandle(taskHandle: string, workspace?: string): 
   const recorded = active ? null : readTask(taskHandle);
   const taskWorkspace = active?.workspace ?? recorded?.workspace;
   if (workspace && taskWorkspace && canonicalPath(taskWorkspace) !== canonicalPath(workspace)) {
-    throw new Error('Task workspace mismatch.');
+    throw new ToolError('SESSION_INVALID', 'Task workspace mismatch.');
   }
   if (active) {
     active.controller.abort();
@@ -589,7 +590,10 @@ export async function cancelTaskHandle(taskHandle: string, workspace?: string): 
     return { cancelled: false, message: `Task '${taskHandle}' already ended (${recorded.state}); nothing to cancel.` };
   }
   if (recorded.serverPid !== process.pid && isRecordedProcessAlive(recorded.serverPid, recorded.serverIdentity)) {
-    throw new Error(`Cannot cancel task '${taskHandle}': actively running in another CoAgent8 server process (PID ${recorded.serverPid}).`);
+    throw new ToolError(
+      'SESSION_BUSY',
+      `Cannot cancel task '${taskHandle}': actively running in another CoAgent8 server process (PID ${recorded.serverPid}).`,
+    );
   }
   if (recorded.sessionHandle) return cancelSession(recorded.sessionHandle, workspace);
   return { cancelled: false, message: `Task '${taskHandle}' has no active local controller; nothing to cancel.` };

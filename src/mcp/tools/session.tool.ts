@@ -38,7 +38,6 @@ import {
 import type { DelegationTask } from '../../sessions/task-record.js';
 import { isRootTaskActive, readRoot, rootGraceMinutes, rootNow, rootRunningMs, runningTasks } from '../../sessions/roots.js';
 import type { RootTask } from '../../sessions/root-record.js';
-import { canonicalPath } from '../../workspace/identity.js';
 import type { SessionRecord } from '../../sessions/types.js';
 import { handleSendTaskMessage, type SendTaskMessageOptions } from './task-message.js';
 
@@ -554,22 +553,6 @@ function observedCancel(result: { cancelled: boolean; message: string }, subject
   return { cancelled: false, message: `${subject} was not cancelled: ${ends}.` };
 }
 
-/** Cancels a task; its refusals get the code that the state of the record explains. */
-async function cancelTask(taskHandle: string, workspace?: string) {
-  try {
-    return await cancelTaskHandle(taskHandle, workspace);
-  } catch (err) {
-    if (err instanceof ToolError) throw err;
-    const { message } = err as Error;
-    const task = readTask(taskHandle);
-    if (workspace && task && canonicalPath(task.workspace) !== canonicalPath(workspace)) {
-      throw new ToolError('SESSION_INVALID', message, { cause: err });
-    }
-    if (task?.state === 'running' && task.serverPid !== process.pid) throw new ToolError('SESSION_BUSY', message, { cause: err });
-    throw err;
-  }
-}
-
 /**
  * Cancels the active turn of a session or running background task owned by this CoAgent8 server
  * process (`activePid`), cancels a root, or reclaims a stale turn lease from a dead server process.
@@ -581,15 +564,16 @@ export async function handleCancelSession(args: {
   root_handle?: string;
   workspace_path?: string;
 }) {
-  const handles = [args?.session_handle, args?.task_handle, args?.root_handle].filter(handle => handle !== undefined);
-  if (handles.length !== 1 || typeof handles[0] !== 'string' || !handles[0]) {
+  // An empty string is a handle that was not passed.
+  const handles = [args?.session_handle, args?.task_handle, args?.root_handle].filter(Boolean);
+  if (handles.length !== 1 || typeof handles[0] !== 'string') {
     throw new ToolError('INPUT_LIMIT', 'Validation Error: pass exactly one of task_handle, session_handle or root_handle.');
   }
   if (args.root_handle) return cancelRootHandle(args.root_handle);
   const workspace = args.workspace_path ? resolveWorkspacePath(args.workspace_path) : undefined;
   if (args.task_handle) {
     const taskHandle = args.task_handle;
-    const requested = await cancelTask(taskHandle, workspace);
+    const requested = await cancelTaskHandle(taskHandle, workspace);
     const state = readTaskState(taskHandle);
     const result = observedCancel(requested, `Task '${taskHandle}'`, state ? [{ taskHandle, state }] : []);
     return {

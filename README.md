@@ -367,7 +367,7 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   `coagent8://sessions/{id}/history` show the connection's workspace only.
 - A session handle expires after two hours without use (or, for a `rate_limited`
   task with a reset time, after `resumeAfter` capped at eight days plus two
-  hours); a closed session reports that it is closed on a follow-up or `session` with `action: cancel`,
+  hours); a closed session reports that it is closed on a follow-up or a cancel,
   while its history stays readable until deleted. The history archive is best
   effort: up to 10 MiB per session and 100 MiB in total, old archives removed
   after seven days. `coagent8_HISTORY=off` stops new archives only: stored
