@@ -34,4 +34,4 @@ description: List CoAgent8 sessions, read a session's history, close a session o
 
 The handle is in the footer of every consult, review or delegate result. Pass
 `workspace_path` only when the session belongs to a different repository than
-the current workspace. See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#session) for the full parameter reference.
+the current workspace, or when the client has several roots (`cancel` needs none). See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#session) for the full parameter reference.

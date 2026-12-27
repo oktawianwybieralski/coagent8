@@ -4,8 +4,8 @@
  *
  * @remarks
  * The order is: Git work tree check, writer slot, snapshot, turns, snapshot, release. The slot
- * is taken before consent and session acquisition, so a second writer is refused before it
- * asks the user anything. The second snapshot runs after failed, cancelled and timed-out turns
+ * is taken before the approval of checks or a model and before session acquisition, so a second
+ * writer is refused before it asks for either approval. The second snapshot runs after failed, cancelled and timed-out turns
  * too, with its own Git deadlines instead of the call's spent budget; a failed snapshot is
  * reported in the result instead of replacing it, and so is a failed release.
  *

@@ -495,7 +495,7 @@ function rootReport(handle: unknown) {
   };
 }
 
-/** Tasks of a cancelled root listed one by one, so a large root does not fill the answer. */
+/** Tasks listed with their states in the answer of a root cancel. */
 const CANCEL_LISTED_TASKS = 30;
 
 /** A cancelled task and the state its record has afterwards. */
@@ -564,7 +564,7 @@ export async function handleCancelSession(args: {
   root_handle?: string;
   workspace_path?: string;
 }) {
-  // An empty string is a handle that was not passed.
+  // For a direct caller an empty string is a handle that was not passed; MCP refuses it before this.
   const handles = [args?.session_handle, args?.task_handle, args?.root_handle].filter(Boolean);
   if (handles.length !== 1 || typeof handles[0] !== 'string') {
     throw new ToolError('INPUT_LIMIT', 'Validation Error: pass exactly one of task_handle, session_handle or root_handle.');

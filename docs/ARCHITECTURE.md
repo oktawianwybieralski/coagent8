@@ -112,10 +112,10 @@ The retired src/constants.ts forwarding module has no compatibility exemption.
 | Tool | Contract |
 | --- | --- |
 | consult | Plain second opinion; proposal required, optional `task_type` (`architecture`, `debug`, `implementation`), `context_files` (alias `file_paths`), `specific_questions` and `request_id` (async idempotency per workspace) |
-| review | Git review the reviewer reads itself in one turn (REVIEW-002, #282), `scope` (alias `target`), State Envelope and server-derived READY/BLOCKED/NOT_RUN (#284); approved `checks` run by the server first (REVIEW-003); `reviewer_checks` (`none` \| `run`, #296) and `request_id` (async idempotency per workspace) |
+| review | Git review the reviewer reads itself (REVIEW-002, #282), partial coverage continued in further turns of the same session, `scope` (alias `target`), State Envelope and server-derived READY/BLOCKED/NOT_RUN (#284); approved `checks` run by the server first (REVIEW-003); `reviewer_checks` (`none` \| `run`, #296) and `request_id` (async idempotency per workspace) |
 | delegate | Host turn (after consent) that edits the work tree, with `task`, `scope`, `checks`, `request_id` (async idempotency per workspace), `root_handle` and `parent_task`; disjoint writers per work tree under a root budget; observed Git changes reported apart from the answer ([DELEGATE-001w](#write-delegation-delegate-001w)); returns a task handle at once, `wait` and caller wake-up, optional server-owned `loop` ([DELEGATE-001c](#asynchronous-delegation-and-caller-wake-up-delegate-001c)) |
 | doctor | Default model view (cached): per backend its models, efforts, output prices, default and approval need; scope health: installation/auth/profile evidence, server version and runtime build (`version (short digest)`), runtime path, defaults, quotas |
-| session | Workspace-scoped list (`mine`), history or messages only (`from: start|end`, `cursor`, `limit`), a delegation's task record with a progress view (elapsed time against the budget; from a backward history scan of at most 4 pages of 50 events, redacted like diagnostics: the running tool matched by tool id, the latest 10 events and the last assistant text, redacted whole before its end is taken and omitted when only a fragment was read; for a running delegate the files changed so far, by Git status entries compared both ways with the status at its start plus committed paths, no file content read, every Git read lock-free under one 5 s deadline; a part that cannot be read or established is `unavailable`), a root's limits and tasks, close (with optional `delete_history`), and `action: cancel` (#495, owner decision 2026-12-23), by exactly one handle: a known active or abandoned session turn (`session_handle`), a single async task (`task_handle`), idle returns false, or every task of a root (`root_handle`, [parallel workers](#parallel-workers-159-to-162)); it reports the state each cancelled record then has, `running` when no end was observed. `action: send` hands a follow-up message to a running or ended task by its `task_handle`; a synchronous call leaves no task and is continued with its `session_handle`. A client's permission for `session` therefore covers cancelling work of any role, and `send` can start turns that edit files. Its errors carry a typed code (`Error [CODE]`) |
+| session | Workspace-scoped list (`mine`), history or messages only (`from: start|end`, `cursor`, `limit`), a delegation's task record with a progress view (elapsed time against the budget; from a backward history scan of at most 4 pages of 50 events, redacted like diagnostics: the running tool matched by tool id, the latest 10 events and the last assistant text, redacted whole before its end is taken and omitted when only a fragment was read; for a running delegate the files changed so far, by Git status entries compared both ways with the status at its start plus committed paths when this server runs the task, else the uncommitted paths, no file content read, every Git read lock-free under one 5 s deadline; a part that cannot be read or established is `unavailable`), a root's limits and tasks, close (with optional `delete_history`), and `action: cancel` (#495, owner decision 2026-12-23), by exactly one handle: a known active or abandoned session turn (`session_handle`), a single async task (`task_handle`), idle returns false, or every task of a root (`root_handle`, [parallel workers](#parallel-workers-159-to-162)); it reports the state each cancelled record then has, `running` when no end was observed. `action: send` hands a follow-up message to a running or ended task by its `task_handle`; a synchronous call leaves no task and is continued with its `session_handle`. A client's permission for `session` therefore covers cancelling work of any role, and `send` can start turns that edit files. A refused or failed call carries a typed code (`Error [CODE]`) |
 | issue | Fills in the GitHub bug report form link with a sanitized report (`include_doctor` default `true`, CLI versions only) and returns it for review; opens the browser only with `open_browser: true` (the CLI asks first on a terminal, or takes `--open`); does not submit it |
 
 Deprecated analyze/debug/implement and legacy run remain callable, unadvertised, as does, for one release, the tool `cancel`, which answers as `session` with `action: cancel`.
@@ -124,10 +124,10 @@ no per-call history or session_mode argument today; delegation task records are 
 accept output_price_below ([price limit](#price-limit)).
 Client-independent discovery requires no installer or recognized client name.
 
-Execution results are one Markdown block plus isError, without outputSchema or
+Synchronous execution results are one Markdown block plus isError, without outputSchema or
 structuredContent: answer or typed error/secured partial answer; backend, resolved
 model, duration, operation count and session state; review verdict when applicable;
-price evidence when the call set a price limit; warnings and fallback workspace. Full doctor, session list/history and cancel, and
+price evidence when the call set a price limit; warnings and fallback workspace. An asynchronous start returns structured data with the handles. Full doctor, session list/history and cancel, and
 issue return structured data; session close is text-only.
 
 The footer duration (`durationMs` / `totalMs` in `ExecutionMeta`) reflects total elapsed
@@ -589,7 +589,7 @@ and adds a non-blocking warning naming at most three redacted paths as written w
 existing regular files absent from the reviewer's copy (mapped against the repository root in a
 snapshot, or against the workspace without a snapshot) so callers can pass the text inline when
 needed (#333). The reviewer
-reads the change and any other file with its own tools, in one turn and one session however large
+reads the change and any other file with its own tools, in one session however large
 the change is; nothing splits it, and COVERAGE: PARTIAL still blocks. A reviewer may still stop
 before it has read everything (Codex did after 146 s on 83 files, 2026-12-02), so a turn that ends
 with the reviewer's own PARTIAL coverage, completed and without denied access, is continued in the
@@ -2785,16 +2785,16 @@ prepare/approve -> acquire writer, register -> execute -> stop descendants
   -> capture Git evidence -> persist result -> release writer -> notify
 ~~~
 
-Today the MCP handler passes the request's abort signal and call budget and
-disposes the budget on return, and `executeDelegation` releases the writer
-when the request ends; asynchronous execution needs task-owned cancellation and
-deadlines, and shutdown and a cancel await the whole operation, evidence and
-release included. The writer is never released because the response returned
-or cancellation was requested. After a crash the task is `interrupted`; partial
-changes stay and are inspected before a retry. The writer record is taken over
-only when the previous writer cannot continue: today a record whose server
-process is gone is taken over, which on Windows assumes that no descendant
-survived (`WINDOWS-001b-e`).
+In an asynchronous call the request's abort signal and call budget cover only the
+start: once the first turn runs, the task owns its cancellation and deadline.
+Shutdown awaits the whole operation, evidence and release included. A cancel waits
+a bounded time and says so when the final state is not stored by then. The writer is never released because
+the response returned or cancellation was requested. After a crash the task is
+`interrupted`; partial changes stay and are inspected before a retry. The writer
+record is taken over only when the previous writer cannot continue: a record whose
+server process is gone is not taken over while a worker start was not finished or
+a POSIX process group of its worker still lives. On Windows the job helper ends a
+worker's descendants with its server.
 
 **Caller identity (`001b`).** The task records the caller's session or thread id,
 from an inherited variable or an explicit argument. Claude Code sets

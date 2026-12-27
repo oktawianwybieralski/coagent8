@@ -11,8 +11,9 @@ export const CANONICAL_TOOL_NAMES = {
   SESSION: 'session',
   ISSUE: 'issue',
   DELEGATE: 'delegate',
-  // Deprecated legacy aliases maintained through 1.0.x; removal planned for v1.1.0
+  // Deprecated, callable for one release (#495).
   CANCEL: 'cancel',
+  // Deprecated legacy aliases maintained through 1.0.x; removal planned for v1.1.0
   ANALYZE: 'analyze',
   DEBUG: 'debug',
   IMPLEMENT: 'implement',

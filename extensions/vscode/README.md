@@ -96,7 +96,7 @@ reported only when the snapshot or its completeness changed.
 | Tool | Purpose |
 | --- | --- |
 | `consult` | A second opinion on a question, design, plan or bug; optional architecture, debugging or implementation analysis; synchronous by default, or `mode: "async"` for a task handle |
-| `review` | An independent review of Git changes with a verdict CoAgent8 derives; large changes in parts, optional pre-turn `checks`, and `mode: "async"` for a task handle |
+| `review` | An independent review of Git changes with a verdict CoAgent8 derives; optional pre-turn `checks`, and `mode: "async"` for a task handle |
 | `delegate` | Hand a code change in a Git work tree to another agent, optionally with `scope` paths, `checks` and a review loop; returns a task handle by default (`mode: "sync"` waits instead) |
 | `doctor` | Models, efforts, prices and approval per backend; installation, sign-in and quota with `scope: "health"` |
 | `session` | List the workspace's sessions, page a session's history (`cursor` and `limit`), read a delegation's task (`action: "task"`) or close a session; a closed session reports that it is closed on a follow-up or a cancel, while its history stays readable; with `action: cancel` stop a session's running turn (interrupt where the CLI supports it, then end the CLI process), one async task, or every delegated worker of a `root_handle`. A permission for `session` covers these cancels, of work of any role, and `send`, which can start turns that edit files |

@@ -2,7 +2,7 @@
  * Live acceptance scenarios N2-N4 through the installed runtime (ACCEPT-001a2, row 2.17).
  *
  * @remarks
- * Every scenario talks MCP to `node <installed entry> mcp`, so it exercises the packaged
+ * Every scenario but `n2_quiet`, which only reports NOT_RUN, talks MCP to `node <installed entry> mcp`, so it exercises the packaged
  * runtime and the real backend CLIs the way a client does. Assertions check structure and
  * server behavior, never the wording of a model's answer beyond a nonce it is asked to
  * repeat. A review's verdict is recorded, not asserted: transport smoke does not prove
