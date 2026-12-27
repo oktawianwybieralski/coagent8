@@ -315,7 +315,8 @@ export async function runCli(
 
   // Blocks until a delegation finishes; a client runs it as a background command.
   if (cmd === 'wait') {
-    await ensureDirectRuntimeLease();
+    // A call for the usage writes nothing, so it takes no lease.
+    if (!rest.some(arg => arg === '--help' || arg === '-h')) await ensureDirectRuntimeLease();
     return await runWaitCli(
       rest,
       streams.stdout as unknown as NodeJS.WritableStream,

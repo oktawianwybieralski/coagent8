@@ -1543,8 +1543,8 @@ Bare invocation and transport routing follow owner decision Option D
 ### Dispatch and lazy loading boundaries
 
 Root dispatch enforces strict isolation to prevent unnecessary initialization overhead:
-- `--help` / `-h` and `--version` / `-v` do not load the setup bundle (`setup.cjs`) or start the MCP server. The entry
-  imports the server (`stdio-server.ts`) and the diagnostic and session commands statically.
+- The root `--help` / `-h` and `--version` / `-v` do not load the setup bundle (`setup.cjs`) or start the MCP server. The
+  entry imports the server (`stdio-server.ts`) and the diagnostic and session commands statically.
 - `coagent8 mcp` loads the MCP transport and execution pipeline, but never loads the
   optional setup bundle.
 - Information commands (`models`, `doctor`, `session`) do not load `setup.cjs` or start the MCP server.
@@ -1562,12 +1562,16 @@ Root dispatch enforces strict isolation to prevent unnecessary initialization ov
 ### Global flags and argument parsing
 
 The root parser recognizes the following global flags:
-- `--help`, `-h`: displays command usage and exits with code 0. When passed alongside
-  a recognized subcommand, displays that command's help.
+- `--help`, `-h`: displays command usage and exits with code 0. When passed after
+  a recognized subcommand, displays that command's help on stdout. For `setup`,
+  `repair`, `status`, `cleanup`, `skills`, `runtime`, `data` and `wait` it does so anywhere
+  after the command, whatever the other arguments are, and the call runs, changes and probes
+  nothing. `models`, `doctor`, `session` and `issue` read their arguments in order, so a
+  wrong argument before it stays an error; `mcp` takes it only as its first argument.
 - `--version`, `-v`: displays the current package version and exits with code 0.
 - `--json`: requests machine-readable JSON output on stdout for commands that support
-  structured reporting (`models`, `doctor`, `session`, `setup`, `status`, `cleanup`,
-  `skills`).
+  structured reporting (`models`, `doctor`, `session`, `issue`). `setup`, `repair`, `status`,
+  `cleanup` and `skills` always print JSON and refuse the flag.
 
 Argument parsing rules:
 - Options accepting values support both space-separated (`--flag value`) and
@@ -1695,7 +1699,7 @@ coagent8 session list
 coagent8 session history syn_sess_5aaa080be2d8f37fb564ca08 --limit 10
 
 # Check client registration status (JSON output)
-coagent8 status --clients=codex,claude,agy --json
+coagent8 status --clients=codex,claude,agy
 
 # Preview cleanup of owned registrations and skills
 coagent8 cleanup --clients=codex

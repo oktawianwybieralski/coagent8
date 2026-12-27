@@ -51,10 +51,10 @@ async function find(handle: string): Promise<DelegationTask | null | undefined> 
 /**
  * Runs the command.
  * @param args - Arguments after `wait`.
- * @param out - Receives the result.
- * @param err - Receives usage and failures.
+ * @param out - Receives the result or the usage.
+ * @param err - Receives the usage after a wrong argument, and failures.
  * @param signal - Stops waiting; the worker is not affected.
- * @returns 0 when the worker completed; 1 when it failed, stopped at a provider's limit
+ * @returns 0 when the worker completed or the usage was asked for; 1 when it failed, stopped at a provider's limit
  * (`rate_limited`, final like `failed`), was cancelled or the wait timed out; and 2 for a usage error.
  */
 export async function runWaitCli(
@@ -63,6 +63,11 @@ export async function runWaitCli(
   err: NodeJS.WritableStream = process.stderr,
   signal?: AbortSignal,
 ): Promise<number> {
+  // Answered before any argument is read: a value or a wrong argument next to it has no effect.
+  if (args.some(arg => arg === '--help' || arg === '-h')) {
+    out.write(`${USAGE}\n`);
+    return 0;
+  }
   let handle: string | undefined;
   let timeoutMs = DEFAULT_TIMEOUT_MS;
   for (let i = 0; i < args.length; i++) {
