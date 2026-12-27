@@ -532,6 +532,42 @@ test('delete_history keeps the newer record that an export of another data direc
   assert.ok(text.includes(`${record} (${STAYS})`), text);
 });
 
+test('delete_history names the record in the older backup too, after the other data directory has exported', async () => {
+  const { one, two } = await createReadBefore();
+  const backup = path.join(`${two.sessionsDir}.backup-0.8-${readIntent(one.dataDir).id}`, `${HANDLE}.json`);
+  await exportState(one);
+  await useState(two.dataDir);
+  const { text } = await closeWithHistory(HANDLE);
+  for (const file of [path.join(two.sessionsDir, `${HANDLE}.json`), backup]) {
+    assert.ok(text.includes(`${file} (${STAYS})`), text);
+    assert.equal(fs.existsSync(file), true);
+  }
+});
+
+test('sessions from the backup of another data directory are said to be from there, and nothing advises to delete its files', async () => {
+  const { one, two } = createSharing();
+  await migrate(one);
+  const backup = `${two.sessionsDir}.backup-0.8-${readIntent(one.dataDir).id}`;
+  process.env.coagent8_SESSIONS_DIR = two.sessionsDir;
+  const print = async (...args) => {
+    let out = '';
+    const sink = { write: text => (out += text) };
+    assert.equal(await runDataCli(['migrate', ...args, `--data-dir=${two.dataDir}`], sink, sink), 0, out);
+    return out;
+  };
+  const texts = [await print(), await print('--apply')];
+  for (const [index, verb] of ['will be read', 'were read'].entries()) {
+    const said = `The sessions of ${redactHomePath(two.sessionsDir)} ${verb} from the backup ${redactHomePath(backup)}. `;
+    assert.ok(texts[index].includes(said), texts[index]);
+  }
+  texts.push(await print(), (await dataSummary(two.dataDir)).join('\n'));
+  delete process.env.coagent8_SESSIONS_DIR;
+  for (const text of texts) {
+    assert.match(text, /Another data directory has moved them into its own database, so newer states there are not taken over/);
+    assert.doesNotMatch(text, /Delete them/);
+  }
+});
+
 test('a second migration names the folder that it does not read again, before and after it', async () => {
   const { one, two } = await createReadBefore();
   await exportState(two);

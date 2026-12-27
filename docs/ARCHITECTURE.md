@@ -826,7 +826,7 @@ moved. While the folders are on their way a task that is not found is waited for
 database that cannot be used is tried again for 10 s and then reported, unless an end note answers for the task.
 
 The shutdown of the server and the end of `coagent8 session` first cancel a migration that runs and wait until it has put the folders
-back. Once the database is published the migration can end before its last step, which the next call completes. Then they close the state, as the end of `coagent8 wait` does; an open one
+back. A call that arrives after that begins no other one and fails with `ABORTED`. Once the database is published the migration can end before its last step, which the next call completes. Then they close the state, as the end of `coagent8 wait` does; an open one
 keeps no process alive.
 
 In the database:
@@ -966,6 +966,8 @@ imported as well.
   was closed or removed in the new version does not come back. One that was interrupted before the publication still has to read what `others` has and `previous.others` has not.
   File times cannot tell what is new there, since an export gives a file the time of its last use. The preview and the result name each folder that is not read
   again: what was written there since then is not taken over. Nothing is looked at there, so the folder can be deleted.
+- When its sessions come from the backup of another data directory, the preview and the result name that backup. While a fence stands there, no text
+  advises to delete the files.
 - A folder of another name inside the data directory is noted by its whole path like any other, so it is not found again after the data directory was renamed.
 - A variable that names the data directory, a folder that contains it or one inside the three folders is refused.
 
@@ -1005,6 +1007,8 @@ What cannot be removed is named in a warning, and the next process tries again. 
 - Folders `.export-0.8-<id>` of these ids go too: an export that was taken back and then stopped leaves them.
 - An ended backup gets the name `.expired-0.8-` before its content is deleted, so that no migration takes what a stopped process left of
   it for old data. The retired database of a migration goes last, after its `-wal` and `-shm`, since it tells whose the backups are.
+- `doctor` and `coagent8 data migrate --apply` name every backup and retired database that ends with its last day, those of earlier migrations too, and
+  the backups that stay until the user deletes them.
 - The fences stay. A missing backup is no fault from then on: a call, an export and a further migration need none.
 
 Closing a session with `delete_history` removes its record, log and snapshot from the backups and folders of an export of any migration in the data directory, and the session and its history from the retired
@@ -1013,7 +1017,7 @@ stay when one of them or the session's record names another workspace, or when n
 answer is an error; the history in use is deleted nevertheless. A folder that cannot be searched is named as well. A file
 `<name>.tmp.<uuid>` that a killed write of 0.8 left counts as the file it was to become.
 
-In the folders in `others` nothing is deleted, since other data directories can use them: a record of the session there, or in the backup beside a fence there, stays and is named. A folder that is
+In the folders in `others` nothing is deleted, since other data directories can use them: a record of the session there, or in any backup beside such a folder, stays and is named. A folder that is
 gone counts as deleted by the user while its parent directory exists; without that a drive can be disconnected, and the folder is named.
 
 The tasks of the session go as well, since they hold its prompts and answers: the whole task file from the backups of `delegations` and their
@@ -1067,8 +1071,9 @@ take is left out or changed, and the retired database keeps the whole. The repor
 A history is a log from its first event, because 0.8 goes on with the log. The snapshot beside it is
 written for the newest histories only as far as the files of all of them stay below the 100 MiB at which 0.8 removes some.
 
-All sessions go to `<data>/sessions`, also those that were read from another folder. The command then says that both variables have to be removed from every
-client before 0.8 is started, because 0.8 would show the old state in that folder.
+All sessions go to `<data>/sessions`, also those that were read from another folder. When another folder was read, or a variable of the command names
+one, read or not, the command says that both variables have to be removed from every client before 0.8 is started, because 0.8 would go on in that folder
+without the exported sessions.
 
 The export is refused before the database is retired when an old server has created one of the moved folders again after its fence was deleted, since the files there
 would be mixed with the exported ones. The next migration merges that folder into its backup, and the export can then be repeated. When the folder

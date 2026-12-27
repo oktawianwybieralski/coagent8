@@ -9,6 +9,7 @@
 import path from 'node:path';
 import { getDataDir } from '../paths.js';
 import { redactDiagnostic } from '../security/redaction.js';
+import { ToolError } from '../contracts/error.js';
 import { storageWait } from '../storage/lock.js';
 import { getSessionsDir } from './activity.js';
 import { openDatabaseStore } from './database-store.js';
@@ -23,6 +24,9 @@ const opened = new Map<string, { store: StateStore } | { failure: unknown }>();
 const opening = new Map<string, { done: Promise<void>; controller: AbortController }>();
 /** The removal of ended backups in each data directory whose data this process opened to change it. */
 const removals = new Map<string, { done: Promise<void>; controller: AbortController }>();
+/** From {@link stopOpening} to {@link closeState}: an opening that began then would be cut off by the end of the process. */
+let isStopping = false;
+const SHUTTING_DOWN = 'CoAgent8 is shutting down.';
 
 export interface OpenStateOptions {
   /** For a process that only reads: it creates no database or folder and moves no data, and fails while there is no database. */
@@ -87,10 +91,12 @@ function beginOpening(dataDir: string, { readOnly, bounds }: OpenStateOptions) {
  * Opens the state of the current data directory for {@link state}; a later call finds it open. The data of 0.8 is
  * moved into the database first, once for all calls that wait meanwhile.
  * @throws DatabaseError when the database cannot be used, and the errors of the migration; the next call tries again.
- * ToolError `ABORTED`, or the reason of the signal when that is a ToolError, once this call is cancelled.
+ * ToolError `ABORTED`, or the reason of the signal when that is a ToolError, once this call is cancelled; `ABORTED` also
+ * after {@link stopOpening}, unless the state is open.
  */
 export async function openState(options: OpenStateOptions = {}): Promise<void> {
   if (isStateOpen()) return;
+  if (isStopping) throw new ToolError('ABORTED', SHUTTING_DOWN);
   const dataDir = getDataDir();
   const { abortSignal } = options;
   const wait = storageWait({ abortSignal });
@@ -126,11 +132,13 @@ export async function openSettledState(): Promise<boolean> {
 
 /**
  * Cancels every opening that runs, and waits for its end: the migration has put the folders back or, once the database is
- * published, leaves what is still to do to the next opening. The removal of ended backups stops in the same way.
+ * published, leaves what is still to do to the next opening. The removal of ended backups stops in the same way. Until
+ * {@link closeState} no other opening begins.
  */
 export async function stopOpening(): Promise<void> {
+  isStopping = true;
   const running = [...opening.values(), ...removals.values()];
-  for (const { controller } of running) controller.abort(new Error('CoAgent8 is shutting down.'));
+  for (const { controller } of running) controller.abort(new Error(SHUTTING_DOWN));
   await Promise.allSettled(running.map(({ done }) => done));
 }
 
@@ -149,4 +157,5 @@ export function state(): StateStore {
 export function closeState(): void {
   for (const known of opened.values()) if ('store' in known) known.store.close();
   opened.clear();
+  isStopping = false;
 }

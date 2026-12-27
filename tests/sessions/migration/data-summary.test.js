@@ -55,6 +55,36 @@ test('counts, findings by reason with ten names, backups with their paths and la
   assert.doesNotMatch(await summaryOf(dataDir), /[Bb]ackup/);
 });
 
+test('after an export and a second migration the earlier backups and the retired database have the same last day', async () => {
+  const data = newCase();
+  const { dataDir, folders } = data;
+  await migrate(data);
+  const first = readIntent(dataDir).id;
+  await exportState(data);
+  await migrate(data, { isAfterExport: true, bounds: { quietMs: 0 } });
+  const { id, finishedAt } = readIntent(dataDir);
+  const end = new Date(Date.parse(finishedAt) + 7 * 86_400_000).toISOString().slice(0, 10);
+  const lineOf = (text, start) => text.split('\n').find(line => line.startsWith(start)) ?? '';
+  const backupsOf = migration => Object.values(folders).map(folder => `${folder}.backup-0.8-${migration}`);
+  const retired = path.join(dataDir, `${DATABASE_FILE}.retired-${first}`);
+
+  const text = await summaryOf(dataDir);
+  const ending = lineOf(text, `Backups of the old folders, kept until ${end}: `);
+  for (const backup of [...backupsOf(first), ...backupsOf(id)]) assert.ok(ending.includes(backup), text);
+  assert.ok(lineOf(text, 'The retired database').endsWith(`is kept until ${end}: ${retired}`), text);
+
+  // Without it nothing tells whose the earlier backups are, so they no longer end by themselves.
+  fs.rmSync(retired);
+  const without = await summaryOf(dataDir);
+  const kept = lineOf(without, 'Backups of an earlier migration');
+  assert.match(kept, /until you delete them yourself/);
+  for (const backup of backupsOf(first)) {
+    assert.ok(kept.includes(backup), without);
+    assert.ok(!lineOf(without, 'Backups of the old folders').includes(backup), without);
+  }
+  assert.doesNotMatch(without, /The retired database/);
+});
+
 test('a backup that no call will remove has no last day', async () => {
   const restored = newCase();
   await restoreFirst(restored);

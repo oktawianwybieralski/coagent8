@@ -23,7 +23,7 @@ import { databaseStore } from '../database-store.js';
 import { sanitizeHandle } from '../identity.js';
 import { DamagedRecordError, type StateStore } from '../record-store.js';
 import { isObject, isText } from './entry.js';
-import { BACKUP, BACKUP_DAYS, EXPORTED, FOLDERS, OLDER, backupOf, fencesOf, isFolder, placeAt } from './fence.js';
+import { BACKUP, BACKUP_DAYS, EXPORTED, FOLDERS, OLDER, fencesOf, isFolder, placeAt } from './fence.js';
 import { storedWorkspace } from './history-files.js';
 import { currentIntent, readIntent, type MigrationIntent } from './intent.js';
 import { RECORD_FILES } from './legacy-files.js';
@@ -57,13 +57,17 @@ interface Left {
 
 const listed = (directory: string): Promise<Dirent[]> => fs.readdir(directory, { withFileTypes: true });
 
-/** What is beside an own folder, of any migration. A link is no backup. */
-function leftBeside(entries: Dirent[], dataDir: string, name: keyof LegacyFolders): Left[] {
+/**
+ * What is beside an old folder, of any migration. A link is no backup.
+ * @param entries - The content of `directory`, in which the folder is.
+ * @param name - The name of the folder there, when it is another one.
+ */
+function leftBeside(entries: Dirent[], directory: string, folder: keyof LegacyFolders, name: string = folder): Left[] {
   const left: Left[] = [];
   for (const entry of entries) {
     if (!entry.name.startsWith(name)) continue;
     const rest = entry.name.slice(name.length);
-    const item = { path: path.join(dataDir, entry.name), folder: name };
+    const item = { path: path.join(directory, entry.name), folder };
     for (const [kind, prefix] of [
       ['backup', BACKUP],
       ['expired', EXPIRED],
@@ -95,9 +99,41 @@ export const hasRetiredDatabase = async (dataDir: string): Promise<boolean> =>
   (await leftOf(dataDir)).some(({ kind }) => kind === 'database');
 
 /** Whether there is a database, and the folders are those of this migration. They are not when the files of an earlier one were put back. */
-export async function isInUse(dataDir: string, { id }: MigrationIntent): Promise<boolean> {
+async function isInUse(dataDir: string, { id }: MigrationIntent): Promise<boolean> {
   const { delegations, history } = fencesOf(dataDir, id);
   return (await hasDatabase(dataDir)) && (await delegations.isOwn()) && (await history.isOwn());
+}
+
+/** Of what is left, what ends with this migration: its own, and that of an earlier one while its retired database is there. */
+function endingWith(left: Left[], { id }: MigrationIntent): Left[] {
+  const accounted = new Set([id, ...left.filter(({ kind }) => kind === 'database').map(item => item.id)]);
+  return left.filter(item => accounted.has(item.id));
+}
+
+/** The backups and retired databases of a data directory, by their paths. */
+export interface KeptData {
+  backups: string[];
+  databases: string[];
+  /** Backups that stay until somebody deletes them, while the others end. */
+  unending: string[];
+  /** Whether `backups` and `databases` go by themselves at {@link backupsEndAt}. */
+  isEnding: boolean;
+}
+
+export async function keptData(dataDir: string, intent: MigrationIntent): Promise<KeptData> {
+  const left = await leftOf(dataDir);
+  const isEnding = intent.state === 'done' && (await isInUse(dataDir, intent));
+  const ending = isEnding ? endingWith(left, intent) : left;
+  const pathsOf = (items: Left[], wanted: Left['kind']) => items.filter(({ kind }) => kind === wanted).map(item => item.path);
+  return {
+    backups: pathsOf(ending, 'backup'),
+    databases: pathsOf(ending, 'database'),
+    unending: pathsOf(
+      left.filter(item => !ending.includes(item)),
+      'backup',
+    ),
+    isEnding,
+  };
 }
 
 /** Deletes a file, a folder or a link itself. */
@@ -135,9 +171,7 @@ export async function removeEndedBackups(dataDir: string, { abortSignal, lockMs 
   const findEnded = async (): Promise<Left[]> => {
     const intent = await readIntent(directory);
     if (intent?.state !== 'done' || !(Date.now() >= backupsEndAt(intent)) || !(await isInUse(directory, intent))) return [];
-    const left = await leftOf(directory);
-    const accounted = new Set([intent.id, ...left.filter(({ kind }) => kind === 'database').map(({ id }) => id)]);
-    return left.filter(({ id }) => accounted.has(id));
+    return endingWith(await leftOf(directory), intent);
   };
 
   if (!(await findEnded()).length) return;
@@ -281,18 +315,16 @@ async function deleteTaskFile(file: string, handle: string, workspace: string, r
 
 const isTaskName = (name: string) => handleIn(finalName(name), RECORD_FILES.tasks) !== undefined;
 
-/** Names the record of a session in the folders that a migration only read, where nothing is deleted. */
+/** Names the record of a session in the folders that a migration only read, and in the backups beside them. Nothing is deleted there. */
 async function nameInOthers(others: string[], handle: string, result: BackupDeletion): Promise<void> {
   for (const folder of others) {
     try {
-      const place = await placeAt(folder);
-      const source = typeof place === 'object' ? backupOf(folder, place.migration) : folder;
-      if (!(await isFolder(source))) {
-        // The user may delete the folder. Without its parent a drive can be disconnected.
-        if (await isFolder(path.dirname(folder))) continue;
-        throw new Error('the folder cannot be reached');
-      }
-      for (const file of await filesIn(source, [`${handle}.json`])) {
+      const directory = path.dirname(folder);
+      // The user may delete the folder. Without its parent a drive can be disconnected.
+      if (!(await isFolder(directory))) throw new Error('the folder cannot be reached');
+      const live = (await placeAt(folder)) === 'folder' ? await filesIn(folder, [`${handle}.json`]) : [];
+      const left = leftBeside(await listed(directory), directory, 'sessions', path.basename(folder));
+      for (const file of [...live, ...(await copiesIn(left, handle, result))]) {
         result.kept.push({ path: file, reason: 'it stays, because other data directories can use this folder' });
       }
     } catch (err) {
