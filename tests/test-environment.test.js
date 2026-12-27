@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { createTestEnvironment, resolveGitDir } = require('./helpers/environment.cjs');
 
 test('the test environment drops every CoAgent8 path override it inherits (#232)', () => {
@@ -78,5 +79,37 @@ test('Git for Windows subsystem bin directories resolve to sibling cmd without a
     }
   } finally {
     fs.rmSync(layout, { recursive: true, force: true });
+  }
+});
+
+test('a source file has one V8 coverage script whatever the working directory of the process (#496)', () => {
+  const repository = path.resolve(__dirname, '..');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-coverage-'));
+  // The suite's own value is left out of the base, so only createTestEnvironment can supply it.
+  const base = { ...process.env };
+  delete base.TSX_TSCONFIG_PATH;
+  const { env, root } = createTestEnvironment(base);
+  try {
+    const outside = path.join(scratch, 'outside');
+    fs.mkdirSync(outside);
+    const scriptEnd = (cwd, name) => {
+      const coverage = path.join(scratch, name);
+      const run = spawnSync(
+        process.execPath,
+        ['--require', require.resolve('tsx/cjs'), '-e', 'require(process.argv[1])', path.join(repository, 'src', 'brand.ts')],
+        { cwd, env: { ...env, NODE_V8_COVERAGE: coverage }, encoding: 'utf8', windowsHide: true, timeout: 60_000 },
+      );
+      assert.equal(run.status, 0, run.error?.message ?? run.stderr);
+      const scripts = fs
+        .readdirSync(coverage)
+        .flatMap(file => JSON.parse(fs.readFileSync(path.join(coverage, file), 'utf8')).result)
+        .filter(script => script.url.endsWith('/src/brand.ts'));
+      assert.equal(scripts.length, 1, `one coverage entry for src/brand.ts from ${cwd}`);
+      return Math.max(...scripts[0].functions.flatMap(fn => fn.ranges.map(range => range.endOffset)));
+    };
+    assert.equal(scriptEnd(outside, 'from-outside'), scriptEnd(repository, 'from-repository'));
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
