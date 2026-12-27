@@ -1,8 +1,8 @@
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { isBuiltin } = require('node:module');
 const { prepareBranding } = require('./branding.cjs');
+const { requireViolations } = require('./bundle-requires.cjs');
 const root = path.resolve(__dirname, '../..');
 const dist = path.join(root, 'dist');
 
@@ -67,14 +67,17 @@ function stageJobHelpers() {
   return digests;
 }
 
-async function buildBundles({ write = true } = {}) {
+// What a chunk loads at run time from a file next to it; the entry that lists it keeps it external.
+const SIBLING_BUNDLES = { 'index.cjs': ['./setup.cjs'] };
+
+async function buildBundles({ write = true, plugins = [] } = {}) {
   const start = performance.now();
   if (write) {
     prepareBranding();
     fs.rmSync(dist, { recursive: true, force: true });
   }
   const jobHelperDigests = write ? stageJobHelpers() : {};
-  const externalPackages = [];
+  const forbiddenRequires = [];
   const bundledPackages = new Set();
   const modules = {};
   const inspectBundle = {
@@ -82,7 +85,9 @@ async function buildBundles({ write = true } = {}) {
     generateBundle(_options, bundle) {
       for (const output of Object.values(bundle)) {
         if (output.type !== 'chunk') continue;
-        externalPackages.push(...[...output.imports, ...output.dynamicImports].filter(imported => !isBuiltin(imported)));
+        // `output.imports` does not list CommonJS requires, so the emitted code is parsed.
+        const violations = requireViolations(this.parse(output.code), output.code, SIBLING_BUNDLES[output.fileName]);
+        forbiddenRequires.push(...violations.map(violation => `${output.fileName}: ${violation}`));
         const rendered = [];
         for (const [id, info] of Object.entries(output.modules)) {
           if (info.renderedLength <= 0) continue;
@@ -118,13 +123,15 @@ async function buildBundles({ write = true } = {}) {
       checks: { legacyCjs: false },
       // tsdown externalizes package.json dependencies by default; the runtime bundle must inline them.
       deps: { alwaysBundle: [/.*/], onlyBundle: false },
-      inputOptions: { resolve: { mainFields: ['module', 'main'] } },
+      inputOptions: { resolve: { mainFields: ['module', 'main'] }, external: SIBLING_BUNDLES[`${Object.keys(entry)[0]}.cjs`] },
       outputOptions: { keepNames: true, comments: { legal: false, annotation: false, jsdoc: false } },
-      plugins: [inspectBundle],
+      plugins: [...plugins, inspectBundle],
     });
   }
-  if (externalPackages.length) {
-    throw new Error(`Bundle requires external packages: ${externalPackages.join(', ')}`);
+  if (forbiddenRequires.length) {
+    throw new Error(
+      `Bundles may require only Node builtins and their listed sibling bundles, by a literal specifier. Refused:\n${forbiddenRequires.join('\n')}`,
+    );
   }
   if (modules['index.cjs']?.some(id => /integrations[\\/]|jsonc-parser/.test(id))) {
     throw new Error('Core bundle dist/index.cjs must not include setup integrations or jsonc-parser.');
@@ -141,7 +148,7 @@ async function buildBundles({ write = true } = {}) {
     fs.chmodSync(path.join(dist, 'index.cjs'), 0o755);
     console.error(`Build complete in ${Math.round(performance.now() - start)} ms (minified bundle includes SDK dependencies).`);
   }
-  return { modules, externalPackages, bundledPackages };
+  return { modules, bundledPackages };
 }
 
 if (require.main === module) {

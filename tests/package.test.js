@@ -28,6 +28,49 @@ test('optional setup is a separate bundle and core startup excludes installation
   );
 });
 
+test('SUPPLY-001d: the build refuses an emitted require of anything but builtins and the setup bundle of the core', async () => {
+  const appended = {
+    'src/index.ts': [
+      "require('coagent8-unexpected');",
+      'require(process.env.COMPUTED);',
+      'require.resolve(process.env.RESOLVED);',
+      'globalThis.aliased = require;',
+      'module.require(process.env.MODULE);',
+      'import(process.env.IMPORTED);',
+      "globalThis.text = 'require(inside.a.string)';",
+    ],
+    'src/integrations/setup-cli.ts': ["require('./setup.cjs');"],
+  };
+  const append = {
+    name: 'coagent8-test:append',
+    transform(code, id) {
+      const file = Object.keys(appended).find(name => id.replace(/\\/g, '/').endsWith(`/${name}`));
+      return file ? `${code}\n${appended[file].join('\n')}\n` : null;
+    },
+    // Keeps both specifiers in the emitted code, so that the check of that code is what refuses them.
+    resolveId: id => (['coagent8-unexpected', './setup.cjs'].includes(id) ? { id, external: true } : null),
+  };
+  await assert.rejects(buildBundles({ write: false, plugins: [append] }), error => {
+    const refused = error.message.split('\n').slice(1);
+    for (const expected of [
+      /^index\.cjs: .*coagent8-unexpected/,
+      /^index\.cjs: require\(process\.env\.COMPUTED/,
+      /^index\.cjs: require\.resolve/,
+      /^index\.cjs: .*=require/,
+      /^index\.cjs: module\.require/,
+      /^index\.cjs: import\(process\.env\.IMPORTED/,
+      /^setup\.cjs: require\(.\.\/setup\.cjs/,
+    ]) {
+      assert.ok(
+        refused.some(line => expected.test(line)),
+        `${expected} in ${error.message}`,
+      );
+    }
+    assert.equal(refused.length, 7, error.message);
+    return true;
+  });
+});
+
 test('package.json has zero omniagent entry in bin and clean coagent8 release metadata', () => {
   const pkgPath = path.resolve(__dirname, '..', 'package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));

@@ -357,27 +357,21 @@ test('S6 fixtures: correctly classifies runtime dependencies and cycles under ES
   }
 });
 
-test('S6 fixtures: rejects arbitrary root targets containing setup.cjs in src/index.ts', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-root-computed-test-'));
-  try {
-    const srcDir = path.join(tmpDir, 'src');
-    fs.mkdirSync(srcDir, { recursive: true });
-
-    // Arbitrary dynamic target in src/index.ts that mentions setup.cjs but is not the exact AST path.join(__dirname, 'setup.cjs')
-    fs.writeFileSync(
-      path.join(srcDir, 'index.ts'),
-      "const target = 'bad';\nconst mod = require(target || './setup.cjs');\nexport const x = mod;\n",
-    );
-
-    const files = ['src/index.ts'];
-    const result = checkDependencies({ rootDir: tmpDir, files });
-
-    assert.equal(result.valid, false, 'Arbitrary root dynamic target must fail verification');
-    assert.ok(result.computedViolations.length >= 1, 'Must report computed call violation');
-    assert.equal(result.computedViolations[0].from, 'src/index.ts');
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+test('S6 fixtures: src/index.ts has no computed require, and its literal setup bundle require is an edge to setup', () => {
+  for (const expression of ["require(path.join(__dirname, 'setup.cjs'))", "require(process.env.TARGET || './setup.cjs')"]) {
+    const refused = checkFixture({ 'src/index.ts': `import path from 'node:path';\nexport const x = ${expression};\n` });
+    assert.equal(refused.valid, false);
+    assert.equal(refused.computedViolations[0]?.from, 'src/index.ts');
   }
+  const result = checkFixture({
+    'src/index.ts': "export const load = () => require('./setup.cjs');\n",
+    'src/integrations/setup-cli.ts': 'export const setup = 1;\n',
+  });
+  assert.equal(result.valid, true);
+  assert.deepEqual(
+    result.edges.map(({ from, to, runtime }) => ({ from, to, runtime })),
+    [{ from: 'src/index.ts', to: 'src/integrations/setup-cli.ts', runtime: true }],
+  );
 });
 
 test('S6 fixtures: discovers .mts and .cts modules and detects their forbidden edges and cycles', () => {
