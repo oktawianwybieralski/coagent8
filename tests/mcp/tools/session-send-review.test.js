@@ -48,6 +48,9 @@ const envelope = (verdict, ...findings) =>
 const P1 = '[P1] a.ts:1\nProblem: The constant is wrong.\nEvidence: a.ts:1 says 2.\nFix: Use 3.';
 const P2 = 'P2 a.ts:1\nProblem: No test covers it.\nEvidence: There is none.\nFix: Add one.';
 const P3 = '[P3] a.ts:1 a nicer name';
+// The gate blocks on a bracketed P1 or P2 anywhere in an answer, so the request says where a tag belongs.
+const TAG_RULE =
+  'Write a severity tag in brackets only at the head of a finding that is open in the change now; name anything else, such as a resolved earlier finding or a mention of severities, by file and line without its tag.';
 
 test.beforeEach(async () => {
   await saveConfig(CONFIG);
@@ -84,6 +87,7 @@ test('a round on an unchanged tree is a new turn with the earlier P1 and P2 find
   const repo = newRepo();
   const first = await finishedTask(await review(repo));
   assert.equal(first.review.verdict, 'BLOCKED');
+  assert.ok(lastTurn('codex').prompt.includes(TAG_RULE), 'a first review says where a severity tag belongs');
   const next = await sent(first, repo, 'The constant is meant to be 2.');
   assert.doesNotMatch(next.result.text, /No model turn/);
   assert.equal(next.review.verdict, 'READY', 'the verdict of this round alone');
@@ -92,6 +96,7 @@ test('a round on an unchanged tree is a new turn with the earlier P1 and P2 find
   for (const text of [P1, P2]) assert.ok(prompt.includes(text), text);
   assert.ok(prompt.includes(first.result.text), 'the whole earlier result');
   assert.ok(prompt.includes(`Review round ${first.taskHandle}:`), 'marked as an earlier round');
+  assert.ok(prompt.includes(TAG_RULE), 'a further round says where a severity tag belongs');
   assert.deepEqual(readTask(first.taskHandle).review, first.review);
   assert.deepEqual(readTask(first.taskHandle).result, first.result);
 });

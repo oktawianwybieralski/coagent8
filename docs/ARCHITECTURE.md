@@ -651,7 +651,8 @@ CHECKS: typecheck=<PASS|FAIL|NOT_RUN>; tests=<PASS|FAIL|NOT_RUN>
 ~~~
 
 The gate requires complete input/output, recognized fields and an
-end, COMPLETE/READY and no literal [P1]/[P2]. The prompt does not ask the model to
+end, COMPLETE/READY and no literal [P1]/[P2]. Such a tag blocks anywhere in the answer, so every
+review request asks for tags only at the head of a finding that is open now (#477). The prompt does not ask the model to
 copy the snapshot hash (#285): an envelope without `SNAPSHOT` is complete, any
 model-written `SNAPSHOT` line is ignored by the gate, and the formatter writes
 `SNAPSHOT: <snapshot>` (replacing any model-written line or inserting it after `REVIEW`).
