@@ -44,13 +44,10 @@ export function createHistoryWriter(
   let append: HistoryAppender | undefined;
   const disabled = process.env.coagent8_HISTORY === 'off';
   let hasSwept = false;
-  let isStreaming = false;
 
   function accept(event: AdapterEvent) {
     if (disabled || writerDisabled) return;
     validateEvent(event);
-    if (event.type === 'assistant_delta') isStreaming = true;
-    if (event.type === 'turn_finished') isStreaming = false;
 
     if (pending.length >= 10000) throw new Error('History event limit exceeded.');
 
@@ -172,7 +169,7 @@ export function createHistoryWriter(
           await openState();
           append = state().history.appender({ handle, workspace, provider, turnId });
         }
-        await append(batch, isStreaming, wait);
+        await append(batch, wait);
         hasStored = true;
       })
       .catch(err => {

@@ -1,5 +1,6 @@
 'use strict';
 
+require('../../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');

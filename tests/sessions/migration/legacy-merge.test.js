@@ -9,12 +9,11 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-legacy-merge-'))
 process.env.coagent8_DIR = path.join(tempDir, 'data');
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
-const { parseHistoryLog, parseSnapshotEvents } = require('../../../src/sessions/history/file-reader.ts');
-const { openFileHistory } = require('../../../src/sessions/history/file-store.ts');
+const { parseHistoryLog, parseSnapshotEvents } = require('../../../src/sessions/migration/history-files.ts');
 const { readLegacyHistory } = require('../../../src/sessions/migration/legacy-history.ts');
-const { interceptOperations } = require('../../helpers/disk-operations.cjs');
+const { historyAppender } = require('../../helpers/old-files.cjs');
 
-const written = path.join(tempDir, 'data', 'history');
+const written = path.join(tempDir, 'data');
 const restored = path.join(tempDir, 'restored');
 fs.mkdirSync(restored);
 const readIfThere = file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined);
@@ -47,26 +46,23 @@ function batchesOf(random, turnId) {
 
 let sessions = 0;
 /**
- * Lets the file store write a history.
+ * Writes a history as 0.8 does.
  * @param writers - How many processes write at once, each with a turn of its own.
  * @param loseLogAt - Deletes the log before this batch.
  * @returns The files as a process leaves them that is stopped after an append or after a snapshot.
  */
-async function statesOf(seed, { writers = 1, loseLogAt } = {}) {
+function statesOf(seed, { writers = 1, loseLogAt } = {}) {
   const random = randomFrom(seed);
   const handle = `syn_sess_${String(++sessions).padStart(24, '0')}`;
-  const [log, snapshot] = ['.jsonl', '.json'].map(extension => path.join(written, handle + extension));
+  const [log, snapshot] = ['.jsonl', '.json'].map(extension => path.join(written, 'history', handle + extension));
   const states = [];
   const look = () => states.push({ log: readIfThere(log), snapshot: readIfThere(snapshot) });
-  const restore = interceptOperations({
-    before: ({ name, target }) => void (name === 'rename' && target.endsWith(` > ${snapshot}`) && look()),
-  });
   let count = 0;
   try {
     for (let turns = 0; turns < 2; turns++) {
       const running = Array.from({ length: writers }, (_, writer) => {
         const turnId = `turn-${turns}-${writer}`;
-        const append = openFileHistory().appender({ handle, workspace: tempDir, provider: 'codex', turnId });
+        const append = historyAppender(written, { handle, workspace: tempDir, provider: 'codex', turnId }, look);
         return { append, batches: batchesOf(random, turnId) };
       });
       while (running.some(({ batches }) => batches.length)) {
@@ -74,15 +70,13 @@ async function statesOf(seed, { writers = 1, loseLogAt } = {}) {
         const batch = batches.shift();
         if (!batch) continue;
         if (++count === loseLogAt) fs.rmSync(log);
-        await append(batch.events, batch.isStreaming, {});
+        append(batch.events, batch.isStreaming);
         look();
       }
     }
   } catch (err) {
-    // The store refuses the next turn when a snapshot has repeated numbers, or a log lost its header with the first line.
+    // 0.8 refuses the next turn when a snapshot has repeated numbers, or a log lost its header with the first line.
     if (!/^(Invalid history event|History workspace mismatch)\.$/.test(err.message)) throw err;
-  } finally {
-    restore();
   }
   return { handle, states };
 }
@@ -139,7 +133,7 @@ for (const { name, writers, seeds } of [
   test(`a history of ${name} is the one of its log wherever the process stopped, whatever the times`, async () => {
     let repeated = 0;
     for (const seed of seeds) {
-      const { handle, states } = await statesOf(seed, { writers });
+      const { handle, states } = statesOf(seed, { writers });
       for (const [index, files] of states.entries()) {
         const whole = parseHistoryLog(files.log, handle, 0).history;
         for (const order of Object.keys(TIMES)) {
@@ -169,7 +163,7 @@ test('a log that is begun next to a snapshot goes on from it', async () => {
     [3, 6],
     [4, 8],
   ]) {
-    const { handle, states } = await statesOf(seed, { loseLogAt });
+    const { handle, states } = statesOf(seed, { loseLogAt });
     for (const [index, files] of states.entries()) {
       for (const order of Object.keys(TIMES)) {
         const message = `seed ${seed}, state ${index}, ${order}`;
@@ -187,7 +181,7 @@ test('a log that is begun next to a snapshot goes on from it', async () => {
 test('no pair of copies loses an event, also with a torn or damaged log', async () => {
   let pairs = 0;
   for (const options of [{}, { writers: 2 }, { loseLogAt: 7 }]) {
-    const { handle, states } = await statesOf(8, options);
+    const { handle, states } = statesOf(8, options);
     const random = randomFrom(9);
     for (const { log } of states) {
       for (const { snapshot } of states) {

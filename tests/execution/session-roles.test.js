@@ -1,5 +1,6 @@
 'use strict';
 
+require('../helpers/open-state.cjs');
 /**
  * #210: sessions record their role, and a turn can run outside the workspace that owns its session.
  *

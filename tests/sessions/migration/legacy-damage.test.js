@@ -8,18 +8,18 @@ const path = require('node:path');
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-legacy-damage-'));
 const data = path.join(tempDir, 'data');
-process.env.coagent8_DIR = data;
 
 const { readLegacyState } = require('../../../src/sessions/migration/legacy.ts');
-const { load, clearHistoryCache } = require('../../../src/sessions/history/file-reader.ts');
 const { diskState, foldersOf, readAll } = require('../../helpers/legacy-folders.cjs');
-const { recordFile, rootRecord, sessionRecord, storeRecord, taskRecord } = require('../../helpers/records.cjs');
+const oldFiles = require('../../helpers/old-files.cjs');
+const { rootRecord, sessionRecord, taskRecord } = require('../../helpers/records.cjs');
 
 const folders = foldersOf(data);
+const recordFile = handle => oldFiles.recordFile(data, handle);
+const storeRecord = (handle, record) => oldFiles.writeRecord(data, handle, record);
 const historyFile = name => path.join(folders.history, name);
 test.beforeEach(() => {
   for (const folder of [...Object.values(folders), path.join(folders.delegations, 'roots')]) fs.mkdirSync(folder, { recursive: true });
-  clearHistoryCache();
 });
 test.afterEach(() => fs.rmSync(data, { recursive: true, force: true }));
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
@@ -248,11 +248,24 @@ const OLDER = snapshotOf([EVENTS[0]], 2);
 /** A log that was begun next to a snapshot with event 1. */
 const damagedLater = [header.replace('"nextSequence":1', '"nextSequence":2'), LINES[2], 'x', LINES[4]].join('\n');
 
-/** `isLoaded`: the file store reads this history as well, and gives the same. */
+/** `isLoaded`: 0.8 reads this history as well, and gives the same. */
 for (const { name, files, events, findings = [], isLoaded = false } of [
   { name: 'a log alone', files: { [LOG]: LINES.join('\n') + '\n' }, events: COMBINED, isLoaded: true },
   { name: 'a snapshot alone', files: { [SNAPSHOT]: OLDER }, events: [EVENTS[0]], isLoaded: true },
   { name: 'a log ahead of its snapshot', files: { [LOG]: LINES.join('\n'), [SNAPSHOT]: OLDER }, events: COMBINED, isLoaded: true },
+  {
+    name: 'a log that repeats the whole message at each update',
+    files: {
+      [LOG]: [
+        header,
+        ...[EVENTS[0], ...['an', 'an answer'].map((text, i) => ({ ...EVENTS[i + 1], type: 'assistant_message', text })), EVENTS[3]].map(
+          item => JSON.stringify(item),
+        ),
+      ].join('\n'),
+    },
+    events: [COMBINED[0], { ...COMBINED[1], eventId: 'event-3', timestamp: EVENTS[2].timestamp }, COMBINED[2]],
+    isLoaded: true,
+  },
   {
     name: 'a snapshot as new as its log',
     files: { [SNAPSHOT]: snapshotOf(COMBINED, 5), [LOG]: LINES.join('\n') },
@@ -354,8 +367,8 @@ for (const { name, files, events, findings = [], isLoaded = false } of [
       assert.equal(histories[0].history.workspace, tempDir);
       assert.equal(histories[0].writtenAt, 1_700_000_100_001);
     }
-    if (isLoaded) assert.deepEqual(histories[0].history, await load(HANDLE));
-    else await assert.rejects(load(HANDLE));
+    if (isLoaded) assert.deepEqual(histories[0].history, oldFiles.readHistory(data, HANDLE));
+    else assert.throws(() => oldFiles.readHistory(data, HANDLE));
   });
 }
 

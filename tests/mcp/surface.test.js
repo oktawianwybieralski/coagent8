@@ -1,3 +1,4 @@
+require('../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -520,17 +521,14 @@ test('server activity registry writes no file at startup, tracks admitted tools/
 test('a turn is not started when its activity file cannot be written (#379)', async () => {
   const { adapterRegistry } = require('../../src/backends/registry.ts');
   const { saveConfig } = require('../../src/config.ts');
+  const { storedHandles } = require('../helpers/records.cjs');
 
   const activityDir = path.join(tempDir, 'activity');
   fs.rmSync(activityDir, { recursive: true, force: true });
   // A file where the directory belongs: no record can be written.
   fs.writeFileSync(activityDir, '');
   const workspace = fs.mkdtempSync(path.join(tempDir, 'blocked-'));
-  const stored = () =>
-    ['sessions', 'delegations', 'roots', 'history'].flatMap(name => {
-      const dir = path.join(tempDir, name);
-      return fs.existsSync(dir) ? fs.readdirSync(dir).map(file => `${name}/${file}`) : [];
-    });
+  const stored = () => ['sessions', 'tasks', 'roots'].flatMap(storedHandles);
   const before = stored();
 
   const original = adapterRegistry.agy;

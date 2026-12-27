@@ -10,7 +10,12 @@ const { commitLargeIndex } = require('../helpers/large-index.cjs');
 
 test('MCP stdio reviews uncommitted changes past a 4 MiB index listing as READY and refuses a flag there with no turn (#375)', async t => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-mcp-index-'));
-  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5 }));
+  let connection;
+  // The server first: Windows refuses to remove its open database.
+  t.after(async () => {
+    await connection?.cleanup();
+    fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5 });
+  });
   const dir = path.join(tempDir, 'repo');
   const data = path.join(tempDir, 'data');
   const turnLog = path.join(tempDir, 'turns.jsonl');
@@ -39,11 +44,10 @@ test('MCP stdio reviews uncommitted changes past a 4 MiB index listing as READY 
   };
   // The consent comes from the configuration alone.
   delete env.COAGENT8_HOST_EXECUTION;
-  const connection = connect(process.execPath, ['--require', 'tsx/cjs', path.resolve(__dirname, '../../src/index.ts')], {
+  connection = connect(process.execPath, ['--require', 'tsx/cjs', path.resolve(__dirname, '../../src/index.ts')], {
     env,
     timeoutMs: 120_000,
   });
-  t.after(() => connection.cleanup());
   await connection.request('initialize', {
     protocolVersion: '2025-11-25',
     capabilities: {},

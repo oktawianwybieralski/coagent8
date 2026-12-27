@@ -9,15 +9,18 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-legacy-'));
 process.env.coagent8_END_NOTES_DIR = path.join(tempDir, 'notes');
 
 const { readLegacyState } = require('../../../src/sessions/migration/legacy.ts');
-const { state } = require('../../../src/sessions/state.ts');
+const { closeState, openState } = require('../../../src/sessions/state.ts');
 const { parseSession } = require('../../../src/sessions/session-record.ts');
 const { readRoot } = require('../../../src/sessions/roots.ts');
 const { readTask } = require('../../../src/sessions/tasks.ts');
-const { clearHistoryCache } = require('../../../src/sessions/history/index.ts');
 const { unpackDataSet } = require('../../helpers/migration-data.cjs');
 const { diskState, foldersOf, readAll } = require('../../helpers/legacy-folders.cjs');
+const { everythingInFiles } = require('../../helpers/old-files.cjs');
 
-test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+test.after(() => {
+  closeState();
+  fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5 });
+});
 
 let directories = 0;
 /** The recorded state of a version as the current data directory. */
@@ -26,12 +29,11 @@ function unpack(version) {
   const data = path.join(root, 'data');
   fs.mkdirSync(root);
   process.env.coagent8_DIR = data;
-  clearHistoryCache();
   return { data, names: unpackDataSet(version, data, fs.realpathSync.native(root)) };
 }
 
 for (const version of ['0.8.3', '0.8.4']) {
-  test(`everything ${version} stored is given once, as the file store reads it`, async () => {
+  test(`everything ${version} stored is given once, as that version reads it`, async () => {
     const { data, names } = unpack(version);
     const before = diskState(data);
     const { records, histories, findings } = await readAll(foldersOf(data));
@@ -41,17 +43,20 @@ for (const version of ['0.8.3', '0.8.4']) {
       findings.map(({ file, reason }) => [file, reason]),
       [['.capacity.meta', 'size-cache']],
     );
-    const { sessions, tasks, roots, history } = state();
+    const files = everythingInFiles(
+      data,
+      histories.map(({ handle }) => handle),
+    );
     const given = [];
-    for (const [kind, table, folder] of [
-      ['session', sessions, 'sessions'],
-      ['task', tasks, 'delegations'],
-      ['root', roots, 'delegations/roots'],
+    for (const [kind, stored, folder] of [
+      ['session', files.sessions, 'sessions'],
+      ['task', files.tasks, 'delegations'],
+      ['root', files.roots, 'delegations/roots'],
     ]) {
       const found = records.filter(item => item.kind === kind);
       assert.deepEqual(
         found.map(({ handle, record }) => [handle, record]),
-        table.entries().map(({ handle, read }) => [handle, read()]),
+        stored,
       );
       for (const { handle, writtenAt } of found) {
         const name = `${folder}/${handle}.json`;
@@ -59,8 +64,11 @@ for (const version of ['0.8.3', '0.8.4']) {
         given.push(name);
       }
     }
-    for (const { handle, history: events, writtenAt } of histories) {
-      assert.deepEqual(events, await history.read(handle));
+    assert.deepEqual(
+      histories.map(({ handle, history }) => [handle, history]),
+      files.histories,
+    );
+    for (const { handle, writtenAt } of histories) {
       const files = ['json', 'jsonl'].map(extension => `history/${handle}.${extension}`);
       assert.equal(writtenAt, Math.round(Math.max(...files.map(name => fs.statSync(path.join(data, name)).mtimeMs))));
       given.push(...files);
@@ -87,11 +95,6 @@ for (const version of ['0.8.3', '0.8.4']) {
     const states = of('task').map(task => task.state);
     assert.ok(states.includes('failed') && states.includes('cancelled'), states.join());
 
-    // The owners of the records accept them, too.
-    for (const { taskHandle } of of('task')) assert.equal(readTask(taskHandle).taskHandle, taskHandle);
-    for (const { rootHandle } of of('root')) assert.equal(readRoot(rootHandle).rootHandle, rootHandle);
-    for (const session of of('session')) assert.ok(parseSession(session, session.sessionHandle));
-
     const typesOf = ({ history }) => history.events.map(({ type }) => type);
     const finishes = histories.map(({ history }) => history.events.filter(({ type }) => type === 'turn_finished'));
     assert.ok(finishes.some(turns => turns.length > 1 && turns.every(({ usage }) => usage)));
@@ -103,6 +106,12 @@ for (const version of ['0.8.3', '0.8.4']) {
     assert.equal(ahead.length, 1);
     const stored = JSON.parse(fs.readFileSync(path.join(data, 'history', `${ahead[0].handle}.json`), 'utf8'));
     assert.ok(typesOf(ahead[0]).length > stored.events.length, 'the events that only the log has are given');
+
+    // The owners of the records accept them, too.
+    await openState();
+    for (const { taskHandle } of of('task')) assert.equal(readTask(taskHandle).taskHandle, taskHandle);
+    for (const { rootHandle } of of('root')) assert.equal(readRoot(rootHandle).rootHandle, rootHandle);
+    for (const session of of('session')) assert.ok(parseSession(session, session.sessionHandle));
   });
 }
 

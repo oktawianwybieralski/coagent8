@@ -1,5 +1,6 @@
 'use strict';
 
+require('../../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -602,8 +603,9 @@ test('Gemini deadline preserves a partial public answer (fixture)', async () => 
 test('cancelled Gemini partial quoted credentials are redacted in both the public response and durable history', async () => {
   const { adapterRegistry } = require('../../../src/backends/registry.ts');
   const { executeTask } = require('../../../src/execution/controller.ts');
-  const { sessionHistory, getHistoryDir } = require('../../../src/sessions/history/index.ts');
+  const { sessionHistory } = require('../../../src/sessions/history/index.ts');
   const { saveConfig } = require('../../../src/config.ts');
+  const { storedHistoryText } = require('../../helpers/records.cjs');
   const original = adapterRegistry.agy;
   const controller = new AbortController();
   adapterRegistry.agy = {
@@ -629,7 +631,7 @@ test('cancelled Gemini partial quoted credentials are redacted in both the publi
     assert.equal(page.events.filter(e => e.type === 'assistant_message').length, 1);
     assert.equal(page.events.at(-1).status, 'cancelled');
     assert.ok(!JSON.stringify(page).includes('fixtureSecret'));
-    assert.ok(!fs.readFileSync(path.join(getHistoryDir(), handle + '.json'), 'utf8').includes('fixtureSecret'));
+    assert.ok(!storedHistoryText(handle).includes('fixtureSecret'));
   } finally {
     adapterRegistry.agy = original;
     delete process.env.coagent8_FIXTURE_MODE;

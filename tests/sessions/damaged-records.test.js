@@ -1,4 +1,5 @@
 /** One damaged record of each kind leaves the other sessions, tasks and roots usable (#381, #412). */
+require('../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -40,9 +41,17 @@ const first = (prefix, digits, n) => `${prefix}${String(n).padStart(digits, '0')
 /** Stored texts that are no record: no JSON object, or one without what a record needs. */
 const DAMAGED = ['damaged', 'null', '{}'];
 
+/** Texts that are no root, and roots with a value that no server writes. */
+const DAMAGED_ROOTS = [
+  ...DAMAGED,
+  ...[{ tasks: [null] }, { rootHandle: `root_${'e'.repeat(32)}` }, { createdAt: undefined }, { createdAt: 'yesterday' }].map((change, i) =>
+    JSON.stringify(rootRecord({ rootHandle: first('root_', 32, DAMAGED.length + i), createdAt: LONG_AGO.toISOString(), ...change })),
+  ),
+];
+
 /** Stores a damaged record of each form and returns the handles. */
-function storeDamaged(prefix, digits, date) {
-  return DAMAGED.map((text, i) => {
+function storeDamaged(prefix, digits, date, texts = DAMAGED) {
+  return texts.map((text, i) => {
     const handle = first(prefix, digits, i);
     storeRecord(handle, text);
     if (date) ageRecord(handle, date);
@@ -169,8 +178,23 @@ test('the sweep of old tasks names each damaged one once, leaves it and removes 
   assertNamedOnce(warnings, [...damaged, cut.taskHandle]);
 });
 
+test('old tasks are removed also when the end notes cannot be listed', async t => {
+  const notes = process.env.coagent8_END_NOTES_DIR;
+  fs.mkdirSync(notes, { recursive: true, mode: 0o700 });
+  const old = taskRecord();
+  storeRecord(old.taskHandle, old);
+  ageRecord(old.taskHandle, LONG_AGO);
+  const { readdirSync } = fs;
+  t.mock.method(fs, 'readdirSync', (dir, ...rest) => {
+    if (dir === notes) throw Object.assign(new Error('fixture EIO'), { code: 'EIO' });
+    return readdirSync(dir, ...rest);
+  });
+  await assert.rejects(tasks.pruneTasks(), /fixture EIO/);
+  assert.deepEqual(storedHandles('tasks'), []);
+});
+
 test('the sweep of old roots names each damaged one once, leaves it and removes the others', async t => {
-  const damaged = storeDamaged('root_', 32);
+  const damaged = storeDamaged('root_', 32, LONG_AGO, DAMAGED_ROOTS);
   const old = [rootRecord({ createdAt: LONG_AGO.toISOString() }), rootRecord({ createdAt: LONG_AGO.toISOString() })];
   const recent = rootRecord();
   for (const root of [...old, recent]) storeRecord(root.rootHandle, root);
@@ -200,14 +224,15 @@ test('the root of a session or task is found next to a damaged root, and is neve
   storeRecord(root.rootHandle, root);
   assert.equal(roots.findRootOfSession('syn_sess_bbbbbbbbbbbbbbbbbbbbbbbb'), null);
 
-  const handle = first('root_', 32, 0);
-  for (const text of DAMAGED) {
+  for (const [i, text] of DAMAGED_ROOTS.entries()) {
+    const handle = first('root_', 32, i);
     storeRecord(handle, text);
     assert.equal(roots.findRootOfSession(member.sessionHandle).rootHandle, root.rootHandle);
     assert.equal(roots.findRootOfTask(member.taskHandle).rootHandle, root.rootHandle);
     const refusal = { code: 'PROTOCOL_ERROR', message: new RegExp(handle) };
     assert.throws(() => roots.findRootOfSession('syn_sess_bbbbbbbbbbbbbbbbbbbbbbbb'), refusal);
     assert.throws(() => roots.findRootOfTask(tasks.createTaskHandle()), refusal);
+    removeRecord(handle);
   }
   await roots.reserveRootTask(root.rootHandle, { taskHandle: tasks.createTaskHandle() });
   assert.equal(roots.readRoot(root.rootHandle).calls, 1);

@@ -22,7 +22,6 @@ import { redactDiagnostic } from '../security/redaction.js';
 import { findNodeRefusal } from '../contracts/node-requirement.js';
 import { currentIntent } from '../sessions/migration/intent.js';
 import { dataCommand } from '../sessions/migration/texts.js';
-import { usesDatabase } from '../sessions/state-choice.js';
 import { hasDatabase } from '../storage/database.js';
 import { LockTimeoutError, withFileLock } from '../storage/lock.js';
 import { readBoundedFileSync } from '../storage/read.js';
@@ -355,7 +354,6 @@ const extractVersionFromBundle = (runtimeSource: string) => versionInMetadata(ru
  * @throws Error that names the export, after an interrupted migration or without `migration.json` also how to finish it; ToolError when `migration.json` is not valid.
  */
 async function assertReadsData(runtimePath: string, root: string, env: NodeJS.ProcessEnv): Promise<void> {
-  if (!usesDatabase()) return;
   const dataDir = path.resolve(env.coagent8_DIR || root);
   // Without migration.json the fences beside the database still stop 0.8.
   const state = (await currentIntent(dataDir))?.state ?? ((await hasDatabase(dataDir)) ? 'intent' : undefined);

@@ -1,3 +1,4 @@
+require('../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -497,7 +498,7 @@ test('EXEC-001-T11b: handleDoctor forwards its signal for both scopes; MCP serve
 test('EXEC-001-T11b: server startup runs no probe, and doctor call creates no session file', async () => {
   const { adapterRegistry } = require('../../src/backends/registry.ts');
   const { handleDoctor } = require('../../src/mcp/tools/doctor.tool.ts');
-  const { getSessionsDir } = require('../../src/sessions/activity.ts');
+  const { storedHandles } = require('../helpers/records.cjs');
 
   let probeCalls = 0;
   const original = { ...adapterRegistry };
@@ -517,18 +518,15 @@ test('EXEC-001-T11b: server startup runs no probe, and doctor call creates no se
     assert.equal(probeCalls, 0, 'createServer runs no probe during startup');
     await server.close();
 
-    // 2. Doctor call creates no session file
-    const sessionDir = getSessionsDir();
-    const listSessions = () => (fs.existsSync(sessionDir) ? fs.readdirSync(sessionDir) : []);
-    const filesBefore = listSessions();
+    // 2. Doctor call creates no session
+    const listSessions = () => storedHandles('sessions');
+    const before = listSessions();
 
     await handleDoctor({ scope: 'models' });
-    const filesAfterModels = listSessions();
-    assert.deepEqual(filesAfterModels, filesBefore, 'scope: models creates no session file');
+    assert.deepEqual(listSessions(), before, 'scope: models creates no session');
 
     await handleDoctor({ scope: 'health' });
-    const filesAfterHealth = listSessions();
-    assert.deepEqual(filesAfterHealth, filesBefore, 'scope: health creates no session file');
+    assert.deepEqual(listSessions(), before, 'scope: health creates no session');
   } finally {
     Object.assign(adapterRegistry, original);
   }

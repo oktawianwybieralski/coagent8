@@ -22,7 +22,6 @@ async function startStateServer(t, root, dataDir, { command = [], ...env } = {})
     env: {
       ...process.env,
       coagent8_DIR: dataDir,
-      COAGENT8_TEST_STATE: 'sqlite',
       coagent8_FIXTURE_CAPTURE: capture,
       ...env,
     },

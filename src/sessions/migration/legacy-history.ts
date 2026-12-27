@@ -5,8 +5,8 @@
  */
 import path from 'node:path';
 import type { ConversationEvent } from '../../contracts/index.js';
-import { parseHistoryLog, parseSnapshotEvents, type ParsedHistoryLog } from '../history/file-reader.js';
 import { SESSION_LIMIT, type History } from '../history/types.js';
+import { parseHistoryLog, parseSnapshotEvents, type ParsedHistoryLog } from './history-files.js';
 import { lastWrite, readText, type LegacyFinding } from './legacy-files.js';
 
 /** The names of the files that a folder lists for one history. */

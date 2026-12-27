@@ -21,6 +21,11 @@ async function buildRetryingLock(options) {
   }
 }
 
+// Another test file can have migrated the data directory that all files share.
+const ownDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-extension-data-'));
+process.env.coagent8_DIR = ownDataDir;
+test.after(() => fs.rmSync(ownDataDir, { recursive: true, force: true, maxRetries: 5 }));
+
 function affects(...changed) {
   return {
     affectsConfiguration(section) {
@@ -4851,7 +4856,7 @@ test('session and task records without an activity file do not defer a runtime s
     runtimeSwitchTimings: { pollMs: 25 },
     onAfterActivate: async ({ extensionRoot, homeDir, storage, fireExtensionsChange }) => {
       const pointerFile = path.join(homeDir, '.coagent8', 'runtime', 'current', 'pointer.json');
-      // Records that say "running" under a live process: the database will hold these, so they are not read.
+      // Records that say "running" under a live process: sessions are in the database, so these are not read.
       for (const dataDir of [storage, path.join(homeDir, '.coagent8')]) {
         fs.mkdirSync(path.join(dataDir, 'sessions'), { recursive: true });
         fs.writeFileSync(

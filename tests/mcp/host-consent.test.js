@@ -1,5 +1,6 @@
 'use strict';
 
+require('../helpers/open-state.cjs');
 /**
  * #211: the MCP server asks for host execution once, before any tool that can start a model turn.
  *

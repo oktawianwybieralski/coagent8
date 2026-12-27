@@ -12,7 +12,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-state-'));
 const { DATABASE_FILE } = require('../../src/storage/database.ts');
 const { withProcessLock } = require('../../src/storage/process-lock.ts');
 const { createHistoryWriter } = require('../../src/sessions/history/index.ts');
-const { closeState, isStateOpen, openSettledState, openState, state, stopOpening, usesDatabase } = require('../../src/sessions/state.ts');
+const { closeState, isStateOpen, openSettledState, openState, state, stopOpening } = require('../../src/sessions/state.ts');
 const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
 const { cancelTaskHandle, captureDelegation, startBackgroundTask } = require('../../src/execution/delegation.ts');
 const { runTask } = require('../../src/execution/task.ts');
@@ -30,17 +30,13 @@ const { runWaitCli } = require('../../src/sessions/wait-cli.ts');
 const { handleSession } = require('../../src/mcp/tools/session.tool.ts');
 const { ageRecord, rootRecord, sessionRecord, storeRecord, storedHandles, taskRecord } = require('../helpers/records.cjs');
 
-const environment = { ...process.env };
+const dataDirBefore = process.env.coagent8_DIR;
 test.beforeEach(() => {
   process.env.coagent8_DIR = fs.mkdtempSync(path.join(root, 'case-'));
-  process.env.COAGENT8_TEST_STATE = 'sqlite';
 });
 test.afterEach(() => {
   closeState();
-  for (const name of ['coagent8_DIR', 'COAGENT8_TEST_STATE', 'COAGENT8_TEST_ENVIRONMENT']) {
-    if (environment[name] === undefined) delete process.env[name];
-    else process.env[name] = environment[name];
-  }
+  process.env.coagent8_DIR = dataDirBefore;
 });
 test.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 
@@ -67,16 +63,7 @@ function run(script) {
   return child.stdout.trim();
 }
 
-test('the variable alone leaves a user on files', async () => {
-  delete process.env.COAGENT8_TEST_ENVIRONMENT;
-  assert.equal(usesDatabase(), false);
-  await openState();
-  const { sessionHandle } = await createSession('agy', process.env.coagent8_DIR);
-  assert.ok(fs.existsSync(path.join(process.env.coagent8_DIR, 'sessions', `${sessionHandle}.json`)));
-  assert.equal(fs.existsSync(databaseFile()), false);
-});
-
-test('with the variable in the test environment all state is in the database', async () => {
+test('all state is in the database', async () => {
   await openState();
   const { sessionHandle } = await createSession('agy', process.env.coagent8_DIR);
   const task = taskRecord({ taskHandle: createTaskHandle(), sessionHandle });
@@ -343,7 +330,9 @@ for (const [kind, sweep, storeOld] of [
   test(`the sweep of old ${kind} goes on after a removal that the database refuses`, async t => {
     await openState();
     const [, kept] = ['a', 'b', 'c'].map(storeOld);
-    change(`CREATE TRIGGER fixture BEFORE DELETE ON ${kind} WHEN OLD.handle = '${kept}' BEGIN SELECT RAISE(ABORT, 'refused here'); END`);
+    change(
+      `CREATE TRIGGER fixture BEFORE DELETE ON ${kind} WHEN OLD.handle = '${kept}' BEGIN SELECT RAISE(ABORT, 'refused here, token=PRIVATE_VALUE'); END`,
+    );
     const warnings = output();
     const { mock } = t.mock.method(process.stderr, 'write', warnings.write);
     try {
@@ -353,6 +342,7 @@ for (const [kind, sweep, storeOld] of [
     }
     assert.deepEqual(storedHandles(kind), [kept]);
     assert.match(warnings.text(), new RegExp(`^[^\\n]*${kept}[^\\n]*refused here[^\\n]*\\n$`), 'one warning');
+    assert.doesNotMatch(warnings.text(), /PRIVATE_VALUE/, 'the reason is redacted');
   });
 
   test(`the sweep of old ${kind} ends when the whole database fails`, async t => {

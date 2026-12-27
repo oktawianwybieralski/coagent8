@@ -200,7 +200,7 @@ function recordedTimeoutMs(args: { task_handle?: string }): number | undefined {
   return handle ? continuedTimeoutMs(readTask(handle)) : undefined;
 }
 
-export function createServer(options?: { clock?: MonotonicClock; onToolCall?: () => void; moveBounds?: Partial<MoveBounds> }): Server {
+export function createServer(options?: { clock?: MonotonicClock; moveBounds?: Partial<MoveBounds> }): Server {
   const serverClock = options?.clock;
   composeExecutionCancellation();
   const server = new Server(
@@ -409,7 +409,6 @@ export function createServer(options?: { clock?: MonotonicClock; onToolCall?: ()
   });
 
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-    options?.onToolCall?.();
     const name = request.params.name;
     const progress = createProgressReporter(server, request.params._meta?.progressToken);
     let budget: ExecutionBudget | undefined;

@@ -29,12 +29,8 @@ const { startWorker } = require('../helpers/worker.cjs');
 const COMMAND = path.join(__dirname, '../fixtures/storage/interrupted-command.cjs');
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-data-cli-')));
 const sessionsBefore = process.env.coagent8_SESSIONS_DIR;
-const stateBefore = process.env.COAGENT8_TEST_STATE;
-process.env.COAGENT8_TEST_STATE = 'sqlite';
 test.beforeEach(() => delete process.env.coagent8_SESSIONS_DIR);
 test.after(() => {
-  if (stateBefore === undefined) delete process.env.COAGENT8_TEST_STATE;
-  else process.env.COAGENT8_TEST_STATE = stateBefore;
   if (sessionsBefore !== undefined) process.env.coagent8_SESSIONS_DIR = sessionsBefore;
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });

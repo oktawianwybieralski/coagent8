@@ -106,7 +106,7 @@ const commands = {
     const append = history.appender(turn);
     const revisions = new Set();
     for (let i = 0; i < count; i++) {
-      await append([{ type: 'warning', message: `${turn.turnId} ${i}` }], false);
+      await append([{ type: 'warning', message: `${turn.turnId} ${i}` }]);
       let { revision, events } = await history.read(turn.handle);
       revisions.add(revision);
       // Nobody goes on before everybody has begun.

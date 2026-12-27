@@ -1,4 +1,5 @@
 /** What can be asked about a session: the events since a time, the running tool, an export. */
+require('../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -17,7 +18,7 @@ const {
   runningTool,
   sessionHistory,
 } = require('../../src/sessions/history/index.ts');
-const { load } = require('../../src/sessions/history/file-reader.ts');
+const { parseHistoryLog } = require('../../src/sessions/migration/history-files.ts');
 const { createSession } = require('../../src/sessions/session.ts');
 const { hasHistory } = require('../helpers/records.cjs');
 
@@ -148,20 +149,11 @@ test('an export is JSON Lines that a history file can be made of', async t => {
   assert.deepEqual(lines.slice(1), history.events);
   assert.ok(!exported.includes('ABCDEFGHIJKLMNOPQRSTUVWXYZ'));
 
-  const other = fs.mkdtempSync(path.join(tempDir, 'export-'));
-  const dataDir = process.env.coagent8_DIR;
-  process.env.coagent8_DIR = other;
-  try {
-    fs.mkdirSync(path.join(other, 'history'));
-    fs.writeFileSync(path.join(other, 'history', `${handle}.jsonl`), exported);
-    const { events, nextSequence, workspace } = await load(handle);
-    assert.deepEqual(
-      { events, nextSequence, workspace },
-      { events: history.events, nextSequence: history.nextSequence, workspace: history.workspace },
-    );
-  } finally {
-    process.env.coagent8_DIR = dataDir;
-  }
+  const { events, nextSequence, workspace } = parseHistoryLog(exported, handle, 0).history;
+  assert.deepEqual(
+    { events, nextSequence, workspace },
+    { events: history.events, nextSequence: history.nextSequence, workspace: history.workspace },
+  );
 });
 
 test('a deletion removes the history also while history is turned off', async t => {

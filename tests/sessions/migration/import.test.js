@@ -1,4 +1,4 @@
-/** What the database holds after the import of the 0.8 folders, read as the file store reads them (#383). */
+/** What the database holds after the import of the 0.8 folders (#383). */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -20,9 +20,9 @@ const { canonicalPath } = require('../../../src/workspace/identity.ts');
 const { createHistoryWriter } = require('../../../src/sessions/history/index.ts');
 const { DATABASE_FILE } = require('../../../src/storage/database.ts');
 const { everything, useState } = require('../../helpers/current-state.cjs');
-const { recordFile, storeRecord } = require('../../helpers/file-records.cjs');
 const { diskState, foldersOf, readAll } = require('../../helpers/legacy-folders.cjs');
 const { unpackDataSet } = require('../../helpers/migration-data.cjs');
+const oldFiles = require('../../helpers/old-files.cjs');
 const { rootRecord, sessionRecord, taskRecord } = require('../../helpers/records.cjs');
 
 test.after(() => {
@@ -31,12 +31,16 @@ test.after(() => {
 });
 
 let directories = 0;
-/** Begins with an empty data directory of 0.8, whose state the code under test then uses. */
-async function useFiles() {
+let current;
+const recordFile = handle => oldFiles.recordFile(current, handle);
+const storeRecord = (handle, record) => oldFiles.writeRecord(current, handle, record);
+/** Begins with an empty data directory of 0.8. */
+function useFiles() {
   const root = path.join(tempDir, `case-${++directories}`);
   const data = path.join(root, 'data');
   for (const folder of ['sessions', 'delegations/roots', 'history']) fs.mkdirSync(path.join(data, folder), { recursive: true });
-  await useState(data, 'files');
+  current = data;
+  process.env.coagent8_DIR = data;
   return { root: fs.realpathSync.native(root), data };
 }
 
@@ -50,7 +54,7 @@ async function useImport(data) {
     before,
     'the old folders are unchanged',
   );
-  await useState(data, 'database');
+  await useState(data);
   return entry;
 }
 
@@ -70,12 +74,12 @@ function rows(data, sql) {
 }
 
 for (const version of ['0.8.3', '0.8.4']) {
-  test(`the database gives everything ${version} stored as the file store does`, async () => {
-    const { root, data } = await useFiles();
+  test(`the database gives everything ${version} stored as that version reads it`, async () => {
+    const { root, data } = useFiles();
     unpackDataSet(version, data, root);
     const { histories } = await readAll(foldersOf(data));
     const handles = histories.map(({ handle }) => handle);
-    const files = await everything(handles);
+    const files = oldFiles.everythingInFiles(data, handles);
     const rootTimes = files.roots.map(([handle]) => [handle, Math.round(fs.statSync(recordFile(handle)).mtimeMs)]);
 
     const entry = await useImport(data);
@@ -115,123 +119,117 @@ function storeDamaged(handle, text) {
   else storeRecord(handle, text);
 }
 
-for (const store of ['files', 'the database']) {
-  const goOn = data => (store === 'files' ? undefined : useImport(data));
-
-  test(`with ${store}, a damaged record keeps its handle, its place and its limits`, async t => {
-    for (const text of DAMAGED) {
-      const { data } = await useFiles();
-      const healthy = taskRecord({ taskHandle: taskOf('b'), sessionHandle: sessionOf('b') });
-      storeRecord(healthy.taskHandle, healthy);
-      for (const handle of [sessionOf('a'), taskOf('a'), rootOf('a')]) {
-        storeDamaged(handle, text);
-        age(handle);
-      }
-      const entry = await goOn(data);
-      if (entry) {
-        assert.deepEqual(entry.counts, { session: 1, task: 2, root: 1, history: 0 });
-        assert.deepEqual(
-          entry.findings.others.map(({ handle, writtenAt }) => [handle, writtenAt]),
-          [sessionOf('a'), taskOf('a'), rootOf('a')].map(handle => [handle, LONG_AGO.getTime()]),
-        );
-      }
-
-      const refusal = handle => ({ name: 'DamagedRecordError', code: 'PROTOCOL_ERROR', message: new RegExp(handle) });
-      assert.equal(state().sessions.has(sessionOf('a')), true);
-      assert.equal(sessions.getSession(sessionOf('a')), null);
-      assert.deepEqual(sessions.listSessions(process.cwd()), []);
-
-      assert.equal(state().tasks.has(taskOf('a')), true);
-      assert.throws(() => tasks.readTask(taskOf('a')), refusal(taskOf('a')));
-      assert.equal(tasks.readTaskState(taskOf('a')), 'unreadable');
-      assert.equal(Math.round(state().tasks.writtenAt(taskOf('a'))), LONG_AGO.getTime());
-      const { notStripped } = await tasks.stripSessionTaskTexts(sessionOf('b'));
-      assert.deepEqual(
-        notStripped.map(({ taskHandle }) => taskHandle),
-        [taskOf('a')],
-        'a list by session has it',
-      );
-
-      assert.throws(() => roots.readRoot(rootOf('a')), refusal(rootOf('a')));
-      assert.throws(() => roots.findRootOfSession(sessionOf('b')), { code: 'PROTOCOL_ERROR', message: new RegExp(rootOf('a')) });
-      await assert.rejects(roots.reserveRootTask(rootOf('a'), { taskHandle: taskOf('c') }), refusal(rootOf('a')));
-
-      let warnings = '';
-      const { mock } = t.mock.method(process.stderr, 'write', chunk => ((warnings += chunk), true));
-      try {
-        await tasks.pruneTasks();
-        await roots.pruneRoots();
-        await sessions.pruneExpiredSessions(true);
-      } finally {
-        mock.restore();
-      }
-      for (const handle of [taskOf('a'), rootOf('a')]) assert.match(warnings, new RegExp(handle));
-      for (const [table, handle] of [
-        ['sessions', sessionOf('a')],
-        ['tasks', taskOf('a')],
-        ['roots', rootOf('a')],
-      ])
-        assert.equal(state()[table].has(handle), true, `${handle} stays`);
+test('a damaged record keeps its handle, its place and its limits', async t => {
+  for (const text of DAMAGED) {
+    const { data } = useFiles();
+    const healthy = taskRecord({ taskHandle: taskOf('b'), sessionHandle: sessionOf('b') });
+    storeRecord(healthy.taskHandle, healthy);
+    for (const handle of [sessionOf('a'), taskOf('a'), rootOf('a')]) {
+      storeDamaged(handle, text);
+      age(handle);
     }
-  });
-
-  test(`with ${store}, an end note answers for a running and for a damaged record`, async () => {
-    const { data } = await useFiles();
-    const running = taskRecord({ taskHandle: taskOf('a'), state: 'running', originalTask: 'the task' });
-    const damaged = taskRecord({ taskHandle: taskOf('b') });
-    for (const task of [running, damaged]) {
-      const { finishedAt: _none, ...record } = task;
-      const refuse = () => Promise.reject(new Error('simulated ENOSPC'));
-      await tasks.writeFinalTask({ ...record, state: 'completed', result: { text: 'lost', isError: false } }, refuse);
-    }
-    storeRecord(running.taskHandle, running);
-    storeRecord(damaged.taskHandle, '{"state":');
-    await goOn(data);
-    for (const { taskHandle } of [running, damaged]) {
-      const task = tasks.readTask(taskHandle);
-      assert.equal(task.state, 'failed');
-      assert.match(task.result.text, /could not be stored/);
-    }
-    assert.equal(tasks.readTask(running.taskHandle).originalTask, 'the task');
-  });
-
-  test(`with ${store}, a result of any form is given as it was stored`, async () => {
-    const { data } = await useFiles();
-    const results = [undefined, null, false, 0, '', 'text', ['a'], {}, { text: 'the answer \0 \ud800', isError: false, later: null }];
-    const expected = results.map((result, i) => taskRecord({ taskHandle: taskOf(String(i)), ...(result === undefined ? {} : { result }) }));
-    for (const task of expected) storeRecord(task.taskHandle, task);
-    await goOn(data);
-    for (const task of expected) assert.deepEqual(tasks.readTask(task.taskHandle), task);
-  });
-
-  test(`with ${store}, the retention of a record goes on from its last write`, async () => {
-    const { data } = await useFiles();
-    const at = LONG_AGO.toISOString();
-    const old = [
-      sessionRecord({ sessionHandle: sessionOf('a'), lastUsedAt: at, createdAt: at }),
-      taskRecord({ taskHandle: taskOf('a'), startedAt: at, finishedAt: at }),
-      rootRecord({ rootHandle: rootOf('a'), createdAt: at }),
-    ];
-    const recent = [
-      sessionRecord({ sessionHandle: sessionOf('b') }),
-      taskRecord({ taskHandle: taskOf('b') }),
-      rootRecord({ rootHandle: rootOf('b') }),
-    ];
-    const handleOf = record => record.rootHandle ?? record.taskHandle ?? record.sessionHandle;
-    for (const record of [...old, ...recent]) storeRecord(handleOf(record), record);
-    for (const record of old) age(handleOf(record));
-    await goOn(data);
-    await sessions.pruneExpiredSessions(true);
-    await tasks.pruneTasks();
-    await roots.pruneRoots();
-    const left = ['sessions', 'tasks', 'roots'].flatMap(table =>
-      state()
-        [table].entries()
-        .map(({ handle }) => handle),
+    const entry = await useImport(data);
+    assert.deepEqual(entry.counts, { session: 1, task: 2, root: 1, history: 0 });
+    assert.deepEqual(
+      entry.findings.others.map(({ handle, writtenAt }) => [handle, writtenAt]),
+      [sessionOf('a'), taskOf('a'), rootOf('a')].map(handle => [handle, LONG_AGO.getTime()]),
     );
-    assert.deepEqual(left, recent.map(handleOf));
-  });
-}
+
+    const refusal = handle => ({ name: 'DamagedRecordError', code: 'PROTOCOL_ERROR', message: new RegExp(handle) });
+    assert.equal(state().sessions.has(sessionOf('a')), true);
+    assert.equal(sessions.getSession(sessionOf('a')), null);
+    assert.deepEqual(sessions.listSessions(process.cwd()), []);
+
+    assert.equal(state().tasks.has(taskOf('a')), true);
+    assert.throws(() => tasks.readTask(taskOf('a')), refusal(taskOf('a')));
+    assert.equal(tasks.readTaskState(taskOf('a')), 'unreadable');
+    assert.equal(Math.round(state().tasks.writtenAt(taskOf('a'))), LONG_AGO.getTime());
+    const { notStripped } = await tasks.stripSessionTaskTexts(sessionOf('b'));
+    assert.deepEqual(
+      notStripped.map(({ taskHandle }) => taskHandle),
+      [taskOf('a')],
+      'a list by session has it',
+    );
+
+    assert.throws(() => roots.readRoot(rootOf('a')), refusal(rootOf('a')));
+    assert.throws(() => roots.findRootOfSession(sessionOf('b')), { code: 'PROTOCOL_ERROR', message: new RegExp(rootOf('a')) });
+    await assert.rejects(roots.reserveRootTask(rootOf('a'), { taskHandle: taskOf('c') }), refusal(rootOf('a')));
+
+    let warnings = '';
+    const { mock } = t.mock.method(process.stderr, 'write', chunk => ((warnings += chunk), true));
+    try {
+      await tasks.pruneTasks();
+      await roots.pruneRoots();
+      await sessions.pruneExpiredSessions(true);
+    } finally {
+      mock.restore();
+    }
+    for (const handle of [taskOf('a'), rootOf('a')]) assert.match(warnings, new RegExp(handle));
+    for (const [table, handle] of [
+      ['sessions', sessionOf('a')],
+      ['tasks', taskOf('a')],
+      ['roots', rootOf('a')],
+    ])
+      assert.equal(state()[table].has(handle), true, `${handle} stays`);
+  }
+});
+
+test('an end note answers for a running and for a damaged record', async () => {
+  const { data } = useFiles();
+  const running = taskRecord({ taskHandle: taskOf('a'), state: 'running', originalTask: 'the task' });
+  const damaged = taskRecord({ taskHandle: taskOf('b') });
+  for (const task of [running, damaged]) {
+    const { finishedAt: _none, ...record } = task;
+    const refuse = () => Promise.reject(new Error('simulated ENOSPC'));
+    await tasks.writeFinalTask({ ...record, state: 'completed', result: { text: 'lost', isError: false } }, refuse);
+  }
+  storeRecord(running.taskHandle, running);
+  storeRecord(damaged.taskHandle, '{"state":');
+  await useImport(data);
+  for (const { taskHandle } of [running, damaged]) {
+    const task = tasks.readTask(taskHandle);
+    assert.equal(task.state, 'failed');
+    assert.match(task.result.text, /could not be stored/);
+  }
+  assert.equal(tasks.readTask(running.taskHandle).originalTask, 'the task');
+});
+
+test('a result of any form is given as it was stored', async () => {
+  const { data } = useFiles();
+  const results = [undefined, null, false, 0, '', 'text', ['a'], {}, { text: 'the answer \0 \ud800', isError: false, later: null }];
+  const expected = results.map((result, i) => taskRecord({ taskHandle: taskOf(String(i)), ...(result === undefined ? {} : { result }) }));
+  for (const task of expected) storeRecord(task.taskHandle, task);
+  await useImport(data);
+  for (const task of expected) assert.deepEqual(tasks.readTask(task.taskHandle), task);
+});
+
+test('the retention of a record goes on from its last write', async () => {
+  const { data } = useFiles();
+  const at = LONG_AGO.toISOString();
+  const old = [
+    sessionRecord({ sessionHandle: sessionOf('a'), lastUsedAt: at, createdAt: at }),
+    taskRecord({ taskHandle: taskOf('a'), startedAt: at, finishedAt: at }),
+    rootRecord({ rootHandle: rootOf('a'), createdAt: at }),
+  ];
+  const recent = [
+    sessionRecord({ sessionHandle: sessionOf('b') }),
+    taskRecord({ taskHandle: taskOf('b') }),
+    rootRecord({ rootHandle: rootOf('b') }),
+  ];
+  const handleOf = record => record.rootHandle ?? record.taskHandle ?? record.sessionHandle;
+  for (const record of [...old, ...recent]) storeRecord(handleOf(record), record);
+  for (const record of old) age(handleOf(record));
+  await useImport(data);
+  await sessions.pruneExpiredSessions(true);
+  await tasks.pruneTasks();
+  await roots.pruneRoots();
+  const left = ['sessions', 'tasks', 'roots'].flatMap(table =>
+    state()
+      [table].entries()
+      .map(({ handle }) => handle),
+  );
+  assert.deepEqual(left, recent.map(handleOf));
+});
 
 const HANDLE = sessionOf('a');
 const event = (sequence, fields) => ({
@@ -253,7 +251,7 @@ function storeSnapshot(data, events, more = {}) {
 }
 
 test('an imported history goes on with the next turn', async () => {
-  const { data } = await useFiles();
+  const { data } = useFiles();
   const workspace = canonicalPath(tempDir);
   const events = [
     event(1, { type: 'user_message', text: 'question' }),
@@ -277,7 +275,7 @@ test('an imported history goes on with the next turn', async () => {
 });
 
 test('events keep every field, also one that their type does not have', async () => {
-  const { data } = await useFiles();
+  const { data } = useFiles();
   const events = [
     event(1, { type: 'user_message', text: 'NUL \0 and half a pair \ud83d', messageId: 'of a user message', later: { version: [1] } }),
     event(4, { type: 'assistant_delta', messageId: 'm', text: 'a part on its own' }),
@@ -294,7 +292,7 @@ test('events keep every field, also one that their type does not have', async ()
 });
 
 test('a damaged history is imported as far as it is read, and what is lost is in the report', async () => {
-  const { data } = await useFiles();
+  const { data } = useFiles();
   const lines = [{ _type: 'header', workspace: tempDir, nextSequence: 1 }, event(1, { type: 'user_message', text: 'kept' })];
   const log = [...lines.map(line => JSON.stringify(line)), 'x', JSON.stringify(event(2, { type: 'turn_started' }))].join('\n');
   fs.writeFileSync(path.join(data, 'history', `${HANDLE}.jsonl`), log);
@@ -313,7 +311,7 @@ test('a damaged history is imported as far as it is read, and what is lost is in
 });
 
 test('claims, locks and temporary files are counted, not imported; other files are named', async () => {
-  const { data } = await useFiles();
+  const { data } = useFiles();
   const uuid = '01234567-89ab-4cde-8f01-23456789abcd';
   for (const name of [
     `${taskOf('a')}.json.starting`,
@@ -332,7 +330,7 @@ test('claims, locks and temporary files are counted, not imported; other files a
 });
 
 test('a long history is stored in several transactions', async t => {
-  const { data } = await useFiles();
+  const { data } = useFiles();
   const events = Array.from({ length: 20_000 }, (_, i) => event(i + 1, { type: 'status', message: `step ${i}` }));
   storeSnapshot(data, events);
   const { exec } = DatabaseSync.prototype;

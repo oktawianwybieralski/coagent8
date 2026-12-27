@@ -1,3 +1,4 @@
+require('../../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -207,7 +208,7 @@ test('a turn without a complete envelope is not a judgement and may be repeated'
   assert.equal(turns.agy, 2);
 });
 
-test('an unreadable sessions directory is reported and the review runs', async t => {
+test('sessions that cannot be read are reported and the review runs', async t => {
   const { repo } = fixtureRepo('unreadable');
   const turns = installReviewers();
   await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });

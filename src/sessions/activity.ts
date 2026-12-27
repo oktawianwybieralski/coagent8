@@ -1,9 +1,7 @@
 /**
- * Session activity and process liveness inspection.
+ * Which servers work, and whether a recorded process still runs.
  *
  * @remarks
- * Implements narrow session activity and lease queries by reading disk records
- * and testing process liveness without importing the session service or history store.
  * The VS Code extension bundles this module, so nothing imported here may load `node:sqlite` (#379).
  *
  * @packageDocumentation
@@ -14,13 +12,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getDataDir } from '../paths.js';
 import { readBootId } from './host-clock.js';
-import { sanitizeHandle } from './identity.js';
-import { usesDatabase } from './state-choice.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { ToolError } from '../contracts/error.js';
 
 /**
- * Returns the directory where session metadata files are stored.
+ * The folder in which 0.8 keeps the session records of a data directory.
  * @param dataDir - The data directory whose sessions are asked for, unless the environment names their folder.
  */
 export function getSessionsDir(dataDir = getDataDir()): string {
@@ -153,39 +149,6 @@ export function isProcessGroupAlive(groupId: number): boolean {
   }
 }
 
-/**
- * Computes the file path of a session's disk record if the handle is valid.
- *
- * @param handle - Session handle to inspect.
- * @returns Full file path or null if invalid.
- */
-export function getSessionFilePath(handle: string): string | null {
-  return sanitizeHandle(handle) ? path.join(getSessionsDir(), `${handle}.json`) : null;
-}
-
-/**
- * Verifies whether the session record for a handle exists in the files and is actively
- * executing a turn with an alive process.
- *
- * @param handle - Session handle to test.
- * @returns True if the session has an active execution turn.
- */
-export function isSessionActive(handle: string): boolean {
-  const file = getSessionFilePath(handle);
-  if (!file) return false;
-  try {
-    const raw = readBoundedFileSync(file);
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
-    const s = parsed as { activePid?: unknown; activePidIdentity?: unknown; state?: unknown };
-    const pid = typeof s.activePid === 'number' ? s.activePid : null;
-    const identity = typeof s.activePidIdentity === 'string' ? s.activePidIdentity : null;
-    return pid !== null && isRecordedProcessAlive(pid, identity);
-  } catch {
-    return false;
-  }
-}
-
 /** Sessions and tasks in the files of 0.8. */
 export const FILES_FORMAT = 'files-0.8';
 /** Sessions and tasks in the database, also while the data is still on its way there. */
@@ -266,7 +229,7 @@ function syncServerActivityFile(): void {
     identity: ownProcessIdentity() ?? null,
     active: activeServerCalls,
     updatedAt: Date.now(),
-    storage: usesDatabase() ? DATABASE_FORMAT : FILES_FORMAT,
+    storage: DATABASE_FORMAT,
   };
   const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 10)}.tmp`;
   try {

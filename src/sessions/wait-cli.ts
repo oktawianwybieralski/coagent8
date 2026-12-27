@@ -12,7 +12,8 @@ import { errorCodeOf } from '../contracts/error.js';
 import { getDataDir } from '../paths.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { areTasksOnTheWay } from './migration/intent.js';
-import { openState, usesDatabase } from './state.js';
+import { isInOldFolders, readLegacyTask } from './migration/legacy-task.js';
+import { openState } from './state.js';
 import type { DelegationTask } from './task-record.js';
 import { finishedTaskText, isTaskFinished, readTask } from './tasks.js';
 
@@ -23,16 +24,25 @@ const DEFAULT_TIMEOUT_MS = 24 * 3600 * 1000;
 /** How long reading can keep failing: enough for most short holds by another process, though not for a long export, and short for a person who waits. */
 const REFUSED_MS = 10_000;
 
-/** Reads the task where it is now. A failed opening is thrown by the read, unless an end note answers for the task. */
+/** Reads the task where it is now. What keeps it from being read is thrown, unless an end note answers for the task. */
 async function look(handle: string): Promise<DelegationTask | null> {
-  await openState({ readOnly: true }).catch(() => undefined);
-  return readTask(handle);
+  const dataDir = getDataDir();
+  let read: (() => unknown) | undefined;
+  try {
+    if (await isInOldFolders(dataDir)) read = () => readLegacyTask(dataDir, handle);
+    else await openState({ readOnly: true });
+  } catch (err) {
+    read = () => {
+      throw err;
+    };
+  }
+  return readTask(handle, read);
 }
 
 /** The task; null when there is none; undefined while the move of the data hides whether there is one. */
 async function find(handle: string): Promise<DelegationTask | null | undefined> {
   const task = await look(handle);
-  if (task || !usesDatabase()) return task;
+  if (task) return task;
   if (await areTasksOnTheWay(getDataDir())) return undefined;
   // The move can have ended, either way, since the first look.
   return look(handle);
@@ -94,7 +104,7 @@ export async function runWaitCli(
         refusedSince = undefined;
       } catch (error) {
         refusedSince ??= performance.now();
-        const isLasting = !usesDatabase() || errorCodeOf(error) === 'INPUT_LIMIT' || performance.now() - refusedSince >= REFUSED_MS;
+        const isLasting = errorCodeOf(error) === 'INPUT_LIMIT' || performance.now() - refusedSince >= REFUSED_MS;
         if (isLasting || isOver()) throw error;
       }
       if (task === null) {

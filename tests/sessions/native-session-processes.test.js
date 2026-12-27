@@ -1,4 +1,5 @@
 /** Several server processes that continue one CLI session whose session record expired. */
+require('../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
