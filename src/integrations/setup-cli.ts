@@ -22,6 +22,18 @@ function resolveSkillsDir(): string {
   return path.resolve(__dirname, '..', 'skills');
 }
 
+const CLIENTS = '[--clients=codex,claude,agy]';
+const PREVIEW = 'Without --apply this is a preview; apply it with the same arguments and --apply=<preview token>';
+
+const USAGE = {
+  setup: `Usage: coagent8 setup ${CLIENTS}\nRegisters CoAgent8 with the native CLI hosts and reconciles the CoAgent8 skills.`,
+  repair: `Usage: coagent8 repair ${CLIENTS}\nRestores missing or corrupted registrations and reconciles the CoAgent8 skills.`,
+  status: `Usage: coagent8 status ${CLIENTS}\nChecks CLI readiness across the supported hosts.`,
+  cleanup: `Usage: coagent8 cleanup ${CLIENTS} [--apply=<preview token>]\nRemoves owned registrations and skills. ${PREVIEW}.\nnpm uninstall runs no cleanup: run cleanup first.`,
+  skills: `Usage: coagent8 skills status|install|uninstall|enable|disable ${CLIENTS} [--skills=coagent8-review,...] [--apply=<preview token>]\nManages the client skills; status takes only --clients. ${PREVIEW}, one client at a time.\nStart a new client chat to refresh skills.`,
+  runtime: `Usage: coagent8 runtime status|rollback|pin|unpin|prune [<sha256>] [--version=<version>] [--reason=<text>] [--namespace=current|dev]\nInspects, pins, rolls back or prunes the owned runtime copies.`,
+};
+
 async function runRuntimeCli(args: string[]): Promise<void> {
   const [action, ...rest] = args;
   const home = os.homedir();
@@ -55,15 +67,12 @@ async function runRuntimeCli(args: string[]): Promise<void> {
     }
     return;
   }
-  throw new Error('Usage: coagent8 runtime status|rollback|pin|unpin|prune [<sha256>] [--namespace=current|dev]');
+  throw new Error(USAGE.runtime);
 }
 
 async function runSkillsCli(args: string[]): Promise<void> {
   const [action, ...flags] = args;
-  if (!['status', 'install', 'uninstall', 'enable', 'disable'].includes(action))
-    throw new Error(
-      'Usage: coagent8 skills status|install|uninstall|enable|disable --clients=agy [--skills=coagent8-review,...] [--apply=<preview token>].',
-    );
+  if (!['status', 'install', 'uninstall', 'enable', 'disable'].includes(action)) throw new Error(USAGE.skills);
   const allowed = ['--clients=', '--skills=', '--apply='];
   if (
     flags.some(flag => !allowed.some(prefix => flag.startsWith(prefix))) ||
@@ -116,25 +125,25 @@ async function runSkillsCli(args: string[]): Promise<void> {
   if (results.some(result => result.skills.some(skill => skill.state === 'conflict'))) process.exitCode = 1;
 }
 
-/** Handles explicit CLI setup commands; no arguments continue to start the MCP server. */
+/** Handles explicit CLI setup commands; returns false for no arguments. */
 export async function runSetupCli(args: string[]): Promise<boolean> {
   if (!args.length) return false;
-  if (args[0] === 'skills') {
-    await runSkillsCli(args.slice(1));
+  const [command, ...rest] = args;
+  // Answered before any argument is read, so that asking for help never runs or changes anything.
+  if (Object.hasOwn(USAGE, command) && rest.some(arg => arg === '--help' || arg === '-h')) {
+    process.stdout.write(`${USAGE[command as keyof typeof USAGE]}\n`);
     return true;
   }
-  if (args[0] === 'runtime') {
-    await runRuntimeCli(args.slice(1));
+  if (command === 'skills') {
+    await runSkillsCli(rest);
     return true;
   }
-  if (args[0] === 'data') {
-    process.exitCode = await runDataCli(args.slice(1));
+  if (command === 'data') {
+    process.exitCode = await runDataCli(rest);
     return true;
   }
-  if (args.length === 1 && ['--help', '-h'].includes(args[0])) {
-    process.stdout.write(
-      'CoAgent8: no arguments starts the stdio MCP server.\nUsage: coagent8 setup|repair|status|cleanup [--clients=codex,claude,agy]\nSetup/repair explicitly authorize native-host MCP registration and reconcile the selected CoAgent8 skills. Status checks CLI readiness.\nCleanup previews owned removals of registrations and skills; apply with cleanup --apply=<preview token>.\nSkills: coagent8 skills status|install|uninstall|enable|disable [--clients=agy] [--skills=coagent8-review,...]\nModels: coagent8 models [--backend codex|claude|agy] [--json] lists models, prices and approval tags.\nChanges are previews; apply one client with the same arguments and --apply=<preview token>. Start a new client chat to refresh skills.\nnpm uninstall runs no cleanup: run cleanup first.\n',
-    );
+  if (command === 'runtime') {
+    await runRuntimeCli(rest);
     return true;
   }
   if (!['setup', 'repair', 'status', 'cleanup'].includes(args[0])) throw new Error('Unknown setup command.');
