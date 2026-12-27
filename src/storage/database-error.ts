@@ -123,7 +123,7 @@ export function fullDatabase(file: string, cause?: unknown): DatabaseError {
 export function networkDatabase(file: string, filesystem: string): DatabaseError {
   return new DatabaseError(
     'network',
-    `The CoAgent8 database "${file}" would be in a network directory (${filesystem}), where several servers can damage it. Set coagent8_DIR to a directory on a local disk.`,
+    `The CoAgent8 database "${file}" would be in a network directory (${filesystem}), where several servers can damage it. Set coagent8_DIR to a directory on a local disk; to keep the sessions so far, close all clients and copy this directory there first.`,
   );
 }
 

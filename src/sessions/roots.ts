@@ -76,8 +76,7 @@ function toRoot(handle: string, read: () => unknown): RootRecord | null {
 /**
  * Reads a root.
  * @returns The record, or null when this data directory has none.
- * @throws `INPUT_LIMIT` for a malformed handle, `PROTOCOL_ERROR` for a record that is damaged
- * or that the system refuses to read.
+ * @throws `INPUT_LIMIT` for a malformed handle, `PROTOCOL_ERROR` for a record that is damaged.
  */
 export function readRoot(handle: string): RootRecord | null {
   assertRootHandle(handle);

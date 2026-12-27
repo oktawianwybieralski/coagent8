@@ -71,7 +71,7 @@ export async function findOthers(dataDir: string, sessionsDir: string, intent: M
     else if (backup) {
       throw new ToolError(
         'PROTOCOL_ERROR',
-        `The sessions in "${folder}" were moved into the database of the data directory "${path.dirname(folder)}", and their backup is gone, so they are only there. Nothing was changed. Export that data directory first ('${dataCommand('export --to-0.8', path.dirname(folder))}')${isPending ? '' : ', or remove coagent8_SESSIONS_DIR to go on without these sessions'}.`,
+        `The sessions folder "${folder}" belongs to the data directory "${path.dirname(folder)}", which keeps its sessions in a database now, and there is no backup of the folder to read. Nothing was changed. Export that data directory first ('${dataCommand('export --to-0.8', path.dirname(folder))}')${isPending ? '' : ', or remove coagent8_SESSIONS_DIR to go on without these sessions'}.`,
       );
     } else if (isPending) {
       throw new ToolError(

@@ -238,7 +238,7 @@ test('a backup that goes while it is read stops the migration before the publica
   const restore = interceptOperations({
     after: ({ name }) => void (name === 'commit' && fs.rmSync(backup, { recursive: true, force: true })),
   });
-  await assert.rejects(migrate(two).finally(restore), /are only there/);
+  await assert.rejects(migrate(two).finally(restore), /no backup of the folder to read/);
   assert.equal(hasDatabase(two.dataDir), false);
   assert.deepEqual(contentsOf(two.folders), contents);
 });

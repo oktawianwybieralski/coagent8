@@ -454,7 +454,7 @@ export async function claimTaskRequest(handle: string): Promise<() => Promise<vo
     try {
       return (claims.read(handle) ?? null) as RequestClaim | null;
     } catch (err) {
-      // One that cannot be read or parsed, also when the system refuses the read, counts as one without an owner.
+      // A damaged claim counts as one without an owner.
       if (err instanceof DamagedRecordError) return {};
       throw err;
     }
