@@ -37,7 +37,7 @@ export async function keptLines(dataDir: string, intent: MigrationIntent): Promi
 export function takenOverLines(others: string[]): Promise<string[]> {
   return Promise.all(
     others.map(async folder => {
-      // What cannot be looked at is said to be as it was.
+      // What cannot be looked at counts as not moved.
       const place = await placeAt(folder).catch(() => undefined);
       return typeof place === 'object' ? movedLine(folder, true) : readLine(folder, true);
     }),

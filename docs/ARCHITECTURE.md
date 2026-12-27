@@ -966,8 +966,8 @@ imported as well.
   was closed or removed in the new version does not come back. One that was interrupted before the publication still has to read what `others` has and `previous.others` has not.
   File times cannot tell what is new there, since an export gives a file the time of its last use. The preview and the result name each folder that is not read
   again: what was written there since then is not taken over. Nothing is looked at there, so the folder can be deleted.
-- When its sessions come from the backup of another data directory, the preview and the result name that backup. While a fence stands there, no text
-  advises to delete the files.
+- When its sessions come from the backup of another data directory, the preview and the result name that backup. While a fence stands there, neither
+  of them advises deleting the files.
 - A folder of another name inside the data directory is noted by its whole path like any other, so it is not found again after the data directory was renamed.
 - A variable that names the data directory, a folder that contains it or one inside the three folders is refused.
 
