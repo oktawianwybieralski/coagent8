@@ -624,7 +624,7 @@ export async function handleCloseSession(args: ToolArguments, workspace = resolv
     }
     try {
       const { removed, kept } = await deleteBackedUpSession(args.session_handle, workspace, recordedWorkspace);
-      if (removed.length) text += ' It was also removed from the backups of the migration and the folders it read.';
+      if (removed.length) text += ' It was also removed from the backups of the migration.';
       if (kept.length) {
         failed = true;
         const named = kept.map(({ path, reason }) => `${redactDiagnostic(path)} (${redactDiagnostic(reason)})`);

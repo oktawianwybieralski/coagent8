@@ -28,7 +28,7 @@ import { FOLDERS, fencesOf, isAnyMoved, isFolder, locationsOf, type Fences } fro
 import { importLegacyState } from './import.js';
 import { removeIntent, writeIntent, type MigrationIntent } from './intent.js';
 import { BOUNDS, explained, underDataLock, type MoveBounds } from './locks.js';
-import { findOthers, notesOf, type FoundSessions } from './others.js';
+import { findOthers, type FoundSessions } from './others.js';
 import { preflight } from './preflight.js';
 import { ownEntry, recreatedFolders, settledEntry } from './published.js';
 import { reportOf, withMerged } from './report.js';
@@ -49,6 +49,8 @@ export interface MigrationResult {
   entry: MigrationEntry;
   /** Whether this call published the database. */
   isNew: boolean;
+  /** The other sessions folders, when this call did the import. */
+  others?: FoundSessions[];
 }
 
 /** One look at the data of a directory under its lock, and what follows from it. */
@@ -87,7 +89,7 @@ class Migration {
     }
     const published = await ownEntry(this.dataDir, intent, { abortSignal: this.abortSignal });
     if (published) return { entry: await this.#finish(intent, published), isNew: false };
-    const noted = notesOf(others);
+    const noted = others.map(({ folder }) => folder);
     const current: MigrationIntent = intent
       ? { ...intent, others: noted }
       : {
@@ -109,7 +111,7 @@ class Migration {
     } catch (cause) {
       throw await this.#undo(fences, current, explained(cause, this.dataDir));
     }
-    return { ...result, entry: await this.#finish(current, result.entry) };
+    return { ...result, others, entry: await this.#finish(current, result.entry) };
   }
 
   /** Fences the folders while no old server works; as long as one does, they are put back. */
@@ -143,18 +145,18 @@ class Migration {
     }
   }
 
-  async #import(fences: Fences, { id, others: noted }: MigrationIntent, others: FoundSessions[]): Promise<MigrationResult> {
+  async #import(fences: Fences, intent: MigrationIntent, others: FoundSessions[]): Promise<MigrationResult> {
     await removeUnpublishedDatabases(this.dataDir);
     const sourcesNow = async () => ({
       sessions: await fences.sessions.source(),
       delegations: await fences.delegations.source(),
       history: await fences.history.source(),
       areFenced: (await Promise.all(FOLDERS.map(name => fences[name].stands()))).every(Boolean),
-      others: await findOthers(this.dataDir, this.sessionsDir, noted, true),
+      others: await findOthers(this.dataDir, this.sessionsDir, intent),
     });
     const sources = { ...(await sourcesNow()), others };
     const { sessions, delegations, history } = sources;
-    return importLegacyState(this.dataDir, { sessions: sessions.path, delegations: delegations.path, history: history.path }, id, {
+    return importLegacyState(this.dataDir, { sessions: sessions.path, delegations: delegations.path, history: history.path }, intent.id, {
       abortSignal: this.abortSignal,
       others,
       beforePublish: async () => {

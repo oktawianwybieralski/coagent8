@@ -878,7 +878,8 @@ nothing on the disk: it takes no lock, cuts no torn line and keeps no cache, so 
   history is the snapshot. A damaged log gives the events before its damaged line.
 - An event whose number is not greater than the one before it, which two processes writing to one session leave, gets
   the next number.
-- Of the files of one session in several folders the one modified last counts, on a tie the one in `sessions`; the others are findings. Servers can
+- Of the files of one session in several folders the valid one modified last counts, on a tie the one in `sessions`; the others are findings. A damaged one counts
+  only when there is no valid one. Servers can
   work in the other folders, so a record that vanishes there is passed over, and only records are looked at.
 - What is wrong with a file, or why it is left out, comes as a finding with its name and the reason
   (`LegacyReason`). A damaged record has its handle there.
@@ -915,7 +916,7 @@ checks that. It moves, fences and deletes only the folders `sessions`, `delegati
 
 | Name | What it is |
 | --- | --- |
-| `<data>/migration.json` | The id and the state: `intent` before the first folder is moved, `done` once the database is published, `exported` after an export. `intent` also names the folders that were there at the beginning. `others` has the sessions folders elsewhere, each with `readAt`, the time just before it was read. With `done` and `exported` also the report, and with `intent` once a folder is merged after the publication |
+| `<data>/migration.json` | The id and the state: `intent` before the first folder is moved, `done` once the database is published, `exported` after an export. `intent` also names the folders that were there at the beginning. `others` has the real paths of the sessions folders elsewhere, and `previous` the state `exported` that a migration takes back. With `done` and `exported` also the report, and with `intent` once a folder is merged after the publication |
 | `<folder>.backup-0.8-<id>` | The old folder as it was |
 | `<folder>` | The fence: a file with the id and the name of the backup, at which 0.8 fails |
 | `<folder>.fence-<id>` | A fence before `link` publishes it |
@@ -971,11 +972,11 @@ imported as well.
 - It is noted in `others` by its real path before the first folder is moved, so a run without the variable reads it too. When an interrupted
   migration still has to read a noted folder that cannot be reached, it is refused. A folder that the variable names and that does not exist is no error.
 - A live holder of a session there refuses the migration, before it begins and right before the publication. There is no wait for a quiet moment.
-- When a fence stands there, it is the folder of another data directory, and its backup is read. Without that backup the migration is refused, unless the
-  folder was read before and the variable does not name it: the sessions are only in the database of that directory, which has to be exported first.
-- A later migration, after an export, reads there only what was modified after `readAt`, so a session that was closed or removed in the new
-  version does not come back. A folder that was read once can be deleted.
-  On a file system with coarse file times, a write in the moment of `readAt` can be missed there.
+- When a fence stands there, it is the folder of another data directory, and its backup is read. Without that backup the migration is refused: the sessions are only in the database of that directory, which has to be exported first.
+- It is read once. A later migration, after an export, reads the three folders of the data directory and other folders that are not noted yet, so a session that
+  was closed or removed in the new version does not come back. An interrupted one still has to read what `others` has and `previous.others` has not.
+  File times cannot tell what is new there, since an export gives a file the time of its last use. The preview and the result name each folder that is not read
+  again: what was written there since then is not taken over. Nothing is looked at there, so the folder can be deleted.
 - A folder of another name inside the data directory is noted by its whole path like any other, so it is not found again after the data directory was renamed.
 - A variable that names the data directory, a folder that contains it or one inside the three folders is refused.
 
@@ -990,7 +991,7 @@ backup and not imported. Without a backup the folder becomes one. That waits for
 a finding `merged-folder` with the name of the folder, and `finishedAt` begins again, because the backup has new files.
 
 `previewMigration` (`src/sessions/migration/preview.ts`) says what a migration would do now. It takes no lock, changes
-nothing, and returns data, with the other sessions folders that would be read:
+nothing, and returns data, with the other sessions folders, of which those without a path would not be read again:
 
 | `next` | Meaning |
 | --- | --- |
@@ -1023,8 +1024,7 @@ stay when one of them or the session's record names another workspace, or when n
 answer is an error; the history in use is deleted nevertheless. A folder that cannot be searched is named as well. A file
 `<name>.tmp.<uuid>` that a killed write of 0.8 left counts as the file it was to become.
 
-This is the one case in which something in another sessions folder is deleted: the record of the session goes from each folder in `others`, when it names the workspace of the caller
-and was not modified after `readAt`. A newer one stays and is named, since another data directory may use it. So is the backup of another data directory. A folder that is
+In the folders in `others` nothing is deleted, since other data directories can use them: a record of the session there, or in the backup beside a fence there, stays and is named. A folder that is
 gone counts as deleted by the user while its parent directory exists; without that a drive can be disconnected, and the folder is named.
 
 The tasks of the session go as well, since they hold its prompts and answers: the whole task file from the backups of `delegations` and their

@@ -87,7 +87,7 @@ test('the other states, the sessions of another folder and a damaged file', asyn
   await migrate(data);
   // The shell of the command can lack the variable that a client sets.
   const text = await summaryOf(dataDir);
-  assert.ok(text.includes(`The sessions of ${sessionsDir} were read. Its files stay; what 0.8 writes there from now on is not`), text);
+  assert.ok(text.includes(`The sessions of ${sessionsDir} were read. Its files stay; what 0.8 writes there after that is not`), text);
   assert.ok(text.includes('Delete them once no older version uses them.') && !text.includes('Warning'), text);
   assert.ok(!text.includes(`${sessionsDir}.backup`), 'there is none');
   process.env.coagent8_SESSIONS_DIR = sessionsDir;

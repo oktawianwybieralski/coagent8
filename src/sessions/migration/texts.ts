@@ -29,7 +29,7 @@ const REASONS: Record<LegacyReason, string> = {
   renumbered: 'with events that got new numbers',
   vanished: 'gone before it was read',
   'not-a-file': 'a folder in the place of a file',
-  'older-copy': 'in several folders, of which the newer file was taken',
+  'other-copy': 'in several folders, of which another file was taken',
   'merged-folder': 'created again by an older version and moved into the backup, not into the database',
   claim: 'start of a task',
   lock: 'lock',
@@ -72,8 +72,16 @@ const wordsFor = (reason: string) => (REASONS as Record<string, string>)[reason]
  * What became, or would become, of the sessions in folders that a migration only reads.
  * @param isDone - Whether they were read.
  */
-export const otherLines = (folders: string[], isDone: boolean): string[] =>
+export const readLines = (folders: string[], isDone: boolean): string[] =>
   folders.map(
     folder =>
-      `The sessions of ${folder} ${isDone ? 'were' : 'will be'} read. Its files stay; what 0.8 writes there from now on is not in the database. Delete them once no older version uses them.`,
+      `The sessions of ${folder} ${isDone ? 'were' : 'will be'} read. Its files stay; what 0.8 writes there after that is not in the database. Delete them once no older version uses them.`,
+  );
+
+/** The same for the folders of one migration, of which those without a path were read by an earlier one. */
+export const otherLines = (others: { folder: string; path?: string }[], isDone: boolean): string[] =>
+  others.flatMap(({ folder, path }) =>
+    path
+      ? readLines([folder], isDone)
+      : `${folder} is not read again: an earlier migration took over its sessions. What was written there since then is not taken over.`,
   );

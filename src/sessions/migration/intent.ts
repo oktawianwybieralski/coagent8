@@ -13,7 +13,7 @@ import path from 'node:path';
 import { ToolError } from '../../contracts/error.js';
 import { hasDatabase } from '../../storage/database.js';
 import { atomicWrite } from '../../storage/lock.js';
-import { areOthers, isMigrationId, isObject, isText, type OtherSessions } from './entry.js';
+import { areOthers, isMigrationId, isObject, isText } from './entry.js';
 import { readText } from './legacy-files.js';
 import { FOLDERS, fencesOf, isAnyMoved, isFolder, isThere } from './fence.js';
 import type { LegacyFolders } from './legacy.js';
@@ -37,8 +37,8 @@ export interface MigrationIntent {
   previous?: MigrationIntent;
   /** The own folders that had content when the migration began: one of which nothing is left is an error, and no empty one. */
   existing?: (keyof LegacyFolders)[];
-  /** Other sessions folders, which this migration or an earlier one has to read or has read. */
-  others: OtherSessions[];
+  /** The real paths of the other sessions folders. With `intent`, those that `previous` does not have are still to be read. */
+  others: string[];
   /** What the migration took over and found, from its end on. */
   report?: MigrationReport;
 }

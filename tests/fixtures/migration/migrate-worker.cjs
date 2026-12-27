@@ -10,11 +10,12 @@ let resume = () => {};
 
 /**
  * Migrates, or exports with `isExport`. All numbers count the operations that change the disk.
+ * @param isAfterExport - Takes exported data back.
  * @param killAfter - Ends the process as a crash does, right after this operation.
  * @param failAt - Refuses this operation, and each later one with the same name and target, as a full disk.
  * @param hangBefore - Says `hanging` on stdout before this operation of the file system, and waits for `resume`.
  */
-async function run({ dataDir, sessionsDir, isExport, killAfter, failAt, hangBefore }) {
+async function run({ dataDir, sessionsDir, isExport, isAfterExport, killAfter, failAt, hangBefore }) {
   let refused;
   const operations = [];
   const keyOf = ({ name, target }) => `${name} ${target}`;
@@ -34,7 +35,7 @@ async function run({ dataDir, sessionsDir, isExport, killAfter, failAt, hangBefo
     },
   });
   try {
-    const { isNew } = await (isExport ? exportState : migrate)({ dataDir, sessionsDir });
+    const { isNew } = await (isExport ? exportState({ dataDir }) : migrate({ dataDir, sessionsDir }, { isAfterExport }));
     return { isNew, operations };
   } catch (err) {
     return { error: err.message, code: err.code, operations };

@@ -15,11 +15,11 @@ import { storageWait } from '../../storage/lock.js';
 import { readMigrationEntry, storeMigrationEntry, type MigrationEntry } from './entry.js';
 import { importItem } from './import-item.js';
 import { readLegacyState, type LegacyFolders, type LegacyItem } from './legacy.js';
-import { notesOf, sessionsIn, type FoundSessions } from './others.js';
+import { sessionsIn, type FoundSessions } from './others.js';
 import { Tally } from './tally.js';
 
 export interface ImportOptions {
-  /** Other sessions folders to read; servers can work there. */
+  /** Other sessions folders, of which those with a path are read; servers can work there. */
   others?: FoundSessions[];
   /** Cancels the import between two steps. */
   abortSignal?: AbortSignal;
@@ -97,7 +97,7 @@ export async function importLegacyState(
   id: string,
   { abortSignal, beforePublish, others = [] }: ImportOptions = {},
 ): Promise<ImportResult> {
-  const identity = { id, attempt: randomUUID(), others: notesOf(others, new Date().toISOString()) };
+  const identity = { id, attempt: randomUUID(), others: others.map(({ folder }) => folder) };
   const database = await openDatabase(dataDir, {
     abortSignal,
     content: { fill: filled => fill(filled, identity, readLegacyState(folders, sessionsIn(others)), abortSignal), beforePublish },

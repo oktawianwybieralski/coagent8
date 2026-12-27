@@ -40,7 +40,7 @@ export interface ExportReport extends ExportContent {
   /** The migration whose data this is. */
   id: string;
   exportedAt: string;
-  /** The other sessions folders that were read. The export writes nothing there, so they have an old state. */
+  /** The other sessions folders that were read. The export writes nothing there, and no later migration reads them. */
   others: string[];
   /** Whether the retired database was moved aside. On Windows a program that has it open prevents that. */
   isDatabaseMoved: boolean;
@@ -83,7 +83,7 @@ class Export {
     await this.#place(fences, writer, entry);
     const { exportedAt } = entry;
     await writeIntent(this.dataDir, { ...intent, state: 'exported', exportedAt });
-    return { id, exportedAt, others: intent.others.map(({ folder }) => folder), ...entry.content! };
+    return { id, exportedAt, others: intent.others, ...entry.content! };
   }
 
   #writer({ sessions, delegations, history }: Fences, { exportedAt }: ExportEntry): FolderExport {

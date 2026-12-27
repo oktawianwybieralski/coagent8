@@ -11,7 +11,7 @@ import { backupsEndAt, hasRetiredDatabase, isInUse } from './backups.js';
 import { fencesOf, isFolder, isThere } from './fence.js';
 import { currentIntent, type MigrationIntent } from './intent.js';
 import { isUnknown } from './others.js';
-import { countsText, dayOf, findingLines, otherLines } from './texts.js';
+import { countsText, dayOf, findingLines, readLines } from './texts.js';
 
 const STATES: Record<MigrationIntent['state'], (intent: MigrationIntent) => string> = {
   intent: () => 'the move into the database has not finished; the next call that needs the data goes on with it.',
@@ -46,14 +46,13 @@ export async function dataSummary(dataDir = getDataDir()): Promise<string[] | un
     const intent = await currentIntent(directory);
     if (!intent) return undefined;
     const { report, others } = intent;
-    const read = others.filter(({ readAt }) => readAt).map(({ folder }) => folder);
     const sessionsDir = getSessionsDir(directory);
     const isUnread =
       intent.state === 'done' && isUnknown(directory, sessionsDir, others) && (await isThere(sessionsDir).catch(() => false));
     return [
       `Data in ${directory}: ${STATES[intent.state](intent)}`,
       ...(report ? [`Taken over from 0.8: ${countsText(report.counts)}.`, ...findingLines(report.findings)] : []),
-      ...(intent.state === 'done' ? otherLines(read, true) : []),
+      ...(intent.state === 'done' ? readLines(others, true) : []),
       ...(isUnread
         ? [`Warning: coagent8_SESSIONS_DIR or coagent8_SESSIONS names ${sessionsDir}, whose sessions were not read into the database.`]
         : []),

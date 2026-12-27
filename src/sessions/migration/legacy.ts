@@ -33,12 +33,6 @@ export const ownFolders = (dataDir: string): LegacyFolders => ({
   history: path.join(dataDir, 'history'),
 });
 
-/** Another folder with session records, of which only those are read that were modified after a time in epoch milliseconds. */
-export interface MoreSessions {
-  directory: string;
-  after?: number;
-}
-
 /** A valid session, task or root record. */
 export interface LegacyRecord {
   type: 'record';
@@ -132,15 +126,16 @@ async function* readRecords(source: RecordSource): AsyncGenerator<LegacyItem> {
 }
 
 /**
- * Reads the sessions of several folders. Of the files of one session the one modified last is given, on a tie that of the
- * first folder. The other folders are in use, so what vanishes there is passed over, and only their records are looked at.
+ * Reads the sessions of several folders. Of the files of one session the valid one modified last is given, on a tie that of
+ * the first folder; without a valid one a damaged one is. The other folders are in use, so what vanishes there is passed
+ * over, and only their records are looked at.
  */
-async function* readSessions(own: string, more: MoreSessions[]): AsyncGenerator<LegacyItem> {
+async function* readSessions(own: string, more: string[]): AsyncGenerator<LegacyItem> {
   const files = RECORD_FILES.sessions;
   const sourceIn = (directory: string) => ({ kind: 'session', folder: 'sessions', directory, files }) as const;
   if (!more.length) return yield* readRecords(sourceIn(own));
   const found = new Map<string, { directory: string; name: string; mtimeMs: number }[]>();
-  for (const { directory, after = -Infinity } of [{ directory: own }, ...more] as MoreSessions[]) {
+  for (const directory of [own, ...more]) {
     for (const { name } of await listFolder(directory)) {
       const handle = handleIn(name, files);
       if (handle === undefined) {
@@ -148,22 +143,22 @@ async function* readSessions(own: string, more: MoreSessions[]): AsyncGenerator<
         continue;
       }
       const mtimeMs = (await lastWrite(path.join(directory, name)))?.mtimeMs ?? -Infinity;
-      if (directory === own || mtimeMs > after) found.set(handle, [...(found.get(handle) ?? []), { directory, name, mtimeMs }]);
+      found.set(handle, [...(found.get(handle) ?? []), { directory, name, mtimeMs }]);
     }
   }
   for (const [handle, copies] of found) {
-    let isGiven = false;
+    let best: LegacyItem | undefined;
     // The sort keeps the order of the folders on a tie.
     for (const { directory, name } of copies.sort((a, b) => b.mtimeMs - a.mtimeMs)) {
-      if (isGiven) {
-        yield { type: 'finding', folder: 'sessions', file: name, reason: 'older-copy', kind: 'session', handle };
+      const item = best?.type === 'record' ? undefined : await readRecord(sourceIn(directory), name, handle);
+      if (item?.type === 'finding' && item.reason === 'vanished') {
+        if (directory === own) yield item;
         continue;
       }
-      const item = await readRecord(sourceIn(directory), name, handle);
-      if (item.type === 'finding' && item.reason === 'vanished' && directory !== own) continue;
-      yield item;
-      isGiven = true;
+      if (best) yield { type: 'finding', folder: 'sessions', file: name, reason: 'other-copy', kind: 'session', handle };
+      if (!best || item?.type === 'record') best = item;
     }
+    if (best) yield best;
   }
 }
 
@@ -193,10 +188,7 @@ async function* readHistories(directory: string): AsyncGenerator<LegacyItem> {
  * from files the event loop goes on.
  * @throws ToolError `PROTOCOL_ERROR` with the path, when the system keeps refusing to read a folder or a file.
  */
-export async function* readLegacyState(
-  { sessions, delegations, history }: LegacyFolders,
-  more: MoreSessions[] = [],
-): AsyncGenerator<LegacyItem> {
+export async function* readLegacyState({ sessions, delegations, history }: LegacyFolders, more: string[] = []): AsyncGenerator<LegacyItem> {
   yield* readSessions(sessions, more);
   yield* readRecords({ kind: 'task', folder: 'delegations', directory: delegations, files: RECORD_FILES.tasks });
   yield* readRecords({

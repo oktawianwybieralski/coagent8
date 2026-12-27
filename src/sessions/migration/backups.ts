@@ -4,8 +4,7 @@
  *
  * @remarks
  * This deletes data, so the time ends only names in the data directory, and of them only what the id of
- * `migration.json` or of a retired database accounts for: any other backup can be the only copy of its data. On request a
- * session is also removed from the folders that a migration only read, as far as its file there is still the one it read.
+ * `migration.json` or of a retired database accounts for: any other backup can be the only copy of its data.
  *
  * Before an ended backup is deleted, it gets another name, so that no migration takes what a stopped process left of it
  * for old data.
@@ -25,7 +24,7 @@ import { RECORD_FILES } from '../file-store.js';
 import { storedWorkspace } from '../history/file-removal.js';
 import { sanitizeHandle } from '../identity.js';
 import { DamagedRecordError, type StateStore } from '../record-store.js';
-import { isObject, isText, type OtherSessions } from './entry.js';
+import { isObject, isText } from './entry.js';
 import { BACKUP, BACKUP_DAYS, EXPORTED, FOLDERS, OLDER, backupOf, fencesOf, isFolder, placeAt } from './fence.js';
 import { currentIntent, readIntent, type MigrationIntent } from './intent.js';
 import { TEMPORARY, UUID, handleIn, type LegacyFolders } from './legacy.js';
@@ -282,27 +281,19 @@ async function deleteTaskFile(file: string, handle: string, workspace: string, r
 
 const isTaskName = (name: string) => handleIn(finalName(name), RECORD_FILES.tasks) !== undefined;
 
-/**
- * Deletes the record of a session from the folders that a migration only read. One that was modified since then stays, and
- * so does one that another data directory has in its backup.
- */
-async function deleteFromOthers(others: OtherSessions[], handle: string, workspace: string, result: BackupDeletion): Promise<void> {
-  for (const { folder, readAt } of others) {
+/** Names the record of a session in the folders that a migration only read, where nothing is deleted. */
+async function nameInOthers(others: string[], handle: string, result: BackupDeletion): Promise<void> {
+  for (const folder of others) {
     try {
       const place = await placeAt(folder);
-      if (place === 'nothing') {
+      const source = typeof place === 'object' ? backupOf(folder, place.migration) : folder;
+      if (!(await isFolder(source))) {
         // The user may delete the folder. Without its parent a drive can be disconnected.
         if (await isFolder(path.dirname(folder))) continue;
         throw new Error('the folder cannot be reached');
       }
-      const isMoved = typeof place === 'object';
-      const source = isMoved ? backupOf(folder, place.migration) : folder;
-      if (isMoved && !(await isFolder(source))) continue;
       for (const file of await filesIn(source, [`${handle}.json`])) {
-        const isNewer = !readAt || (await fs.stat(file)).mtimeMs > Date.parse(readAt);
-        if (isMoved) result.kept.push({ path: file, reason: 'the backup belongs to another data directory' });
-        else if (isNewer) result.kept.push({ path: file, reason: 'it was changed since it was read: another data directory may use it' });
-        else await deleteCopies([file], workspace, undefined, result);
+        result.kept.push({ path: file, reason: 'it stays, because other data directories can use this folder' });
       }
     } catch (err) {
       result.kept.push({ path: folder, reason: err instanceof ToolError ? err.message : reasonOf(err) });
@@ -392,8 +383,8 @@ async function deleteFromDatabase(file: string, handle: string, workspace: strin
 
 /**
  * Deletes the record, the history and the tasks of a session from the backups and the retired databases of a data
- * directory, and its record from the other sessions folders that were read. A task goes as a whole, with its texts and its
- * answer.
+ * directory. A task goes as a whole, with its texts and its answer. Its record in the other sessions folders that were read
+ * stays and is named.
  * @remarks A damaged task file is named only when the handle of the session is in it. While another process holds the
  * lock, the backups of `delegations` are named without a look at whether they have a task of the session.
  * @param recordedWorkspace - Workspace in the session's own record, when there is one.
@@ -450,6 +441,6 @@ export async function deleteFromBackups(
       result.kept.push(...seen.filter(file => !named.has(file)).map(file => ({ path: file, reason: (err as Error).message })));
     }
   }
-  await deleteFromOthers(intent?.others ?? [], handle, workspace, result);
+  await nameInOthers(intent?.others ?? [], handle, result);
   return result;
 }

@@ -136,7 +136,7 @@ test('the sessions of another folder are named before and after they are read, a
   const { dataDir, folders } = newCase({ sessionsDir });
   const shown = redactHomePath(sessionsDir);
   process.env.coagent8_SESSIONS_DIR = sessionsDir;
-  const STAYS = 'Its files stay; what 0.8 writes there from now on is not in the database. Delete them once no older version uses them.';
+  const STAYS = 'Its files stay; what 0.8 writes there after that is not in the database. Delete them once no older version uses them.';
   assert.ok((await runUnchanged(dataDir, 'migrate')).out.includes(`The sessions of ${shown} will be read. ${STAYS}`));
   const { out } = await run('migrate', '--apply', `--data-dir=${dataDir}`);
   assert.ok(out.includes(`The sessions of ${shown} were read. ${STAYS}`), out);
@@ -146,7 +146,7 @@ test('the sessions of another folder are named before and after they are read, a
   delete process.env.coagent8_SESSIONS_DIR;
   assert.ok((await runUnchanged(dataDir, 'migrate')).out.includes(`The sessions of ${shown} were read.`));
   const exported = (await run('export', '--to-0.8', `--data-dir=${dataDir}`)).out;
-  const all = `All sessions are in ${redactHomePath(folders.sessions)}. Remove coagent8_SESSIONS_DIR and coagent8_SESSIONS from every client before you start 0.8, otherwise it shows the old state in ${shown}.`;
+  const all = `All sessions are in ${redactHomePath(folders.sessions)}. Remove coagent8_SESSIONS_DIR and coagent8_SESSIONS from every client before you start 0.8. Otherwise 0.8 goes on in ${shown}, and a later migration does not read that folder again.`;
   assert.ok(exported.includes(all), exported);
 });
 

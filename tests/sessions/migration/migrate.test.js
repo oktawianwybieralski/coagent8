@@ -159,7 +159,7 @@ test('a migration.json that is not valid is an error, not a new migration', asyn
     { ...intent, state: 'begun' },
     { ...intent, others: {} },
     { ...intent, others: undefined },
-    { ...intent, others: [{ folder: 'relative' }] },
+    { ...intent, others: ['relative'] },
     { ...intent, schemaVersion: 2 },
   ];
   for (const text of ['', '{', ...values.map(value => JSON.stringify(value))]) {

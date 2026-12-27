@@ -11,6 +11,8 @@ const { dataSummary } = require('../../../src/sessions/migration/data-summary.ts
 const { BACKUP_DAYS } = require('../../../src/sessions/migration/fence.ts');
 const { previewMigration } = require('../../../src/sessions/migration/preview.ts');
 const { handleSession } = require('../../../src/mcp/tools/session.tool.ts');
+const { runDataCli } = require('../../../src/sessions/data-cli.ts');
+const { redactHomePath } = require('../../../src/security/redaction.ts');
 const { closeState, state } = require('../../../src/sessions/state.ts');
 const { DATABASE_FILE } = require('../../../src/storage/database.ts');
 const { useState } = require('../../helpers/current-state.cjs');
@@ -91,25 +93,21 @@ function lookAt(folder) {
   return [mtimeMs, ctimeMs, fs.statSync(folder).isDirectory() ? diskState(folder) : null, fs.readdirSync(path.dirname(folder))];
 }
 
-test('both folders are read; the own one is moved, and the other one is noted with the time of the read', async () => {
+test('both folders are read; the own one is moved, and the other one is noted', async () => {
   const data = createWithOther();
   const { dataDir, folders, sessionsDir } = data;
-  const before = Date.now();
   const seen = await preview(data);
-  assert.deepEqual([seen.next, seen.counts.session, seen.others], ['migrate', 3, [sessionsDir]]);
+  assert.deepEqual([seen.next, seen.counts.session, seen.others], ['migrate', 3, [{ folder: sessionsDir, path: sessionsDir }]]);
   const { entry } = await migrate(data);
   assert.deepEqual([entry.counts, entry.findings], [seen.counts, seen.findings]);
   assert.deepEqual(handlesIn(dataDir), [...SESSIONS, OWN]);
-  const [{ folder, readAt }, ...rest] = entry.others;
-  assert.deepEqual([folder, rest], [sessionsDir, []]);
-  assert.ok(Date.parse(readAt) >= before && Date.parse(readAt) <= Date.parse(entry.importedAt), readAt);
-  assert.deepEqual(readIntent(dataDir).others, entry.others);
+  assert.deepEqual([entry.others, readIntent(dataDir).others], [[sessionsDir], [sessionsDir]]);
   const { id } = readIntent(dataDir);
   assert.equal(readFence(folders.sessions).migration, id);
   assert.deepEqual(fs.readdirSync(`${folders.sessions}.backup-0.8-${id}`), [`${OWN}.json`]);
 });
 
-test('no migration, export, preview, summary or end of the backups changes the other folder', async () => {
+test('no migration, export, preview, summary, delete_history or end of the backups changes the other folder', async () => {
   process.env.COAGENT8_TEST_STATE = 'sqlite';
   const isMigrated = createSharing();
   await migrate(isMigrated.one);
@@ -132,6 +130,11 @@ test('no migration, export, preview, summary or end of the backups changes the o
       migration: () => migrate(data),
       'preview after it': () => preview(data),
       doctor: () => dataSummary(dataDir),
+      delete_history: async () => {
+        await useState(dataDir, 'database');
+        assert.match((await closeWithHistory(HANDLE)).text, /it stays, because other data directories/);
+        closeState();
+      },
       export: () => exportState(data),
       'doctor after the export': () => dataSummary(dataDir),
       'preview after the export': () => preview(data),
@@ -162,10 +165,8 @@ test('a directory that names the sessions folder of another one never takes it, 
   assert.ok(backups.length > namesIn(one.dataDir).length, 'its own backups ended');
   assert.deepEqual(rowsOf(one.dataDir), rows);
 
-  // The sessions that the first directory has had since then are only in its database now.
-  await assert.rejects(migrate(two, AGAIN), /or remove coagent8_SESSIONS_DIR to go on without these sessions/);
-  assert.deepEqual(lookAt(two.folders.sessions), live);
-  await migrate({ dataDir: two.dataDir }, AGAIN);
+  // The backup there is gone, but that folder was read.
+  assert.deepEqual((await migrate(two, AGAIN)).others, [{ folder: two.sessionsDir }]);
   assert.deepEqual(handlesIn(two.dataDir), [...SESSIONS, NEW]);
   assert.deepEqual(rowsOf(one.dataDir), rows);
 });
@@ -256,11 +257,11 @@ for (const action of ['closed', 'removed']) {
     closeState();
     await exportState(data);
     assert.ok(fs.existsSync(path.join(sessionsDir, `${HANDLE}.json`)), 'its file is still there');
-    // What 0.8 wrote there since then is new.
     writeSession(sessionsDir, NEW, { seconds: now() });
-    assert.equal((await preview(data)).next, 'exported');
+    const { next, others } = await preview(data);
+    assert.deepEqual([next, others], ['exported', [{ folder: sessionsDir }]]);
     await migrate(data, AGAIN);
-    assert.deepEqual(handlesIn(dataDir), action === 'closed' ? [...SESSIONS, OWN, NEW] : [OTHER, OWN, NEW]);
+    assert.deepEqual(handlesIn(dataDir), action === 'closed' ? [...SESSIONS, OWN] : [OTHER, OWN]);
     await useState(dataDir, 'database');
     assert.equal(stateNow(), action);
     closeState();
@@ -284,8 +285,37 @@ test('of the same session in two folders the file that was modified later is tak
   assert.deepEqual([first, second, third, entry.counts.session], ['own', 'other', 'own', 4]);
   assert.deepEqual(
     entry.findings.others.map(({ handle, reason }) => [handle, reason]).sort(),
-    [HANDLE, OTHER, THIRD].map(handle => [handle, 'older-copy']).sort(),
+    [HANDLE, OTHER, THIRD].map(handle => [handle, 'other-copy']).sort(),
   );
+});
+
+test('a damaged copy of a session is taken only when no folder has a valid one', async () => {
+  const data = createWithOther();
+  const { dataDir, folders, sessionsDir } = data;
+  const damage = (folder, handle, seconds) => writeOld(path.join(folder, `${handle}.json`), 'damaged', seconds);
+  damage(folders.sessions, HANDLE, WRITTEN_AT + 1);
+  writeSession(sessionsDir, HANDLE, { model: 'other' });
+  writeSession(folders.sessions, OTHER, { model: 'own' });
+  damage(sessionsDir, OTHER, WRITTEN_AT + 1);
+  damage(folders.sessions, THIRD, WRITTEN_AT);
+  damage(sessionsDir, THIRD, WRITTEN_AT + 1);
+  ageFolders(folders);
+  const { entry } = await migrate(data);
+  assert.equal(entry.counts.session, 4);
+  assert.deepEqual(
+    entry.findings.others.map(({ handle, reason, writtenAt }) => [handle, reason, writtenAt]).sort(),
+    [
+      [HANDLE, 'other-copy', undefined],
+      [OTHER, 'other-copy', undefined],
+      [THIRD, 'other-copy', undefined],
+      [THIRD, 'damaged', (WRITTEN_AT + 1) * 1000],
+    ].sort(),
+  );
+  await useState(dataDir, 'database');
+  const { sessions } = state();
+  assert.deepEqual([sessions.read(HANDLE).model, sessions.read(OTHER).model], ['other', 'own']);
+  assert.throws(() => sessions.read(THIRD), { name: 'DamagedRecordError' });
+  closeState();
 });
 
 test('a record that vanishes there is passed over, right after the listing or right before it is read', async t => {
@@ -347,15 +377,41 @@ test('a migration that was interrupted with the variable goes on without it, whe
       await assert.rejects(migrate({ dataDir }), err => err.code === 'PROTOCOL_ERROR' && err.message.includes(`"${sessionsDir}"`));
       assert.deepEqual([diskState(dataDir), hasDatabase(dataDir)], [before, false]);
       fs.renameSync(`${sessionsDir}-away`, sessionsDir);
-      assert.deepEqual((await previewMigration(dataDir, path.join(dataDir, 'sessions'))).others, [sessionsDir]);
+      assert.deepEqual((await preview({ dataDir, sessionsDir: path.join(dataDir, 'sessions') })).others, [
+        { folder: sessionsDir, path: sessionsDir },
+      ]);
     }
     await migrate({ dataDir });
     assert.deepEqual(handlesIn(dataDir), [...SESSIONS, OWN], `killed after ${killAfter}`);
-    assert.deepEqual(
-      readIntent(dataDir).others.map(({ folder, readAt }) => [folder, typeof readAt]),
-      [[sessionsDir, 'string']],
-    );
+    assert.deepEqual(readIntent(dataDir).others, [sessionsDir]);
   }
+});
+
+test('a later migration that was interrupted reads only the folder that no earlier one has read', async t => {
+  const data = createWithOther();
+  const { dataDir, folders, sessionsDir } = data;
+  await migrate(data);
+  await exportState(data);
+  ageFolders(folders);
+  writeSession(sessionsDir, THIRD);
+  const later = path.join(path.dirname(sessionsDir), 'later');
+  writeSession(later, NEW);
+  const { others } = await preview({ dataDir, sessionsDir: later });
+  assert.deepEqual(others, [{ folder: sessionsDir }, { folder: later, path: later }]);
+  const worker = await startWorker(t, WORKER);
+  await assert.rejects(worker.call('migrate', { dataDir, sessionsDir: later, isAfterExport: true, killAfter: 20 }), /the worker ended/);
+  const { state: begun, others: noted, previous } = readIntent(dataDir);
+  assert.deepEqual([begun, noted, previous.others], ['intent', [sessionsDir, later], [sessionsDir]]);
+  // What was read can be gone.
+  fs.rmSync(sessionsDir, { recursive: true });
+  assert.deepEqual((await migrate({ dataDir })).others, others);
+  assert.deepEqual(
+    [handlesIn(dataDir), readIntent(dataDir).others],
+    [
+      [...SESSIONS, OWN, NEW],
+      [sessionsDir, later],
+    ],
+  );
 });
 
 test('a folder that only a later run of the migration gets is noted before it goes on', async t => {
@@ -364,7 +420,7 @@ test('a folder that only a later run of the migration gets is noted before it go
   await assert.rejects((await startWorker(t, WORKER)).call('migrate', { dataDir, killAfter: 20 }), /the worker ended/);
   assert.deepEqual(readIntent(dataDir).others, []);
   await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...data, killAfter: 6 }), /the worker ended/);
-  assert.deepEqual(readIntent(dataDir).others, [{ folder: sessionsDir }]);
+  assert.deepEqual(readIntent(dataDir).others, [sessionsDir]);
   await migrate({ dataDir });
   assert.deepEqual(handlesIn(dataDir), [...SESSIONS, OWN]);
 });
@@ -380,10 +436,7 @@ test('a folder that does not exist is no error, and one that has another name is
   await migrate({ ...data, sessionsDir: path.join(link, 'sessions') });
   await exportState(data);
   await migrate(data, AGAIN);
-  assert.deepEqual(
-    readIntent(data.dataDir).others.map(({ folder }) => folder),
-    [data.sessionsDir],
-  );
+  assert.deepEqual(readIntent(data.dataDir).others, [data.sessionsDir]);
 });
 
 test('the variable can name the own folder by another path', async () => {
@@ -406,6 +459,7 @@ test('an export writes all sessions into the data directory, and a folder that t
   assert.deepEqual(handlesIn(dataDir), [...SESSIONS, OWN]);
 });
 
+const STAYS = 'it stays, because other data directories can use this folder';
 async function closeWithHistory(handle) {
   const { content, isError } = await handleSession({ action: 'close', session_handle: handle, delete_history: true }, process.cwd());
   return { text: content[0].text, isError: isError ?? false };
@@ -417,31 +471,13 @@ async function createInUse(data = createWithOther()) {
   return { ...data, fileOf: handle => path.join(data.sessionsDir, `${handle}.json`) };
 }
 
-test('delete_history removes the record that was read there, and leaves the other ones', async () => {
+test('delete_history names the record that was read there, and nothing about a session that has none', async () => {
   const { fileOf } = await createInUse();
-  const others = fs.readFileSync(fileOf(OTHER));
   const { text, isError } = await closeWithHistory(HANDLE);
-  assert.equal(isError, false, text);
-  assert.deepEqual([fs.existsSync(fileOf(HANDLE)), fs.readFileSync(fileOf(OTHER))], [false, others]);
-  // One that has nothing there.
+  assert.equal(isError, true, text);
+  assert.ok(text.includes(`${fileOf(HANDLE)} (${STAYS})`) && !text.includes(fileOf(OTHER)), text);
+  assert.deepEqual([fs.existsSync(fileOf(HANDLE)), state().sessions.read(HANDLE).state], [true, 'closed']);
   assert.equal((await closeWithHistory(OWN)).isError, false);
-});
-
-test('delete_history names a record there that was changed since then, or that is of another workspace, and leaves it', async () => {
-  const { fileOf, sessionsDir } = await createInUse();
-  writeSession(sessionsDir, HANDLE, { model: 'later', seconds: now() + 5 });
-  writeSession(sessionsDir, OTHER, { workspace: path.join(tempDir, 'foreign') });
-  for (const [handle, reason] of [
-    [HANDLE, /changed since it was read: another data directory may use it/],
-    [OTHER, /another workspace/],
-  ]) {
-    const before = fs.readFileSync(fileOf(handle));
-    const { text, isError } = await closeWithHistory(handle);
-    assert.equal(isError, true, text);
-    assert.ok(text.includes(fileOf(handle)) && reason.test(text), text);
-    assert.deepEqual(fs.readFileSync(fileOf(handle)), before);
-    assert.equal(state().sessions.read(handle).state, 'closed');
-  }
 });
 
 test('delete_history names a folder there whose parent is missing too, since a drive can be disconnected', async () => {
@@ -469,6 +505,49 @@ test('delete_history names the backup of another data directory, and leaves it',
   const record = path.join(`${one.folders.sessions}.backup-0.8-${readIntent(one.dataDir).id}`, `${HANDLE}.json`);
   const { text, isError } = await closeWithHistory(HANDLE);
   assert.equal(isError, true, text);
-  assert.ok(text.includes(record) && text.includes('belongs to another data directory'), text);
+  assert.ok(text.includes(`${record} (${STAYS})`), text);
   assert.equal(fs.existsSync(record), true);
+});
+
+/** The second directory has read the backup of the first one, where a session went on before that; then the first one is exported. */
+async function createReadBefore() {
+  const { one, two } = createSharing();
+  await migrate(one);
+  await useState(one.dataDir, 'database');
+  await state().sessions.write(HANDLE, { ...state().sessions.read(HANDLE), model: 'newer' });
+  closeState();
+  await migrate(two);
+  assert.equal(modelsIn(two.dataDir)[HANDLE] === 'newer', false, 'the backup has the old state');
+  return { one, two, record: path.join(two.sessionsDir, `${HANDLE}.json`) };
+}
+
+test('delete_history keeps the newer record that an export of another data directory put there', async () => {
+  const { one, two, record } = await createReadBefore();
+  await exportState(one);
+  const before = lookAt(two.sessionsDir);
+  await useState(two.dataDir, 'database');
+  const { text, isError } = await closeWithHistory(HANDLE);
+  assert.deepEqual(lookAt(two.sessionsDir), before);
+  assert.equal(JSON.parse(fs.readFileSync(record, 'utf8')).model, 'newer');
+  assert.equal(isError, true, text);
+  assert.ok(text.includes(`${record} (${STAYS})`), text);
+});
+
+test('a second migration names the folder that it does not read again, before and after it', async () => {
+  const { one, two } = await createReadBefore();
+  await exportState(two);
+  await exportState(one);
+  ageFolders(two.folders);
+  process.env.coagent8_SESSIONS_DIR = two.sessionsDir;
+  const printed = [];
+  for (const args of [[], ['--apply']]) {
+    let out = '';
+    const sink = { write: text => (out += text) };
+    assert.equal(await runDataCli(['migrate', ...args, `--data-dir=${two.dataDir}`], sink, sink), 0, out);
+    printed.push(out);
+  }
+  delete process.env.coagent8_SESSIONS_DIR;
+  assert.equal(modelsIn(two.dataDir)[HANDLE] === 'newer', false);
+  const named = `${redactHomePath(two.sessionsDir)} is not read again: an earlier migration took over its sessions. What was written there since then is not taken over.`;
+  for (const out of printed) assert.ok(out.includes(named), out);
 });

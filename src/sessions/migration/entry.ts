@@ -11,13 +11,6 @@ import type { LegacyFinding, LegacyKind, LegacyReason } from './legacy-files.js'
 const KEY = 'migration';
 const MIGRATION_ID = /^[\w-]{1,80}$/;
 
-/** A sessions folder outside the own ones of the data directory, by its real path. */
-export interface OtherSessions {
-  folder: string;
-  /** Time just before the folder was listed (ISO 8601); absent until it was read. */
-  readAt?: string;
-}
-
 /** The report of an import, stored with the data it brought. */
 export interface MigrationEntry {
   schemaVersion: 1;
@@ -29,8 +22,8 @@ export interface MigrationEntry {
   importedAt: string;
   /** The version of CoAgent8 that did it. */
   version: string;
-  /** The other sessions folders that this migration or an earlier one of the data directory read. */
-  others: OtherSessions[];
+  /** The real paths of the other sessions folders that this migration or an earlier one of the data directory read. */
+  others: string[];
   /** How many of each kind are stored, those of a damaged record included. */
   counts: Record<LegacyKind, number>;
   findings: {
@@ -51,12 +44,8 @@ const isTime = (value: unknown) => isText(value) && Number.isFinite(Date.parse(v
 /** Whether a text can stand in the name of a backup. */
 export const isMigrationId = (value: unknown): value is string => typeof value === 'string' && MIGRATION_ID.test(value);
 
-export const areOthers = (value: unknown): value is OtherSessions[] =>
-  Array.isArray(value) &&
-  value.every(
-    other =>
-      isObject(other) && isText(other.folder) && path.isAbsolute(other.folder) && (other.readAt === undefined || isTime(other.readAt)),
-  );
+export const areOthers = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every(folder => isText(folder) && path.isAbsolute(folder));
 
 export const isCounts = (value: unknown): value is MigrationEntry['counts'] =>
   isObject(value) && [value.session, value.task, value.root, value.history].every(isCount);

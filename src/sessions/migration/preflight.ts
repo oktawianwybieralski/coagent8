@@ -32,7 +32,7 @@ export interface LegacySources {
 /** What a migration finds before it changes anything. */
 export interface Preflight {
   intent: MigrationIntent | null;
-  /** The other sessions folders it has to read; none when no import would follow. */
+  /** The other sessions folders; none when no import would follow. */
   others: FoundSessions[];
   /** Absent when no migration would begin: one goes on, is done, or is not asked for. */
   begins?: LegacySources;
@@ -134,7 +134,7 @@ export async function preflight(
   if (!isExported && (await hasDatabase(dataDir))) return { intent, others: [] };
   const isResumed = intent?.state === 'intent';
   if (isResumed) await assertNoneLost(dataDir, intent);
-  const others = await findOthers(dataDir, sessionsDir, intent?.others ?? [], isResumed);
+  const others = await findOthers(dataDir, sessionsDir, intent);
   await assertNoTurns(others);
   // An interrupted migration needs no space to be undone.
   if (isResumed) return { intent, others };
