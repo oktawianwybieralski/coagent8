@@ -145,10 +145,10 @@ export class Fence {
     return typeof (await this.#look()) === 'object';
   }
 
-  /** Whether a fence stands at the path that names the data directory of this migration. */
-  async isOfThisDirectory(): Promise<boolean> {
+  /** Whether a fence of the migration `id` (default: any) stands at the path that names the data directory of this one. */
+  async isOfThisDirectory(id?: string): Promise<boolean> {
     const place = await this.#place();
-    return typeof place === 'object' && this.#namesThisDirectory(place);
+    return typeof place === 'object' && this.#namesThisDirectory(place) && (id ?? place.migration) === place.migration;
   }
 
   #namesThisDirectory({ dataDirectory }: FenceContent): boolean {

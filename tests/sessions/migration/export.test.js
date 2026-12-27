@@ -589,7 +589,7 @@ test('an interrupted export whose data directory was moved creates nothing at th
   );
   const moved = `${dataDir}-moved`;
   fs.renameSync(dataDir, moved);
-  await assert.rejects(exportState({ dataDir: moved }), { code: 'PROCESS_ERROR' });
+  await assert.rejects(exportState({ dataDir: moved }), { code: 'PROTOCOL_ERROR', message: /Move the directory back there/ });
   assert.equal(fs.existsSync(dataDir), false);
   fs.renameSync(moved, dataDir);
   assert.equal((await exportState({ dataDir })).counts.session, 2);

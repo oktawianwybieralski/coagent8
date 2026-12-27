@@ -959,10 +959,18 @@ ends in between, however it ends, its locks are free, and the next call goes on 
 | `intent` after an export, no folder moved | none | As `exported` |
 | not valid | any | Error |
 
+**Whose sessions folder.** Data directories can share a sessions folder outside of them, and a copy of a data directory has the ids of the
+original. One rule (`isOwnPlace` in `src/sessions/migration/intent.ts`) therefore says whether such a folder is of a data directory: its fence names the
+directory, or `sessionsFolders` has the folder with the path where the directory is now, unless a fence of this migration there names another
+one. When `migration.json` is lost, the entry of the database tells where the directory was. A finished migration, an export and the removal of backups write, merge and delete nothing at any
+other folder, also when a backup with their id is there. After a move the folder is no longer one of the directory either,
+since that cannot be told from a copy. A migration that begins takes the folder in use, whoever used it before; what it does with a fence there is below.
+
 Once the database is published, a folder that an old server created in the place of a deleted fence is merged into the
-backup and not imported, if it is in the data directory or this migration moved it. The latter is known from its fence or backup there. When both are gone,
+backup and not imported, if it is in the data directory or this migration moved it. The latter is known from its fence or backup there, and
+a sessions folder has to be one of this directory as well. When both are gone,
 the entry of the database tells it for `delegations` and `history` behind a link, unless another migration has moved the folder since. A sessions folder outside
-the data directory is left alone then, with no fence and no merge, and the preview says `nothing`: another data directory can use it with 0.8, which a fence would stop. Without a backup the folder becomes one. That waits for running work as step 1 does; work that is found right before the merge gives `SESSION_BUSY`. Right before each merge, `migration.json` gets
+the data directory is left alone then, and always when it is not one of this directory, with no fence and no merge, and the preview says `nothing`: another data directory can use it with 0.8, which a fence would stop. Without a backup the folder becomes one. That waits for running work as step 1 does; work that is found right before the merge gives `SESSION_BUSY`. Right before each merge, `migration.json` gets
 a finding `merged-folder` with the name of the folder, and `finishedAt` begins again, because the backup has new files.
 
 `previewMigration` (`src/sessions/migration/preview.ts`) says what a migration would do now. It takes no lock, changes
@@ -991,9 +999,8 @@ What cannot be removed is named in a warning, and the next process tries again. 
   and `history` are of that migration. They are not after somebody put the files of an earlier migration back.
 - A name is removed only when its id is the one of `migration.json` or of a retired database that is there. Any other backup can be the only copy
   of its data, for example after somebody deleted the database and went back to 0.8 by hand, so it stays until the user deletes it.
-  It looks beside the folders in use and beside each one in `sessionsFolders`. What is beside a folder outside the data directory counts
-  while the fence there names this directory, or when the folder was noted while the data directory was where it is now, unless the
-  fence of this migration there names another one. So the backup that another data directory made of a shared sessions folder stays for that
+  It looks beside the folders in use and beside each one in `sessionsFolders`. What is beside a sessions folder outside the data directory counts
+  when the folder is of this directory by the rule above, where a fence tells it only for the backup of its own migration. So the backup that another data directory made of a shared sessions folder stays for that
   one to remove, and so does an own one after the data directory was moved. A lost `migration.json` loses the list. Links are not followed.
 - A folder that cannot be searched is named in the warning and does not stop the rest. The retired databases stay until it can be, since
   they tell whose the backups there are.
@@ -1065,8 +1072,8 @@ take is left out or changed, and the retired database keeps the whole. The repor
 A history is a log from its first event, because 0.8 goes on with the log. The snapshot beside it is
 written for the newest histories only as far as the files of all of them stay below the 100 MiB at which 0.8 removes some.
 
-When the fence at the sessions folder is of another data directory, the sessions go to `<data>/sessions`, and the
-report says so. When such a fence stands at that place, or a folder that the export did not write, the export is refused before the
+When the fence at the sessions folder is of another migration, or the folder is not one of this data directory, as in a copy or after a move, the sessions go to `<data>/sessions`, and the
+report says so. An export that was interrupted is refused in a data directory that was moved or copied since, when its sessions go to a folder that is not one of it. When such a fence stands at that place, or a folder that the export did not write, the export is refused before the
 database is retired: old sessions there would be mixed with the exported ones.
 
 The export is refused in the same way when an old server has created one of the moved folders again after its fence was deleted. The

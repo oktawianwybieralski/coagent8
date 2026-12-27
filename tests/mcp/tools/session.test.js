@@ -20,7 +20,7 @@ const {
 const { handleSession, handleCancelSession, sessionToolDefinition } = require('../../../src/mcp/tools/session.tool.ts');
 const { createHistoryWriter, pruneHistoryDirectory } = require('../../../src/sessions/history/index.ts');
 const { withFileLock } = require('../../../src/storage/lock.ts');
-const { closeState, openState, usesDatabase } = require('../../../src/sessions/state.ts');
+const { closeState, openState, state, usesDatabase } = require('../../../src/sessions/state.ts');
 const { createTaskHandle, readTask, writeTask } = require('../../../src/sessions/tasks.ts');
 const {
   ageHistory,
@@ -1275,6 +1275,24 @@ test('closing with delete_history creates no history directory when nothing was 
     assert.match(answer.content[0].text, /No stored history was found/);
     // With the database a fence stands there.
     assert.equal(fs.statSync(path.join(dir, 'history'), { throwIfNoEntry: false })?.isDirectory() ?? false, false);
+  }));
+
+test('a session record that cannot be read after the close is a failed removal of the history, not of the close', () =>
+  withDataDir(undefined, async dir => {
+    const { handle } = await storedHistory(dir);
+    const { sessions } = state();
+    const { read } = sessions;
+    let failures = 0;
+    sessions.read = target => {
+      const record = read.call(sessions, target);
+      if (record.state !== 'closed' || failures++) return record;
+      throw new Error('fixture failure');
+    };
+    const answer = await closeAndDelete(handle, dir).finally(() => (sessions.read = read));
+    assert.equal(answer.isError, true);
+    assert.match(answer.content[0].text, /closed successfully.*History removal failed: fixture failure/);
+    assertWhole(handle);
+    assert.match((await closeAndDelete(handle, dir)).content[0].text, /history was removed/);
   }));
 
 /** Replaces one `fs/promises` function while `fn` runs. */

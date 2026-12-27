@@ -28,7 +28,7 @@ import { sanitizeHandle } from '../identity.js';
 import { DamagedRecordError, type StateStore } from '../record-store.js';
 import { isObject, isText } from './entry.js';
 import { BACKUP, BACKUP_DAYS, EXPORTED, FOLDERS, OLDER, fencesOf, type Fence, type Fences } from './fence.js';
-import { currentIntent, foldersOf, isWithin, notedSessions, readIntent, type MigrationIntent } from './intent.js';
+import { currentIntent, foldersOf, isOwnPlace, notesOf, placesOf, readIntent, type MigrationIntent } from './intent.js';
 import { TEMPORARY, UUID, handleIn, type LegacyFolders } from './legacy.js';
 import { underBothLocks } from './locks.js';
 import { settledEntry } from './published.js';
@@ -88,17 +88,6 @@ async function leftBeside(folder: string, name: keyof LegacyFolders): Promise<Le
   return left;
 }
 
-/**
- * Whether what is beside a folder is of this data directory: the folder is in it, its fence names it, or the folder was
- * noted while the data directory was here. After a move and in a copy these name the other path. A fence of this
- * migration that does so counts more than the note, which a copy writes itself when it has lost `migration.json`.
- */
-async function isInside(dataDir: string, fence: Fence, intent: MigrationIntent | null): Promise<boolean> {
-  if (isWithin(dataDir, fence.folder) || (await fence.isOfThisDirectory())) return true;
-  const place = canonicalPath(fence.folder);
-  return notedSessions(dataDir, intent).some(({ folder, isHere }) => isHere && canonicalPath(folder) === place) && !(await fence.isOwn());
-}
-
 /** The retired databases of a data directory, with their side files. */
 const retiredIn = async (dataDir: string): Promise<Left[]> =>
   (await listed(dataDir)).flatMap((entry): Left[] => {
@@ -121,15 +110,19 @@ interface Leavings {
 /** Looks beside the folders in use and every noted sessions folder. */
 async function leftOf(dataDir: string, fences: Fences, intent: MigrationIntent | null): Promise<Leavings> {
   const databases = await retiredIn(dataDir);
-  const noted = notedSessions(dataDir, intent).map(({ folder }) => ({ name: 'sessions' as const, fence: fences.sessions.at(folder) }));
+  const notes = notesOf(intent);
+  const noted = placesOf(dataDir, notes).map(folder => ({ name: 'sessions' as const, fence: fences.sessions.at(folder) }));
   const inUse = FOLDERS.map(name => ({ name, fence: fences[name] }));
   const beside: Left[] = [];
   const unsearched = new Map<string, Kept>();
   for (const { name, fence } of new Map([...inUse, ...noted].map(place => [canonicalPath(place.fence.folder), place])).values()) {
     try {
       const items = await leftBeside(fence.folder, name);
-      const isOutside = items.length > 0 && !(await isInside(dataDir, fence, intent));
-      beside.push(...items.map(item => ({ ...item, isOutside })));
+      for (const item of items) {
+        // The fence at a shared folder tells nothing about the backup of another migration.
+        item.isOutside = !(await isOwnPlace(dataDir, fence, notes, name === 'sessions' ? item.id : undefined));
+      }
+      beside.push(...items);
     } catch (err) {
       const parent = path.dirname(fence.folder);
       unsearched.set(parent, unsearchable(parent, err));
@@ -151,7 +144,7 @@ export const isInUse = async (dataDir: string, { delegations, history }: Fences)
 
 /** Whether {@link removeEndedBackups} removes the backup of a folder when its time is over. */
 export const isEnding = async (dataDir: string, fences: Fences, name: keyof LegacyFolders, intent: MigrationIntent): Promise<boolean> =>
-  (await isInUse(dataDir, fences)) && (await isInside(dataDir, fences[name], intent));
+  (await isInUse(dataDir, fences)) && (await isOwnPlace(dataDir, fences[name], notesOf(intent)));
 
 const fencesFor = async (dataDir: string, sessionsDir: string, intent: MigrationIntent | null): Promise<Fences> =>
   fencesOf(await foldersOf(dataDir, sessionsDir, intent), { id: intent?.id ?? '', dataDir, refusedMs: 0 });

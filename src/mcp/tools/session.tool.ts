@@ -599,8 +599,9 @@ export async function handleCloseSession(args: ToolArguments, workspace = resolv
     : `Session '${args.session_handle}' not found or already closed.`;
   let failed = false;
   if (args.delete_history) {
-    const recordedWorkspace = sessionWorkspace(args.session_handle);
+    let recordedWorkspace: string | null = null;
     try {
+      recordedWorkspace = sessionWorkspace(args.session_handle);
       const removed = await deleteHistory(args.session_handle, workspace, recordedWorkspace);
       text += removed.length ? ' Its stored history was removed.' : ' No stored history was found.';
     } catch (err) {

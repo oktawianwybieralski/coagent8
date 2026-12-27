@@ -133,7 +133,7 @@ async function exportBack(dataDir: string, abortSignal: AbortSignal): Promise<st
     ...(more > 0 ? [`  and ${more} more`] : []),
     ...(sharedSessionsDir
       ? [
-          `The sessions are in ${folders.sessions}, because ${sharedSessionsDir} belongs to another data directory. Remove coagent8_SESSIONS_DIR for this data directory, so that 0.8 finds them.`,
+          `The sessions are in ${folders.sessions}, because ${sharedSessionsDir} is not a folder of this data directory: another one uses it, or this one was moved or copied. Remove coagent8_SESSIONS_DIR for this data directory, so that 0.8 finds them.`,
         ]
       : []),
     ...(isDatabaseMoved ? [] : ['A program still has the old database open. It is no longer used and does no harm.']),

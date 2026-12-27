@@ -31,7 +31,7 @@ import { realLocation, removeIntent, writeIntent, type MigrationIntent } from '.
 import type { LegacyFolders } from './legacy.js';
 import { BOUNDS, explained, underBothLocks, type MoveBounds } from './locks.js';
 import { assertExportedSessions, foldersFor, preflight } from './preflight.js';
-import { fencedFolders, ownEntry, recreatedFolders, settledEntry } from './published.js';
+import { fencedFolders, notesFor, ownEntry, recreatedFolders, settledEntry } from './published.js';
 import { reportOf, withMerged } from './report.js';
 import { RunningWork, RunningWorkError, WorkOnFiles } from './running-work.js';
 import { dataCommand } from './texts.js';
@@ -198,6 +198,7 @@ class Migration {
   async #finish(intent: MigrationIntent | null, entry: MigrationEntry): Promise<MigrationEntry> {
     const isDone = intent?.state === 'done';
     const fences = this.#fences(entry.id);
+    const notes = notesFor(this.dataDir, this.folders.sessions, entry, intent);
     const now = new Date().toISOString();
     const done: MigrationIntent = {
       schemaVersion: 1,
@@ -207,11 +208,12 @@ class Migration {
       finishedAt: now,
       dataDirectory: await realLocation(this.dataDir),
       folders: this.folders,
+      sessionsFolders: notes,
       report: intent?.report ?? reportOf(entry),
     };
     const work = this.#runningWork(fences);
-    if ((await recreatedFolders(this.dataDir, fences, entry)).length) await work.waitForNone(performance.now() + this.bounds.workMs);
-    for (const name of await fencedFolders(this.dataDir, fences, entry)) {
+    if ((await recreatedFolders(this.dataDir, fences, entry, notes)).length) await work.waitForNone(performance.now() + this.bounds.workMs);
+    for (const name of await fencedFolders(this.dataDir, fences, entry, notes)) {
       let isReported = false;
       const beforeMerge = async () => {
         await work.assertNone();

@@ -11,7 +11,7 @@ import { FOLDERS, fencesOf, locationsOf, sharedSessionsOf } from './fence.js';
 import { readLegacyState, type LegacyFolders } from './legacy.js';
 import { explained } from './locks.js';
 import { preflight, type LegacySources } from './preflight.js';
-import { ownEntry, recreatedFolders, settledEntry } from './published.js';
+import { notesFor, ownEntry, recreatedFolders, settledEntry } from './published.js';
 import { WorkOnFiles, type RecordLocations } from './running-work.js';
 import { Tally } from './tally.js';
 
@@ -66,7 +66,7 @@ async function look(dataDir: string, sessionsDir: string, abortSignal?: AbortSig
   const fences = fencesOf(folders, { id, dataDir, refusedMs: 0 });
   // The migration refuses a file that is no fence.
   if (!entry) for (const name of FOLDERS) await fences[name].stands();
-  const merged = entry ? await recreatedFolders(dataDir, fences, entry) : [];
+  const merged = entry ? await recreatedFolders(dataDir, fences, entry, notesFor(dataDir, folders.sessions, entry, intent)) : [];
   const isWaiting = !entry || merged.length > 0;
   return { next: 'continue', id, merged, ...(isWaiting ? await runningWork(dataDir, () => locationsOf(fences)) : {}) };
 }

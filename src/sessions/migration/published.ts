@@ -10,7 +10,7 @@ import { DATABASE_FILE, hasDatabase, openDatabase, type OpenDatabaseOptions } fr
 import { canonicalPath } from '../../workspace/identity.js';
 import { readMigrationEntry, type MigrationEntry } from './entry.js';
 import { FOLDERS, fencesOf, isAnyMoved, isFolder, type Fences } from './fence.js';
-import { foldersOf, isMigrationId, isWithin, readIntent, type MigrationIntent } from './intent.js';
+import { foldersOf, isMigrationId, isOwnPlace, isWithin, notesOf, readIntent, type MigrationIntent, type NotedFolder } from './intent.js';
 import type { LegacyFolders } from './legacy.js';
 
 /** How the database is opened; with `inspect` nothing is changed by it. */
@@ -90,15 +90,32 @@ export async function isMovedBy(entry: MigrationEntry, fences: Fences, name: key
   return canonicalPath(entry.folders[name]) === canonicalPath(fence.backup) && (await fence.owner()) === undefined;
 }
 
+/** The notes of `migration.json`. When it is lost, the entry tells where the data directory was, by the folders in it. */
+export function notesFor(dataDir: string, sessions: string, entry: MigrationEntry, intent: MigrationIntent | null): NotedFolder[] {
+  if (intent) return notesOf(intent);
+  const places = [entry.folders.delegations, entry.folders.history].map(folder => path.dirname(folder));
+  // One of them can be behind a link.
+  const here = places.find(place => canonicalPath(place) === canonicalPath(dataDir));
+  return [{ folder: sessions, dataDirectory: here ?? places[0] }];
+}
+
 /**
- * The folders that a finished migration keeps a fence at. A sessions folder outside the data directory is one only while its
- * fence or backup is there: after that another data directory can use it with 0.8, which a fence would stop.
+ * The folders that a finished migration keeps a fence at. A sessions folder outside the data directory is one only when it
+ * is of this directory, and while its fence or backup is there: otherwise another data directory can use it with 0.8,
+ * which a fence would stop.
  */
-export async function fencedFolders(dataDir: string, fences: Fences, entry: MigrationEntry): Promise<(keyof LegacyFolders)[]> {
+export async function fencedFolders(
+  dataDir: string,
+  fences: Fences,
+  entry: MigrationEntry,
+  notes: NotedFolder[],
+): Promise<(keyof LegacyFolders)[]> {
   const names: (keyof LegacyFolders)[] = [];
   for (const name of FOLDERS) {
-    const isMoved = () => (name === 'sessions' ? fences[name].isMoved() : isMovedBy(entry, fences, name));
-    if (isWithin(dataDir, fences[name].folder) || (await isMoved())) names.push(name);
+    const fence = fences[name];
+    const isMoved = async () =>
+      name === 'sessions' ? (await fence.isMoved()) && (await isOwnPlace(dataDir, fence, notes)) : isMovedBy(entry, fences, name);
+    if (isWithin(dataDir, fence.folder) || (await isMoved())) names.push(name);
   }
   return names;
 }
@@ -107,9 +124,14 @@ export async function fencedFolders(dataDir: string, fences: Fences, entry: Migr
  * Those of them that an old server created again, because somebody deleted the fence.
  * @throws ToolError when a file is in the place of one that is no fence.
  */
-export async function recreatedFolders(dataDir: string, fences: Fences, entry: MigrationEntry): Promise<(keyof LegacyFolders)[]> {
+export async function recreatedFolders(
+  dataDir: string,
+  fences: Fences,
+  entry: MigrationEntry,
+  notes: NotedFolder[],
+): Promise<(keyof LegacyFolders)[]> {
   const names: (keyof LegacyFolders)[] = [];
-  for (const name of await fencedFolders(dataDir, fences, entry)) {
+  for (const name of await fencedFolders(dataDir, fences, entry, notes)) {
     if (!(await fences[name].stands()) && (await isFolder(fences[name].folder))) names.push(name);
   }
   return names;
@@ -124,6 +146,6 @@ export async function settledEntry(dataDir: string, sessionsDir: string, look?: 
   if (entry?.id !== intent.id) return undefined;
   const folders = await foldersOf(dataDir, sessionsDir, intent);
   const fences = fencesOf(folders, { id: intent.id, dataDir, refusedMs: 0 });
-  for (const name of await fencedFolders(dataDir, fences, entry)) if (!(await fences[name].stands())) return undefined;
+  for (const name of await fencedFolders(dataDir, fences, entry, notesOf(intent))) if (!(await fences[name].stands())) return undefined;
   return entry;
 }

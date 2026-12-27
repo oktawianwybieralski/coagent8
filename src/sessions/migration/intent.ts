@@ -16,7 +16,7 @@ import { atomicWrite } from '../../storage/lock.js';
 import { canonicalPath, isSameOrInside } from '../../workspace/identity.js';
 import { isFolders, isObject, isText } from './entry.js';
 import { readText } from './legacy-files.js';
-import { fencesOf, isAnyMoved, isFolder } from './fence.js';
+import { fencesOf, isAnyMoved, isFolder, type Fence } from './fence.js';
 import type { LegacyFolders } from './legacy.js';
 import { isReport, type MigrationReport } from './report.js';
 
@@ -164,7 +164,7 @@ const placeOf = (dataDir: string, { folder, dataDirectory }: NotedFolder): strin
 export const sessionsDirOf = (dataDir: string, intent: MigrationIntent): string => placeOf(dataDir, sessionsIn(intent));
 
 /** The sessions folders that these intents used, the first note of each: a copy that notes one again is not its owner. */
-function notesOf(...intents: (MigrationIntent | null)[]): NotedFolder[] {
+export function notesOf(...intents: (MigrationIntent | null)[]): NotedFolder[] {
   const notes = new Map<string, NotedFolder>();
   for (const intent of intents) {
     for (const note of intent ? [...(intent.sessionsFolders ?? []), sessionsIn(intent)] : []) {
@@ -174,12 +174,22 @@ function notesOf(...intents: (MigrationIntent | null)[]): NotedFolder[] {
   return [...notes.values()];
 }
 
-/** Every sessions folder of this data directory, and whether that was noted while the data directory was where it is now. */
-export const notedSessions = (dataDir: string, intent: MigrationIntent | null): { folder: string; isHere: boolean }[] =>
-  notesOf(intent).map(note => ({
-    folder: placeOf(dataDir, note),
-    isHere: canonicalPath(note.dataDirectory) === canonicalPath(dataDir),
-  }));
+/** Where the noted folders are now. */
+export const placesOf = (dataDir: string, notes: NotedFolder[]): string[] => notes.map(note => placeOf(dataDir, note));
+
+/**
+ * Whether a sessions folder, and what is beside it, is of this data directory: the folder is in it, its fence names it, or
+ * the folder was noted while the data directory was here. Nothing is written, moved or removed at another one. After a
+ * move and in a copy the fence and the note name the other path. A fence of this migration that does so counts more than
+ * the note.
+ * @param id - The migration whose fence counts (default: any).
+ */
+export async function isOwnPlace(dataDir: string, fence: Fence, notes: NotedFolder[], id?: string): Promise<boolean> {
+  if (isWithin(dataDir, fence.folder) || (await fence.isOfThisDirectory(id))) return true;
+  const [place, here] = [fence.folder, dataDir].map(canonicalPath);
+  const isNoted = notes.some(note => canonicalPath(placeOf(dataDir, note)) === place && canonicalPath(note.dataDirectory) === here);
+  return isNoted && !(await fence.isOwn());
+}
 
 /**
  * The folders a migration works on: those of its intent while that names this data directory, otherwise the ones 0.8
