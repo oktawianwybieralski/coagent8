@@ -4,7 +4,7 @@ title: Roadmap
 
 # CoAgent8 roadmap
 
-Updated 2026-11-28. CoAgent8 is becoming a client-independent MCP system for
+Updated 2026-12-26. CoAgent8 is becoming a client-independent MCP system for
 orchestrating complete agent tasks. Roles, models and providers are
 independent. Every role runs on the host through one runner, without a sandbox,
 after the user's one-time consent (#208); nothing restricts an agent to reading
@@ -46,9 +46,9 @@ default effort per backend, build switching without a reload, the delegate
 `RESULT` section and the full reference) is released. `0.8.3` (milestone `0.8.3`:
 messages to a delegated task (#330), project instructions (#335), the limit of an
 event line (#331, #341) and fixes of reviews and agy turns) is released
-(2026-12-23). It adds features under a patch number, since `0.9.0` is reserved for
-the release candidate. `0.8.4` (milestone `0.8.4`: fixes only, before the features
-of `0.9.0`; owner decision 2026-12-24) is released (2026-12-25). Agents
+(2026-12-23). It adds features under a patch number, since `0.9.0` was then
+reserved for the release candidate (replaced on 2026-12-23). `0.8.4` (milestone
+`0.8.4`: fixes only, before the features of `0.9.0`; owner decision 2026-12-24) is released (2026-12-25). Agents
 merge a PR
 when its gate and CI pass and every required reviewer is READY on its head
 ([standing go-ahead](../.agents/project.md#standing-go-aheads) of 2026-11-02);
@@ -85,26 +85,44 @@ the single runner (#208, #211), documentation access for Codex delegates
 
 ## 0.9.0 plan
 
-`0.9.0` is rc.1, the first release candidate on `1.0.x`
-([milestone](https://github.com/oktawianwybieralski/coagent8/milestone/3)):
-release-candidate acceptance (#148, #149, #150, #156, #158, #166, #172, #184,
-#189), wake-up for Codex and agy (#113, #114, with #137), plugins (#151),
-form-less consent (#154), the native runs of the POSIX cleanup after a server
-death, which is built (#186), agy isolation (#239), the
-remaining findings (#199, #200, #203, #235), the rest of the single runner
-(#208, #211), documentation access for Codex delegates (#227), the agy schema
-stall (#138), the additions requested after
-`0.8.0` (the live panel and TUI, #243; several accounts per backend, #251) and
-the owner's release steps (#111, #112, #174, #177, #179). The additions come
-first after `0.8.0`, then the feature freeze and the acceptance.
+Owner decision 2026-12-23: `0.9.0` is a large feature preview, not a release
+candidate. This replaces the decision of 2026-11-28 that `0.9.0` is rc.1. It
+moves the stored state to SQLite with a migration, adds several accounts per
+backend, finer agent roles, a live panel and client plugins, and fixes the bugs.
+`consult`, `review` and `delegate` stay as three tools with one contract (#388).
+This replaces the single `task` tool of 2026-11-21. Form-less consent (#154)
+moved to after `1.0.0`.
+
+The work is in the epic [#384](https://github.com/oktawianwybieralski/coagent8/issues/384)
+and the [`0.9.0` milestone](https://github.com/oktawianwybieralski/coagent8/milestone/3).
+Its stages are, in order:
+
+1. Bugs and foundations.
+2. State in SQLite (#265).
+3. The tool contract and accounts (#388, #251).
+4. Backends.
+5. Roles (#329).
+6. What the user sees: the live panel, wake-up and plugins (#243, #113, #114, #151).
+7. Rotation of accounts and the release (#354).
+
+## 0.10.0 plan
+
+Owner decision 2026-12-23: `0.10.0` is rc.1, the first release candidate on
+`1.0.x`. It holds the feature freeze, the release-candidate acceptance and the
+owner release steps. Its
+[`0.10.0` milestone](https://github.com/oktawianwybieralski/coagent8/milestone/6)
+has these issues:
+
+- Acceptance: #148, #149, #150, #156, #158, #166, #172, #189.
+- Release steps: #111, #112, #179.
 
 ## Full coagent direction
 
 Delegation delivered a first slice of the lifecycle (task records, parallel
 workers, the server-owned loop); the execution profiles were replaced by one
 host runner after consent (#208), and the remaining milestones
-remain, in the order of the [0.9.0 plan](#090-plan). Contract designs are
-recorded in [ARCHITECTURE.md](ARCHITECTURE.md) (labelled unimplemented) before
+remain, in the order of the [0.9.0](#090-plan) and [0.10.0](#0100-plan) plans.
+Contract designs are recorded in [ARCHITECTURE.md](ARCHITECTURE.md) (labelled unimplemented) before
 implementation issues are opened. Roles do not grant capabilities or imply
 model size; any supported provider/model may plan, implement, verify or review,
 and independent review must use a separate session from the implementation
@@ -132,7 +150,8 @@ Stage names stay; each stage ships as the next minor below 1.0.0, while fix-only
 preview updates raise the patch
 ([REPO-003](https://github.com/oktawianwybieralski/coagent8/blob/a7c6f72/docs/ROADMAP.md#repo-003-one-numeric-version-for-npm-vsix-and-tags)): beta.2 is
 `0.6.0` (released), `0.6.1` and `0.7.0` are released, and the following
-previews are `0.8.0` (a preview with full delegation, owner decision 2026-11-28), `0.9.0` (rc.1) and `0.10.0` if needed.
+previews are `0.8.0` (a preview with full delegation, owner decision 2026-11-28),
+`0.9.0` (a feature preview) and `0.10.0` (rc.1), both by owner decision 2026-12-23.
 
 | Stage | Required scope |
 | --- | --- |
@@ -140,9 +159,10 @@ previews are `0.8.0` (a preview with full delegation, owner decision 2026-11-28)
 | PATCH-061: 0.6.1 (fix-only preview, released) | `FEEDBACK-060` 0.6.1 fixes, `PUBLIC-001`, `DOCS-002a/b/d`, `LIC-001` MIT relicensing, `SUPPLY-001a-b` packaging fixes, and `PATCH-061-R1..R7`/`N1..N7` release acceptance. |
 | BETA-001: beta.3 (0.7.0, released 2026-10-20) | The `0.7.0` rows of the [release split](https://github.com/oktawianwybieralski/coagent8/blob/a7c6f72/docs/ROADMAP.md#070-beta3-plan): public CLI (CLI-FIRST-001a-e, h), FEEDBACK-061, the acceptance runner (ACCEPT-001a/b; WSL 2.18 deferred to `0.8.0` on 2026-10-19), native acceptance of shipped skills and CLI management, the accepted PROPOSALS-001 rule and description items, RELEASE-001 and a native upgrade from the published `0.6.1` (row 5.10). No write claim. |
 | PREVIEW-080: 0.8.0 | The [0.8.0 plan](#080-plan): full delegation, the scope of its milestone, the `0.7.0` gate. |
-| RC-001: rc.1 (0.9.0, first on `1.0.x`) | The [0.9.0 plan](#090-plan), with the open owner decision on `PLUGIN-001f`: release-candidate acceptance, wake-up, plugins and the additions after `0.8.0`, all complete or explicitly deferred before the freeze, unsupported claims removed. |
+| PREVIEW-090: 0.9.0 | The [0.9.0 plan](#090-plan): the features and bugs of its milestone, with the open owner decision on `PLUGIN-001f`. |
+| RC-001: rc.1 (0.10.0, first on `1.0.x`) | The [0.10.0 plan](#0100-plan): feature freeze and release-candidate acceptance, all work complete or explicitly deferred before the freeze, unsupported claims removed. |
 | rc.2 if needed | Corrections with renewed evidence; never replace a published artifact. |
-| 1.0.0 | Accepted audited snapshot, tagged on `1.0.x` through its release PR (rule 02 section 5). |
+| 1.0.0 | Accepted audited snapshot, tagged on `1.0.x` through its release PR (rule 12 section 5). |
 
 Every release needs a clean candidate, applicable full package gate, six OS/Node
 CI jobs, exact artifact provenance, soak evidence (concurrency/cancel/EOF/crashes,

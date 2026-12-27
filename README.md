@@ -49,7 +49,8 @@ your own installed and signed-in CLI.
 ## Status
 
 `0.8.4` is the current release (a preview for testers, following `0.6.0`,
-`0.7.0` and `0.8.0` to `0.8.3`); `0.9.0` will be the first release candidate (`rc.1` on `1.0.x`). Every
+`0.7.0` and `0.8.0` to `0.8.3`). `0.9.0` will be a large feature preview, and
+`0.10.0` the first release candidate (`rc.1` on `1.0.x`). Every
 version below 1.0.0 is a **preview**, with the same version number on GitHub, npm
 and VS Code. Each release is published on npm as `latest` (`next` follows it
 for old registrations).
