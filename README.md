@@ -395,10 +395,11 @@ database, and CoAgent8 moves them there by itself.
 
 **What happens.** The first call that needs a session, such as `consult`, `review`
 or `delegate`, moves the data and then does its work. Before that it waits up to
-30 seconds for running work of older clients. If that work goes on, the call
-answers `SESSION_BUSY` and moves nothing; repeat it once the work has ended. The
+30 seconds for older clients' work in the data directory. If that work goes on, the
+call answers `SESSION_BUSY` and moves nothing; repeat it once the work has ended. The
 old folders `sessions`, `delegations` and `history` stay beside the database for 7
-days as backups with `.backup-0.8-` in their names; then CoAgent8 deletes them.
+days as backups with `.backup-0.8-` in their names. CoAgent8 deletes them when it
+next opens the data after that.
 
 **Replace links first.** If `sessions`, `delegations` or `history` in the data
 directory is a link, the call is refused and changes nothing. Put the real folder
@@ -421,21 +422,23 @@ coagent8 data migrate --apply    moves the data
 ```
 
 Both use `~/.coagent8` unless `coagent8_DIR` names another directory. For the data
-of the VS Code extension, add `--data-dir=<path>` with its storage folder.
+of the VS Code extension, add `--data-dir=<path>` with its storage folder, also to
+the command below.
 `coagent8_SESSIONS_DIR` now only says where the sessions of 0.8 are, if you had
 moved them. That folder is read once and stays as it is, without a backup; new
 sessions are not stored there.
 
 **Go back to 0.8.** Close all clients, write the data back to the old files, then
-start version 0.8.3 or 0.8.4:
+start version 0.8.3 or 0.8.4. If you used a sessions folder elsewhere, first remove
+`coagent8_SESSIONS_DIR` and the older `coagent8_SESSIONS` from every client.
 
 ```text
 coagent8 data export --to-0.8
 ```
 
 This also works after the 7 days, and work done since the update comes along. The
-command ends with the next steps and names what 0.8 cannot read (at most 10, then
-how many more). Until you run `coagent8 data migrate --apply` again, the new version
+command ends with the next steps and names what 0.8 does not get unchanged (at most
+10, then how many more). Until you run `coagent8 data migrate --apply` again, the new version
 refuses to work with this data.
 
 **Deleting a session.** Closing a session with `delete_history: true` also removes
