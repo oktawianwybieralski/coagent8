@@ -130,7 +130,7 @@ async function buildBundles({ write = true, plugins = [] } = {}) {
   }
   if (forbiddenRequires.length) {
     throw new Error(
-      `Bundles may require only Node builtins and their listed sibling bundles, by a literal specifier. Refused:\n${forbiddenRequires.join('\n')}`,
+      `Bundles may require only Node builtins and their listed sibling bundles, by a literal specifier, and use require, require.main and module only as bundle-requires.cjs allows. Refused:\n${forbiddenRequires.join('\n')}`,
     );
   }
   if (modules['index.cjs']?.some(id => /integrations[\\/]|jsonc-parser/.test(id))) {
