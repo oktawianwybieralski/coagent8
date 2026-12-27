@@ -100,7 +100,7 @@ for (const version of ['0.8.3', '0.8.4']) {
       schemaVersion: 1,
       id: 'migration-1',
       version: BRAND.SERVER_VERSION,
-      folders: foldersOf(data),
+      others: [],
       counts: { session: files.sessions.length, task: files.tasks.length, root: files.roots.length, history: handles.length },
       findings: { routine: { 'size-cache': 1 }, others: [] },
     });

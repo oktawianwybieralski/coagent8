@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { interceptOperations, refusalOf } = require('../../helpers/disk-operations.cjs');
+const { foldersOf } = require('../../helpers/legacy-folders.cjs');
 const { startWorker } = require('../../helpers/worker.cjs');
 const { assertCompletes, createMigrated, expectExport, isInUse } = require('../../helpers/export-case.cjs');
 const { exportState, forEachOperation, isFolder } = require('../../helpers/migration-case.cjs');
@@ -34,7 +35,7 @@ async function operationsOf(t, name, run) {
   return (await (await startWorker(t, WORKER)).call('migrate', { ...data, isExport: true, ...run })).operations;
 }
 
-test('a process that is killed after any operation loses nothing, and a repeated export completes', async t => {
+test('a process that is killed after any operation loses nothing, and a repeated export completes, also in a copy and after a rename', async t => {
   const expected = await expectExport(path.join(tempDir, 'whole'));
   const { length } = await operationsOf(t, 'count');
   t.diagnostic(`${length} operations`);
@@ -42,7 +43,15 @@ test('a process that is killed after any operation loses nothing, and a repeated
   await forEach('kill', length, async (data, n) => {
     const worker = await startWorker(t, WORKER);
     await assert.rejects(worker.call('migrate', { ...data, isExport: true, killAfter: n }), /the worker ended/);
-    await assertCompletes(data, expected, `killed after ${n}`);
+    // Also in a copy and after a rename; the next number needs the directory at its place.
+    const [copy, renamed] = ['copy', 'renamed'].map(ending => {
+      const dataDir = `${data.dataDir}-${ending}`;
+      return { dataDir, folders: foldersOf(dataDir) };
+    });
+    fs.cpSync(data.dataDir, copy.dataDir, { recursive: true, preserveTimestamps: true });
+    await assertCompletes(copy, expected, `killed after ${n}, copied`);
+    fs.renameSync(data.dataDir, renamed.dataDir);
+    await assertCompletes(renamed, expected, `killed after ${n}, renamed`);
   });
 });
 

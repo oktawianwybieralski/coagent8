@@ -73,16 +73,18 @@ function ageFolders(folders) {
 /**
  * Creates a data directory with the small state.
  * @param sessionsDir - Where the sessions are, when that is not in the data directory.
+ * @returns Its own folders, and `sessionsDir` when it was given.
  */
 function createCase(root, { sessionsDir } = {}) {
   const dataDir = path.join(root, 'data');
-  const folders = { ...foldersOf(dataDir), ...(sessionsDir ? { sessions: sessionsDir } : {}) };
+  const folders = foldersOf(dataDir);
+  const places = { ...folders, ...(sessionsDir ? { sessions: sessionsDir } : {}) };
   for (const [name, text] of Object.entries(smallState())) {
     const [folder, ...rest] = name.split('/');
-    writeOld(path.join(folders[folder], ...rest), text);
+    writeOld(path.join(places[folder], ...rest), text);
   }
-  ageFolders(folders);
-  return { dataDir, folders };
+  ageFolders(places);
+  return { dataDir, folders, ...(sessionsDir ? { sessionsDir } : {}) };
 }
 
 /** Puts a link in the place of a folder, which goes to `target`. Windows makes a junction without special rights. */
@@ -92,19 +94,26 @@ function linkFolder(folder, target) {
   fs.symlinkSync(target, folder, process.platform === 'win32' ? 'junction' : 'dir');
 }
 
-/** A case whose folder `delegations` is a link to one outside the data directory; `folders` has the real one. */
-function createLinkedCase(root, options) {
-  const data = createCase(root, options);
-  const delegations = path.join(root, 'elsewhere', 'tasks');
-  linkFolder(data.folders.delegations, delegations);
-  return { ...data, folders: { ...data.folders, delegations } };
-}
-
-const migrate = ({ dataDir, folders }, { bounds, ...options } = {}) =>
-  migrateLegacyState(dataDir, folders.sessions, { bounds: { ...BOUNDS, ...bounds }, ...options });
+/** Migrates while the variable names `sessionsDir`; without it, it is not set. */
+const migrate = ({ dataDir, sessionsDir = path.join(dataDir, 'sessions') }, { bounds, ...options } = {}) =>
+  migrateLegacyState(dataDir, sessionsDir, { bounds: { ...BOUNDS, ...bounds }, ...options });
 
 const exportState = ({ dataDir }, { bounds, ...options } = {}) =>
   exportLegacyState(dataDir, { bounds: { ...BOUNDS, ...bounds }, ...options });
+
+/** Migrates, exports, migrates again, and puts the database and `migration.json` of the first migration back. */
+async function restoreFirst(data) {
+  const names = [DATABASE_FILE, 'migration.json'];
+  const copy = name => path.join(path.dirname(data.dataDir), `copy-${name}`);
+  await migrate(data);
+  for (const name of names) fs.copyFileSync(path.join(data.dataDir, name), copy(name));
+  await exportState(data);
+  await migrate(data, { isAfterExport: true, bounds: { quietMs: 0 } });
+  const { id } = readIntent(data.dataDir);
+  for (const ending of ['-wal', '-shm']) fs.rmSync(path.join(data.dataDir, DATABASE_FILE + ending), { force: true });
+  for (const name of names) fs.copyFileSync(copy(name), path.join(data.dataDir, name));
+  return { first: readIntent(data.dataDir).id, last: id };
+}
 
 const isFolder = target => fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false;
 const hasDatabase = dataDir => fs.existsSync(path.join(dataDir, DATABASE_FILE));
@@ -163,11 +172,10 @@ function assertMigrated({ dataDir, folders }, { rows, contents }, message) {
   for (const [name, folder] of Object.entries(folders)) {
     const fence = readFence(folder);
     assert.equal(fence.migration, id, message);
-    assert.equal(fence.backup, `${folder}.backup-0.8-${id}`, message);
-    assert.deepEqual(contentOf(fence.backup), contents[name], `${message ?? ''} ${name}`);
+    assert.equal(fence.backup, `${name}.backup-0.8-${id}`, message);
+    assert.deepEqual(contentOf(`${folder}.backup-0.8-${id}`), contents[name], `${message ?? ''} ${name}`);
   }
-  const parents = new Set([dataDir, ...Object.values(folders).map(folder => path.dirname(folder))]);
-  const left = [...parents].flatMap(parent => fs.readdirSync(parent)).filter(name => /\.fence-|\.new-/.test(name));
+  const left = fs.readdirSync(dataDir).filter(name => /\.fence-|\.new-/.test(name));
   assert.deepEqual(left, [], `${message ?? ''} no prepared fence or database is left`);
 }
 
@@ -181,7 +189,6 @@ async function forEachOperation(count, check) {
 }
 
 module.exports = {
-  BOUNDS,
   ROOT,
   SESSIONS,
   TASK,
@@ -192,7 +199,6 @@ module.exports = {
   contentOf,
   contentsOf,
   createCase,
-  createLinkedCase,
   exportState,
   forEachOperation,
   hasDatabase,
@@ -202,6 +208,7 @@ module.exports = {
   namesIn,
   readFence,
   readIntent,
+  restoreFirst,
   rowsOf,
   writeOld,
 };

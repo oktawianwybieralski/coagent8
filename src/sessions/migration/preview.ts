@@ -7,28 +7,26 @@ import path from 'node:path';
 import { ToolError } from '../../contracts/error.js';
 import { storageWait } from '../../storage/lock.js';
 import type { MigrationEntry } from './entry.js';
-import { fencesOf, locationsOf, sharedSessionsOf } from './fence.js';
+import { fencesOf, locationsOf } from './fence.js';
 import { readLegacyState, type LegacyFolders } from './legacy.js';
 import { explained } from './locks.js';
+import { sessionsIn, type FoundSessions } from './others.js';
 import { preflight, type LegacySources } from './preflight.js';
 import { ownEntry, recreatedFolders, settledEntry } from './published.js';
 import { WorkOnFiles, type RecordLocations } from './running-work.js';
 import { Tally } from './tally.js';
 
-/** The next step of a migration. `work` names work of an older version that it would wait for. */
+/** The next step of a migration. `work` names work of an older version that it would wait for, `others` the other sessions folders. */
 export type MigrationPreview =
   /** The data is in the database, which `entry` describes. */
   | { next: 'nothing'; entry: MigrationEntry }
   /** There is no old data: an empty database would be created. */
-  | { next: 'create' }
-  | ({ next: 'migrate'; folders: LegacyFolders; bytes: number; work?: string } & Pick<
-      MigrationEntry,
-      'counts' | 'findings' | 'sharedSessions'
-    >)
+  | { next: 'create'; others: FoundSessions[] }
+  | ({ next: 'migrate'; bytes: number; others: FoundSessions[]; work?: string } & Pick<MigrationEntry, 'counts' | 'findings'>)
   /** An interrupted migration would go on, or a finished one get back what is missing of it. Once the database is published, `merged` names the folders that would be merged into their backups. */
-  | { next: 'continue'; id: string; merged: (keyof LegacyFolders)[]; work?: string }
-  /** The data was exported, and stays so until a migration is asked for. */
-  | { next: 'exported'; exportedAt: string }
+  | { next: 'continue'; id: string; merged: (keyof LegacyFolders)[]; others: FoundSessions[]; work?: string }
+  /** The data was exported, and stays so until a migration is asked for, which would pass the checks of `preflight`. */
+  | { next: 'exported'; exportedAt: string; others: FoundSessions[] }
   /** The migration would fail with this error, and the data would be as before. */
   | { next: 'refused'; error: ToolError };
 
@@ -37,36 +35,38 @@ async function runningWork(dataDir: string, locations: () => Promise<RecordLocat
   return work ? { work } : {};
 }
 
-async function readSources(dataDir: string, folders: LegacyFolders, begins: LegacySources, abortSignal?: AbortSignal) {
-  const { sources, bytes } = begins;
+async function readSources(dataDir: string, { sources, bytes }: LegacySources, others: FoundSessions[], abortSignal?: AbortSignal) {
   const { sessions, delegations, history } = sources;
-  if (!Object.values(sources).some(({ isPresent }) => isPresent)) return { next: 'create' } as const;
   const tally = new Tally();
-  for await (const item of readLegacyState({ sessions: sessions.path, delegations: delegations.path, history: history.path })) {
+  const folders = { sessions: sessions.path, delegations: delegations.path, history: history.path };
+  for await (const item of readLegacyState(folders, sessionsIn(others))) {
     storageWait({ abortSignal }).throwIfCancelled();
     // Servers can work meanwhile, so a file that is gone by now is an ordinary case here.
     if (item.type !== 'finding' || item.reason !== 'vanished') tally.add(item);
   }
   const { counts, findings } = tally;
+  if (!Object.values(sources).some(({ isPresent }) => isPresent) && !counts.session) return { next: 'create', others } as const;
   const work = await runningWork(dataDir, () =>
     Promise.resolve({ sessions: [sessions.path], delegations: [delegations.path], history: [history.path] }),
   );
-  return { next: 'migrate', folders, bytes, counts, findings, ...sharedSessionsOf(sessions), ...work } as const;
+  return { next: 'migrate', bytes, counts, findings, others, ...work } as const;
 }
 
 async function look(dataDir: string, sessionsDir: string, abortSignal?: AbortSignal): Promise<MigrationPreview> {
-  const settled = await settledEntry(dataDir, sessionsDir, { abortSignal, inspect: true });
+  const settled = await settledEntry(dataDir, { abortSignal, inspect: true });
   if (settled) return { next: 'nothing', entry: settled };
-  const { intent, folders, begins } = await preflight(dataDir, sessionsDir, { abortSignal });
-  if (intent?.state === 'exported') return { next: 'exported', exportedAt: intent.exportedAt! };
-  if (begins) return readSources(dataDir, folders, begins, abortSignal);
-  const entry = await ownEntry(dataDir, folders, intent, { abortSignal, inspect: true });
+  const { intent, others, begins } = await preflight(dataDir, sessionsDir, { isAfterExport: true, abortSignal });
+  if (intent?.state === 'exported') return { next: 'exported', exportedAt: intent.exportedAt!, others };
+  if (begins) return readSources(dataDir, begins, others, abortSignal);
+  const entry = await ownEntry(dataDir, intent, { abortSignal, inspect: true });
   // Without an entry the intent is the one of an interrupted migration.
   const id = entry?.id ?? intent!.id;
-  const fences = fencesOf(folders, { id, dataDir, refusedMs: 0 });
-  const merged = entry ? await recreatedFolders(dataDir, fences) : [];
+  const fences = fencesOf(dataDir, id);
+  // The migration refuses a file that is no fence.
+  const recreated = await recreatedFolders(fences);
+  const merged = entry ? recreated : [];
   const isWaiting = !entry || merged.length > 0;
-  return { next: 'continue', id, merged, ...(isWaiting ? await runningWork(dataDir, () => locationsOf(fences)) : {}) };
+  return { next: 'continue', id, merged, others, ...(isWaiting ? await runningWork(dataDir, () => locationsOf(fences)) : {}) };
 }
 
 /**

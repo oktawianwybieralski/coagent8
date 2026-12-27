@@ -18,6 +18,7 @@ import { RECORD_FILES } from '../file-store.js';
 import { isObject } from './entry.js';
 import { lastWrite, listFolder, readText } from './legacy-files.js';
 import { handleIn, type LegacyFolders } from './legacy.js';
+import type { FoundSessions } from './others.js';
 
 /** Every folder that holds records of a kind now. */
 export type RecordLocations = Record<keyof LegacyFolders, string[]>;
@@ -106,15 +107,18 @@ export class WorkOnFiles {
   /** By path: a folder and its backup can have files of the same name. */
   readonly #holders = new Map<string, { mtimeMs: number; holder?: Holder }>();
 
-  /** @param locations - Asked at each look, because the folders are moved meanwhile. */
+  /**
+   * @param dataDir - Whose activity files are read as well, if any.
+   * @param locations - Asked at each look, because the folders are moved meanwhile.
+   */
   constructor(
-    private readonly dataDir: string,
+    private readonly dataDir: string | undefined,
     private readonly locations: () => Promise<RecordLocations>,
   ) {}
 
   async look(): Promise<WorkSeen> {
     const { sessions, delegations, history } = await this.locations();
-    const pid = otherActiveServer(this.dataDir, FILES_FORMAT);
+    const pid = this.dataDir === undefined ? undefined : otherActiveServer(this.dataDir, FILES_FORMAT);
     let work = pid === undefined ? undefined : `a server of an older version (process ${pid}) is working`;
     let newest = 0;
     const written = async (target: string) => {
@@ -164,4 +168,15 @@ export class WorkOnFiles {
     if (typeof pid !== 'number' || pid === process.pid) return undefined;
     return isRecordedProcessAlive(pid, typeof identity === 'string' ? identity : null) ? known.holder : undefined;
   }
+}
+
+/**
+ * Makes sure that no turn runs in other sessions folders. There is no wait for it: servers of other data directories can
+ * go on there for any time.
+ * @throws RunningWorkError
+ */
+export async function assertNoTurns(others: FoundSessions[]): Promise<void> {
+  const sessions = others.flatMap(({ path: folder }) => folder ?? []);
+  const { work } = await new WorkOnFiles(undefined, () => Promise.resolve({ sessions, delegations: [], history: [] })).look();
+  if (work) throw new RunningWorkError(work);
 }

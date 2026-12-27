@@ -32,7 +32,7 @@ const {
 const { startWorker } = require('../../helpers/worker.cjs');
 
 const WORKER = path.join(__dirname, '../../fixtures/migration/migrate-worker.cjs');
-// The real path, which the migration records: on macOS the temporary folder is behind a link.
+// The real path: on macOS the temporary folder is behind a link.
 const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-migrate-work-')));
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5 }));
 
@@ -317,7 +317,7 @@ test('a folder that keeps coming back ends the migration, which names it and kee
 test('what is merged is on the disk before the folder it came from is removed', async t => {
   const dataDir = path.join(tempDir, 'synced');
   const folder = path.join(dataDir, 'delegations');
-  const fence = new Fence(folder, { id: 'one', dataDir, refusedMs: 0 }, false);
+  const fence = new Fence(folder, 'one', 0);
   writeOld(path.join(folder, 'new.json'), 'new');
   writeOld(path.join(folder, 'roots', 'both.json'), 'older', WRITTEN_AT - 1);
   writeOld(path.join(fence.backup, 'roots', 'both.json'), 'newer');

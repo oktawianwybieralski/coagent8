@@ -13,6 +13,7 @@ import {
 import { type RuntimeNamespace } from './runtime-version.js';
 import { manageSkills, skillSelectionForAction } from './skill-management.js';
 import { redactDiagnostic } from '../security/redaction.js';
+import { runDataCli } from '../sessions/data-cli.js';
 import { unsupportedNodeReason } from '../contracts/node-requirement.js';
 
 function resolveSkillsDir(): string {
@@ -124,6 +125,10 @@ export async function runSetupCli(args: string[]): Promise<boolean> {
   }
   if (args[0] === 'runtime') {
     await runRuntimeCli(args.slice(1));
+    return true;
+  }
+  if (args[0] === 'data') {
+    process.exitCode = await runDataCli(args.slice(1));
     return true;
   }
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) {

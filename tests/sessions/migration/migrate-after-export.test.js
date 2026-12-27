@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const { previewMigration } = require('../../../src/sessions/migration/preview.ts');
 const { NEEDS_SPACE, interceptOperations, refusalOf } = require('../../helpers/disk-operations.cjs');
-const { diskState, foldersOf } = require('../../helpers/legacy-folders.cjs');
+const { foldersOf } = require('../../helpers/legacy-folders.cjs');
 const { startWorker } = require('../../helpers/worker.cjs');
 const {
   contentsOf,
@@ -22,7 +22,7 @@ const {
 } = require('../../helpers/migration-case.cjs');
 
 const WORKER = path.join(__dirname, '../../helpers/after-export-worker.cjs');
-// The real path, which the migration records: on macOS the temporary folder is behind a link.
+// The real path: on macOS the temporary folder is behind a link.
 const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-after-export-')));
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5 }));
 
@@ -35,14 +35,14 @@ async function createExported(name) {
 }
 
 /** Asserts what a call finds after an interruption. Returns whether the directory still counts as exported. */
-async function assertGoesOn({ data, rows, contents }, message) {
+async function assertGoesOn({ data, rows, contents }, message, hasSameTimes = true) {
   const { dataDir, folders } = data;
   const isUntouched = !hasDatabase(dataDir) && Object.values(folders).every(isFolder);
   if (isUntouched) {
-    await assert.rejects(migrate(data), /does not take it back by itself/, message);
+    await assert.rejects(migrate(data), /does not take it back by itself.*run 'coagent8 data migrate --apply --data-dir="[^"]+"'/, message);
     await assert.rejects(exportState(data), /was already exported/, message);
     assert.equal((await previewMigration(dataDir, folders.sessions)).next, 'exported', message);
-    assert.deepEqual(contentsOf(folders), contents, message);
+    if (hasSameTimes) assert.deepEqual(contentsOf(folders), contents, message);
     await migrate(data, { isAfterExport: true });
   } else await migrate(data);
   assert.equal(readIntent(dataDir).state, 'done', message);
@@ -52,39 +52,28 @@ async function assertGoesOn({ data, rows, contents }, message) {
   return isUntouched;
 }
 
-/** Asserts that a begun migration is refused, and changes nothing, while its data directory is at another place. */
-async function assertRefusedElsewhere({ dataDir }, message) {
-  const moved = `${dataDir}-moved`;
-  fs.renameSync(dataDir, moved);
-  const before = diskState(moved);
-  const data = { dataDir: moved, folders: foldersOf(moved) };
-  for (const isAfterExport of [true, false]) {
-    await assert.rejects(migrate(data, { isAfterExport }), /was interrupted while .* Move the directory back there/, message);
-  }
-  const { next, error } = await previewMigration(moved, data.folders.sessions);
-  assert.equal(next, 'refused', message);
-  assert.match(error.message, /Move the directory back there/, message);
-  assert.deepEqual(diskState(moved), before, message);
-  fs.renameSync(moved, dataDir);
-}
-
-test('a process that is killed after any operation, also when the data directory is moved then', async t => {
+test('a process that is killed after any operation, also when the data directory is copied or renamed then', async t => {
   const { data: whole } = await createExported('whole');
   const { operations, error } = await (await startWorker(t, WORKER)).call('migrate', whole);
   assert.equal(error, undefined);
   let untouched = 0;
-  let refused = 0;
+  let moved = 0;
   await forEachOperation(operations.length, async n => {
     const exported = await createExported(`kill-${n}`);
     await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...exported.data, killAfter: n }), /the worker ended/);
     if (readIntent(exported.data.dataDir).state === 'intent') {
-      await assertRefusedElsewhere(exported.data, `killed after ${n}`);
-      refused++;
+      // A copy and the renamed directory each have everything they need with them.
+      const [copy, renamed] = ['copy', 'renamed'].map(name => `${exported.data.dataDir}-${name}`);
+      fs.cpSync(exported.data.dataDir, copy, { recursive: true, preserveTimestamps: true });
+      await assertGoesOn({ ...exported, data: { dataDir: copy, folders: foldersOf(copy) } }, `copied after ${n}`, false);
+      fs.renameSync(exported.data.dataDir, renamed);
+      exported.data = { dataDir: renamed, folders: foldersOf(renamed) };
+      moved++;
     }
     if (await assertGoesOn(exported, `killed after ${n}`)) untouched++;
   });
-  t.diagnostic(`${operations.length} operations, ${untouched} times still exported, ${refused} times refused elsewhere`);
-  assert.ok(refused > 10);
+  t.diagnostic(`${operations.length} operations, ${untouched} times still exported, ${moved} times moved`);
+  assert.ok(moved > 10);
   assert.ok(untouched > 1 && untouched < operations.length);
 });
 

@@ -2,7 +2,7 @@
  * Reads the state that 0.8 keeps in files, for its import into the database (#383).
  *
  * @remarks
- * It changes nothing on the disk and takes no lock, so an import needs that no server writes to the folders meanwhile.
+ * It changes nothing on the disk and takes no lock, so an import needs that no server writes to the own folders meanwhile.
  * Records are given as they are stored: whoever reads them later validates and completes them, so a field
  * of a version not known here is kept. Expired ones are given too, since their time tells when they go.
  *
@@ -25,6 +25,13 @@ export interface LegacyFolders {
   delegations: string;
   history: string;
 }
+
+/** The three folders of 0.8 in a data directory. */
+export const ownFolders = (dataDir: string): LegacyFolders => ({
+  sessions: path.join(dataDir, 'sessions'),
+  delegations: path.join(dataDir, 'delegations'),
+  history: path.join(dataDir, 'history'),
+});
 
 /** A valid session, task or root record. */
 export interface LegacyRecord {
@@ -50,9 +57,11 @@ export interface LegacyHistory {
 export type LegacyItem = LegacyRecord | LegacyHistory | LegacyFinding;
 
 export const ROOTS = 'roots';
-const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+/** What `randomUUID` gives, for a regular expression. */
+export const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const LOCK = new RegExp(`\\.lease(?:\\.(?:tmp|reclaim)\\.${UUID})?$`);
-const TEMPORARY = new RegExp(`\\.tmp\\.${UUID}$`);
+/** The end of the name that a file has until its write is complete. */
+export const TEMPORARY = new RegExp(`\\.tmp\\.${UUID}$`);
 
 /** The handle in the name of a record, or undefined when the name is none of this kind. */
 export function handleIn(name: string, { extension, isHandle }: Pick<RecordFiles, 'extension' | 'isHandle'>): string | undefined {
@@ -116,6 +125,43 @@ async function* readRecords(source: RecordSource): AsyncGenerator<LegacyItem> {
   }
 }
 
+/**
+ * Reads the sessions of several folders. Of the files of one session the valid one modified last is given, on a tie that of
+ * the first folder; without a valid one a damaged one is. The other folders are in use, so what vanishes there is passed
+ * over, and only their records are looked at.
+ */
+async function* readSessions(own: string, more: string[]): AsyncGenerator<LegacyItem> {
+  const files = RECORD_FILES.sessions;
+  const sourceIn = (directory: string) => ({ kind: 'session', folder: 'sessions', directory, files }) as const;
+  if (!more.length) return yield* readRecords(sourceIn(own));
+  const found = new Map<string, { directory: string; name: string; mtimeMs: number }[]>();
+  for (const directory of [own, ...more]) {
+    for (const { name } of await listFolder(directory)) {
+      const handle = handleIn(name, files);
+      if (handle === undefined) {
+        if (directory === own) yield otherFile('sessions', name);
+        continue;
+      }
+      const mtimeMs = (await lastWrite(path.join(directory, name)))?.mtimeMs ?? -Infinity;
+      found.set(handle, [...(found.get(handle) ?? []), { directory, name, mtimeMs }]);
+    }
+  }
+  for (const [handle, copies] of found) {
+    let best: LegacyItem | undefined;
+    // The sort keeps the order of the folders on a tie.
+    for (const { directory, name } of copies.sort((a, b) => b.mtimeMs - a.mtimeMs)) {
+      const item = best?.type === 'record' ? undefined : await readRecord(sourceIn(directory), name, handle);
+      if (item?.type === 'finding' && item.reason === 'vanished') {
+        if (directory === own) yield item;
+        continue;
+      }
+      if (best) yield { type: 'finding', folder: 'sessions', file: name, reason: 'other-copy', kind: 'session', handle };
+      if (!best || item?.type === 'record') best = item;
+    }
+    if (best) yield best;
+  }
+}
+
 async function* readHistories(directory: string): AsyncGenerator<LegacyItem> {
   const isHandle = (handle: string) => sanitizeHandle(handle) !== null;
   const histories = new Map<string, HistoryFiles>();
@@ -137,17 +183,13 @@ async function* readHistories(directory: string): AsyncGenerator<LegacyItem> {
 /**
  * Reads everything in the old folders, one file or history after another: the sessions, the tasks, the
  * roots, then the histories. A folder that does not exist is empty.
+ * @param more - Other folders with sessions.
  * @returns Each valid record and history once, and the findings about the files. Between two items that are read
  * from files the event loop goes on.
  * @throws ToolError `PROTOCOL_ERROR` with the path, when the system keeps refusing to read a folder or a file.
  */
-export async function* readLegacyState({ sessions, delegations, history }: LegacyFolders): AsyncGenerator<LegacyItem> {
-  yield* readRecords({
-    kind: 'session',
-    folder: 'sessions',
-    directory: sessions,
-    files: RECORD_FILES.sessions,
-  });
+export async function* readLegacyState({ sessions, delegations, history }: LegacyFolders, more: string[] = []): AsyncGenerator<LegacyItem> {
+  yield* readSessions(sessions, more);
   yield* readRecords({ kind: 'task', folder: 'delegations', directory: delegations, files: RECORD_FILES.tasks });
   yield* readRecords({
     kind: 'root',

@@ -1271,3 +1271,12 @@ test('#341: doctor and model reports show effective limits.maxEventLineMiB (defa
   assert.equal(offModels.limits.maxEventLineMiB, null);
   assert.match(formatModelSummary(offModels), /event line off/);
 });
+
+test('a long list of recommendations does not cut the section about the data out of the summary', async () => {
+  const { formatDoctorSummary, DOCTOR_SUMMARY_MAX_BYTES } = require('../../src/diagnostics/doctor.ts');
+  const { redactDiagnostic } = require('../../src/security/redaction.ts');
+  const { report } = await doctorWithAgyTools('linux', async () => ({ mcpServers: [], plugins: [] }));
+  const recommendations = Array.from({ length: 40 }, (_, n) => `recommendation ${n} ${'x'.repeat(100)}`);
+  const text = formatDoctorSummary({ ...report, recommendations, data: ['Data in D: moved.', 'Backups of the old folders: B'] });
+  assert.match(redactDiagnostic(text, DOCTOR_SUMMARY_MAX_BYTES), /Data in D: moved\.\nBackups of the old folders: B\n- recommendation 0/);
+});

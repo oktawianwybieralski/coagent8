@@ -8,7 +8,7 @@ const path = require('node:path');
 const { NEEDS_SPACE } = require('../../helpers/disk-operations.cjs');
 const { assertRefusalsHarmless } = require('../../helpers/refused-migration.cjs');
 
-// The real path, which the migration records: on macOS the temporary folder is behind a link.
+// The real path: on macOS the temporary folder is behind a link.
 const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-migrate-full-')));
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5 }));
 

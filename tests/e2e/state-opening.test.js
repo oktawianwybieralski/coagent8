@@ -24,7 +24,7 @@ const { readResult } = require('../helpers/result.cjs');
 const { startStateServer } = require('../helpers/state-server.cjs');
 const { until } = require('../helpers/wait.cjs');
 
-// The real path, which the migration records: on macOS the temporary folder is behind a link.
+// The real path: on macOS the temporary folder is behind a link.
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-state-opening-')));
 test.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 

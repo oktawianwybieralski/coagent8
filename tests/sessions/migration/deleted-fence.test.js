@@ -14,7 +14,6 @@ const {
   ageFolders,
   contentsOf,
   createCase,
-  createLinkedCase,
   exportState,
   forEachOperation,
   migrate,
@@ -26,7 +25,7 @@ const {
 } = require('../../helpers/migration-case.cjs');
 
 const WORKER = path.join(__dirname, '../../fixtures/migration/migrate-worker.cjs');
-// The real path, which the migration records: on macOS the temporary folder is behind a link.
+// The real path: on macOS the temporary folder is behind a link.
 const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-deleted-fence-')));
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5 }));
 
@@ -35,8 +34,8 @@ const at = new Date(0).toISOString();
 const session = more => JSON.stringify(sessionRecord({ sessionHandle: NEW, createdAt: at, lastUsedAt: at, ...more }));
 
 /** A migrated case in which 0.8 has created the sessions and the delegations again. */
-async function createRecreated(name, create = createCase) {
-  const data = create(path.join(tempDir, name));
+async function createRecreated(name) {
+  const data = createCase(path.join(tempDir, name));
   await migrate(data);
   // An old time, so that the test sees when it is set again.
   const file = path.join(data.dataDir, 'migration.json');
@@ -71,26 +70,21 @@ function assertMerged({ dataDir, folders }, rows, message) {
   assert.deepEqual(rowsOf(dataDir), rows, `${message}: nothing is imported again`);
 }
 
-for (const [name, create] of [
-  ['in the data directory', createCase],
-  ['behind a link', createLinkedCase],
-]) {
-  test(`a folder ${name} that was created again is merged into the backup, reported by name, and the days of the backup begin again`, async () => {
-    const data = await createRecreated(`merged ${name}`, create);
-    const rows = rowsOf(data.dataDir);
-    assert.equal((await migrate(data)).isNew, false);
-    assertMerged(data, rows);
-    const intent = readIntent(data.dataDir);
-    await migrate(data);
-    assert.deepEqual(readIntent(data.dataDir), intent, 'a further call has nothing to do');
+test('a folder that was created again is merged into the backup, reported by name, and the days of the backup begin again', async () => {
+  const data = await createRecreated('merged');
+  const rows = rowsOf(data.dataDir);
+  assert.equal((await migrate(data)).isNew, false);
+  assertMerged(data, rows);
+  const intent = readIntent(data.dataDir);
+  await migrate(data);
+  assert.deepEqual(readIntent(data.dataDir), intent, 'a further call has nothing to do');
 
-    // Once more, one of them: it is still there once.
-    fs.rmSync(data.folders.sessions);
-    writeOld(path.join(data.folders.sessions, `${NEW}.json`), session());
-    await migrate(data, { bounds: { quietMs: 0 } });
-    assert.equal(readIntent(data.dataDir).report.findings.byReason['merged-folder'], 2);
-  });
-}
+  // Once more, one of them: it is still there once.
+  fs.rmSync(data.folders.sessions);
+  writeOld(path.join(data.folders.sessions, `${NEW}.json`), session());
+  await migrate(data, { bounds: { quietMs: 0 } });
+  assert.equal(readIntent(data.dataDir).report.findings.byReason['merged-folder'], 2);
+});
 
 test('while work of 0.8 runs in it, the folder stays, and the error names the work', async () => {
   const data = await createRecreated('busy');
@@ -171,28 +165,6 @@ test('a merged folder is the first of the 50 findings that are named', async () 
   const { byReason, named } = readIntent(data.dataDir).report.findings;
   assert.deepEqual(byReason, { 'unknown-name': 60, 'merged-folder': 1 });
   assert.deepEqual([named.length, named[0].reason], [50, 'merged-folder']);
-});
-
-test('a sessions folder elsewhere gets its fence back while its backup is there, and is left alone after that', async () => {
-  const root = path.join(tempDir, 'elsewhere');
-  const data = createCase(root, { sessionsDir: path.join(root, 'shared', 'sessions') });
-  const { sessions, history } = data.folders;
-  await migrate(data);
-  const { backup } = readFence(sessions);
-  fs.rmSync(sessions);
-  await migrate(data);
-  assert.equal(readFence(sessions).backup, backup);
-
-  // Another data directory can use the folder now. The missing fence of the histories gives the call something to do.
-  fs.rmSync(backup, { recursive: true });
-  for (const folder of [sessions, history]) fs.rmSync(folder);
-  writeOld(path.join(sessions, `${NEW}.json`), session());
-  ageFolders({ sessions });
-  const before = contentsOf({ sessions });
-  await migrate(data);
-  assert.equal(readFence(history).migration, readIntent(data.dataDir).id);
-  assert.deepEqual(contentsOf({ sessions }), before);
-  assert.equal(readIntent(data.dataDir).report.findings.byReason['merged-folder'], undefined);
 });
 
 test('without migration.json the folder is reported too', async () => {

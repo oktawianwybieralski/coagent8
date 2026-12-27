@@ -26,7 +26,6 @@ const {
   linkFolder,
   migrate,
   namesIn,
-  readFence,
   readIntent,
   rowsOf,
   writeOld,
@@ -43,7 +42,6 @@ function newRoot() {
   return fs.realpathSync.native(root);
 }
 const databaseOf = dataDir => path.join(dataDir, DATABASE_FILE);
-const sessionsIn = dataDir => rowsOf(dataDir).sessions.map(({ handle }) => handle);
 
 /** Everything below a folder but the lock files; the time of a folder itself changes when one is created in it. */
 const filesIn = root =>
@@ -87,43 +85,16 @@ test('a new installation gets the fences and an empty database', async () => {
   assertMigrated(data, { rows: rowsOf(dataDir), contents: { sessions: null, delegations: null, history: null } });
 });
 
-test('a sessions folder outside the data directory is fenced where it is', async () => {
-  const root = newRoot();
-  const data = createCase(root, { sessionsDir: path.join(root, 'elsewhere', 'my sessions') });
-  const contents = contentsOf(data.folders);
-  await migrate(data);
-  assertMigrated(data, { rows: rowsOf(data.dataDir), contents });
-  assert.deepEqual(sessionsIn(data.dataDir), SESSIONS);
-  assert.equal(fs.existsSync(path.join(data.dataDir, 'sessions')), false);
-});
-
 test('a sessions folder that holds other data is refused before anything is changed', async () => {
   const root = newRoot();
   const data = createCase(root);
-  for (const sessions of [data.dataDir, root, data.folders.delegations, path.join(data.folders.history, 'sessions')]) {
-    await assert.rejects(migrate({ ...data, folders: { ...data.folders, sessions } }), {
+  for (const sessionsDir of [data.dataDir, root, data.folders.delegations, path.join(data.folders.history, 'sessions')]) {
+    await assert.rejects(migrate({ ...data, sessionsDir }), {
       code: 'INPUT_LIMIT',
       message: /Nothing was changed/,
     });
-    assert.deepEqual(namesIn(data.dataDir), ['delegations', 'history', 'sessions'], sessions);
+    assert.deepEqual(namesIn(data.dataDir), ['delegations', 'history', 'sessions'], sessionsDir);
   }
-});
-
-test('an interrupted migration keeps its folders, and one of another place is refused', async t => {
-  const root = newRoot();
-  const data = createCase(root, { sessionsDir: path.join(root, 'first') });
-  const contents = contentsOf(data.folders);
-  const worker = await startWorker(t, WORKER);
-  await assert.rejects(worker.call('migrate', { ...data, killAfter: 20 }), /the worker ended/);
-
-  // The folders in its intent are those of the original, which may be in use.
-  const copy = path.join(root, 'copy');
-  fs.cpSync(data.dataDir, copy, { recursive: true });
-  await assert.rejects(migrate({ dataDir: copy, folders: data.folders }), { code: 'PROTOCOL_ERROR', message: /copy/ });
-  assert.equal(hasDatabase(copy), false);
-
-  await migrate({ ...data, folders: { ...data.folders, sessions: path.join(root, 'second') } });
-  assertMigrated(data, { rows: rowsOf(data.dataDir), contents });
 });
 
 test('a cancellation puts everything back, and is too late once the database is published', async () => {
@@ -186,7 +157,9 @@ test('a migration.json that is not valid is an error, not a new migration', asyn
     {},
     { ...intent, id: '../x' },
     { ...intent, state: 'begun' },
-    { ...intent, folders: {} },
+    { ...intent, others: {} },
+    { ...intent, others: undefined },
+    { ...intent, others: ['relative'] },
     { ...intent, schemaVersion: 2 },
   ];
   for (const text of ['', '{', ...values.map(value => JSON.stringify(value))]) {
@@ -241,92 +214,6 @@ test('two processes at once give one database and one set of fences', async t =>
   const results = await Promise.all(workers.map(worker => worker.call('migrate', data)));
   assert.deepEqual(results.map(({ isNew }) => isNew).sort(), [false, true], JSON.stringify(results.map(({ error }) => error)));
   assertMigrated(data, { rows: rowsOf(data.dataDir), contents });
-});
-
-/** Two data directories that use one sessions folder. */
-function createSharing() {
-  const root = newRoot();
-  const sessionsDir = path.join(root, 'shared');
-  return ['one', 'two'].map(name => createCase(path.join(root, name), { sessionsDir }));
-}
-
-test('of two data directories with one sessions folder, the second reads the backup of the first', async () => {
-  const [one, two] = createSharing();
-  const contents = contentsOf(one.folders);
-  const first = await migrate(one);
-  assert.equal(first.entry.sharedSessions, undefined);
-
-  // A failure of the second one gives back only what is its own.
-  const before = diskState(path.dirname(one.folders.sessions)).filter(([name]) => !name.startsWith('two'));
-  const controller = new AbortController();
-  const restore = interceptOperations({ after: ({ name }) => name === 'commit' && controller.abort() });
-  await assert.rejects(migrate(two, { abortSignal: controller.signal }), { code: 'ABORTED' });
-  restore();
-  assert.deepEqual(
-    diskState(path.dirname(one.folders.sessions)).filter(([name]) => !name.startsWith('two')),
-    before,
-  );
-  assert.equal(isFolder(two.folders.delegations), true);
-
-  const { entry } = await migrate(two);
-  assert.deepEqual(entry.sharedSessions, { migration: first.entry.id, isBackupMissing: false });
-  assert.deepEqual(rowsOf(two.dataDir), rowsOf(one.dataDir));
-  assertMigrated(one, { rows: rowsOf(one.dataDir), contents });
-  for (const data of [one, two]) assert.equal((await migrate(data)).isNew, false);
-});
-
-test('two data directories with one sessions folder at once both get the sessions', async t => {
-  const sharing = createSharing();
-  const workers = await startWorkers(t, WORKER, 2);
-  const results = await Promise.all(sharing.map((data, i) => workers[i].call('migrate', data)));
-  assert.deepEqual(
-    results.map(({ isNew }) => isNew),
-    [true, true],
-    JSON.stringify(results.map(({ error }) => error)),
-  );
-  for (const data of sharing) {
-    assert.deepEqual(sessionsIn(data.dataDir), SESSIONS);
-    assertOneAuthority(data);
-  }
-});
-
-test('a shared sessions folder of an interrupted migration is taken over, and that one still completes', async t => {
-  const [one, two] = createSharing();
-  const contents = contentsOf(one.folders);
-  await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...one, killAfter: 20 }), /the worker ended/);
-  // The fence names its backup, so a newer one of somebody else is not taken for it.
-  fs.mkdirSync(`${one.folders.sessions}.backup-0.8-other`);
-  const { next, bytes, counts, sharedSessions } = await previewMigration(two.dataDir, two.folders.sessions);
-  assert.deepEqual([next, sharedSessions], ['migrate', undefined]);
-  assert.ok(bytes > 0);
-  assert.deepEqual((await migrate(two)).entry.counts, counts);
-  assertMigrated(two, { rows: rowsOf(two.dataDir), contents });
-  const { entry } = await migrate(one);
-  assert.deepEqual(entry.sharedSessions, { migration: readIntent(two.dataDir).id, isBackupMissing: false });
-  assert.deepEqual(rowsOf(one.dataDir), rowsOf(two.dataDir));
-});
-
-test('without the backup of a shared sessions folder the rest is imported, and the entry says so', async () => {
-  const [one, two] = createSharing();
-  const first = await migrate(one);
-  fs.rmSync(readFence(one.folders.sessions).backup, { recursive: true });
-  const { entry } = await migrate(two);
-  assert.deepEqual(entry.sharedSessions, { migration: first.entry.id, isBackupMissing: true });
-  assert.deepEqual([entry.counts.session, entry.counts.task], [0, 1]);
-});
-
-test('the fence of a data directory that is gone counts as finished: its backup is only read', async t => {
-  const [one, two] = createSharing();
-  await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...one, killAfter: 20 }), /the worker ended/);
-  assert.equal(hasDatabase(one.dataDir), false);
-  const fence = readFence(one.folders.sessions);
-  const before = diskState(fence.backup);
-  fs.rmSync(one.dataDir, { recursive: true });
-  const { entry } = await migrate(two);
-  assert.deepEqual(entry.sharedSessions, { migration: fence.migration, isBackupMissing: false });
-  assert.deepEqual(sessionsIn(two.dataDir), SESSIONS);
-  assert.deepEqual(readFence(one.folders.sessions), fence);
-  assert.deepEqual(diskState(fence.backup), before);
 });
 
 test('a foreign file in place of a folder is refused and stays', async () => {
@@ -409,7 +296,7 @@ test('a foreign file that is met while nothing is moved gives its own reason, wi
   });
   assert.equal(isFolder(sessions), true);
   assert.equal(fs.readFileSync(history, 'utf8'), 'mine');
-  assert.deepEqual(namesIn(data.dataDir), ['delegations', 'history', 'sessions']);
+  assert.deepEqual(namesIn(data.dataDir), ['delegations', 'history', 'migration.json', 'sessions']);
 });
 
 test('migration.json says at the end what was taken over and found, with a bounded number of names', async () => {
@@ -423,20 +310,17 @@ test('migration.json says at the end what was taken over and found, with a bound
   assert.deepEqual(report.counts, entry.counts);
   assert.deepEqual(report.findings.byReason, { claim: 1, 'unknown-name': 60 });
   assert.deepEqual(report.findings.named, entry.findings.others.slice(0, 50));
-  assert.equal(report.sharedSessions, undefined);
 
   // A file without the report, as an earlier build wrote it, stays valid; one with a damaged report does not.
   const file = path.join(data.dataDir, 'migration.json');
-  const { report: _report, dataDirectory: _directory, ...older } = readIntent(data.dataDir);
+  const { report: _report, ...older } = readIntent(data.dataDir);
   fs.writeFileSync(file, JSON.stringify(older));
   assert.equal((await migrate(data)).isNew, false);
   const { findings } = report;
   for (const damaged of [
     { report: { counts: {} } },
-    { report: { ...report, sharedSessions: {} } },
     { report: { ...report, findings: { ...findings, byReason: { claim: -1 } } } },
     { report: { ...report, findings: { ...findings, named: [{}] } } },
-    { dataDirectory: 'data' },
   ]) {
     fs.writeFileSync(file, JSON.stringify({ ...older, ...damaged }));
     await assert.rejects(migrate(data), /migration\.json" is not valid/, JSON.stringify(damaged));
@@ -451,11 +335,4 @@ test('names of the greatest length do not make migration.json longer than what i
   intent.report.findings.named = Array.from({ length: 50 }, () => finding);
   fs.writeFileSync(path.join(data.dataDir, 'migration.json'), JSON.stringify(intent, null, 2));
   assert.equal((await migrate(data)).isNew, false);
-});
-
-test('the report says that another data directory shares the sessions folder', async () => {
-  const [one, two] = createSharing();
-  const { entry } = await migrate(one);
-  await migrate(two);
-  assert.deepEqual(readIntent(two.dataDir).report.sharedSessions, { migration: entry.id, isBackupMissing: false });
 });

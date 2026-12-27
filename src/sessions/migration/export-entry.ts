@@ -3,7 +3,6 @@
  *
  * @packageDocumentation
  */
-import path from 'node:path';
 import { ToolError } from '../../contracts/error.js';
 import { hasDatabase, moveDatabaseAside, openDatabase, type Database, type Prepare } from '../../storage/database.js';
 import { isObject, isText } from './entry.js';
@@ -47,21 +46,17 @@ export interface ExportEntry {
   version: string;
   /** The version of the database before. */
   userVersion: number;
-  /** The folder that gets the sessions. */
-  sessionsDir: string;
   /** Present once all folders are written, compared and on the disk; only then one is put in its place. */
   content?: ExportContent;
 }
 
 function isExportEntry(value: unknown): value is ExportEntry {
   if (!isObject(value)) return false;
-  const { schemaVersion, id, exportedAt, version, userVersion, sessionsDir, content } = value;
+  const { schemaVersion, id, exportedAt, version, userVersion, content } = value;
   return (
     schemaVersion === 1 &&
     [id, exportedAt, version].every(isText) &&
     Number.isSafeInteger(userVersion) &&
-    isText(sessionsDir) &&
-    path.isAbsolute(sessionsDir) &&
     (content === undefined || (isObject(content) && isObject(content.counts) && Array.isArray(content.findings)))
   );
 }

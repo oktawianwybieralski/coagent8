@@ -9,7 +9,7 @@ import type { LegacyFinding, LegacyReason } from './legacy-files.js';
 import type { LegacyHistory, LegacyItem } from './legacy.js';
 
 /** Files of which nothing has to be kept. */
-const ROUTINE: ReadonlySet<LegacyReason> = new Set(['claim', 'lock', 'temporary', 'size-cache']);
+export const ROUTINE: ReadonlySet<LegacyReason> = new Set(['claim', 'lock', 'temporary', 'size-cache']);
 
 /** The damaged record a finding stands for, or undefined when it stands for none. */
 function damagedRecord({ kind, handle, reason, writtenAt }: LegacyFinding): ImportedRecord | undefined {

@@ -26,6 +26,7 @@ interceptOperations({
   },
 });
 process.send({ result: 'ready' });
-runCli(process.argv.slice(2)).then(code => {
+const loadSetupCli = async () => require('../../../src/integrations/setup-cli.ts');
+runCli(process.argv.slice(2), undefined, { loadSetupCli }).then(code => {
   process.exitCode = code;
 });

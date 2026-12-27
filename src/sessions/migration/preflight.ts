@@ -1,8 +1,8 @@
 /**
- * What is checked before a migration makes a lock file or anything else.
+ * What is checked before a migration makes a lock file or anything else, and again under the lock.
  *
  * @remarks
- * No lock is held, so another process can be moving the same folders meanwhile. A folder that disappears while its
+ * Without the lock another process can be moving the same folders meanwhile. A folder that disappears while its
  * size is taken therefore counts as nothing, and what is found here can be out of date.
  *
  * @packageDocumentation
@@ -13,31 +13,59 @@ import path from 'node:path';
 import { ToolError } from '../../contracts/error.js';
 import { DATABASE_FILE, assertLocal, hasDatabase } from '../../storage/database.js';
 import { storageWait } from '../../storage/lock.js';
-import { fencesOf, type FencedSource } from './fence.js';
-import { currentIntent, foldersOf, type MigrationIntent } from './intent.js';
-import type { LegacyFolders } from './legacy.js';
+import { fencesOf, isFolder, type FencedSource } from './fence.js';
+import { currentIntent, type MigrationIntent } from './intent.js';
+import { ownFolders, type LegacyFolders } from './legacy.js';
+import { findOthers, type FoundSessions } from './others.js';
+import { assertNoTurns } from './running-work.js';
 
 /** The files of an import, and as much again for the database with its log. */
 const SPACE_FACTOR = 2;
 const MIB = 1024 * 1024;
 
-/** The old folders that a new migration would read, and the bytes in them. */
+/** The own folders that a new migration would read, and the bytes in everything it reads. */
 export interface LegacySources {
   sources: Record<keyof LegacyFolders, FencedSource>;
   bytes: number;
 }
 
-/** What a migration finds before it takes its locks. */
+/** What a migration finds before it changes anything. */
 export interface Preflight {
   intent: MigrationIntent | null;
-  folders: LegacyFolders;
+  /** The other sessions folders; none when no import would follow. */
+  others: FoundSessions[];
   /** Absent when no migration would begin: one goes on, is done, or is not asked for. */
   begins?: LegacySources;
 }
 
-/** The folders of a migration. After an export the user can have moved the sessions, so those of the intent do not count then. */
-export const foldersFor = (dataDir: string, sessionsDir: string, intent: MigrationIntent | null): Promise<LegacyFolders> =>
-  foldersOf(dataDir, sessionsDir, intent?.state === 'exported' ? null : intent);
+/** @throws ToolError when an own folder is a link: a copy of the data directory would share its target. */
+async function assertNoLinks(dataDir: string): Promise<void> {
+  for (const folder of Object.values(ownFolders(dataDir))) {
+    const stats = await fs.lstat(folder).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    });
+    if (!stats?.isSymbolicLink()) continue;
+    throw new ToolError(
+      'PROTOCOL_ERROR',
+      `"${folder}" is a link, and CoAgent8 moves only folders that are in the data directory itself. Nothing was changed. Put the real folder in its place and start again.`,
+    );
+  }
+}
+
+/** @throws ToolError when nothing is left of a folder that was there when the interrupted migration began. */
+async function assertNoneLost(dataDir: string, { id, existing = [], previous }: MigrationIntent): Promise<void> {
+  const fences = fencesOf(dataDir, id);
+  for (const name of existing) {
+    const fence = fences[name];
+    if ((await isFolder(fence.folder)) || (await isFolder(fence.backup))) continue;
+    if (!(await fence.isOwn()) && (await fence.origin(!previous)).isPresent) continue;
+    throw new ToolError(
+      'PROTOCOL_ERROR',
+      `The folder "${fence.folder}" was there when the migration ${id} began, and now neither it nor its backup is. Nothing was changed. If this data directory is a copy, it was made while the migration ran: make it again. Otherwise put the folder or its backup "${fence.backup}" back and start again.`,
+    );
+  }
+}
 
 /** The path itself, or the nearest directory above it that exists. */
 async function existing(target: string): Promise<string> {
@@ -88,35 +116,36 @@ async function assertSpace(directory: string, bytes: number): Promise<void> {
 /**
  * Looks at a data directory, changes nothing in it, and refuses a migration that could not succeed there.
  * @param isAfterExport - Whether data that was exported is to be taken back.
- * @throws DatabaseError `network`; ToolError when a directory cannot be written, the space is missing or the old folders
- * are none that can be moved.
+ * @throws DatabaseError `network`; ToolError when the directory cannot be written, the space is missing, an own folder is
+ * none that can be moved, or another sessions folder that is to be read cannot be or has running work.
  */
 export async function preflight(
   dataDir: string,
   sessionsDir: string,
   { isAfterExport = false, abortSignal }: { isAfterExport?: boolean; abortSignal?: AbortSignal } = {},
 ): Promise<Preflight> {
+  await assertNoLinks(dataDir);
   const intent = await currentIntent(dataDir);
-  const folders = await foldersFor(dataDir, sessionsDir, intent);
   const isExported = intent?.state === 'exported';
-  if (intent?.state === 'done' || (isExported && !isAfterExport)) return { intent, folders };
+  if (intent?.state === 'done' || (isExported && !isAfterExport)) return { intent, others: [] };
   const directory = await existing(dataDir);
   await assertLocal(path.join(dataDir, DATABASE_FILE), directory, storageWait({ abortSignal }));
-  // A folder behind a link gets its fence and its backup beside the target.
-  const parents = await Promise.all(Object.values(folders).map(folder => existing(path.dirname(folder))));
-  for (const target of new Set([directory, ...parents])) await assertWritable(target);
-  // An interrupted migration needs no space to be undone, and a published database has its data.
-  if (intent?.state === 'intent' || (!isExported && (await hasDatabase(dataDir)))) return { intent, folders };
-  const fences = fencesOf(folders, { id: randomUUID(), dataDir, refusedMs: 0 });
-  // A backup from before the export is out of date.
-  const since = isExported ? Date.parse(intent.exportedAt!) : undefined;
+  await assertWritable(directory);
+  if (!isExported && (await hasDatabase(dataDir))) return { intent, others: [] };
+  const isResumed = intent?.state === 'intent';
+  if (isResumed) await assertNoneLost(dataDir, intent);
+  const others = await findOthers(dataDir, sessionsDir, intent);
+  await assertNoTurns(others);
+  // An interrupted migration needs no space to be undone.
+  if (isResumed) return { intent, others };
+  const fences = fencesOf(dataDir, randomUUID());
   const sources = {
-    sessions: await fences.sessions.origin(since),
-    delegations: await fences.delegations.origin(since),
-    history: await fences.history.origin(since),
+    sessions: await fences.sessions.origin(!isExported),
+    delegations: await fences.delegations.origin(!isExported),
+    history: await fences.history.origin(!isExported),
   };
   let bytes = 0;
-  for (const { path: folder } of Object.values(sources)) bytes += await sizeOf(folder);
+  for (const folder of [...Object.values(sources), ...others].map(source => source.path)) if (folder) bytes += await sizeOf(folder);
   await assertSpace(directory, bytes);
-  return { intent, folders, begins: { sources, bytes } };
+  return { intent, others, begins: { sources, bytes } };
 }

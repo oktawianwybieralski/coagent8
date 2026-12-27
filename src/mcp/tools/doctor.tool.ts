@@ -2,6 +2,7 @@ import { DOCTOR_SUMMARY_MAX_BYTES, formatDoctorSummary, formatModelSummary, runD
 import { CANONICAL_TOOL_NAMES } from '../constants.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import type { ProviderId } from '../../contracts/index.js';
+import { dataSummary } from '../../sessions/migration/data-summary.js';
 
 export const doctorToolDefinition = {
   name: CANONICAL_TOOL_NAMES.DOCTOR,
@@ -34,7 +35,10 @@ function redactStrings(value: unknown): unknown {
  */
 export async function handleDoctor(args: { backend?: string; detail?: string; scope?: string } = {}, signal?: AbortSignal) {
   const backend = args.backend as ProviderId | undefined;
-  const report = args.scope === 'health' ? await runDoctor({ backend, signal }) : await runModelReport({ backend, signal });
+  const report =
+    args.scope === 'health'
+      ? await runDoctor({ backend, signal, readData: () => dataSummary() })
+      : await runModelReport({ backend, signal });
   if (args.detail !== 'full') {
     const summary = 'scope' in report ? formatModelSummary(report) : formatDoctorSummary(report);
     return { content: [{ type: 'text', text: redactDiagnostic(summary, DOCTOR_SUMMARY_MAX_BYTES) }] };

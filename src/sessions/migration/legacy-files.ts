@@ -38,6 +38,8 @@ export type LegacyReason =
   | 'vanished'
   /** A folder has the name of a record. */
   | 'not-a-file'
+  /** The session is in several folders, and the file of another one was taken. */
+  | 'other-copy'
   /** An old server created the folder again after the migration; its files are not imported. */
   | 'merged-folder'
   /** A claim on a request id. */

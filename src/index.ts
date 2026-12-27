@@ -19,7 +19,8 @@ import { serveStdio } from './mcp/stdio-server.js';
 import { runModelsCli } from './diagnostics/models-cli.js';
 import { runDoctorCli } from './diagnostics/doctor-cli.js';
 import { runSessionCli } from './sessions/session-cli.js';
-import { closeState, stopOpening } from './sessions/state.js';
+import { dataSummary } from './sessions/migration/data-summary.js';
+import { closeState, stopOpening, usesDatabase } from './sessions/state.js';
 import { runWaitCli } from './sessions/wait-cli.js';
 import { runIssueCli } from './diagnostics/issue-cli.js';
 
@@ -34,7 +35,7 @@ export interface CliStreams {
 export interface CliDependencies {
   serveStdio?: () => Promise<void>;
   runModelsCli?: (args: string[], out?: NodeJS.WritableStream, err?: NodeJS.WritableStream, signal?: AbortSignal) => Promise<number>;
-  runDoctorCli?: (args: string[], out?: NodeJS.WritableStream, err?: NodeJS.WritableStream, signal?: AbortSignal) => Promise<number>;
+  runDoctorCli?: typeof runDoctorCli;
   runSessionCli?: (
     args: string[],
     out?: NodeJS.WritableStream,
@@ -110,6 +111,14 @@ export function formatRootHelp(): string {
     '  skills <action> [...]            Manage client skills (status|install|uninstall|enable|disable)',
     '  runtime <status|rollback|pin|unpin|prune> [...]',
     '                                   Inspect, pin/rollback, or prune owned runtime copies',
+    ...(usesDatabase()
+      ? [
+          '  data migrate [--apply] [--data-dir=<path>]',
+          '                                   Preview or apply moving the data of 0.8 into the database',
+          '  data export --to-0.8 [--data-dir=<path>]',
+          '                                   Write the data back to the files of 0.8',
+        ]
+      : []),
     '',
     'Global Options:',
     '  --help, -h                       Show command usage',
@@ -286,7 +295,13 @@ export async function runCli(
   // 6. Doctor command
   if (cmd === 'doctor') {
     const runDoctor = deps.runDoctorCli ?? runDoctorCli;
-    return await runDoctor(rest, streams.stdout as unknown as NodeJS.WritableStream, streams.stderr as unknown as NodeJS.WritableStream);
+    return await runDoctor(
+      rest,
+      streams.stdout as unknown as NodeJS.WritableStream,
+      streams.stderr as unknown as NodeJS.WritableStream,
+      undefined,
+      () => dataSummary(),
+    );
   }
 
   // 7. Session command
@@ -319,7 +334,8 @@ export async function runCli(
   }
 
   // 9. Management commands (lazily loaded setup bundle)
-  if (['setup', 'repair', 'status', 'cleanup', 'skills', 'runtime'].includes(cmd)) {
+  const isDataCommand = cmd === 'data' && usesDatabase();
+  if (isDataCommand || ['setup', 'repair', 'status', 'cleanup', 'skills', 'runtime'].includes(cmd)) {
     const loadSetup =
       deps.loadSetupCli ??
       (async () => {

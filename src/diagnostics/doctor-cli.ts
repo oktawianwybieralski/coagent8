@@ -10,7 +10,14 @@
 import { PROVIDERS, type ProviderId } from '../contracts/index.js';
 import { redactDiagnostic, redactDiagnosticData } from '../security/redaction.js';
 import { unsupportedNodeReason } from '../contracts/node-requirement.js';
-import { DOCTOR_SUMMARY_MAX_BYTES, formatDoctorSummary, formatModelSummary, runDoctor, runModelReport } from './doctor.js';
+import {
+  DOCTOR_SUMMARY_MAX_BYTES,
+  formatDoctorSummary,
+  formatModelSummary,
+  runDoctor,
+  runModelReport,
+  type DoctorOptions,
+} from './doctor.js';
 
 const USAGE = 'Usage: coagent8 doctor [--scope models|health] [--backend codex|claude|agy] [--json]';
 
@@ -23,13 +30,16 @@ type DoctorScope = (typeof VALID_SCOPES)[number];
  * @param out - Standard output stream.
  * @param err - Standard error stream.
  * @param signal - Optional cancellation signal.
- * @returns The process exit code: 0 for success, 2 for invalid arguments, 130 on cancellation.
+ * @param readData - As for {@link runDoctor}.
+ * @returns The process exit code: 0 for success, 1 for an unsupported Node.js or a failure, 2 for invalid arguments, 130 on
+ * cancellation.
  */
 export async function runDoctorCli(
   args: string[],
   out: NodeJS.WritableStream = process.stdout,
   err: NodeJS.WritableStream = process.stderr,
   signal?: AbortSignal,
+  readData?: DoctorOptions['readData'],
 ): Promise<number> {
   let json = false;
   let scope: DoctorScope = 'models';
@@ -106,6 +116,7 @@ export async function runDoctorCli(
       const { trace: _trace, ...report } = await runDoctor({
         ...(backend ? { backend } : {}),
         signal: effectiveSignal,
+        readData,
       });
       out.write(
         `${json ? JSON.stringify(redactDiagnosticData(report)) : redactDiagnostic(formatDoctorSummary(report), DOCTOR_SUMMARY_MAX_BYTES)}\n`,

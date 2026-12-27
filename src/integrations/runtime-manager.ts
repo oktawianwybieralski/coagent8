@@ -20,6 +20,10 @@ import { BRAND } from '../brand.js';
 import { resolveCliCommand } from '../execution/cli-resolver.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { findNodeRefusal } from '../contracts/node-requirement.js';
+import { currentIntent } from '../sessions/migration/intent.js';
+import { dataCommand } from '../sessions/migration/texts.js';
+import { usesDatabase } from '../sessions/state-choice.js';
+import { hasDatabase } from '../storage/database.js';
 import { LockTimeoutError, withFileLock } from '../storage/lock.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { isSameOrInside } from '../workspace/identity.js';
@@ -317,7 +321,8 @@ function atomicWriteText(file: string, content: string | Buffer, mode: number): 
   }
 }
 
-function extractVersionFromBundle(runtimeSource: string): string | null {
+/** The version beside a bundle, as whoever installed it named it. */
+function versionInMetadata(runtimeSource: string): string | null {
   try {
     const dir = path.dirname(runtimeSource);
     const versionFile = path.join(dir, 'version.json');
@@ -326,16 +331,49 @@ function extractVersionFromBundle(runtimeSource: string): string | null {
       if (typeof parsed?.version === 'string' && parsed.version.length > 0) return parsed.version;
     }
   } catch {
-    // Fall back to bundle inspection.
+    // A file that cannot be read names no version.
   }
+  return null;
+}
+
+/** The version in the code of a bundle. */
+function versionInBundle(runtimeSource: string): string | null {
   try {
     const content = readBoundedFileSync(runtimeSource, BUNDLE_LIMIT);
     const match = /SERVER_VERSION:\s*[`'"]([^`'"]+)[`'"]/.exec(content);
-    if (match?.[1]) return match[1];
+    return match?.[1] ?? null;
   } catch {
     return null;
   }
-  return null;
+}
+
+const extractVersionFromBundle = (runtimeSource: string) => versionInMetadata(runtimeSource) ?? versionInBundle(runtimeSource);
+
+/**
+ * Refuses a runtime that cannot read the database while the data of the data directory is in it (#475).
+ * @param runtimePath - The bundle. What its code says goes before the file beside it, which can hold a label of a caller.
+ * @throws Error that names the export, after an interrupted migration or without `migration.json` also how to finish it; ToolError when `migration.json` is not valid.
+ */
+async function assertReadsData(runtimePath: string, root: string, env: NodeJS.ProcessEnv): Promise<void> {
+  if (!usesDatabase()) return;
+  const dataDir = path.resolve(env.coagent8_DIR || root);
+  // Without migration.json the fences beside the database still stop 0.8.
+  const state = (await currentIntent(dataDir))?.state ?? ((await hasDatabase(dataDir)) ? 'intent' : undefined);
+  if (state !== 'done' && state !== 'intent') return;
+  const version = versionInBundle(runtimePath) ?? versionInMetadata(runtimePath);
+  const parsed = version ? parseSemver(version) : null;
+  // A prerelease of 0.9.0 has the database too.
+  if (parsed && (parsed.major > 0 || parsed.minor >= 9)) return;
+  const reason = parsed
+    ? `version ${version} cannot read it`
+    : 'the chosen runtime does not say which version it is, so it is not known whether it can read it';
+  const exportData = dataCommand('export --to-0.8', dataDir);
+  // The export refuses a migration that has not finished, or whose migration.json is missing.
+  throw new Error(
+    state === 'intent'
+      ? `The move of the data in "${dataDir}" to the new database has not finished, and ${reason}. Nothing was changed. To go back to the files of 0.8, finish the move with '${dataCommand('migrate --apply', dataDir)}', then run '${exportData}' and repeat this command.`
+      : `The data in "${dataDir}" is in the new database, and ${reason}. Nothing was changed. To go back to the files of 0.8, run '${exportData}' first, then repeat this command.`,
+  );
 }
 
 /** Canonical CoAgent8 root (`~/.coagent8`) for a home directory. */
@@ -746,9 +784,9 @@ export function renderStableLauncher(): string {
  * Installs and verifies a full content-addressed runtime copy under `<root>/runtime/<sha256>/`.
  *
  * @remarks
- * Verifies the copied `index.cjs` SHA-256, `version.json`, Windows `coagent8-job.exe` SHA-256
- * (when present beside `runtimeSource`), and optional `setup.cjs` / `skills/` support files
- * before any pointer switch may reference the copy.
+ * Verifies the copied `index.cjs` SHA-256, Windows `coagent8-job.exe` SHA-256 (when present beside
+ * `runtimeSource`) and `setup.cjs` SHA-256 (when present) before it returns. `version.json` is written
+ * when missing and not verified.
  *
  * @param options - Home boundary, source bundle, optional version and arch override.
  * @returns Verified runtime copy metadata.
@@ -1527,7 +1565,10 @@ export async function installAndSelectVerifiedRuntime(options: VerifiedRuntimeIn
  * Explicitly pins/rolls back a namespace pointer to a verified `<sha256>` copy or source bundle.
  *
  * @param options - Target home, namespace, digest or runtime source, optional reason, and probe configuration.
+ * `version` labels the pointer, and the `version.json` of a `runtimeSource` copy that has none yet.
  * @returns Verified pointer selection result.
+ * @throws Error, with nothing changed, when the target is older than 0.9.0 (a prerelease of it passes) or does not tell
+ * its version, and the data was moved into the database and not exported.
  */
 export async function rollbackOrPinRuntime(options: {
   home: string;
@@ -1543,6 +1584,12 @@ export async function rollbackOrPinRuntime(options: {
 }): Promise<VerifiedRuntimeInstallResult> {
   const root = coagentRootForHome(options.home);
   const namespace = options.namespace ?? 'current';
+  const digest = options.digest ?? '';
+  const target = options.runtimeSource ?? path.join(runtimeRootDir(root), digest, 'index.cjs');
+  // One that is not installed is refused below, with that reason.
+  if (options.runtimeSource || (SHA256_HEX.test(digest) && fs.existsSync(target))) {
+    await assertReadsData(target, root, options.env ?? process.env);
+  }
   if (options.runtimeSource) {
     return installAndSelectVerifiedRuntime({
       home: options.home,
@@ -1558,7 +1605,6 @@ export async function rollbackOrPinRuntime(options: {
       probeEnv: options.probeEnv,
     });
   }
-  const digest = options.digest ?? '';
   return withRuntimeUpdateLock(root, () =>
     selectVerifiedRuntimeCopyLocked(() => verifyInstalledRuntimeCopy(root, digest, options.version), {
       home: options.home,

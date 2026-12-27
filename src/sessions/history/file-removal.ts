@@ -40,7 +40,7 @@ async function firstLogLine(file: string): Promise<string> {
  * @returns Null when the file is missing, or its content is too damaged, or as a snapshot too large,
  * to say. Other I/O errors propagate: a file that cannot be read now may still name its workspace.
  */
-async function storedWorkspace(file: string): Promise<string | null> {
+export async function storedWorkspace(file: string): Promise<string | null> {
   try {
     const isLog = file.endsWith('.jsonl');
     const parsed: unknown = JSON.parse(isLog ? await firstLogLine(file) : await readBoundedFile(file, SESSION_LIMIT));
