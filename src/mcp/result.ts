@@ -160,9 +160,14 @@ function formatEarlierRound({ output, turn, review: judged }: EarlierReviewRound
   const review: StateEnvelopeEvaluation | undefined = judged;
   const reason = review?.reason ? `, ${redactCredentialFormats(footerLine(review.reason))}` : '';
   const answer = alignEnvelopeSnapshot(alignEnvelopeReviewTurn(redactCredentialFormats(stripAnsi(output).trim()), turn), review?.snapshot);
+  // The gate names an empty answer in its reason; without that, the bound on earlier rounds emptied this one.
+  const noAnswer = evaluateStateEnvelopeGate('', false, true).reason!;
+  const missing = review?.reason?.includes(noAnswer)
+    ? 'The reviewer returned no answer in this round.'
+    : 'The answer is not kept here: the results of this task are too long.';
   return [
     `Earlier round ${number} of this review (server verdict then: ${review?.verdict ?? 'NOT_RUN'}${reason}). The verdict of the task is that of the last round, in the footer.`,
-    present(answer ? appendEnvelopeTerminator(answer, review) : 'The answer is not kept here: the results of this task are too long.'),
+    present(answer ? appendEnvelopeTerminator(answer, review) : missing),
   ];
 }
 

@@ -2348,8 +2348,9 @@ For a running `review` that next turn is a new round in the same task (owner dec
 once the verdict of the running one is final. It is collected, checked and briefed like the round of an ended
 review below, except that its checks are not asked about again: the user approved them, or lists
 them, when the task started, and no form can be shown any more. The verdict of the task is that of the last round,
-also `NOT_RUN` when that round stopped after it started or the task was cancelled or ran out of time before it. A round refused
-for another reason before its CLI started leaves the earlier verdict and names the message. The result keeps
+also `NOT_RUN` when that round stopped, by a cancel or the end of the task's time also before its CLI started. A round refused
+for another reason before its CLI started leaves the earlier verdict and names the message. So does a cancel seen
+between a completed round and the start of the next: the task ends `completed` with the verdict it has. The result keeps
 the earlier rounds apart (`earlierRounds`, 1 MiB together, the newest first), each with its own turn, snapshot and
 server verdict, and the footer has only the last. Before a further round starts, the result so far is
 stored, so a server that dies in it does not take the findings along.

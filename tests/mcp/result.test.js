@@ -12,6 +12,8 @@ const tempSessionsFile = path.join(tempDir, 'sessions.json');
 process.env.coagent8_SESSIONS = tempSessionsFile;
 
 const { formatExecutionResult } = require('../../src/mcp/result.ts');
+const { afterReviewRound } = require('../../src/execution/earlier-turns.ts');
+const { evaluateStateEnvelopeGate } = require('../../src/review/index.ts');
 const { readResult } = require('../helpers/result.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
@@ -520,6 +522,31 @@ test('#284: review errors report Verdict: NOT_RUN (<short reason>), while pre-ev
   assert.equal(parsedPartial.verdict, 'BLOCKED');
   assert.match(parsedPartial.answer, /^SNAPSHOT: s#1$/m);
   assert.match(partialOutcome.content[0].text, /^Verdict: BLOCKED \(Blocker issue \[P1\/P2\] reported; Review coverage is partial\)$/m);
+});
+
+test('an earlier review round without its answer says whether there was none or it was cut (#494)', () => {
+  const round = (output, turn) => ({
+    isError: false,
+    provider: 'codex',
+    result: { status: 'completed', isError: false, output, truncated: false, continuationAvailable: true },
+    sessionHandle: 'syn_sess_rounds',
+    meta: { turn, toolCount: 0, durationMs: 100, historyAvailable: true },
+    warnings: [],
+    review: evaluateStateEnvelopeGate(output, false, true, undefined, { completed: true }),
+  });
+  const large = 'x'.repeat(1024 * 1024);
+  // The second round fills the bound on earlier answers, so nothing of the first is left.
+  for (const [first, reason, other] of [
+    ['', /The reviewer returned no answer in this round\./, /The answer is not kept here/],
+    ['An answer.', /The answer is not kept here: the results of this task are too long\./, /The reviewer returned no answer/],
+  ]) {
+    const outcome = afterReviewRound(afterReviewRound(round(first, 1), round(large, 2)), round('Last.', 3));
+    assert.equal(outcome.earlierRounds[1].output, '');
+    const { text } = formatExecutionResult(outcome).content[0];
+    const shown = text.slice(text.indexOf('Earlier round 1 of this review'));
+    assert.match(shown, reason);
+    assert.doesNotMatch(shown, other);
+  }
 });
 
 test('formatExecutionResult renders Project: <ref> <short commit> without local root (#335)', () => {

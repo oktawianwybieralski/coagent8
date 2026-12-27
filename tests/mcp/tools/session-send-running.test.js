@@ -260,6 +260,56 @@ for (const cancelled of [false, true]) {
   });
 }
 
+test('a round refused before its CLI starts keeps the earlier verdict and names the message', async () => {
+  const repo = newRepo();
+  const file = fresh('runs').replaceAll('\\', '/');
+  const hold = fresh('check-hold').replaceAll('\\', '/');
+  fs.writeFileSync(hold, '');
+  const command = check(file, hold);
+  const held = heldTurn({ reply: envelope('BLOCKED', P1) });
+  await withTurns([held.turn, { reply: envelope('READY') }], async ran => {
+    const task = await start('review', repo, { checks: [command] }, { ...approve, askChecks: async () => 'approved' });
+    await held.started();
+    await send(task, repo, 'Look again.');
+    held.release();
+    await until(() => runs(file) === 2, 'the check of the second round');
+    // The reviewed files change while the check runs, so the server refuses the round with POLICY_DENIED.
+    fs.writeFileSync(path.join(repo, 'b.ts'), 'export const b = 1;\n');
+    fs.rmSync(hold);
+    const done = await finishedTask(task);
+    assert.equal(done.state, 'completed', done.result.text);
+    assert.equal(done.review.verdict, 'BLOCKED');
+    assert.equal(ran().length, 1);
+    assert.ok(done.result.text.includes(P1), done.result.text);
+    assert.deepEqual(done.result.text.match(/^Verdict: \w+/gm), ['Verdict: BLOCKED']);
+    assert.doesNotMatch(done.result.text, /Earlier round/);
+    assert.match(done.result.text, /Message not delivered \(The check .* changed the reviewed files.*\): "Look again\."/);
+    assert.deepEqual(done.queuedMessages, ['Look again.']);
+    assert.equal(done.messages, undefined);
+  });
+});
+
+test('a consult whose question is too long to keep goes on after its end only when it got a message while it ran', async () => {
+  const repo = newRepo();
+  const first = await finishedTask(await start('consult', repo));
+  const long = { proposal: 'x'.repeat(65 * 1024), session_handle: first.sessionHandle };
+  for (const messaged of [false, true]) {
+    const held = heldTurn({ reply: 'ANSWER' });
+    await withTurns([held.turn, { reply: 'NEXT' }, { reply: 'LAST' }], async () => {
+      const started = await START.consult(repo, long, approve);
+      assert.match(started.content[0].text, /Once it has ended, session action "send" cannot continue it, unless it got a message/);
+      const task = handleOf(started);
+      await held.started();
+      if (messaged) await send(task, repo, 'And option B?');
+      held.release();
+      const done = await finishedTask(task);
+      assert.equal(done.state, 'completed', done.result.text);
+      if (messaged) assert.equal((await finishedTask(handleOf(await send(task, repo, 'Go on')))).state, 'completed');
+      else await assert.rejects(send(task, repo, 'Go on'), err => err.code === 'INPUT_LIMIT' && /too long to keep/.test(err.message));
+    });
+  }
+});
+
 test('a round that stops at the limit ends the review there, with the earlier verdict kept', async () => {
   const repo = newRepo();
   const held = heldTurn({ reply: envelope('BLOCKED', P1) });

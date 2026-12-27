@@ -169,7 +169,12 @@ export async function handleConsult(
         workspaceCwd,
         args.session_handle?.trim(),
       );
-      if (refusal) warnings.push(`The question is not kept with this task: ${refusal} Session action "send" cannot continue it.`);
+      if (refusal) {
+        // A message it takes while it runs is kept, and is then enough to go on in its session.
+        warnings.push(
+          `The question is not kept with this task: ${refusal} Once it has ended, session action "send" cannot continue it, unless it got a message while it ran.`,
+        );
+      }
       continued.taskMetadata = {
         ...texts,
         ...(args.output_price_below !== undefined ? { outputPriceBelow: args.output_price_below } : {}),
