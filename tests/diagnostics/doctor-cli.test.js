@@ -9,6 +9,12 @@ const os = require('node:os');
 
 const { runDoctorCli } = require('../../src/diagnostics/doctor-cli.ts');
 const { handleDoctor } = require('../../src/mcp/tools/doctor.tool.ts');
+const { DATABASE_FILE } = require('../../src/storage/database.ts');
+
+// Another test file can have migrated the data directory that all files share.
+const ownDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-doctor-cli-'));
+process.env.coagent8_DIR = ownDataDir;
+test.after(() => fs.rmSync(ownDataDir, { recursive: true, force: true, maxRetries: 5 }));
 
 /** A stream that keeps what is written to it. */
 function sink() {
@@ -104,15 +110,14 @@ test('coagent8 doctor aborts with exit code 130 on aborted signal', async () => 
 });
 
 test('coagent8 doctor creates no execution sessions', async () => {
-  const sessionsDir = path.join(os.homedir(), '.coagent8', 'sessions');
-  const filesBefore = fs.existsSync(sessionsDir) ? fs.readdirSync(sessionsDir) : [];
+  const file = path.join(ownDataDir, DATABASE_FILE);
+  assert.equal(fs.existsSync(file), false);
 
   const out = sink(),
     err = sink();
   assert.equal(await runDoctorCli(['--scope=health'], out.stream, err.stream), 0);
 
-  const filesAfter = fs.existsSync(sessionsDir) ? fs.readdirSync(sessionsDir) : [];
-  assert.deepEqual(filesAfter, filesBefore, 'no session file created during doctor');
+  assert.equal(fs.existsSync(file), false, 'doctor creates no database');
 });
 
 test('coagent8 doctor redacts home directory paths in text and JSON output', async () => {

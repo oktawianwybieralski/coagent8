@@ -12,7 +12,6 @@ process.env.coagent8_END_NOTES_DIR = path.join(tempDir, 'notes');
 delete process.env.coagent8_SESSIONS_DIR;
 
 const { closeState, state } = require('../../../src/sessions/state.ts');
-const tasks = require('../../../src/sessions/tasks.ts');
 const { createHistoryWriter } = require('../../../src/sessions/history/index.ts');
 const { canonicalPath } = require('../../../src/workspace/identity.ts');
 const { DATABASE_FILE, openDatabase } = require('../../../src/storage/database.ts');
@@ -21,6 +20,7 @@ const { interceptOperations, refusalOf } = require('../../helpers/disk-operation
 const { isInUse, temporaryIn } = require('../../helpers/export-case.cjs');
 const { diskState, foldersOf, readAll } = require('../../helpers/legacy-folders.cjs');
 const { unpackDataSet } = require('../../helpers/migration-data.cjs');
+const { everythingInFiles, historyAppender, readHistory, recordFile } = require('../../helpers/old-files.cjs');
 const { sessionRecord } = require('../../helpers/records.cjs');
 const { startWorker } = require('../../helpers/worker.cjs');
 const {
@@ -71,6 +71,11 @@ async function writeTurn(handle, turnId, text) {
   writer.accept({ type: 'user_message', text });
   await writer.flush();
 }
+/** One turn that a server of 0.8 writes to the history of a session. */
+function writeOldTurn(dataDir, handle, turnId, text) {
+  const { workspace } = readHistory(dataDir, handle);
+  historyAppender(dataDir, { handle, workspace, provider: 'codex', turnId })([{ type: 'user_message', text }], false);
+}
 const textsOf = history => history.events.filter(({ type }) => type === 'user_message').map(({ text }) => text);
 
 const withoutIncomplete = event => {
@@ -80,16 +85,14 @@ const withoutIncomplete = event => {
 };
 
 for (const version of ['0.8.3', '0.8.4']) {
-  test(`the file store gives everything of ${version} as before the import, and an old session goes on`, async () => {
+  test(`the files give everything of ${version} as before the import, and an old session goes on`, async () => {
     const root = newRoot();
     const dataDir = path.join(root, 'data');
     unpackDataSet(version, dataDir, canonicalPath(root));
     const folders = foldersOf(dataDir);
     const read = await readAll(folders);
     const handles = read.histories.map(({ handle }) => handle);
-    await useState(dataDir, 'files');
-    const before = await everything(handles);
-    closeState();
+    const before = everythingInFiles(dataDir, handles);
 
     await migrate({ dataDir, folders });
     const report = await exportState({ dataDir });
@@ -98,21 +101,19 @@ for (const version of ['0.8.3', '0.8.4']) {
     assert.equal(report.isDatabaseMoved, true);
     assert.deepEqual(temporaryIn(root), []);
 
-    await useState(dataDir, 'files');
     before.histories = before.histories.map(([handle, history], i) => [
       handle,
       { ...history, updatedAt: new Date(read.histories[i].writtenAt).toISOString(), events: history.events.map(withoutIncomplete) },
     ]);
-    assert.deepEqual(await everything(handles), before);
+    assert.deepEqual(everythingInFiles(dataDir, handles), before);
     const after = await readAll(folders);
     const timesOf = ({ records, histories }) =>
       [...records.filter(({ kind }) => kind !== 'session'), ...histories].map(({ handle, writtenAt }) => [handle, writtenAt]);
     assert.deepEqual(timesOf(after), timesOf(read));
 
     const [handle, { events }] = before.histories.find(([, history]) => history.events.length);
-    await writeTurn(handle, 'turn-after', 'after the export');
-    await useState(dataDir, 'files');
-    const history = await state().history.read(handle);
+    writeOldTurn(dataDir, handle, 'turn-after', 'after the export');
+    const history = readHistory(dataDir, handle);
     assert.deepEqual(history.events.slice(0, events.length), events);
     assert.equal(textsOf(history).at(-1), 'after the export');
   });
@@ -123,14 +124,12 @@ test('work after an export is in the next migration, nothing is twice, and both 
   const data = createCase(root);
   const { dataDir, folders } = data;
   const first = await migrate(data);
-  await useState(dataDir, 'database');
+  await useState(dataDir);
   await writeTurn(SESSIONS[0], 'turn-2', 'in the database');
   closeState();
   await exportState(data);
 
-  await useState(dataDir, 'files');
-  await writeTurn(SESSIONS[0], 'turn-3', 'in the files');
-  closeState();
+  writeOldTurn(dataDir, SESSIONS[0], 'turn-3', 'in the files');
   const added = `syn_sess_${'e'.repeat(24)}`;
   writeOld(path.join(folders.sessions, `${added}.json`), JSON.stringify(sessionRecord({ sessionHandle: added })), Date.now() / 1000 - 10);
   const contents = contentsOf(folders);
@@ -147,7 +146,7 @@ test('work after an export is in the next migration, nothing is twice, and both 
     Object.keys(contents).map(name => fs.readdirSync(`${folders[name]}.backup-0.8-${second.entry.id}`).length),
     Object.keys(contents).map(name => contents[name].filter(([inside]) => !inside.includes(path.sep)).length),
   );
-  await useState(dataDir, 'database');
+  await useState(dataDir);
   const history = await state().history.read(SESSIONS[0]);
   assert.deepEqual(textsOf(history), ['question', 'in the database', 'in the files']);
   closeState();
@@ -235,7 +234,7 @@ test('what 0.8 cannot read is exported as far as it can, and reported', async ()
     TASK,
   );
   const usage = { source: 'provider', inputTokens: 1, incomplete: true };
-  await useState(dataDir, 'database');
+  await useState(dataDir);
   const { workspace } = await state().history.read(SESSIONS[0]);
   const writer = createHistoryWriter(SESSIONS[0], workspace, 'codex', 'turn-2');
   writer.accept({ type: 'turn_finished', status: 'completed', usage });
@@ -255,22 +254,15 @@ test('what 0.8 cannot read is exported as far as it can, and reported', async ()
   );
   assert.deepEqual(rowsOf(dataDir, retiredName(dataDir)), rows, 'the database keeps all of it');
 
-  await useState(dataDir, 'files');
-  assert.equal(state().sessions.has(damaged.session), true);
-  assert.equal(tasks.readTaskState(damaged.task), 'unreadable');
-  for (const [table, handle] of [
-    ['sessions', damaged.session],
-    ['tasks', damaged.task],
-    ['roots', damaged.root],
-  ]) {
-    assert.throws(() => state()[table].read(handle), { name: 'DamagedRecordError' });
+  for (const handle of Object.values(damaged)) {
+    assert.throws(() => JSON.parse(fs.readFileSync(recordFile(dataDir, handle), 'utf8')), SyntaxError, '0.8 takes it for damaged too');
   }
-  assert.equal(Math.round(state().tasks.writtenAt(damaged.task)), WRITTEN_AT * 1000);
-  const task = tasks.readTask(TASK);
+  assert.equal(Math.round(fs.statSync(recordFile(dataDir, damaged.task)).mtimeMs), WRITTEN_AT * 1000);
+  const task = JSON.parse(fs.readFileSync(recordFile(dataDir, TASK), 'utf8'));
   assert.equal(task.originalTask, long);
   assert.equal(task.result.isError, true);
   assert.match(task.result.text, /too long.*left it out/);
-  const { events } = await state().history.read(SESSIONS[0]);
+  const { events } = readHistory(dataDir, SESSIONS[0]);
   assert.deepEqual(events.at(-1).usage, { source: 'provider', inputTokens: 1 });
 });
 
@@ -282,8 +274,7 @@ test('a history that is longer than 0.8 reads loses its first events, and the re
   change(data.dataDir, 'UPDATE history_sessions SET next_sequence = 14');
   const { findings } = await exportState(data);
   assert.deepEqual(findings, [{ kind: 'history', handle: SESSIONS[0], reason: 'events-left-out', events: 4 }]);
-  await useState(data.dataDir, 'files');
-  const { events, nextSequence } = await state().history.read(SESSIONS[0]);
+  const { events, nextSequence } = readHistory(data.dataDir, SESSIONS[0]);
   assert.deepEqual([events[0].sequence, events.at(-1).sequence, nextSequence], [5, 13, 14]);
 });
 
@@ -296,11 +287,9 @@ test('a message that a history has twice is no obstacle: 0.8 combines it, and th
   change(data.dataDir, 'UPDATE history_sessions SET next_sequence = 5');
   const { findings } = await exportState(data);
   assert.deepEqual(findings, [{ kind: 'history', handle: SESSIONS[0], reason: 'events-combined', events: 1 }]);
-  await useState(data.dataDir, 'files');
-  assert.equal((await state().history.read(SESSIONS[0])).events.length, 4, 'until the next turn');
-  await writeTurn(SESSIONS[0], 'turn-2', 'next');
-  await useState(data.dataDir, 'files');
-  const { events } = await state().history.read(SESSIONS[0]);
+  assert.equal(readHistory(data.dataDir, SESSIONS[0]).events.length, 4, 'until the next turn');
+  writeOldTurn(data.dataDir, SESSIONS[0], 'turn-2', 'next');
+  const { events } = readHistory(data.dataDir, SESSIONS[0]);
   assert.deepEqual(
     events.slice(2).map(({ text }) => text),
     ['second', 'next'],
@@ -313,8 +302,7 @@ test('histories get no second file where 0.8 would remove some to make room, and
   change(data.dataDir, 'UPDATE history_sessions SET bytes = ?', 60 * 1024 * 1024);
   await exportState(data);
   assert.deepEqual(fs.readdirSync(data.folders.history), [`${SESSIONS[0]}.jsonl`]);
-  await useState(data.dataDir, 'files');
-  assert.deepEqual(textsOf(await state().history.read(SESSIONS[0])), ['question']);
+  assert.deepEqual(textsOf(readHistory(data.dataDir, SESSIONS[0])), ['question']);
 });
 
 test('a folder that was deleted after an export is empty for the next migration', async () => {

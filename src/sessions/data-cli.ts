@@ -11,16 +11,17 @@ import { redactDiagnostic, redactHomePath, stripTerminalSequences } from '../sec
 import { DATABASE_FILE, hasDatabase } from '../storage/database.js';
 import { getSessionsDir } from './activity.js';
 import { hasRetiredDatabase } from './migration/backups.js';
-import { backupLines, retiredLines } from './migration/data-summary.js';
+import { keptLines, takenOverLines } from './migration/data-summary.js';
 import type { ExportFinding } from './migration/export-entry.js';
 import { exportLegacyState } from './migration/export.js';
 import { BACKUP_DAYS } from './migration/fence.js';
 import { readIntent } from './migration/intent.js';
 import { ownFolders } from './migration/legacy.js';
 import { migrateLegacyState } from './migration/migrate.js';
+import { isUnknown } from './migration/others.js';
 import { previewMigration, type MigrationPreview } from './migration/preview.js';
 import { reportOf, type MigrationReport } from './migration/report.js';
-import { countsText, dataCommand, dayOf, findingLines, otherLines, readLines } from './migration/texts.js';
+import { countsText, dataCommand, dayOf, findingLines, otherLines } from './migration/texts.js';
 
 const USAGE = `Usage: coagent8 data <migrate|export> [options]
   coagent8 data migrate [--apply] [--data-dir=<path>]
@@ -66,7 +67,7 @@ async function previewLines(dataDir: string, preview: Exclude<MigrationPreview, 
       return [
         `Nothing to do: the data in ${dataDir} is in the database.`,
         ...reportLines(reportOf(preview.entry)),
-        ...readLines(preview.entry.others, true),
+        ...(await takenOverLines(preview.entry.others)),
       ];
     case 'create':
       return [
@@ -117,8 +118,8 @@ async function migrate(dataDir: string, sessionsDir: string, abortSignal: AbortS
   return [
     `The data in ${dataDir} ${isNew ? 'was moved into' : 'was already in'} the database:`,
     ...reportLines(intent?.report ?? reportOf(entry)),
-    ...(others ? otherLines(others, true) : readLines(entry.others, true)),
-    ...(intent ? [...(await backupLines(dataDir, intent)), ...(await retiredLines(dataDir, intent))] : []),
+    ...(others ? otherLines(others, true) : await takenOverLines(entry.others)),
+    ...(intent ? await keptLines(dataDir, intent) : []),
   ];
 }
 
@@ -131,7 +132,23 @@ const EXPORT_REASONS: Record<ExportFinding['reason'], string> = {
 };
 const MAX_EXPORT_FINDINGS = 10;
 
-async function exportBack(dataDir: string, abortSignal: AbortSignal): Promise<string[]> {
+/**
+ * What to do about the variables that lead 0.8 to a sessions folder without the exported sessions; empty when none is known.
+ * @param sessionsDir - The folder that the environment of this command names.
+ * @param others - The folders that were read.
+ */
+function variableLines(dataDir: string, sessionsDir: string, others: string[]): string[] {
+  const places = [
+    ...(others.length ? [`${others.join(', ')}, and a later migration does not read that folder again`] : []),
+    ...(isUnknown(dataDir, sessionsDir, others) ? [`${path.resolve(sessionsDir)}, where these sessions are missing`] : []),
+  ];
+  if (!places.length) return [];
+  return [
+    `All sessions are in ${ownFolders(dataDir).sessions}. Remove coagent8_SESSIONS_DIR and coagent8_SESSIONS from every client before you start 0.8. Otherwise 0.8 goes on in ${places.join('; or in ')}.`,
+  ];
+}
+
+async function exportBack(dataDir: string, sessionsDir: string, abortSignal: AbortSignal): Promise<string[]> {
   const { id, counts, findings, others, isDatabaseMoved } = await exportLegacyState(dataDir, { abortSignal });
   const more = findings.length - MAX_EXPORT_FINDINGS;
   const database = path.join(dataDir, isDatabaseMoved ? `${DATABASE_FILE}.retired-${id}` : DATABASE_FILE);
@@ -141,11 +158,7 @@ async function exportBack(dataDir: string, abortSignal: AbortSignal): Promise<st
     ...(findings.length ? ['Not as in the database, which keeps the whole:'] : []),
     ...findings.slice(0, MAX_EXPORT_FINDINGS).map(({ kind, handle, reason }) => `  ${kind} ${handle}: ${EXPORT_REASONS[reason]}`),
     ...(more > 0 ? [`  and ${more} more`] : []),
-    ...(others.length
-      ? [
-          `All sessions are in ${ownFolders(dataDir).sessions}. Remove coagent8_SESSIONS_DIR and coagent8_SESSIONS from every client before you start 0.8. Otherwise 0.8 goes on in ${others.join(', ')}, and a later migration does not read that folder again.`,
-        ]
-      : []),
+    ...variableLines(dataDir, sessionsDir, others),
     ...(isDatabaseMoved ? [] : ['A program still has the old database open. It is no longer used and does no harm.']),
     'Next, go back to the older version: run "coagent8 runtime rollback <sha256>" ("coagent8 runtime status" lists the installed ones), or start version 0.8.3 or 0.8.4.',
     `To use the database again later, run '${dataCommand('migrate --apply', dataDir)}' with the new version.`,
@@ -197,7 +210,7 @@ export async function runDataCli(
   try {
     if (command.isApplied) {
       print([`Moving the data in ${dataDir}. This can take a while; Ctrl+C cancels it.`]);
-      print(await (command.name === 'migrate' ? migrate(dataDir, sessionsDir, signal) : exportBack(dataDir, signal)));
+      print(await (command.name === 'migrate' ? migrate(dataDir, sessionsDir, signal) : exportBack(dataDir, sessionsDir, signal)));
       return 0;
     }
     const preview = await previewMigration(dataDir, sessionsDir, { abortSignal: signal });

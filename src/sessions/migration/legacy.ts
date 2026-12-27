@@ -9,13 +9,21 @@
  * @packageDocumentation
  */
 import path from 'node:path';
-import { RECORD_FILES, type RecordFiles } from '../file-store.js';
 import type { History } from '../history/types.js';
 import { sanitizeHandle } from '../identity.js';
 import { isRootShaped } from '../root-record.js';
 import { parseSession } from '../session-record.js';
 import { isTaskShaped } from '../task-record.js';
-import { lastWrite, listFolder, readText, type LegacyFinding, type LegacyFolder, type LegacyKind } from './legacy-files.js';
+import {
+  RECORD_FILES,
+  lastWrite,
+  listFolder,
+  readText,
+  type LegacyFinding,
+  type LegacyFolder,
+  type LegacyKind,
+  type RecordFiles,
+} from './legacy-files.js';
 import { readLegacyHistory, type HistoryFiles } from './legacy-history.js';
 
 /** Where the old folders are; each can have another name than the one it was written under. */

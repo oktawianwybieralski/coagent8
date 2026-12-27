@@ -1,5 +1,6 @@
 'use strict';
 
+require('../helpers/open-state.cjs');
 /**
  * EXEC-001-T10a: Consent cancellation, deadline binding, and identity verification.
  *
@@ -33,6 +34,7 @@ const { createServer } = require('../../src/mcp/server.ts');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
 const { ElicitRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
+const { storeRecord } = require('../helpers/records.cjs');
 const { readResult } = require('../helpers/result.cjs');
 
 const originalRegistry = {
@@ -806,24 +808,19 @@ test('EXEC-001-T10b: PRICE_LIMIT retry guidance distinguishes continuing session
 
   // Continuing session guidance during preparation
   const sessionHandle = 'syn_sess_cont_1';
-  const sessionFile = path.join(tempDir, 'sessions', `${sessionHandle}.json`);
-  fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
-  fs.writeFileSync(
-    sessionFile,
-    JSON.stringify({
-      schemaVersion: 2,
-      sessionHandle,
-      backend: 'codex',
-      threadId: 'thread_cont',
-      workspace: tempDir,
-      model: 'gpt-expensive',
-      reasoningEffort: 'low',
-      activePid: null,
-      activeTurnAt: null,
-      createdAt: new Date().toISOString(),
-      lastUsedAt: new Date().toISOString(),
-    }),
-  );
+  storeRecord(sessionHandle, {
+    schemaVersion: 2,
+    sessionHandle,
+    backend: 'codex',
+    threadId: 'thread_cont',
+    workspace: tempDir,
+    model: 'gpt-expensive',
+    reasoningEffort: 'low',
+    activePid: null,
+    activeTurnAt: null,
+    createdAt: new Date().toISOString(),
+    lastUsedAt: new Date().toISOString(),
+  });
 
   await assert.rejects(prepareTask({ session_handle: sessionHandle, output_price_below: 10 }, tempDir), err => {
     assert.ok(err instanceof ToolError);

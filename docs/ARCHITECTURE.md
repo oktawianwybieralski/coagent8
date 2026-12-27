@@ -41,7 +41,7 @@ flowchart LR
 
 | Owner | Responsibility |
 | --- | --- |
-| src/index.ts, src/mcp/stdio-server.ts | Entry dispatch, stdio transport, Node.js requirement, maintenance and shutdown |
+| src/index.ts, src/mcp/stdio-server.ts | Entry dispatch, stdio transport, Node.js requirement and shutdown |
 | src/mcp/server.ts | Seven tools, strict arguments, client roots, human elicitation, workspace resources |
 | src/mcp/tools/, src/mcp/result.ts | Task prompts, management and transport result formatting |
 | src/execution/ | Turn lifecycle, routing, model selection and consent orchestration |
@@ -49,7 +49,7 @@ flowchart LR
 | src/backends/ | Registry, executable/catalog discovery, quota observations, adapters and collectors |
 | src/models/ | Catalog/identifier rules, model/price policy and observed model storage |
 | src/review/, src/workspace/ | Git scope, completeness, workspace identity and review verdict policy |
-| src/sessions/ | Workspace/provider identity, continuation, leases, archive retention/pagination |
+| src/sessions/ | Workspace/provider identity, continuation, turn leases, tasks and roots, history retention/pagination, migration of the 0.8 files |
 | src/config.ts, src/config-overrides.ts, src/paths.ts | File/editor configuration, effective overrides and canonical paths |
 | src/security/, src/contracts/ | Answer/diagnostic redaction and shared event/error/result contracts |
 | src/storage/ | File leases, locks of the operating system, atomic writes, bounded file reads and the SQLite database |
@@ -439,7 +439,7 @@ is the single owner for doctor, execution and the planned CLI models command.
 doctor defaults to scope models: the model view from cached probes, catalogs and
 prices (runModelReport). It reads no quota, records nothing and refreshes only an
 expired cache. scope health runs runDoctor: it forces backend/catalog refresh,
-reads quota, records an absent default and reads a day-old price list again. Where the database is in use and `migration.json`
+reads quota, records an absent default and reads a day-old price list again. Where `migration.json`
 exists, it also has a short section `data`: the data directory, its state, the counts, the findings by reason (without claims, locks, temporary files and the size cache) with the first ten names, the other
 sessions folders that were read, a warning when the variable names one that exists and was not, and the backups with their paths, and with a last day when they go by themselves (`src/sessions/migration/data-summary.ts`). It opens no
 database and takes no lock; a damaged file is a line of it. index.ts and the tool pass the reader in, since diagnostics/ does not import sessions/.
@@ -666,7 +666,8 @@ envelope then ends with a server-appended `END_REVIEW`, so clients see the same 
 A reported length stop (Claude Code `stop_reason: max_tokens`) blocks with either end and
 leaves the review unjudged, so it can be retried. Codex and agy report no stop reason; for
 them `CHECKS` last and the terminal event are the evidence, and a model that writes
-`CHECKS` before its findings and then stops cannot be detected. Any FAIL blocks. Runtime
+`CHECKS` before its findings and then stops cannot be detected. Any FAIL blocks; after
+server `checks`, their results count instead of the reviewer's. Runtime
 scopes require both checks; a reviewer's NOT_RUN does not block and the server verdict names the checks it did not run:
 `Verdict: READY (typecheck and tests not run)`. A reported PASS is not evidence
 either; the author runs the checks locally and CI on the pull request (owner
@@ -679,7 +680,7 @@ judged, the earlier judged verdict (`BLOCKED` for `PARTIAL`) stands alongside th
 warning. `NOT_RUN` is never recorded as a completed review for repeat reuse, and the
 server-owned delegate loop treats it as a failed review round.
 A judged review (complete, untruncated envelope for the collected snapshot)
-stores its snapshot, scope, instructions hash, effective `reviewerChecks`,
+without server `checks` stores its snapshot, scope, instructions hash, effective `reviewerChecks`,
 model, effective reasoning effort (`null` when none applies or when the adapter
 folds effort into the model name via `effortReplacesModelSuffix`, as agy does;
 otherwise explicit or session-kept effort, else applicable
@@ -694,17 +695,18 @@ session is live (2 h retention), starts no model turn, asks no consent and
 answers with a bounded reference to that session and its verdict; records
 written before `instructionsHash`, `reviewerChecks` or `reasoningEffort`
 existed never match, so an upgraded server runs one fresh review. The record
-exists with history off; an unreadable sessions directory adds a warning and
+exists with history off; when the sessions cannot be read then, a warning is added and
 the review runs (AX-007c).
-The workspace is collected again after the turn; changes or failure block readiness.
+After a turn on working changes the workspace is collected again; changes or failure
+block readiness.
 The gate itself does not prove the model's PASS claim, comprehensive scope or
 release artifact hashes; only `checks` the server ran before the turn (REVIEW-003,
 above) are server-observed evidence. Independent evidence is still required.
 
 Git stdout: 4 MiB per command, except the index listings (entry modes, stages and flags),
 which are read line by line at any size (#345, #375); composed snapshot: 3 MiB; each untracked
-file: 256 KiB. Omissions/truncation block READY. Dist/maps/lockfiles are deliberately
-excluded and require separate release coverage. Gitlink contents, unmerged entries
+file: 256 KiB. Omissions/truncation block READY. Dist/maps/lockfiles are named as
+generated (`REVIEW-002`, above); release artifacts require separate coverage. Gitlink contents, unmerged entries
 and submodule limitations prevent complete approval; hidden index flags refuse
 review. Binary files are named instead (owner decision 2026-10-20, `FEEDBACK-070d`):
 a model cannot review their bytes as text, so they do not make the input PARTIAL.
@@ -717,14 +719,14 @@ file), a binary without an identity, such as one replaced by a symlink, makes th
 input PARTIAL, and READY
 states `N binary files not reviewed`, as it names checks that did not run. Changed-path classification uses NUL-delimited paths/rename sources.
 
-Review reads the current workspace. Revision/range/branch tracked files must match
-it; staged files must match the index and untracked files prevent readiness for
-these scopes. A mismatch fails before a backend probe. No alternate checkout is
-created; full other-tree review is pending.
+A committed scope without server checks does not need the workspace to match it
+(#281). With them, revision/range/branch tracked files must match it. Staged
+changes must match the index. For these scopes untracked files are a mismatch, and
+a mismatch fails before a backend probe.
 
 ## Sessions and history
 
-Every current execution needs a workspace/provider-bound disk session and lease;
+Every current execution needs a workspace/provider-bound stored session and lease;
 `activePid` records the CoAgent8 server process owning the active turn, not the
 backend CLI child PID. Explicit invalid/busy handles fail closed. Continuations retain
 model and effort; changing model does not inherit effort. Idle records expire after
@@ -761,7 +763,7 @@ commit resolved for each turn.
 
 Session, task and root records, the claims of request ids and the writer records of a work tree change
 through one operation, `updateRecord` (`src/sessions/record-update.ts`, #380), and so does the removal of
-old ones. It asks whether the processes a record names still run before it takes the record's lock, because
+old ones. It asks whether the processes a record names still run before it takes the record's lock (a transaction of the database, or a lock file for a writer record), because
 the answer can start a program on Windows and macOS (#417). Under the lock a synchronous function decides on
 the record as it is then, with those answers alone. When the record names a process (PID and identity) that
 was not asked about, nothing is written and the update starts over; after 64 attempts in all it fails with
@@ -781,20 +783,12 @@ its mark of a starting worker until a later write or the release, and that mark 
 
 ### Where the state is kept
 
-Sessions, tasks, roots, the claims on a request id (#381) and the history (#382) have two stores
-behind the interface of `src/sessions/record-store.ts`. `state-choice.ts` names the store that is in use, and `state.ts` opens it:
-
-- **Files** (`file-store.ts`): one JSON file and one lock for each record, in `sessions/`,
-  `delegations/` and `delegations/roots/`, and the history in `history/`. Every user has this store until the
-  database is switched on for them (#383), which removes it.
-- **SQLite** (`database-store.ts`, next section): one row for each record. It is chosen only
-  when `COAGENT8_TEST_STATE=sqlite` and the marker of the test environment,
-  `COAGENT8_TEST_ENVIRONMENT`, are both set. The variable alone changes nothing, so it cannot
-  split the state of a user in two.
+Sessions, tasks, roots, the claims on a request id (#381) and the history (#382) are in one [SQLite database](#sqlite-database),
+`<data directory>/coagent8.db`, for every user (#383). No option keeps them in files. `src/sessions/record-store.ts` says what the
+modules that own the records need from it, `database-store.ts` does it with one row for each record, and `state.ts` opens it.
 
 The module that owns a record validates what it reads; a store refuses at most what it cannot keep or
-interpret, and one damaged record does not affect the others (#412). An error tells damaged content from a
-file the system refused to read, whose record can be healthy. A list leaves out a record that it cannot
+interpret, and one damaged record does not affect the others (#412). A list leaves out a record that it cannot
 read, unless an end note answers for it. A sweep of expired sessions, old tasks or old roots awaits one
 removal after another (`src/sessions/record-sweep.ts`, #449); it names a task or root that is damaged, or
 any record whose removal failed, in a warning, leaves it in place and goes on. Only an error that concerns
@@ -803,20 +797,18 @@ meet it too; the turn or task that started the sweep goes on with a warning. Clo
 names the tasks for which the removal of texts failed, and is then an error. The lookup of the root of a
 session or task returns a healthy match; without one it fails while any root cannot be read, because that
 root could be the one and its limits would be passed. Records are read synchronously. The
-[history](#history) differs in both: its stores validate each event they return, and its reads are
-asynchronous. `updateRecord` works on a `RecordPlace`, which runs the decision under the lock of the file
-or inside `transact`; a refusal commits what it counted before it is thrown. A place can name a group, for
-a new record whose creation depends on others: the file store then takes a lock that the group shares,
-while a transaction keeps every other change out anyway.
+[history](#history) differs in both: its store validates each event it returns, and its reads are
+asynchronous. `updateRecord` works on a `RecordPlace`, which runs the decision inside `transact`, or under the lock of
+the file for the writer record in the Git directory; a refusal commits what it counted before it is thrown.
 
-`openState()` opens the database for every read and change of the state; files need no opening. The server awaits it in each call of
+`openState()` opens the database for every read and change of the state. The server awaits it in each call of
 a tool other than `doctor` and `issue` (also as `run` with `action: "issue"`), after the arguments are checked and before a
 consent form or a turn, and when a resource is read. Neither the server start nor these two tools load `node:sqlite`.
 
 **The first opening moves the data** of 0.8 into the database (see [Moving](#migration-of-the-08-files)), or
 creates an empty database when there is none. Calls that arrive meanwhile join the same opening. A cancelled call ends only its own
 wait; the migration goes on for the others and for the next call. A migration or database that fails, fails the call with
-its error; nothing is written to files instead, and the next call tries again, so no restart is needed.
+its error, and the next call tries again, so no restart is needed.
 The activity file of the waiting call names the format `sqlite`, so that servers which wait for the same
 migration do not wait for each other.
 
@@ -827,44 +819,41 @@ An open database stays open until the process ends, or until it is retired by an
 which only POSIX allows. The transaction that notices this fails, and the next call opens the state again: it uses the database
 that is there then, or reports what is wrong. Nothing polls for it.
 
-`coagent8 session` opens the state as the server does. `coagent8 wait` only reads and moves nothing: until a
-database is published it reads the files, after a finished migration a missing database is an error, and each look at the task chooses again, so a wait goes on while the data is
+`coagent8 session` opens the state as the server does. `coagent8 wait` only reads and moves nothing. Until a
+database is published, and after an export, it reads the task from the folder of 0.8 (`migration/legacy-task.ts`); after a finished
+migration a missing database is an error. Each look at the task chooses again, so a wait goes on while the data is
 moved. While the folders are on their way a task that is not found is waited for, until the deadline of the wait. A
 database that cannot be used is tried again for 10 s and then reported, unless an end note answers for the task.
 
 The shutdown of the server and the end of `coagent8 session` first cancel a migration that runs and wait until it has put the folders
-back. Once the database is published the migration can end before its last step, which the next call completes. Then they close the state, as the end of `coagent8 wait` does; an open one
+back. A call that arrives after that begins no other one and fails with `ABORTED`. Once the database is published the migration can end before its last step, which the next call completes. Then they close the state, as the end of `coagent8 wait` does; an open one
 keeps no process alive.
 
-In the database store:
+In the database:
 
 - the `result` of a task is a column of its own, and a list of tasks never reads it;
 - the tasks of one session are found through an index; workspaces are compared with
-  `canonicalPath` in code, as in files;
-- `updated_at` and `created_at` take the place of the file times for the retention;
+  `canonicalPath` in code;
+- the retention counts from `updated_at` and `created_at`;
 - a record or result over 8 MiB is refused when it is written, so a task whose result is
   longer ends with the short note of `writeFinalTask`;
-- `coagent8_SESSIONS_DIR` only names one more folder of 0.8 whose sessions are read into the database.
+- `coagent8_SESSIONS_DIR` (or the older `coagent8_SESSIONS`) only names one more folder of 0.8 whose sessions are read into the database.
 
 Closing a session with `delete_history` ends with a checkpoint, so that the removed history and task
 texts are neither in the database nor in its log. When another process still reads after 5 s, the
 answer says that they can still be on the disk and that the same call removes them. The session is also removed from
 what the migration left, see [Backups](#migration-of-the-08-files).
 
-These stay files in both cases: `config.json`, models, prices, quota, setup records, project
+These stay files: `config.json`, models, prices, quota, setup records, project
 profiles, the runtime, the writer record in the Git directory, the activity of servers and end
 notes. `activity.ts`, which the VS Code extension uses,
 imports no database.
 
-A test file runs on both stores when `tests/sqlite/` has a file of the same path, which switches the store
-and loads it; `tests/helpers/records.cjs` reads and changes stored records
-and histories in either one.
-
 ### Migration of the 0.8 files
 
-Where the database is in use, opening [the state](#where-the-state-is-kept) runs it, unless the opening only reads. There `coagent8 data`
+The first call that needs [the state](#where-the-state-is-kept) runs it. `coagent8 data`
 (`src/sessions/data-cli.ts`, #475) shows it, runs it on its own and exports the data back; see
-[the command](#management-and-integration-commands). Where state is kept in files, the command does not exist yet.
+[the command](#management-and-integration-commands).
 
 **Reading.** `readLegacyState` (`src/sessions/migration/legacy.ts`) reads the folders `sessions`,
 `delegations` and `history` that 0.8 writes, each given as a path, since they can have other names by then, and any other sessions folders. It
@@ -887,7 +876,7 @@ nothing on the disk: it takes no lock, cuts no torn line and keeps no cache, so 
   an error that names it.
 
 `tests/fixtures/migration/` holds what the published 0.8.3 and 0.8.4 stored with the fixture CLIs, and the
-script that records it. The time of each file is part of the data, because the retention counts from it and the file store
+script that records it. The time of each file is part of the data, because the retention counts from it and 0.8
 reads the newer file of a history.
 
 **Import.** `importLegacyState` (`src/sessions/migration/import.ts`) creates the database of a data directory
@@ -895,13 +884,13 @@ with everything the reader gives, as the initial content of a new database (see
 [SQLite database](#sqlite-database)): there is either no database or a complete one, so a failed import is repeated.
 The caller makes sure that no server writes to the three folders of the data directory.
 
-- Records and events are stored in the layout of the stores. Tasks, roots and histories keep the time of the last
+- Records and events are stored in the layout of the database. Tasks, roots and histories keep the time of the last
   write of their files, so their retention goes on. A history keeps the sequence numbers that the reader gives, and its revision; its events are not combined again.
 - A damaged record of a session, task or root, or a folder or a link without a target with its name, becomes a row that its reader refuses as damaged. So
   a `request_id` stays taken, and the lookup of a root fails instead of lifting a limit.
 - Claims, locks, temporary files and the size cache are left out. End notes are not read: they answer for a
-  running or damaged task in every store.
-- Each item is read back through the store and compared, and at the end the sessions, tasks, roots, histories and events are counted. A
+  running or damaged task as before.
+- Each item is read back and compared, and at the end the sessions, tasks, roots, histories and events are counted. A
   difference, or a listed file that is gone when it is to be read, ends the import with an error that names it.
 - The last transaction stores the entry `migration` in `meta`: the id of the migration, the time, the version, the
   other sessions folders, the counts and the findings. `readMigrationEntry` reads and validates it.
@@ -977,6 +966,8 @@ imported as well.
   was closed or removed in the new version does not come back. One that was interrupted before the publication still has to read what `others` has and `previous.others` has not.
   File times cannot tell what is new there, since an export gives a file the time of its last use. The preview and the result name each folder that is not read
   again: what was written there since then is not taken over. Nothing is looked at there, so the folder can be deleted.
+- When its sessions come from the backup of another data directory, the preview and the result name that backup. While a fence stands there, neither
+  of them advises deleting the files.
 - A folder of another name inside the data directory is noted by its whole path like any other, so it is not found again after the data directory was renamed.
 - A variable that names the data directory, a folder that contains it or one inside the three folders is refused.
 
@@ -1016,6 +1007,8 @@ What cannot be removed is named in a warning, and the next process tries again. 
 - Folders `.export-0.8-<id>` of these ids go too: an export that was taken back and then stopped leaves them.
 - An ended backup gets the name `.expired-0.8-` before its content is deleted, so that no migration takes what a stopped process left of
   it for old data. The retired database of a migration goes last, after its `-wal` and `-shm`, since it tells whose the backups are.
+- `doctor` and `coagent8 data migrate --apply` name every backup and retired database that ends with its last day, those of earlier migrations too, and
+  the backups that stay until the user deletes them.
 - The fences stay. A missing backup is no fault from then on: a call, an export and a further migration need none.
 
 Closing a session with `delete_history` removes its record, log and snapshot from the backups and folders of an export of any migration in the data directory, and the session and its history from the retired
@@ -1024,7 +1017,7 @@ stay when one of them or the session's record names another workspace, or when n
 answer is an error; the history in use is deleted nevertheless. A folder that cannot be searched is named as well. A file
 `<name>.tmp.<uuid>` that a killed write of 0.8 left counts as the file it was to become.
 
-In the folders in `others` nothing is deleted, since other data directories can use them: a record of the session there, or in the backup beside a fence there, stays and is named. A folder that is
+In the folders in `others` nothing is deleted, since other data directories can use them: a record of the session there, or in any backup beside such a folder, stays and is named. A folder that is
 gone counts as deleted by the user while its parent directory exists; without that a drive can be disconnected, and the folder is named.
 
 The tasks of the session go as well, since they hold its prompts and answers: the whole task file from the backups of `delegations` and their
@@ -1078,8 +1071,9 @@ take is left out or changed, and the retired database keeps the whole. The repor
 A history is a log from its first event, because 0.8 goes on with the log. The snapshot beside it is
 written for the newest histories only as far as the files of all of them stay below the 100 MiB at which 0.8 removes some.
 
-All sessions go to `<data>/sessions`, also those that were read from another folder. The command then says that both variables have to be removed from every
-client before 0.8 is started, because 0.8 would show the old state in that folder.
+All sessions go to `<data>/sessions`, also those that were read from another folder. When another folder was read, or a variable of the command names
+one, read or not, the command says that both variables have to be removed from every client before 0.8 is started, because 0.8 would go on in that folder
+without the exported sessions.
 
 The export is refused before the database is retired when an old server has created one of the moved folders again after its fence was deleted, since the files there
 would be mixed with the exported ones. The next migration merges that folder into its backup, and the export can then be repeated. When the folder
@@ -1106,9 +1100,9 @@ Both limits hold before a write. To make room, whole histories are removed, the 
 one whose session has a running turn; those older than 7 days go at the first flush of a turn and when an
 open session is closed.
 
-`history/writer.ts` combines and redacts the events of a turn, `history/store.ts` is the interface of
-the two stores, and `history/reader.ts` and `removal.ts` are what the rest of the program calls. For the same
-turns both stores give the same events, sequences and pages: a streamed part continues its message, and
+`history/writer.ts` combines and redacts the events of a turn, `history/store.ts` says what they need from
+the database, `history/database-store.ts` does it, `history/reader.ts` reads and `removal.ts` removes.
+A streamed part continues its message, and
 a complete message replaces what was streamed of it, at the position of the first part.
 The server stores what a turn did every 250 ms, in one append or transaction. A killed server loses at most this
 interval, and what the redaction held back at the end of a streamed message.
@@ -1125,26 +1119,13 @@ The functions below exist for the tools of #388; no tool uses the last three yet
 | Running tool | `runningTool` | Back from the latest event to the start of the tool, at most the latest turn |
 | Export as JSON Lines | `exportHistory` | Everything; as `history/<handle>.jsonl` it is a history that 0.8.4 reads; 0.8.0 to 0.8.3 refuse one with a token usage marked `incomplete` |
 
-**Files.** Append-only coalesced .jsonl deltas and atomic .json snapshots preserve legacy
-reads and repair torn tails under lock. Every write reserves
-capacity first; atomic replacement temporarily holds both old and temporary files,
-so accounted capacity is not an instantaneous physical disk ceiling. Each read loads the whole history, from
-a cache while the files are unchanged.
-For a removal on request the owner is read from the log's header line and the snapshot; when neither these
-nor the session record can say it, nothing is removed and the error names the files that stay. A file that
-names the owner goes after one that does not, and stays when that one cannot be removed, so a retry still
-finds the owner. Files are removed and taken off the total under the capacity lock, inside the session's
-history lock, so no sweep counts in between. A sweep or a removal never creates a missing history directory.
-Sweeps ask whether a turn runs while they hold these locks; only the server's own identity is read before
-(#417). The migration (#383) removes this store.
-
-**Database.** `history_sessions` has a row for each history, `history_events` one for each event, and
+`history_sessions` has a row for each history, `history_events` one for each event, and
 `history_texts` one for each part of a message: with the text in one column, every part would write the
 whole message again (1 GiB of log for a message of 1 MiB, measured). `bytes` counts the events as lines of
-the .jsonl log, so the limit of a session is reached at the same event as in files (the header of the log
-aside). There are no snapshots, so the total limit holds up to twice as many events.
+the .jsonl log of 0.8.
 
-A removal has two parts. One transaction moves the handle of the history to `removed_handle`, so no reader sees it any more; its content is then
+A removal on request asks the history and the session record for the owner; one of them naming another workspace refuses
+(#421). A removal has two parts. One transaction moves the handle of the history to `removed_handle`, so no reader sees it any more; its content is then
 deleted in transactions of about 10 ms, with turns of the event loop in between, and the freed pages go back to
 the file system. What a crash leaves in between is deleted by the next removal or the next turn, which also return
 pages that are still free. A removal on request is complete once the content is deleted, whether or not its pages could be returned.
@@ -1171,7 +1152,7 @@ so there is no other file. Waiting is a try with a pause of up to 200 ms after i
 
 ## SQLite database
 
-**No user has it yet**: [the state](#where-the-state-is-kept) is in it only in tests. `src/storage/database.ts` opens the database, `schema.ts` holds its
+It holds [the state](#where-the-state-is-kept). `src/storage/database.ts` opens the database, `schema.ts` holds its
 tables. `storage/index.ts` does not export them, and `node:sqlite` is loaded when a
 database is opened, never at server start or in the VS Code extension.
 
@@ -1567,8 +1548,8 @@ Root dispatch enforces strict isolation to prevent unnecessary initialization ov
 - `coagent8 mcp` loads the MCP transport and execution pipeline, but never loads the
   optional setup bundle.
 - Information commands (`models`, `doctor`, `session`) do not load `setup.cjs` or start the MCP server.
-- Management commands (`setup`, `repair`, `status`, `cleanup`, `skills`, `runtime`, and `data` where the database is
-  in use) lazily load `setup.cjs` on first dispatch.
+- Management commands (`setup`, `repair`, `status`, `cleanup`, `skills`, `runtime` and `data`) lazily load
+  `setup.cjs` on first dispatch.
 
 ### Global flags and argument parsing
 
@@ -1639,7 +1620,6 @@ Loaded lazily from `setup.cjs` (`src/integrations/setup-cli.ts`):
   Writes the data back to the files of 0.8 and prints the report and the next step. The option is the consent; without
   it the command is a usage error.
 
-Both `data` commands exist only where the database is in use (#383); elsewhere `data` is an unknown command and not in the help.
 `--data-dir` stands for the data directory of that call; `~` at its start is the home folder, as the printed paths show it. `data migrate` moves the sessions in `<path>/sessions`, and reads once those in the folder that
 `coagent8_SESSIONS_DIR` (or the older `coagent8_SESSIONS`) names. `data export` always writes to `<path>/sessions`. A path that does not exist is refused and not created. Ctrl+C cancels as the migration and the export allow.
 
@@ -1842,7 +1822,7 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
      replaces an unpinned equal-version pointer on `extensions.onDidChange` or activation,
      `#295`); lower versions do not overwrite the pointer of a verified copy (downgrade guard), while a missing or corrupt
      one is replaced. An explicit persisted pin (`coagent8 runtime rollback|pin`) holds its version until `coagent8 runtime unpin`.
-   - Where the database is in use, `rollback` and `pin` refuse a runtime older than 0.9.0, or one that does not tell its version, while
+   - `rollback` and `pin` refuse a runtime older than 0.9.0, or one that does not tell its version, while
      `migration.json` of the data directory (`coagent8_DIR`, otherwise `~/.coagent8`) says `done` or `intent`, or is missing beside a `coagent8.db`. An `intent` after an export counts once it has moved a folder; until then the files of 0.8 are in place. The error names the export, and
      without `done` first `coagent8 data migrate --apply`, because the export refuses a migration that has not finished or has no `migration.json`. A file that is not
      valid refuses too (#475). The version is the one in the code of the bundle, then the one in `version.json`; `--version=` labels the
@@ -1879,8 +1859,8 @@ target the stable launcher (`~/.coagent8/runtime/current/index.cjs`, or `dev/ind
 An **activity file**, `<data directory>/activity/<pid>-<identity>.json`, shows that a server works.
 Each server writes its own for every admitted `tools/call` and background task and removes it when
 none is left. Its fields are `pid`, `identity` (null when the system does not tell), `active` (the
-count), `updatedAt` and `storage`, the format the server keeps sessions and tasks in (`files-0.8`, or
-`sqlite` with the database; a record without it means `files-0.8`). A call that can start a turn is refused when the file cannot be
+count), `updatedAt` and `storage`, the format the server keeps sessions and tasks in (`sqlite`, or
+`files-0.8` from a server of 0.8; a record without it means the latter). A call that can start a turn is refused when the file cannot be
 written. Before the VS Code extension writes its `mcp.json` entry for a switched runtime and fires the
 change that makes VS Code restart the server, it decides from these files alone, in its storage and in
 `~/.coagent8`; a file it cannot read counts as work while the process its name gives lives. Servers
@@ -2273,7 +2253,7 @@ claimed before anything else happens.
 
 **Task contract.** Start is `delegate`, inspect is `session` with `action: task` or `root`, continue
 or queue is `session` with `action: send` (for a running or ended `delegate` task, #330) or
-`delegate` with `session_handle`, and cancel is `cancel`. Task records live in `<data>/delegations/`
+`delegate` with `session_handle`, and cancel is `cancel`. Task records live in the [database](#where-the-state-is-kept)
 and carry `taskHandle`, `rootHandle`, optional `parentTask`, `depth`, `scope`, `sessionHandle`,
 actual backend and model, plus the continuation metadata added for `send` (`loop`, bounded
 `originalTask` up to 256 KiB for async `delegate` calls, delivered follow-up `messages` and
@@ -2351,7 +2331,7 @@ execution setup, consent, price limit, writer claim, nested-turn refusal, job he
 and shared async start (including `loop` supervision and check approval, briefing the loop reviewer
 with the original task and all follow-up messages) as `delegate`, and refuses a deleted workspace. Each ended task has at
 most one successor (`continuedBy`, claimed with the claiming server's PID and process identity
-under the task lock before the turn starts and rolled back if the start fails before a turn;
+in a transaction before the turn starts and rolled back if the start fails before a turn;
 a stale claim with no successor record whose claiming process died or released it in this
 process may be taken over, while live claims block concurrent successors); `request_id`
 fingerprints only `task_handle` and `message`, so a repeat returns the existing task without
@@ -2360,9 +2340,8 @@ ends or across a switch to seeding). Native-session continuations pass the task'
 and explicit effort whenever they differ from the session's (and avoid inheriting a later
 turn's session effort when the task had none). When the session record has expired or is gone,
 another record continues the CLI's session through the task's `nativeSessionId`: the live one that
-already holds that id (`SESSION_BUSY` while its turn runs), otherwise a new one. While no live one is found
-and the system refuses to read a session record, which could be it, the look is repeated for about a second;
-then the message is refused with a `PROTOCOL_ERROR` that names the record, and nothing starts. A record with damaged
+already holds that id (`SESSION_BUSY` while its turn runs), otherwise a new one. When the database cannot be
+read, the message is refused and nothing starts. A record with damaged
 content is skipped. Messages sent at once share that record, also between servers, so its turn lease
 lets one turn at a time run in the CLI's session. The
 server that created the record closes it when its own last start ends and no turn was ever started in it,
@@ -2415,11 +2394,11 @@ started is not its peer. The comparison covers the task's own workspace, so a wo
 does not see changes outside it. A check a worker runs sees the half-finished work of the others.
 
 **Root.** `delegate` starts a root, unless `root_handle` names one or a root holds its `parent_task` or
-`session_handle`, in `<data>/delegations/roots/`. The limits are `rootLimits` of the user's
+`session_handle`. Its record is in the database. The limits are `rootLimits` of the user's
 configuration when the root is created: `maxCalls` 64 (first turns, every later backend turn of a loop
 and agy's recovery turn), `maxConcurrent` 8 (owner decision 2026-11-06, with `maxCalls`), `maxChildren`
 16, `maxDepth` 3, `maxMinutes` 240 and `graceMinutes` 60. A calling agent cannot raise them. Every
-reservation runs under the record's lock, also across server processes; a task's budget is its
+reservation runs in a transaction, also across server processes; a task's budget is its
 `timeout_ms` or the async default (60 minutes, configurable via `limits`), cut to what is left of the
 root's running time (and continuation grace when continuing a session of the root), and both the task
 handle response and the execution footer state which bound applied.
@@ -2431,7 +2410,7 @@ sees running (`seenAt`), and a running task's server notes it once a minute, so 
 without recording its end counts up to the last time it was seen; what a write counted stays counted, a
 refused reservation included. Times of a root are read on its own timeline: the clock plus the record's
 `clockOffsetMs` (absent in older records, meaning 0). Every write after the one creating the record,
-under the record's lock, raises the offset when the clock is behind that timeline, so after a clock is
+in its transaction, raises the offset when the clock is behind that timeline, so after a clock is
 set back the timeline goes on: a recorded interval is not shortened, a new task starts after the
 recorded ones, and new work counts at its real length. Each of these writes also stores the host's
 monotonic clock with the timeline's now (`hostClock`, #235; `src/sessions/host-clock.ts`), and on the
@@ -2466,9 +2445,8 @@ start fails with `ROOT_LIMIT` and a loop ends with `needs_input`. A continued se
 depth even without naming it, by reading the root records; a parent names its root; conflicting names
 are refused, as is another parent for a continued session. Without a match in a readable root, a damaged
 root refuses such a lookup with `PROTOCOL_ERROR`, because it could be the one and its limits would be
-passed (#412); a match is used whatever the other roots are. A root the system refuses to read refuses it
-too, with the system's error code and the advice to try again; deleting the file is advised only for
-damaged content in the file store, since the database has no file for each root. Naming a root does not lift this refusal
+passed (#412); a match is used whatever the other roots are. A database that cannot be read refuses it
+too. Naming a root does not lift this refusal
 for a session or parent that no readable root holds, since a conflict with the damaged one cannot be
 ruled out. It is lifted where the answer is known: a session created for the start is in no root, and
 `send` to a task that its named root holds stays in that root, unless another readable root holds the session.
@@ -2482,7 +2460,7 @@ writer exclusion but not a budget.
 **Start, in order.** A repeated `request_id` returns its task; `delegate`, `consult` and `review` take it for
 `mode: "async"` and ignore it for `sync`. It stands for the role, the call's arguments and a review's effective
 `reviewer_checks`, not for the work tree, so a repeated review returns its earlier task after the tree changed
-(#387). Otherwise the id is claimed with an exclusive file while its task has no record, so two identical starts run one worker: the other gets
+(#387). Otherwise the id is claimed in the database (`request_claims`) while its task has no record, so two identical starts run one worker: the other gets
 `SESSION_BUSY`, or the task once it exists. Then the root is reserved, the writer acquired, the checks
 approved, consent obtained, the root checked and bound to the session once more, and the task record
 written, in that order, just before the turn. The time of a form counts against the task's budget, and the
@@ -2494,7 +2472,7 @@ interrupted, as its record says. A task of a dead server stops counting as runni
 record shows no worker that is still ending (#186). A task whose process tree could not be confirmed
 ended keeps its place in the root until its server ends, like its writer slot, and a cancel reports it as still stopping.
 
-**Cancel.** `cancel` with `root_handle` marks the root cancelled under the same lock, so no
+**Cancel.** `cancel` with `root_handle` marks the root cancelled in such a transaction, so no
 reservation succeeds from then on, aborts this server's tasks at once, and waits up to 15
 seconds for each to store its evidence and end. Every running delegation also reads its root once
 a second, which reaches other server processes and also stops the checks and reviews of a loop. So
@@ -2674,7 +2652,7 @@ checked against `src/mcp/server.ts`, `src/execution/delegation.ts` and
 before `adapter.execute` (`onTurnStart`), and `startDelegation` returns then. So consent still
 uses the open request, the session handle is known, and a refusal is still the call's error;
 there is no `queued` state on disk, because a task is recorded only when its turn starts. The
-task record (`<data>/delegations/`) stores the result before the writer is released and turns
+task record stores the result before the writer is released and turns
 final after the release, so a woken caller can delegate again at once. A `request_id` reused for
 another request is refused, the root and parent included in what it stands for. A task of a dead server reads `interrupted` with a warning, because
 on POSIX its process group normally ends some seconds after the server and a process outside that group can stay (#186); the writer record stores those groups

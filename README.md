@@ -370,13 +370,14 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   hours); a closed session reports that it is closed on a follow-up or `cancel`,
   while its history stays readable until deleted. The history archive is best
   effort: up to 10 MiB per session and 100 MiB in total, old archives removed
-  after seven days. `coagent8_HISTORY=off` stops new archive files only: stored
+  after seven days. `coagent8_HISTORY=off` stops new archives only: stored
   ones are still removed by `delete_history`, and once seven days old by the next
   turn or session close. Private
   reasoning and raw tool output are never archived or returned.
-- Asynchronous `delegate` task records live in `<data>/delegations/` and store
-  the original task text (up to 256 KiB), delivered and queued follow-up `send`
-  messages (up to 64 KiB each, 100 messages and 512 KiB combined with the task
+- Sessions, tasks and history are in one database, `coagent8.db`, in the data
+  directory (`~/.coagent8`, or the extension's storage in VS Code).
+- The records of asynchronous `delegate` tasks store the original task text (up to
+  256 KiB), delivered and queued follow-up `send` messages (up to 64 KiB each, 100 messages and 512 KiB combined with the task
   text), `scope`, `checks`, the CLI's own session id and task metadata even when
   `coagent8_HISTORY=off`. A later `send` uses that id to continue the CLI's
   session after the session handle expired; closing the session removes it.
@@ -386,6 +387,68 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   the stored task text and delivered or queued follow-up messages from that
   session's finished task records (also when `coagent8_HISTORY=off`); a later
   `send` can then no longer seed a fresh session from those records.
+
+### Updating from 0.8
+
+Version 0.8 kept sessions, tasks and history in many files. They are now in one
+database, and CoAgent8 moves them there by itself.
+
+**What happens.** The first call that needs a session, such as `consult`, `review`
+or `delegate`, moves the data and then does its work. Before that it waits up to
+30 seconds for older clients' work in the data directory. If that work goes on, the
+call answers `SESSION_BUSY` and moves nothing; repeat it once the work has ended. The
+old folders `sessions`, `delegations` and `history` stay beside the database for 7
+days as backups with `.backup-0.8-` in their names. CoAgent8 deletes them when it
+next opens the data after that.
+
+**Replace links first.** If `sessions`, `delegations` or `history` in the data
+directory is a link, the call is refused and changes nothing. Put the real folder
+in the place of the link and repeat the call.
+
+**Keep the data on a local disk.** The database does not work on a network drive (also
+`/mnt/c` in WSL): there the call is refused and changes nothing. Close all clients, copy
+the data directory to a local disk and name the copy with `coagent8_DIR` in every client.
+
+**Restart your clients.** A client that was open during the update still runs 0.8.
+Its calls answer with an error that has `ENOTDIR` or `EEXIST` in it, or say that a
+session or task does not exist: restart it. The data is not lost: the new version
+shows it. Only with a sessions folder elsewhere (`coagent8_SESSIONS_DIR`) can such a
+client still run a synchronous `consult` or `review`; those sessions are not taken
+over. A `coagent8 wait` of 0.8 that looks for its task after the move prints
+`No task <task_handle> in this data directory.` and ends with exit code 1. Read the
+result with the `session` tool or repeat the command with the new version.
+
+**Look first, or do it yourself.**
+
+```text
+coagent8 data migrate            shows what would be moved and changes nothing
+coagent8 data migrate --apply    moves the data
+```
+
+Both use `~/.coagent8` unless `coagent8_DIR` names another directory. For the data
+of the VS Code extension, add `--data-dir=<path>` with its storage folder, also to
+the command below.
+`coagent8_SESSIONS_DIR` now only says where the sessions of 0.8 are, if you had
+moved them. That folder is read once and stays as it is, without a backup; new
+sessions are not stored there.
+
+**Go back to 0.8.** Close all clients, write the data back to the old files, then
+start version 0.8.3 or 0.8.4. If you used a sessions folder elsewhere, first remove
+`coagent8_SESSIONS_DIR` and the older `coagent8_SESSIONS` from every client.
+
+```text
+coagent8 data export --to-0.8
+```
+
+This also works after the 7 days, and work done since the update comes along. The
+command ends with the next steps and names what 0.8 does not get unchanged (at most
+10, then how many more). Until you run `coagent8 data migrate --apply` again, the new version
+refuses to work with this data.
+
+**Deleting a session.** Closing a session with `delete_history: true` also removes
+it, its history and its tasks from the backups. If a copy cannot be removed, or is in
+a sessions folder elsewhere, the answer is an error that names the copy and the
+reason.
 
 ### Safety and bounds
 
@@ -717,8 +780,8 @@ profile are read and refuse when wrong only for the matching project. See the
 | Variable | Effect |
 | --- | --- |
 | `coagent8_CONFIG` | Configuration file path |
-| `coagent8_DIR` | Storage root for sessions, history and caches (default `~/.coagent8`) |
-| `coagent8_HISTORY` | `off` stops new archive files; stored ones still expire after seven days |
+| `coagent8_DIR` | Storage root for sessions, history and caches, on a local disk (default `~/.coagent8`) |
+| `coagent8_HISTORY` | `off` stops new archives; stored ones still expire after seven days |
 | `coagent8_PRICES_URL` | Price list URL or local file instead of OpenRouter |
 | `coagent8_QUOTA_CACHE` | Quota cache file |
 | `CODEX_PATH`, `CLAUDE_PATH`, `AGY_PATH` | Backend executables; they override `backends.<id>.executable` |
@@ -846,7 +909,7 @@ List sessions, page session history, close sessions, inspect an async task or ro
 - `cursor` (string, optional): Opaque pagination cursor (`nextCursor`) for `"history"` or `"messages"`.
 - `limit` (integer `1..100`, default `50`): Page size for `"history"` or `"messages"`.
 - `from` (`"start" | "end"`, default `"start"`): Paging direction for `"history"` or `"messages"`; `"end"` starts at the latest page and moves to older pages, while events within each page stay ordered oldest to newest.
-- `delete_history` (boolean, default `false`): Used with `action: "close"`; when `true`, permanently deletes the session's history and strips stored task text and delivered or queued follow-up messages from that session's finished task records (also when `coagent8_HISTORY=off`, so later `send` calls cannot seed from them). A damaged history is deleted too. When nothing readable in it or in the session's record says which workspace it belongs to, its files stay; the answer is then an error that names them and their folder, and the task text is stripped all the same.
+- `delete_history` (boolean, default `false`): Used with `action: "close"`; when `true`, permanently deletes the session's history and strips stored task text and delivered or queued follow-up messages from that session's finished task records (also when `coagent8_HISTORY=off`, so later `send` calls cannot seed from them). A damaged history is deleted too. A copy in a backup of 0.8 stays when nothing readable in it or in the session's record says which workspace it belongs to; the answer is then an error that names the copy, and the task text is stripped all the same.
 - `message` (string, optional): Required non-empty follow-up message for `action: "send"` (bounded in size across delivered and queued messages; refused instead of truncated when the message or task chain exceeds the limit).
 - `request_id` (string, optional): Caller-supplied idempotency key for `action: "send"` per workspace; repeating the same `request_id`, `task_handle` and `message` returns the existing task without delivering the message twice or starting a second continuation, even after the task ends or across a switch to seeding.
 - `workspace_path` (string, optional): Repository path for `"list"`, `"history"`, `"messages"`, `"close"` and `"send"` (`"send"` refuses a deleted workspace).

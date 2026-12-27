@@ -92,7 +92,7 @@ test('a probe fails with the refusal of an unsupported Node.js, and changes no d
   const before = snapshot();
   const entry = { command: process.execPath, args: [distBundle, 'mcp'], env: { coagent8_DIR: data } };
   assert.ok((await probeRuntime(entry, process.env, root)).includes('doctor'));
-  assert.deepEqual(snapshot(), before, 'listing the tools starts no maintenance');
+  assert.deepEqual(snapshot(), before, 'listing the tools migrates nothing');
   await assert.rejects(probeRuntime(entry, { ...process.env, NODE_OPTIONS: oldNodeOptions() }, root), REFUSAL);
   assert.deepEqual(snapshot(), before);
 });
@@ -101,7 +101,7 @@ test('a server that only lists its tools changes no stored data', t => {
   const { data, snapshot } = dataWithExpiredSession(t);
   const before = snapshot();
   const send = message => JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n';
-  // Stdin ends after the list: shutdown waits for any maintenance that started, so none is missed.
+  // Stdin ends after the list: shutdown cancels a migration that still runs.
   const ran = cp.spawnSync(process.execPath, [distBundle, 'mcp'], {
     env: { ...process.env, coagent8_DIR: data },
     input:

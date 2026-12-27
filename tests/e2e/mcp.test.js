@@ -6,6 +6,7 @@ const path = require('node:path');
 const { connect: connectStdio } = require('../helpers/stdio.cjs');
 const { readResult } = require('../helpers/result.cjs');
 const { awaitBeforeCallSettles } = require('../helpers/wait.cjs');
+const { rowsOf } = require('../helpers/migration-case.cjs');
 const { setTimeout: delay } = require('node:timers/promises');
 
 function connect(dir) {
@@ -131,12 +132,11 @@ test('MCP active EOF cancels CLI and writes terminal history before exit', async
   c.proc.stdin.end();
   await c.waitForExit(20000);
   await activeRequest;
-  const histories = fs.readdirSync(path.join(dir, 'history')).filter(f => f.endsWith('.json'));
-  const h = JSON.parse(fs.readFileSync(path.join(dir, 'history', histories[0]), 'utf8'));
-  assert.equal(h.events.at(-1).type, 'turn_finished');
-  assert.equal(h.events.at(-1).status, 'cancelled');
-  const session = JSON.parse(fs.readFileSync(path.join(dir, 'sessions', histories[0]), 'utf8'));
-  assert.equal(session.activePid, null);
+  const rows = rowsOf(dir);
+  const { type, body } = rows.history_events.at(-1);
+  assert.equal(type, 'turn_finished');
+  assert.equal(JSON.parse(body).status, 'cancelled');
+  assert.equal(JSON.parse(rows.sessions[0].record).activePid, null);
 });
 
 test('MCP stdio: a time limit that ends between the session lock and the CLI start leaves a timed_out turn', async t => {

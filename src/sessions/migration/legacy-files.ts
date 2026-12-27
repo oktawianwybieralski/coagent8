@@ -13,6 +13,26 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ToolError } from '../../contracts/error.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { BufferLimitError, readBoundedFile } from '../../storage/read.js';
+import { isRootHandle, isTaskHandle, sanitizeHandle } from '../identity.js';
+
+/** Bounds reading a damaged file. */
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+
+/** How the records of one kind are named as files, and how long one can be. */
+export interface RecordFiles {
+  extension: string;
+  isHandle: (handle: string) => boolean;
+  /** Longest file that is read. */
+  limit: number;
+}
+
+/** The files of each kind of record; a handle and the extension make a name. */
+export const RECORD_FILES = {
+  sessions: { extension: '.json', isHandle: handle => sanitizeHandle(handle) !== null, limit: 64 * 1024 },
+  tasks: { extension: '.json', isHandle: isTaskHandle, limit: MAX_FILE_BYTES },
+  roots: { extension: '.json', isHandle: isRootHandle, limit: MAX_FILE_BYTES },
+  claims: { extension: '.json.starting', isHandle: isTaskHandle, limit: 1024 },
+} satisfies Record<string, RecordFiles>;
 
 /** Which of the old folders a file is in. */
 export type LegacyFolder = 'sessions' | 'delegations' | 'delegations/roots' | 'history';

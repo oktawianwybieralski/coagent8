@@ -1,5 +1,6 @@
 'use strict';
 
+require('../helpers/open-state.cjs');
 /** Removing expired sessions before a turn is housekeeping: its failure is a warning, not the end of the turn. */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');

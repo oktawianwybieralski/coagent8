@@ -1,10 +1,10 @@
+require('../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const fsp = require('node:fs/promises');
 const { spawn } = require('node:child_process');
 // The Slack prefix is joined at run time, so the source holds no literal token that GitHub
 // push protection reports (FEEDBACK-060j).
@@ -13,15 +13,8 @@ const SLACK_BOT = ['xo', 'xb-'].join('');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-sessions-history-'));
 process.env.coagent8_DIR = tempDir;
 
-const {
-  createHistoryWriter,
-  sessionHistory,
-  getHistory,
-  clearHistoryCache,
-  invalidateHistoryCache,
-  deleteHistory,
-} = require('../../src/sessions/history/index.ts');
-const { createSession, closeSession } = require('../../src/sessions/session.ts');
+const { createHistoryWriter, sessionHistory, getHistory } = require('../../src/sessions/history/index.ts');
+const { createSession } = require('../../src/sessions/session.ts');
 const { ageHistory, damageFirstEvent, hasHistory, storedHistoryText } = require('../helpers/records.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
@@ -252,107 +245,6 @@ test('pagination is deterministically indexed by event sequence', async () => {
   const page3 = await sessionHistory(sess.sessionHandle, tempDir, page2.nextCursor, 3);
   assert.equal(page3.events.length, 2);
   assert.equal(page3.nextCursor, null, 'No next cursor on final page');
-});
-
-test('sessionHistory uses binary search pagination and in-memory cache', async () => {
-  clearHistoryCache();
-  const testDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'coagent8-perf-history-'));
-  const session = await createSession('codex', testDir);
-  const handle = session.sessionHandle;
-
-  const writer = createHistoryWriter(handle, testDir, 'codex', 'turn-1');
-  writer.accept({ type: 'user_message', text: 'Generate performance events' });
-  for (let i = 0; i < 20; i++) {
-    writer.accept({ type: 'status', message: `Step ${i} completed` });
-  }
-  writer.accept({ type: 'assistant_message', messageId: 'm1', text: 'All operations finished successfully.' });
-  writer.accept({ type: 'turn_finished', status: 'completed' });
-  await writer.flush();
-
-  // Page 1: fetch first 10 events
-  const page1 = await sessionHistory(handle, testDir, undefined, 10);
-  assert.equal(page1.events.length, 10);
-  assert.ok(page1.nextCursor, 'Cursor provided for next page');
-
-  // Page 2: fetch next 10 events via cursor
-  const page2 = await sessionHistory(handle, testDir, page1.nextCursor, 10);
-  assert.equal(page2.events.length, 10);
-  assert.notEqual(page1.events[0].sequence, page2.events[0].sequence);
-
-  // In-memory cache should fulfill getHistory rapidly
-  const cachedHistory = await getHistory(handle);
-  assert.ok(cachedHistory);
-  assert.equal(cachedHistory.sessionHandle, handle);
-
-  // Invalidation
-  invalidateHistoryCache(handle);
-  clearHistoryCache();
-
-  await deleteHistory(handle, testDir);
-  await closeSession(handle, testDir);
-  await fsp.rm(testDir, { recursive: true, force: true });
-});
-
-test('getHistory returns defensive copies protecting cached snapshots from mutation', async () => {
-  clearHistoryCache();
-  const testDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'coagent8-perf-defensive-'));
-  const session = await createSession('codex', testDir);
-  const handle = session.sessionHandle;
-
-  const writer = createHistoryWriter(handle, testDir, 'codex', 'turn-1');
-  writer.accept({ type: 'user_message', text: 'Immutable cache test' });
-  writer.accept({ type: 'error', error: { code: 'CLI_NOT_FOUND', message: 'Original error', retryable: false } });
-  writer.accept({ type: 'turn_finished', status: 'completed' });
-  await writer.flush();
-
-  const h1 = await getHistory(handle);
-  assert.ok(h1);
-  const originalLength = h1.events.length;
-
-  // Mutate existing events and nested error objects in returned snapshot
-  h1.events[0].text = 'MUTATED_USER_MESSAGE';
-  h1.events[0].sequence = 8888;
-  if (h1.events[1].type === 'error' && h1.events[1].error) {
-    h1.events[1].error.message = 'MUTATED_ERROR_MESSAGE';
-  }
-
-  // Push new event into returned array and alter sequence counter
-  h1.events.push({
-    schemaVersion: 1,
-    eventId: 'rogue-id',
-    turnId: 'rogue-turn',
-    sessionHandle: handle,
-    provider: 'codex',
-    sequence: 999,
-    timestamp: new Date().toISOString(),
-    type: 'status',
-    message: 'corrupted',
-  });
-  h1.nextSequence = 1000;
-
-  // Second read from cache should not contain any mutations
-  const h2 = await getHistory(handle);
-  assert.ok(h2);
-  assert.equal(h2.events.length, originalLength);
-  assert.equal(h2.nextSequence, 4);
-  assert.equal(h2.events[0].text, 'Immutable cache test');
-  assert.equal(h2.events[0].sequence, 1);
-  if (h2.events[1].type === 'error' && h2.events[1].error) {
-    assert.equal(h2.events[1].error.message, 'Original error');
-  }
-  assert.ok(!h2.events.some(e => e.eventId === 'rogue-id'));
-
-  // sessionHistory pagination should also return pristine events
-  const page = await sessionHistory(handle, testDir);
-  assert.equal(page.events[0].text, 'Immutable cache test');
-  if (page.events[1].type === 'error' && page.events[1].error) {
-    assert.equal(page.events[1].error.message, 'Original error');
-  }
-
-  clearHistoryCache();
-  await deleteHistory(handle, testDir);
-  await closeSession(handle, testDir);
-  await fsp.rm(testDir, { recursive: true, force: true });
 });
 
 test('history reports byte-limit failures, expires old local files and supports explicit disable', async () => {

@@ -1,3 +1,4 @@
+require('../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,8 +11,7 @@ process.env.coagent8_DIR = tempDir;
 
 const { adapterRegistry } = require('../../src/backends/registry.ts');
 const { executeTask } = require('../../src/execution/controller.ts');
-const { getHistoryDir } = require('../../src/sessions/history/index.ts');
-const { openState, state, usesDatabase } = require('../../src/sessions/state.ts');
+const { state } = require('../../src/sessions/state.ts');
 const { saveConfig } = require('../../src/config.ts');
 const { readResult } = require('../helpers/result.cjs');
 const {
@@ -95,7 +95,6 @@ test('a history that cannot be stored is a warning, and the answer is kept', asy
   const running = Array.from({ length: 10 }, () => sessionRecord({ state: 'running', activePid: process.pid, turnToken: randomUUID() }));
   try {
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
-    await openState();
     for (const record of running) {
       storeRecord(record.sessionHandle, record);
       storeHistory(record.sessionHandle, 10 * 1024 * 1024);
@@ -242,19 +241,7 @@ test('a failed sweep with coagent8_HISTORY=off only warns on stderr and is no hi
     process.env.coagent8_HISTORY = 'off';
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
     const failure = Object.assign(new Error('fixture EIO'), { code: 'EIO' });
-    if (usesDatabase()) {
-      await openState();
-      t.mock.method(state().history, 'prune', async () => Promise.reject(failure));
-    } else {
-      const historyDir = getHistoryDir();
-      fs.mkdirSync(historyDir, { recursive: true });
-      const fsp = require('node:fs/promises');
-      const { readdir } = fsp;
-      t.mock.method(fsp, 'readdir', async (dir, ...rest) => {
-        if (dir === historyDir) throw failure;
-        return readdir(dir, ...rest);
-      });
-    }
+    t.mock.method(state().history, 'prune', async () => Promise.reject(failure));
     let stderr = '';
     t.mock.method(process.stderr, 'write', chunk => ((stderr += chunk), true));
 

@@ -1,5 +1,6 @@
 'use strict';
 
+require('../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const childProcess = require('node:child_process');
@@ -30,15 +31,37 @@ const {
   storedRecord,
   editRecord,
   ageRecord,
-  storedNames,
+  storedHandles,
   claimOf,
   holdRecord,
   interceptWrites,
   isAnyRecordHeld,
 } = require('../helpers/records.cjs');
-const { holdFile } = require('../helpers/file-records.cjs');
+const { inProcessLocks, withFileLock } = require('../../src/storage/lock.ts');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+
+/** Holds the lock of a file, with the same answer as `holdRecord`. */
+async function holdFile(file) {
+  let end;
+  const ended = new Promise(resolve => (end = resolve));
+  let holding;
+  await new Promise((resolve, reject) => {
+    holding = withFileLock(file, () => {
+      resolve();
+      return ended;
+    });
+    holding.catch(reject);
+  });
+  // Whoever waits for the lock in this process replaces the end of its queue.
+  const key = path.resolve(file);
+  const queueEnd = inProcessLocks.get(key);
+  const release = () => {
+    end();
+    return holding;
+  };
+  return Object.assign(release, { isAwaited: () => inProcessLocks.get(key) !== queueEnd });
+}
 
 const DAY = 24 * 3600_000;
 const LONG_AGO = new Date(Date.now() - 30 * DAY);
@@ -168,7 +191,7 @@ test('an update whose record names another live process by the time it is locked
   const session = sessionRecord();
   storeRecord(session.sessionHandle, session);
   const turn = await changedBeforeLock(
-    () => holdRecord(session.sessionHandle),
+    () => holdRecord(),
     () => sessions.acquireSessionTurn(session.sessionHandle),
     () => editRecord(session.sessionHandle, record => Object.assign(record, { state: 'running', activePid: OTHER, turnToken: null })),
   );
@@ -180,7 +203,7 @@ test('an update whose record names another live process by the time it is locked
   storeRecord(root.rootHandle, root);
   const entry = { taskHandle: taskHandle('1'), pid: OTHER, depth: 1, startedAt: new Date().toISOString() };
   const reservation = await changedBeforeLock(
-    () => holdRecord(root.rootHandle),
+    () => holdRecord(),
     () => roots.reserveRootTask(root.rootHandle, { taskHandle: taskHandle('2') }),
     () => editRecord(root.rootHandle, record => record.tasks.push(entry)),
   );
@@ -189,7 +212,7 @@ test('an update whose record names another live process by the time it is locked
 
   const claim = claimOf(taskHandle('4'));
   const start = await changedBeforeLock(
-    () => holdRecord(claim),
+    () => holdRecord(),
     () => tasks.claimTaskRequest(taskHandle('4')),
     () => storeRecord(claim, { pid: OTHER, token: 'theirs' }),
   );
@@ -212,7 +235,7 @@ test('a sweep keeps an old root and an old task that came to life before it lock
   storeRecord(root.rootHandle, root);
   const entry = { taskHandle: taskHandle('1'), pid: OTHER, depth: 1, startedAt: new Date().toISOString() };
   await changedBeforeLock(
-    () => holdRecord(root.rootHandle),
+    () => holdRecord(),
     () => roots.pruneRoots(),
     () => editRecord(root.rootHandle, record => record.tasks.push(entry)),
   );
@@ -222,7 +245,7 @@ test('a sweep keeps an old root and an old task that came to life before it lock
   storeRecord(task.taskHandle, task);
   ageRecord(task.taskHandle, LONG_AGO);
   await changedBeforeLock(
-    () => holdRecord(task.taskHandle),
+    () => holdRecord(),
     () => tasks.pruneTasks(),
     () => {
       editRecord(task.taskHandle, record => Object.assign(record, { state: 'running', serverPid: OTHER, continuedBy: taskHandle('9') }));
@@ -262,6 +285,16 @@ for (const [operation, prepare] of [
   ['cancelling a session', () => restlessSession(handle => sessions.cancelSession(handle))],
   ['starting a turn', () => restlessSession(handle => sessions.acquireSessionTurn(handle, NO_ABORT))],
   ['continuing a task', () => restlessTask(handle => tasks.claimTaskContinuation(handle, SUCCESSOR))],
+  [
+    'reserving on a root',
+    () => {
+      const root = rootRecord();
+      const { rootHandle: handle } = root;
+      const entry = { taskHandle: taskHandle('1'), depth: 1, startedAt: new Date().toISOString() };
+      const store = pid => storeRecord(handle, { ...root, tasks: [{ ...entry, pid }] });
+      return { stored: () => storedRecord(handle), store, call: () => roots.reserveRootTask(handle, { taskHandle: taskHandle('2') }) };
+    },
+  ],
   [
     'claiming a request',
     () => {
@@ -353,7 +386,7 @@ test('one of two claims made at once in this process continues the task', async 
 });
 
 test('a call cancelled while its session is created starts no turn and leaves no session', async () => {
-  const before = storedNames('sessions');
+  const before = storedHandles('sessions');
   const controller = new AbortController();
   let writes = 0;
   const endInterception = interceptWrites(() => {
@@ -368,11 +401,11 @@ test('a call cancelled while its session is created starts no turn and leaves no
     endInterception();
   }
   assert.equal(writes, 1, 'the record was created, and no turn was written into it');
-  assert.deepEqual(storedNames('sessions'), before);
+  assert.deepEqual(storedHandles('sessions'), before);
 });
 
 test('a write of a new session that fails once the caller gave up is reported as the end of the call', async () => {
-  const before = storedNames('sessions');
+  const before = storedHandles('sessions');
   const controller = new AbortController();
   const endInterception = interceptWrites(() => {
     controller.abort();
@@ -387,7 +420,7 @@ test('a write of a new session that fails once the caller gave up is reported as
   } finally {
     endInterception();
   }
-  assert.deepEqual(storedNames('sessions'), before);
+  assert.deepEqual(storedHandles('sessions'), before);
 });
 
 /** Lets the first read that finds a turn of this process fail, which is the one right after the turn was acquired. */
@@ -410,7 +443,7 @@ for (const { name, error, isThrown } of [
 ]) {
   test(`when the read right after a turn was acquired ${name}, the turn is given back and a new session is discarded`, async t => {
     const { sessionHandle } = await sessions.createSession('codex', tempDir);
-    const before = storedNames('sessions');
+    const before = storedHandles('sessions');
     for (const handle of [sessionHandle, null]) {
       const assertFailed = failReadOfTurn(t, error);
       const acquired = sessions.acquireAndResolveSession(handle, 'codex', tempDir);
@@ -418,7 +451,7 @@ for (const { name, error, isThrown } of [
       else assert.match((await acquired).error, /could not be read.*turn was given back/);
       assertFailed();
       t.mock.restoreAll();
-      assert.deepEqual(storedNames('sessions'), before);
+      assert.deepEqual(storedHandles('sessions'), before);
     }
     const { state: step, activePid, turnToken, turnCount } = storedRecord(sessionHandle);
     assert.deepEqual([step, activePid, turnToken, turnCount], ['idle', null, null, 0]);

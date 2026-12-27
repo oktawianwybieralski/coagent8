@@ -30,7 +30,7 @@ const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'co
 const environment = { ...process.env };
 test.after(() => {
   closeState();
-  for (const name of ['coagent8_DIR', 'COAGENT8_TEST_STATE']) {
+  for (const name of ['coagent8_DIR']) {
     if (environment[name] === undefined) delete process.env[name];
     else process.env[name] = environment[name];
   }
@@ -66,7 +66,7 @@ async function createTwice(prepare = () => {}) {
   const first = readIntent(data.dataDir).id;
   await exportState(data);
   await migrate(data, { isAfterExport: true, bounds: { quietMs: 0 } });
-  await useState(data.dataDir, 'database');
+  await useState(data.dataDir);
   return { ...data, first, id: readIntent(data.dataDir).id };
 }
 
@@ -290,7 +290,7 @@ test('what a killed write left goes as well, and is named when nothing says whos
 test('a copy that was deleted is not named as one that stays, also beside the fence of another own migration', async () => {
   const data = createCase(newRoot());
   await restoreFirst(data);
-  await useState(data.dataDir, 'database');
+  await useState(data.dataDir);
   const { text, isError } = await closeWithHistory();
   assert.equal(isError, false, text);
   assert.deepEqual(copiesOf(data.dataDir), []);
@@ -310,7 +310,7 @@ test('the folders of an export that was taken back are searched as well', async 
 test('a file that is no fence at the sessions folder does not keep the copies', async () => {
   const data = createCase(newRoot());
   await migrate(data);
-  await useState(data.dataDir, 'database');
+  await useState(data.dataDir);
   fs.writeFileSync(data.folders.sessions, 'no fence');
   const { text, isError } = await closeWithHistory();
   assert.equal(isError, false, text);

@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import {
   SessionRecord,
   SessionResult,
@@ -17,18 +16,19 @@ import {
   type ExecutionProfile,
   type TaskRole,
 } from '../contracts/index.js';
-import { pruneHistoryDirectory, invalidateHistoryCache } from './history/index.js';
+import { getDataDir } from '../paths.js';
+import { pruneHistoryDirectory } from './history/index.js';
 import { canonicalPath } from '../workspace/identity.js';
 import { sanitizeHandle } from './identity.js';
 import { redactDiagnostic } from '../security/index.js';
-import { getSessionsDir, isProcessAlive, isRecordedProcessAlive, ownProcessIdentity, getSessionFilePath } from './activity.js';
+import { isProcessAlive, isRecordedProcessAlive, ownProcessIdentity } from './activity.js';
 import { DamagedRecordError, type StoredEntry } from './record-store.js';
-import { eachRecord, sweepRecords, type RecordFailure } from './record-sweep.js';
+import { sweepRecords } from './record-sweep.js';
 import { askNow, recordedProcessAlive, updateRecord, type ProcessAnswers, type RecordChange, type RecordWait } from './record-update.js';
 import { normalizeReviewEffort, parseSession } from './session-record.js';
 import { openState, state } from './state.js';
 
-export { getSessionsDir, isProcessAlive, isRecordedProcessAlive, getSessionFilePath };
+export { isProcessAlive, isRecordedProcessAlive };
 
 export const DEFAULT_SESSION_TTL_MS = 2 * 3600 * 1000;
 /** Upper bound on how far past the anchor timestamp a rate-limit `resumeAfter` extends retention (#330). */
@@ -274,41 +274,15 @@ export async function createSession(
   return s;
 }
 
-/** How long a look for a live session is repeated while a record cannot be read, and the pause between. */
-const UNREAD_RETRY_MS = 1000;
-const UNREAD_PAUSE_MS = 25;
-
-/** The valid records for which `matches` is true, and those that could not be read, each of which can be one as well. */
-function findSessions(matches: (s: SessionRecord) => boolean): { found: SessionRecord[]; unread: RecordFailure[] } {
-  const found: SessionRecord[] = [];
-  const failures = eachRecord(state().sessions.entries(), ({ handle, read }) => {
-    const s = parseSession(read(), handle);
-    if (s && matches(s)) found.push(s);
-  });
-  // Nobody can continue a record whose content is damaged.
-  const unread = failures.filter(({ error }) => !(error instanceof DamagedRecordError) || error.refusedCode !== undefined);
-  return { found, unread };
-}
-
-/** Refuses to take sessions that cannot be read for none: a second turn could then run in the same CLI session. */
-function unreadSessions(unread: readonly RecordFailure[]): ToolError {
-  return new ToolError(
-    'PROTOCOL_ERROR',
-    `${unread.map(({ error }) => error.message).join(' ')} ${unread.length > 1 ? 'One of these session records' : 'This session record'} could be the live one of the CLI session to continue, so nothing was started. Try again shortly, or check the permissions of the file.`,
-    { cause: unread[0].error },
-  );
-}
-
 /**
  * The record under which a `delegate` turn continues a CLI's own session: a live one of that session, or
  * a new one when there is none. The look and the creation are one change, so servers that call this at
- * once get the same record, and its turn lease keeps their turns apart. While none is found and a record
- * cannot be read, the look is repeated for a short time, without the lock in between.
+ * once get the same record, and its turn lease keeps their turns apart. Nobody can continue a damaged record, so
+ * one counts for none.
  * @param nativeSessionId - The CLI's id of its session.
  * @param known - What a new record says of that session from its first write on.
  * @returns The record, one with a running turn first, and whether this call created it.
- * @throws What {@link updateRecord} throws, and `PROTOCOL_ERROR` when a record that could be the live one
- * stays unreadable; nothing is stored then.
+ * @throws What {@link updateRecord} throws; nothing is stored then.
  */
 export async function continueNativeSession(
   backend: string,
@@ -321,28 +295,24 @@ export async function continueNativeSession(
   const complete = parseSession({ ...fresh, ...known }, sessionHandle);
   if (!complete) throw new Error('Invalid native session.');
   await openState();
-  const isOfNative = (s: SessionRecord) =>
-    s.threadId === nativeSessionId && s.backend === backend && canonicalPath(s.workspace) === complete.workspace;
-  type Look = { session: SessionRecord; created: boolean } | { unread: RecordFailure[] };
-  const retryUntil = performance.now() + UNREAD_RETRY_MS;
-  for (;;) {
-    const look = await updateRecord<ReturnType<typeof findSessions>, SessionRecord, Look>({
-      place: state().sessions.place(sessionHandle, JSON.stringify([backend, complete.workspace, nativeSessionId])),
-      read: () => findSessions(isOfNative),
-      // Asked whatever the time says: a record can pass its lifetime before `change` judges it.
-      processes: ({ found }, answers) => found.forEach(s => active(s, answers)),
-      change: ({ found, unread }, answers) => {
-        const live = found.filter(s => isUsable(s, answers));
-        const session = live.find(s => active(s, answers)) ?? live[0];
-        if (session) return { result: { session, created: false } };
-        if (unread.length) return { result: { unread } };
-        return { write: complete, result: { session: complete, created: true } };
-      },
-    });
-    if ('session' in look) return look;
-    if (performance.now() >= retryUntil) throw unreadSessions(look.unread);
-    await delay(UNREAD_PAUSE_MS);
-  }
+  const isOfNative = (s: SessionRecord | null): s is SessionRecord =>
+    s !== null && s.threadId === nativeSessionId && s.backend === backend && canonicalPath(s.workspace) === complete.workspace;
+  return updateRecord<SessionRecord[], SessionRecord, { session: SessionRecord; created: boolean }>({
+    place: state().sessions.place(sessionHandle),
+    read: () =>
+      state()
+        .sessions.entries()
+        .map(({ handle, read }) => toSession(handle, read))
+        .filter(isOfNative),
+    // Asked whatever the time says: a record can pass its lifetime before `change` judges it.
+    processes: (found, answers) => found.forEach(s => active(s, answers)),
+    change: (found, answers) => {
+      const live = found.filter(s => isUsable(s, answers));
+      const session = live.find(s => active(s, answers)) ?? live[0];
+      if (session) return { result: { session, created: false } };
+      return { write: complete, result: { session: complete, created: true } };
+    },
+  });
 }
 
 /** Removes the record of a session whose first turn did not start. */
@@ -506,7 +476,6 @@ export async function closeSession(
   });
   if (!locked.ok) throw locked.cause ?? new Error(locked.error);
   if (locked.data) {
-    invalidateHistoryCache(handle);
     // Closing succeeded; reclaiming history space is maintenance and only reported.
     try {
       await pruneHistoryDirectory(options.keepHistory ? { keep: handle } : {});
@@ -753,10 +722,7 @@ async function sweepExpiredSessions(): Promise<void> {
       place: sessions.place(handle),
       read: () => readRecord(handle),
       processes: (s, answers) => void (s && active(s, answers)),
-      change: (s, answers) =>
-        s && isSessionIdleExpired(s, answers)
-          ? { remove: true, result: undefined, stored: () => invalidateHistoryCache(handle) }
-          : { result: undefined },
+      change: (s, answers) => ({ remove: s !== null && isSessionIdleExpired(s, answers), result: undefined }),
     });
   };
   await sweepRecords(sessions.entries(), removeIfExpired, isStoreFailure);
@@ -766,7 +732,7 @@ let lastPrunedDir = '',
   pruning: Promise<void> | undefined;
 export async function pruneExpiredSessions(force = false): Promise<void> {
   await openState();
-  const dir = getSessionsDir();
+  const dir = getDataDir();
   if (pruning) {
     await pruning;
     if (dir === lastPrunedDir) return;

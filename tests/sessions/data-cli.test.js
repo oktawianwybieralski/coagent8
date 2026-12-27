@@ -9,7 +9,7 @@ const path = require('node:path');
 const { runDataCli } = require('../../src/sessions/data-cli.ts');
 const { BACKUP_DAYS } = require('../../src/sessions/migration/fence.ts');
 const { redactHomePath } = require('../../src/security/redaction.ts');
-const { DATABASE_FILE } = require('../../src/storage/database.ts');
+const { DATABASE_FILE, openDatabase } = require('../../src/storage/database.ts');
 const {
   SESSIONS,
   ageFolders,
@@ -27,14 +27,11 @@ const { sessionRecord } = require('../helpers/records.cjs');
 const { startWorker } = require('../helpers/worker.cjs');
 
 const COMMAND = path.join(__dirname, '../fixtures/storage/interrupted-command.cjs');
+const WORKER = path.join(__dirname, '../fixtures/migration/migrate-worker.cjs');
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-data-cli-')));
 const sessionsBefore = process.env.coagent8_SESSIONS_DIR;
-const stateBefore = process.env.COAGENT8_TEST_STATE;
-process.env.COAGENT8_TEST_STATE = 'sqlite';
 test.beforeEach(() => delete process.env.coagent8_SESSIONS_DIR);
 test.after(() => {
-  if (stateBefore === undefined) delete process.env.COAGENT8_TEST_STATE;
-  else process.env.COAGENT8_TEST_STATE = stateBefore;
   if (sessionsBefore !== undefined) process.env.coagent8_SESSIONS_DIR = sessionsBefore;
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
@@ -148,6 +145,37 @@ test('the sessions of another folder are named before and after they are read, a
   const exported = (await run('export', '--to-0.8', `--data-dir=${dataDir}`)).out;
   const all = `All sessions are in ${redactHomePath(folders.sessions)}. Remove coagent8_SESSIONS_DIR and coagent8_SESSIONS from every client before you start 0.8. Otherwise 0.8 goes on in ${shown}, and a later migration does not read that folder again.`;
   assert.ok(exported.includes(all), exported);
+});
+
+test('the export names a variable that leads 0.8 away from the exported sessions, also when that folder was never read', async () => {
+  const { dataDir, folders } = newCase();
+  const missing = path.join(root, `case-${cases}`, 'missing');
+  process.env.coagent8_SESSIONS_DIR = missing;
+  await run('migrate', '--apply', `--data-dir=${dataDir}`);
+  assert.deepEqual(readIntent(dataDir).others, []);
+  const { out } = await run('export', '--to-0.8', `--data-dir=${dataDir}`);
+  const all = `All sessions are in ${redactHomePath(folders.sessions)}. Remove coagent8_SESSIONS_DIR and coagent8_SESSIONS from every client before you start 0.8. Otherwise 0.8 goes on in ${redactHomePath(missing)}, where these sessions are missing.`;
+  assert.ok(out.includes(all), out);
+
+  const own = newCase();
+  process.env.coagent8_SESSIONS_DIR = own.folders.sessions;
+  await run('migrate', '--apply', `--data-dir=${own.dataDir}`);
+  assert.doesNotMatch((await run('export', '--to-0.8', `--data-dir=${own.dataDir}`)).out, /coagent8_SESSIONS/);
+});
+
+test('an interrupted export is named with the command that completes it', async t => {
+  const data = newCase();
+  await migrate(data);
+  const worker = await startWorker(t, WORKER);
+  await assert.rejects(worker.call('migrate', { ...data, isExport: true, killAfter: 20 }), /the worker ended/);
+  // A command that only reads opens the database directly; a call of a server asks the migration first.
+  for (const open of [() => openDatabase(data.dataDir, { readOnly: true }), () => migrate(data)]) {
+    const { message } = await open().then(assert.fail, err => err);
+    assert.ok(message.includes(`'coagent8 data export --to-0.8 --data-dir="${data.dataDir}"'`), message);
+  }
+  const { code, err } = await run('export', '--to-0.8', `--data-dir=${data.dataDir}`);
+  assert.deepEqual([code, err], [0, '']);
+  assert.equal(readIntent(data.dataDir).state, 'exported');
 });
 
 test('the printed command names the data directory and can be run as it is, also below the home folder', async t => {

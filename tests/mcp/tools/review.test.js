@@ -1,3 +1,4 @@
+require('../../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { withAnswerLanguage } = require('../../../src/execution/controller.ts');
@@ -13,6 +14,7 @@ const { adapterRegistry } = require('../../../src/backends/registry.ts');
 require('../../../src/execution/controller.ts').composeExecutionCancellation();
 const { handleReview } = require('../../../src/mcp/tools/review.tool.ts');
 const { saveConfig } = require('../../../src/config.ts');
+const { storeRecord } = require('../../helpers/records.cjs');
 const { readResult } = require('../../helpers/result.cjs');
 const { awaitBeforeCallSettles } = require('../../helpers/wait.cjs');
 const { collectReviewInput } = require('../../../src/review/input.ts');
@@ -1054,7 +1056,6 @@ test('a large async review runs in one turn, is charged once, continues in its s
   const { stopActiveDelegations } = require('../../../src/execution/delegation.ts');
   const { readTask } = require('../../../src/sessions/tasks.ts');
   const { readRoot } = require('../../../src/sessions/roots.ts');
-  const { atomicWrite } = require('../../../src/storage/lock.ts');
   const { randomUUID } = require('node:crypto');
   const { setTimeout: delay } = require('node:timers/promises');
 
@@ -1152,12 +1153,11 @@ test('a large async review runs in one turn, is charged once, continues in its s
     assert.equal(root.tasks[0].sessionHandle, started.structuredContent.sessionHandle);
 
     // 2. Continuing the completed review in its session stays on the original root and uses grace.
-    const rootFile = path.join(process.env.coagent8_DIR, 'delegations', 'roots', `${finished.rootHandle}.json`);
     const at = minutesAgo => new Date(Date.now() - minutesAgo * 60_000).toISOString();
     const seeded = readRoot(finished.rootHandle);
     seeded.tasks[0].startedAt = at(20);
     seeded.tasks[0].endedAt = at(9); // 11m running time -> past 10m maxMinutes, 4m left in 5m grace
-    await atomicWrite(rootFile, JSON.stringify(seeded));
+    storeRecord(finished.rootHandle, seeded);
 
     const continued = await handleReview(
       'review',

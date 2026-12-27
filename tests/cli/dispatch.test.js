@@ -464,27 +464,9 @@ test('CLI-FIRST-001b1/001c/001d/001e: none of --help, --version, bare TTY, mcp, 
   }
 });
 
-test('data is a command only where the database is in use; otherwise it is answered as any unknown one', async t => {
-  const before = process.env.COAGENT8_TEST_STATE;
-  t.after(() => {
-    if (before === undefined) delete process.env.COAGENT8_TEST_STATE;
-    else process.env.COAGENT8_TEST_STATE = before;
-  });
-  const run = async options => {
-    const harness = createHarness(options);
-    const code = await runCli(['data', 'migrate'], harness.streams, harness.deps);
-    return { code, harness };
-  };
-  delete process.env.COAGENT8_TEST_STATE;
-  assert.doesNotMatch(formatRootHelp(), /data /);
-  const typed = await run({ stdinTTY: true, stdoutTTY: true });
-  assert.deepEqual([typed.code, typed.harness.setupLoaded], [2, false]);
-  assert.match(typed.harness.streams.stderr.output, /Unknown command or option 'data'/);
-  const piped = await run();
-  assert.deepEqual([piped.harness.servedStdio, piped.harness.setupLoaded], [true, false]);
-
-  process.env.COAGENT8_TEST_STATE = 'sqlite';
+test('data is a command that is listed in the help', async () => {
   assert.match(formatRootHelp(), /data migrate \[--apply\]/);
-  const used = await run();
-  assert.deepEqual([used.harness.servedStdio, used.harness.setupLoaded], [false, true]);
+  const harness = createHarness();
+  await runCli(['data', 'migrate'], harness.streams, harness.deps);
+  assert.deepEqual([harness.servedStdio, harness.setupLoaded], [false, true]);
 });

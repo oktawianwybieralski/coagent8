@@ -2,8 +2,8 @@
  * What the history of sessions needs from the place it is kept in.
  *
  * @remarks
- * A store keeps the events it is given: they are redacted before, and it numbers and dates them. Every
- * store combines the parts of a streamed message in the same way, so readers see the same events.
+ * A store keeps the events it is given: they are redacted before, and it numbers and dates them. It combines the
+ * parts of a streamed message.
  *
  * @packageDocumentation
  */
@@ -17,14 +17,13 @@ import type { History, HistoryTurn } from './types.js';
 export type ToolStarted = Extract<ConversationEvent, { type: 'tool_started' }>;
 
 /**
- * Stores events of a turn in their order. The first call also removes what has expired.
- * @param events - An `assistant_delta` continues the message with its id; an `assistant_message` or
- * `turn_finished` replaces the one of the same turn.
- * @param isStreaming - More parts of a message are likely to follow soon.
+ * Stores events of a turn in their order. The first call also removes what has expired of other sessions.
+ * @param events - An `assistant_delta` continues the message with its id; an `assistant_message` replaces
+ * the one with its id in the same turn, a `turn_finished` the one of its turn.
  * @param wait - Bounds the wait for access to the history; a later wait of the same write can be outside of it.
- * @throws When a size limit is reached, or the events cannot be stored. Some or all of them can be stored then.
+ * @throws When a size limit is reached, or the events cannot be stored.
  */
-export type HistoryAppender = (events: AdapterEvent[], isStreaming: boolean, wait?: RecordWait) => Promise<void>;
+export type HistoryAppender = (events: AdapterEvent[], wait?: RecordWait) => Promise<void>;
 
 /** What a removal of old histories spares, and how long it may wait. */
 export interface PruneOptions {
@@ -38,7 +37,7 @@ export interface PruneOptions {
 export interface HistoryStore {
   /**
    * The history of a session, or null when there is none.
-   * @param range - The events the caller needs; a store may give more.
+   * @param range - The events the caller needs; there can be more.
    */
   read(handle: string, range?: HistoryPageRange): Promise<History | null>;
   /**

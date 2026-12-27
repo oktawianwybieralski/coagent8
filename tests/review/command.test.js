@@ -1,5 +1,6 @@
 'use strict';
 
+require('../helpers/open-state.cjs');
 /**
  * #282: the reviewer gets the change the way a person would ask for it in a chat. The prompt holds
  * no diff text and no diff file: it names the Git command that shows the change where the reviewer

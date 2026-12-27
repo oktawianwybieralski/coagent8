@@ -1,5 +1,6 @@
 'use strict';
 
+require('../helpers/open-state.cjs');
 /**
  * EXEC-001-T02b: Controller phase timing instrumentation tests.
  *

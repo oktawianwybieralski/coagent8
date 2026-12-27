@@ -454,7 +454,7 @@ export async function claimTaskRequest(handle: string): Promise<() => Promise<vo
     try {
       return (claims.read(handle) ?? null) as RequestClaim | null;
     } catch (err) {
-      // One that cannot be read or parsed, also when the system refuses the read, counts as one without an owner.
+      // A damaged claim counts as one without an owner.
       if (err instanceof DamagedRecordError) return {};
       throw err;
     }
@@ -651,9 +651,9 @@ function storedTask(handle: string, read: () => unknown): DelegationTask | null 
   return task;
 }
 
-function readStoredTask(handle: string): DelegationTask | null {
+function readStoredTask(handle: string, read = () => state().tasks.read(handle)): DelegationTask | null {
   assertTaskHandle(handle);
-  return storedTask(handle, () => state().tasks.read(handle));
+  return storedTask(handle, read);
 }
 
 /** A stored record as readers see it: a running one of a dead server is `interrupted`. */
@@ -665,19 +665,20 @@ function asShown<T extends ListedTask>(task: T, answers: ProcessAnswers = askNow
 /**
  * Reads a task record.
  * @param handle - The task handle.
+ * @param read - Gives the stored value (default: the one in the open state).
  * @returns The record, or null when there is none. A running record of a dead server reads as
  * `interrupted`: the worker ended with its server, and partial changes stay for inspection.
- * @throws `PROTOCOL_ERROR` for a record without an end note that is damaged or that the system refuses to
- * read, `INPUT_LIMIT` for a malformed handle.
+ * @throws `PROTOCOL_ERROR` for a damaged record without an end note, `INPUT_LIMIT` for a malformed handle, and what
+ * `read` throws when the store cannot be used.
  */
-export function readTask(handle: string): DelegationTask | null {
-  const task = readStoredTask(handle);
+export function readTask(handle: string, read?: () => unknown): DelegationTask | null {
+  const task = readStoredTask(handle, read);
   return task && asShown(task);
 }
 
 /**
  * The state of one task among several, whose report an unreadable record must not prevent.
- * @returns `unreadable` for a record that is damaged or cannot be read, undefined when there is none.
+ * @returns `unreadable` for a damaged record, undefined when there is none.
  * @throws `INPUT_LIMIT` for a malformed handle.
  */
 export function readTaskState(handle: string): TaskState | 'unreadable' | undefined {

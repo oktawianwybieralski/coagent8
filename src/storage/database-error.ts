@@ -7,6 +7,7 @@
  * @packageDocumentation
  */
 
+import path from 'node:path';
 import { ToolError, type ErrorCode } from '../contracts/error.js';
 import { MIN_NODE_VERSION, MIN_SQLITE_VERSION } from '../contracts/node-requirement.js';
 
@@ -70,7 +71,7 @@ export function olderDatabase(file: string, version: number): DatabaseError {
 export function retiredDatabase(file: string): DatabaseError {
   return new DatabaseError(
     'retired',
-    `An export to an older version of CoAgent8 has taken the database "${file}" out of use. If the export has finished, continue with that older version. If it still runs or was taken back, wait for its end and try again. If it was interrupted, repeat it.`,
+    `An export to an older version of CoAgent8 has taken the database "${file}" out of use. While the export runs, neither version can use the data: wait for its end. If it succeeded, continue with that older version. If it failed and was taken back, try again. If it was interrupted, repeat it with 'coagent8 data export --to-0.8 --data-dir="${path.dirname(file)}"'.`,
   );
 }
 
@@ -122,7 +123,7 @@ export function fullDatabase(file: string, cause?: unknown): DatabaseError {
 export function networkDatabase(file: string, filesystem: string): DatabaseError {
   return new DatabaseError(
     'network',
-    `The CoAgent8 database "${file}" would be in a network directory (${filesystem}), where several servers can damage it. Set coagent8_DIR to a directory on a local disk.`,
+    `The CoAgent8 database "${file}" would be in a network directory (${filesystem}), where several servers can damage it. Set coagent8_DIR to a directory on a local disk; to keep the sessions so far, close all clients and copy this directory there first.`,
   );
 }
 

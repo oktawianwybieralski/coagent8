@@ -8,7 +8,6 @@ const path = require('node:path');
 const { diskState } = require('../helpers/legacy-folders.cjs');
 const {
   SESSIONS,
-  TASK,
   assertMigrated,
   contentsOf,
   createCase,
@@ -20,6 +19,8 @@ const {
   readIntent,
   rowsOf,
 } = require('../helpers/migration-case.cjs');
+const { historyAppender, writeRecord } = require('../helpers/old-files.cjs');
+const { sessionRecord } = require('../helpers/records.cjs');
 const { readResult } = require('../helpers/result.cjs');
 const { startStateServer } = require('../helpers/state-server.cjs');
 const { until } = require('../helpers/wait.cjs');
@@ -201,58 +202,38 @@ test('a list of the resources of a retired database has the index alone', async 
   assert.deepEqual(await uris(server), [INDEX]);
 });
 
-for (const mode of ['sync', 'async']) {
-  test(`a turn of a server on the files ends undisturbed beside a new server (${mode})`, async t => {
-    const data = newCase();
-    const place = path.dirname(data.dataDir);
-    const [script, holdFile, startedFile] = ['script.json', 'hold', 'started'].map(name => path.join(place, name));
-    fs.writeFileSync(holdFile, '');
-    fs.writeFileSync(script, JSON.stringify([{ holdFile, startedFile, reply: 'the whole answer' }]));
-    const old = await serve(t, data, { COAGENT8_TEST_STATE: '', CODEX_FIXTURE_TURN_SCRIPT: script });
-    const turn = old.consult({ backend: 'codex', mode });
-    await until(
-      () => fs.existsSync(startedFile),
-      30_000,
-      () => 'the turn',
-    );
-    const [activity] = activityIn(data.dataDir);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(data.dataDir, 'activity', activity), 'utf8')).storage, 'files-0.8');
+test('a call during the turn of a server of 0.8 is refused, and the next one after it finds the turn', async t => {
+  const data = newCase();
+  const handle = `syn_sess_${'e'.repeat(24)}`;
+  const activity = path.join(data.dataDir, 'activity', 'old-server.json');
+  const turn = { handle, workspace: root, provider: 'codex', turnId: 'turn-1' };
+  const append = historyAppender(data.dataDir, turn);
+  const store = more => writeRecord(data.dataDir, handle, sessionRecord({ sessionHandle: handle, workspace: root, ...more }));
+  // The server of 0.8 is this process.
+  store({ state: 'running', activePid: process.pid });
+  append([{ type: 'user_message', text: 'a question' }], false);
+  fs.mkdirSync(path.dirname(activity), { recursive: true });
+  fs.writeFileSync(activity, JSON.stringify({ pid: process.pid, identity: null, active: 1, updatedAt: Date.now(), storage: 'files-0.8' }));
 
-    const server = await serve(t, data, { COAGENT8_FIXTURE_BOUNDS: JSON.stringify({ workMs: 400, quietMs: 50, pollMs: 20 }) });
-    const started = performance.now();
-    const refused = await server.consult();
-    assert.ok(performance.now() - started >= 390, 'it waited');
-    assert.equal(readResult(refused).error.code, 'SESSION_BUSY');
-    assert.match(textOf(refused), /Nothing was changed\. Wait until this work ends, or close the MCP client that runs it, and try again\./);
-    assert.equal(server.turnStarted(), false);
-    assert.equal(hasDatabase(data.dataDir), false);
+  const server = await serve(t, data, { COAGENT8_FIXTURE_BOUNDS: JSON.stringify({ workMs: 400, quietMs: 50, pollMs: 20 }) });
+  const started = performance.now();
+  const refused = await server.consult();
+  assert.ok(performance.now() - started >= 390, 'it waited');
+  assert.equal(readResult(refused).error.code, 'SESSION_BUSY');
+  assert.match(textOf(refused), /Nothing was changed\. Wait until this work ends, or close the MCP client that runs it, and try again\./);
+  assert.equal(server.turnStarted(), false);
+  assert.equal(hasDatabase(data.dataDir), false);
 
-    fs.rmSync(holdFile);
-    const answer = await turn;
-    assertWorks(answer);
-    if (mode === 'sync') assert.equal(readResult(answer).answer, 'the whole answer');
-    await until(
-      () => activityIn(data.dataDir).length === 0,
-      30_000,
-      () => 'the end of the work',
-    );
-    const records = folder =>
-      fs
-        .readdirSync(folder)
-        .filter(name => name.endsWith('.json'))
-        .map(name => JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8')));
-    const session = records(data.folders.sessions).find(({ sessionHandle }) => !SESSIONS.includes(sessionHandle));
-    assert.equal(session.turnCount, 1);
-    const task = records(data.folders.delegations).find(({ taskHandle }) => taskHandle !== TASK);
-    if (mode === 'async') assert.deepEqual([task.state, /the whole answer/.test(task.result.text)], ['completed', true]);
-    await old.end();
-
-    assertWorks(await server.list());
-    await server.end();
-    const rows = rowsOf(data.dataDir);
-    assert.deepEqual(JSON.parse(rows.sessions.find(({ handle }) => handle === session.sessionHandle).record), session);
-    if (mode === 'async') assert.ok(rows.tasks.some(({ handle }) => handle === task.taskHandle));
-    // The history of the case is older than 7 days, so the turn has removed it.
-    assert.equal(rows.history_events.filter(row => JSON.stringify(row).includes('turn_finished')).length, 1);
-  });
-}
+  append([{ type: 'turn_finished', status: 'completed' }], false);
+  store({ turnCount: 1 });
+  fs.rmSync(activity);
+  assertWorks(await server.list());
+  await server.end();
+  const rows = rowsOf(data.dataDir);
+  assert.equal(JSON.parse(rows.sessions.find(row => row.handle === handle).record).turnCount, 1);
+  const { id } = rows.history_sessions.find(row => row.handle === handle);
+  assert.deepEqual(
+    rows.history_events.filter(row => row.history_id === id).map(({ type }) => type),
+    ['user_message', 'turn_finished'],
+  );
+});

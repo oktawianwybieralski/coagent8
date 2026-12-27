@@ -88,7 +88,7 @@ export function filePlace(file: string, lock = file): RecordPlace {
   };
 }
 
-/** One change of one record: of a JSON file with its lock (see {@link filePlace}), or at another place. */
+/** One change of one record: of a JSON file with a lock (see {@link filePlace}), or at another place. */
 export type RecordUpdate<R, W extends object, T> = ({ file: string; lock?: string } | { place: RecordPlace }) & {
   /** Reads the record; runs before the lock for the questions, and again under it. */
   read: () => R;

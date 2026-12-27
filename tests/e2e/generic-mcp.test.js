@@ -144,55 +144,6 @@ test('CONSULT-001: consult returns plain advice and NOT_APPLICABLE verdict witho
   await c.waitForExit(5000);
 });
 
-test('STARTUP-001 & SHUTDOWN: graceful shutdown cleanly awaits pending background maintenance', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-shutdown-delay-'));
-  const gateFile = path.join(dir, 'gate');
-  // The maintenance dependency is injected by a test launcher; production has no gate.
-  const c = connectStdio(process.execPath, [path.resolve(__dirname, '../fixtures/gated-maintenance-server.cjs'), gateFile], {
-    env: { ...process.env, coagent8_DIR: dir },
-  });
-  t.after(async () => {
-    try {
-      fs.writeFileSync(gateFile + '.release', 'release');
-    } catch {}
-    await c.cleanup();
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  await c.request('initialize', {
-    protocolVersion: '2025-11-25',
-    capabilities: {},
-    clientInfo: { name: 'ShutdownClient', version: '1.0' },
-  });
-  c.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
-  await c.request('tools/list', {});
-  assert.equal(fs.existsSync(gateFile + '.started'), false, 'connecting and listing tools starts no maintenance');
-  await c.request('tools/call', { name: 'session', arguments: { action: 'list' } });
-
-  // Synchronize with maintenance start signal: wait until gate.started exists
-  const waitStarted = Date.now();
-  while (!fs.existsSync(gateFile + '.started')) {
-    if (Date.now() - waitStarted > 10000) throw new Error('Timed out waiting for maintenance to start');
-    await new Promise(r => setTimeout(r, 20));
-  }
-
-  // Trigger EOF while background maintenance is actively held by gate
-  c.proc.stdin.end();
-
-  // Give shutdown a moment to start processing EOF
-  await new Promise(r => setTimeout(r, 100));
-
-  // Assert process is still alive because it is cleanly awaiting maintenance
-  assert.equal(c.proc.exitCode, null, 'Process must NOT exit while maintenance is held by gate');
-
-  // Now release the gate to let maintenance complete
-  fs.writeFileSync(gateFile + '.release', 'release');
-
-  // Await clean exit
-  await c.waitForExit(5000);
-  assert.equal(c.proc.exitCode, 0, 'Process must exit cleanly with code 0 after maintenance completes');
-});
-
 test('CONSULT-001 & REVIEW: review evaluates State Envelope gate and states the verdict in the footer', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-review-envelope-'));
   execFileSync('git', ['init', '-q'], { cwd: dir, windowsHide: true });

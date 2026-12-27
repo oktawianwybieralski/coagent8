@@ -1,5 +1,6 @@
 'use strict';
 
+require('../helpers/open-state.cjs');
 // A named model with backend auto runs on a backend whose CLI lists it (fixture CLIs; agy
 // lists claude-sonnet-4-6 too, as agy 1.3.1 does).
 const { test } = require('node:test');

@@ -76,8 +76,7 @@ function toRoot(handle: string, read: () => unknown): RootRecord | null {
 /**
  * Reads a root.
  * @returns The record, or null when this data directory has none.
- * @throws `INPUT_LIMIT` for a malformed handle, `PROTOCOL_ERROR` for a record that is damaged
- * or that the system refuses to read.
+ * @throws `INPUT_LIMIT` for a malformed handle, `PROTOCOL_ERROR` for a record that is damaged.
  */
 export function readRoot(handle: string): RootRecord | null {
   assertRootHandle(handle);
@@ -571,7 +570,7 @@ export async function removeUnusedRoot(handle: string): Promise<void> {
 /**
  * The root with a task that `holds`, or null when no root has one.
  * @param sought - Names what is looked for in the error.
- * @throws `PROTOCOL_ERROR` without a match while a root is damaged or cannot be read.
+ * @throws `PROTOCOL_ERROR` without a match while a root is damaged.
  */
 function findRoot(sought: string, holds: (task: RootTask) => boolean): RootRecord | null {
   let found: RootRecord | null = null;
@@ -582,31 +581,17 @@ function findRoot(sought: string, holds: (task: RootTask) => boolean): RootRecor
     if (root?.tasks.some(holds)) found = root;
   });
   if (found || !unread.length) return found;
-  // Severe on purpose: one unread root refuses this lookup of each session or task without a readable root until
-  // it can be read or the user acts. Taking it for no root would start work outside its limits.
-  const refused = unread.filter(({ error }) => error instanceof DamagedRecordError && error.refusedCode).map(({ name }) => name);
-  const damaged = unread.filter(({ name }) => !refused.includes(name)).map(({ name }) => name);
-  const advice = [
-    // The file of a refused read can be healthy, so only the damaged ones are named for deletion.
-    ...(refused.length
-      ? [`The system refused to read ${refused.join(', ')}: try again shortly, or check the permissions of the file.`]
-      : []),
-    ...(damaged.length && roots.directory
-      ? [
-          `If the work of a damaged root is no longer needed, delete its file (${damaged.join(', ')}) in ${redactDiagnostic(roots.directory())} and try again.`,
-        ]
-      : []),
-  ];
-  advice.push(`${advice.length ? 'Or start' : 'Start'} a new task without session_handle and parent_task, restating the work.`);
+  // Severe on purpose: one damaged root refuses this lookup of each session or task without a readable root. Taking it
+  // for no root would start work outside its limits.
   throw new ToolError(
     'PROTOCOL_ERROR',
-    `${unread.map(({ error }) => error.message).join(' ')} The root of ${sought} could be ${unread.length > 1 ? 'one of these' : 'this one'}, and its limits would then be passed. ${advice.join(' ')}`,
+    `${unread.map(({ error }) => error.message).join(' ')} The root of ${sought} could be ${unread.length > 1 ? 'one of these' : 'this one'}, and its limits would then be passed. Start a new task without session_handle and parent_task, restating the work.`,
   );
 }
 
 /**
  * The root that holds a worker session, so a continuation stays under its budget.
- * @throws `PROTOCOL_ERROR` when only a root that cannot be read could hold it.
+ * @throws `PROTOCOL_ERROR` when only a damaged root could hold it.
  */
 export function findRootOfSession(sessionHandle: string): RootRecord | null {
   return findRoot(`session ${sessionHandle.slice(0, 80)}`, task => taskHasSession(task, sessionHandle));
@@ -614,7 +599,7 @@ export function findRootOfSession(sessionHandle: string): RootRecord | null {
 
 /**
  * The root that holds a task.
- * @throws `PROTOCOL_ERROR` when only a root that cannot be read could hold it.
+ * @throws `PROTOCOL_ERROR` when only a damaged root could hold it.
  */
 export function findRootOfTask(taskHandle: string): RootRecord | null {
   return findRoot(`task ${taskHandle.slice(0, 80)}`, task => task.taskHandle === taskHandle);

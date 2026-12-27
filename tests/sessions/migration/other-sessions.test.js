@@ -43,7 +43,7 @@ const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'co
 const environment = { ...process.env };
 test.after(() => {
   closeState();
-  for (const name of ['coagent8_DIR', 'COAGENT8_TEST_STATE', 'coagent8_SESSIONS_DIR']) {
+  for (const name of ['coagent8_DIR', 'coagent8_SESSIONS_DIR']) {
     if (environment[name] === undefined) delete process.env[name];
     else process.env[name] = environment[name];
   }
@@ -108,7 +108,6 @@ test('both folders are read; the own one is moved, and the other one is noted', 
 });
 
 test('no migration, export, preview, summary, delete_history or end of the backups changes the other folder', async () => {
-  process.env.COAGENT8_TEST_STATE = 'sqlite';
   const isMigrated = createSharing();
   await migrate(isMigrated.one);
   const { id } = readIntent(isMigrated.one.dataDir);
@@ -131,7 +130,7 @@ test('no migration, export, preview, summary, delete_history or end of the backu
       'preview after it': () => preview(data),
       doctor: () => dataSummary(dataDir),
       delete_history: async () => {
-        await useState(dataDir, 'database');
+        await useState(dataDir);
         assert.match((await closeWithHistory(HANDLE)).text, /it stays, because other data directories/);
         closeState();
       },
@@ -239,7 +238,7 @@ test('a backup that goes while it is read stops the migration before the publica
   const restore = interceptOperations({
     after: ({ name }) => void (name === 'commit' && fs.rmSync(backup, { recursive: true, force: true })),
   });
-  await assert.rejects(migrate(two).finally(restore), /are only there/);
+  await assert.rejects(migrate(two).finally(restore), /no backup of the folder to read/);
   assert.equal(hasDatabase(two.dataDir), false);
   assert.deepEqual(contentsOf(two.folders), contents);
 });
@@ -249,7 +248,7 @@ for (const action of ['closed', 'removed']) {
     const data = createWithOther();
     const { dataDir, sessionsDir } = data;
     await migrate(data);
-    await useState(dataDir, 'database');
+    await useState(dataDir);
     if (action === 'closed') await handleSession({ action: 'close', session_handle: HANDLE }, process.cwd());
     else await state().sessions.remove(HANDLE);
     const stateNow = () => (state().sessions.has(HANDLE) ? state().sessions.read(HANDLE).state : 'removed');
@@ -262,7 +261,7 @@ for (const action of ['closed', 'removed']) {
     assert.deepEqual([next, others], ['exported', [{ folder: sessionsDir }]]);
     await migrate(data, AGAIN);
     assert.deepEqual(handlesIn(dataDir), action === 'closed' ? [...SESSIONS, OWN] : [OTHER, OWN]);
-    await useState(dataDir, 'database');
+    await useState(dataDir);
     assert.equal(stateNow(), action);
     closeState();
   });
@@ -311,7 +310,7 @@ test('a damaged copy of a session is taken only when no folder has a valid one',
       [THIRD, 'damaged', (WRITTEN_AT + 1) * 1000],
     ].sort(),
   );
-  await useState(dataDir, 'database');
+  await useState(dataDir);
   const { sessions } = state();
   assert.deepEqual([sessions.read(HANDLE).model, sessions.read(OTHER).model], ['other', 'own']);
   assert.throws(() => sessions.read(THIRD), { name: 'DamagedRecordError' });
@@ -467,7 +466,7 @@ async function closeWithHistory(handle) {
 /** A migrated case whose database is in use, without the variable. */
 async function createInUse(data = createWithOther()) {
   await migrate(data);
-  await useState(data.dataDir, 'database');
+  await useState(data.dataDir);
   return { ...data, fileOf: handle => path.join(data.sessionsDir, `${handle}.json`) };
 }
 
@@ -513,7 +512,7 @@ test('delete_history names the backup of another data directory, and leaves it',
 async function createReadBefore() {
   const { one, two } = createSharing();
   await migrate(one);
-  await useState(one.dataDir, 'database');
+  await useState(one.dataDir);
   await state().sessions.write(HANDLE, { ...state().sessions.read(HANDLE), model: 'newer' });
   closeState();
   await migrate(two);
@@ -525,12 +524,48 @@ test('delete_history keeps the newer record that an export of another data direc
   const { one, two, record } = await createReadBefore();
   await exportState(one);
   const before = lookAt(two.sessionsDir);
-  await useState(two.dataDir, 'database');
+  await useState(two.dataDir);
   const { text, isError } = await closeWithHistory(HANDLE);
   assert.deepEqual(lookAt(two.sessionsDir), before);
   assert.equal(JSON.parse(fs.readFileSync(record, 'utf8')).model, 'newer');
   assert.equal(isError, true, text);
   assert.ok(text.includes(`${record} (${STAYS})`), text);
+});
+
+test('delete_history names the record in the older backup too, after the other data directory has exported', async () => {
+  const { one, two } = await createReadBefore();
+  const backup = path.join(`${two.sessionsDir}.backup-0.8-${readIntent(one.dataDir).id}`, `${HANDLE}.json`);
+  await exportState(one);
+  await useState(two.dataDir);
+  const { text } = await closeWithHistory(HANDLE);
+  for (const file of [path.join(two.sessionsDir, `${HANDLE}.json`), backup]) {
+    assert.ok(text.includes(`${file} (${STAYS})`), text);
+    assert.equal(fs.existsSync(file), true);
+  }
+});
+
+test('sessions from the backup of another data directory are said to be from there, and nothing advises to delete its files', async () => {
+  const { one, two } = createSharing();
+  await migrate(one);
+  const backup = `${two.sessionsDir}.backup-0.8-${readIntent(one.dataDir).id}`;
+  process.env.coagent8_SESSIONS_DIR = two.sessionsDir;
+  const print = async (...args) => {
+    let out = '';
+    const sink = { write: text => (out += text) };
+    assert.equal(await runDataCli(['migrate', ...args, `--data-dir=${two.dataDir}`], sink, sink), 0, out);
+    return out;
+  };
+  const texts = [await print(), await print('--apply')];
+  for (const [index, verb] of ['will be read', 'were read'].entries()) {
+    const said = `The sessions of ${redactHomePath(two.sessionsDir)} ${verb} from the backup ${redactHomePath(backup)}. `;
+    assert.ok(texts[index].includes(said), texts[index]);
+  }
+  texts.push(await print(), (await dataSummary(two.dataDir)).join('\n'));
+  delete process.env.coagent8_SESSIONS_DIR;
+  for (const text of texts) {
+    assert.match(text, /Another data directory has moved them into its own database, so newer states there are not taken over/);
+    assert.doesNotMatch(text, /Delete them/);
+  }
 });
 
 test('a second migration names the folder that it does not read again, before and after it', async () => {

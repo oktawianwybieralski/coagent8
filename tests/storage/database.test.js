@@ -551,7 +551,7 @@ test('a database of another program, a newer schema and a retired database are r
       isRefusal(
         'retired',
         'PROTOCOL_ERROR',
-        /export to an older version.*has finished, continue with that older version.*still runs or was taken back.*interrupted, repeat it/,
+        /export to an older version.*runs, .*wait for its end.*succeeded, continue with that older version.*taken back, try again.*interrupted, repeat it with 'coagent8 data export/,
       ),
     ],
   ];
