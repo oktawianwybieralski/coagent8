@@ -17,14 +17,7 @@
  * @packageDocumentation
  */
 import crypto from 'node:crypto';
-import {
-  errorCodeOf,
-  terminalStatusOf,
-  ToolError,
-  type ExecutionError,
-  type TaskExecutionResult,
-  type WorkspaceChanges,
-} from '../contracts/index.js';
+import { errorCodeOf, terminalStatusOf, ToolError, type TaskExecutionResult, type WorkspaceChanges } from '../contracts/index.js';
 import {
   MAX_ASYNC_TIMEOUT_MS,
   type BackendReadContext,
@@ -42,7 +35,6 @@ import { cancelSession, getSession } from '../sessions/session.js';
 import { sweepAsHousekeeping } from '../sessions/record-sweep.js';
 import { acquireWriterLease } from '../sessions/writer.js';
 import { createExecutionBudget } from './runtime/budget.js';
-import { truncateToByteLength } from './runtime/stream.js';
 import { jobHelperPath } from './job-helper.js';
 import { withRequiredJobHelper, withWorkerGroups } from './process.js';
 import {
@@ -90,35 +82,15 @@ import { runGit } from '../workspace/git.js';
 import { canonicalPath } from '../workspace/identity.js';
 import { setTaskCanceller, type ExecutionRequest, type TaskOptions } from './controller.js';
 import { createTaskMessages, type TaskMessages } from './message-queue.js';
-import { withEarlierWarnings } from './earlier-turns.js';
+import { afterFurtherTurn, afterReplacedTurn } from './earlier-turns.js';
+import { runLaterTurn, type LaterTurn } from './later-turn.js';
+import { runSteerable, runWithMessages } from './message-turns.js';
 import { runTask } from './task.js';
 
-/** Longest text of earlier answers in one result, so a task of many turns stays within its record's read limit. */
-const MAX_EARLIER_OUTPUT_BYTES = 1024 * 1024;
-
-/**
- * A later turn's result with the earlier warnings and denials. Denials are kept because what was
- * refused stays refused access of this task, whatever a later turn did; equal ones stand once.
- */
-function afterReplacedTurn(earlier: TaskExecutionResult, next: TaskExecutionResult): TaskExecutionResult {
-  const all = [...(earlier.result.denials ?? []), ...(next.result.denials ?? [])];
-  const denials = [...new Map(all.map(denial => [JSON.stringify([denial.operation, denial.path, denial.reason]), denial])).values()];
-  return withEarlierWarnings(earlier.warnings, { ...next, result: { ...next.result, ...(denials.length ? { denials } : {}) } });
-}
-
-/** The result after one more turn: its own, with the earlier answers, warnings and denials kept. */
-function afterFurtherTurn(earlier: TaskExecutionResult, next: TaskExecutionResult): TaskExecutionResult {
-  const earlierOutput = [earlier.earlierOutput, earlier.result.output].filter(text => text?.trim()).join('\n\n');
-  return {
-    ...afterReplacedTurn(earlier, next),
-    ...(earlierOutput ? { earlierOutput: truncateToByteLength(earlierOutput, MAX_EARLIER_OUTPUT_BYTES) } : {}),
-  };
-}
-
-/** One warning per accepted message the worker never got. */
-function undeliveredWarnings(messages: TaskMessages | undefined, state: DelegationTask['state']): string[] {
-  const reason = messages?.refusal ?? (state === 'completed' ? 'the task ended first' : `the turn before it ended ${state}`);
-  return (messages?.waiting() ?? []).map(message => undeliveredNotice(message.text, reason));
+/** One warning per accepted message the agent never got. */
+function undeliveredWarnings(messages: TaskMessages, state: DelegationTask['state']): string[] {
+  const reason = messages.refusal ?? (state === 'completed' ? 'the task ended first' : `the turn before it ended ${state}`);
+  return messages.waiting().map(message => undeliveredNotice(message.text, reason));
 }
 
 /** Why a loop stops or cannot pass when a worker's process tree was not confirmed ended. */
@@ -175,7 +147,7 @@ export async function executeDelegation(
     onWriter,
     onTreeUnconfirmed,
     onBaseline,
-    messages,
+    messages = createTaskMessages(),
     messagePrompt,
     onMessagesDelivered,
     ...taskOptions
@@ -213,167 +185,83 @@ export async function executeDelegation(
     const before: WorkspaceSnapshot = await captureWorkspace(cwd, repo, options.context);
     onBaseline?.({ cwd, repo, before });
     const turn = (text: string, turnArgs: ExecutionRequest, turnOptions: typeof taskOptions, turnInput = publicInput) =>
-      runTask('delegate', {
-        prompt: text,
-        publicInput: turnInput,
-        args: turnArgs,
-        cwd,
-        abortSignal,
-        onProgress,
-        options: {
-          ...turnOptions,
-          // An adapter's own recovery turn is a backend turn too, in the first turn as in a later one.
-          ...(beforeRound ? { beforeExtraTurn: beforeRound } : {}),
-          ...(messages ? { onSteerable: messages.setTurn } : {}),
-          writeScope: scope,
-        },
-      }).finally(() => messages?.setTurn(undefined));
-    const runSupervised = async () => {
-      const first = await turn(prompt, args, taskOptions);
-      // Each later turn has its own bound within what is left of the task's budget.
-      const inBudget = async <T>(maxMs: number, run: (round: LaterTurn) => Promise<T>): Promise<T> => {
-        const remainingMs = Math.min(maxMs, options.budget?.remainingExecutionMs() ?? Number.POSITIVE_INFINITY);
-        if (remainingMs <= 0) throw new ToolError('TIMEOUT', 'The task budget ended before the next turn.');
-        const budget = createExecutionBudget({
-          totalBudgetMs: remainingMs,
-          parentSignal: abortSignal ?? undefined,
-          clock: options.clock,
-        });
-        try {
-          return await run({
-            budget,
-            context: { abortSignal: budget.executionSignal, budget, timeoutMs: budget.remainingExecutionMs() },
-            onTurnStart: beforeRound,
-            beforeExtraTurn: beforeRound,
-          });
-        } finally {
-          budget.dispose();
-        }
-      };
-      // The call that could show a form has ended: a model that needs approval is refused.
-      const laterArgs = { ...args, session_handle: first.sessionHandle ?? undefined };
-      /** Whether messages wait and may run after `last`. Closing the list in the same tick loses no message. */
-      const hasTurnForMessages = (last: TaskExecutionResult) =>
-        Boolean(messages?.waiting().length && !messages.refusal && messagePrompt && first.sessionHandle) &&
-        !treeUnconfirmed &&
-        !abortSignal?.aborted &&
-        !last.isError &&
-        last.result.status === 'completed';
-      /** Runs the waiting messages, together, as further turns of the worker's session while its turns complete (#330). */
-      const runMessages = async (from: TaskExecutionResult): Promise<TaskExecutionResult> => {
-        let last = from;
-        while (messages && messagePrompt && hasTurnForMessages(last)) {
-          const batch = messages.waiting();
-          const texts = batch.map(message => message.text);
-          let started = false;
-          let ran = false;
-          let refused: Pick<ExecutionError, 'code' | 'message'> | undefined;
-          try {
-            const next = await inBudget(Number.POSITIVE_INFINITY, round =>
-              turn(
-                messagePrompt(texts),
-                laterArgs,
-                {
-                  ...taskOptions,
-                  ...round,
-                  askConsent: undefined,
-                  onTurnStart: async () => {
-                    await round.onTurnStart?.();
-                    started = true;
-                    for (const message of batch) message.delivered = true;
-                    await onMessagesDelivered?.();
-                  },
-                },
-                texts.join('\n\n'),
-              ),
-            );
-            ran = started && !next.result.notLaunched;
-            if (ran) last = afterFurtherTurn(last, next);
-            else refused = next.result.error;
-          } catch (err) {
-            if (started) throw err;
-            refused = { code: errorCodeOf(err), message: (err as Error).message };
-          }
-          if (ran) continue;
-          // Marked before the adapter, so a server that dies in the turn leaves them as possibly heard (#330).
-          if (started) {
-            for (const message of batch) message.delivered = false;
-            await onMessagesDelivered?.();
-          }
-          // Refused before the CLI started: the earlier result stands, and the messages are named as not delivered (#439).
-          messages.refusal = refused?.message ?? 'its turn could not start';
-          const status = refused ? terminalStatusOf(refused.code) : 'failed';
-          if (status !== 'failed') {
-            last = {
-              ...last,
-              isError: true,
-              result: { ...last.result, status, isError: true },
-              ...(last.loop ? { loop: { ...last.loop, outcome: status } } : {}),
-            };
-          }
-        }
-        return last;
-      };
-      if (!supervise) {
-        let last = first;
-        while (hasTurnForMessages(last)) last = await runMessages(last);
-        messages?.close();
-        return last;
-      }
-      // A worker process that may still run could change the tree after the checks and the review,
-      // so no loop starts on it and none passes after it (#211 review).
-      const unconfirmed = (result: TaskExecutionResult): TaskExecutionResult => ({
-        ...result,
-        loop: { ...(result.loop ?? { fixRounds, checks: [] }), outcome: 'worker_failed', detail: UNCONFIRMED_WORKER_TREE },
-      });
-      const inRound: Supervision['inRound'] = run => inBudget(loopTurnMs, run);
-      let current = first;
-      let fixRounds = 0;
-      for (;;) {
-        if (treeUnconfirmed) return unconfirmed(current);
-        const report = await supervise(current, {
-          signal: abortSignal ?? null,
-          budget: options.budget,
-          context: options.context,
-          inRound,
-          runMessages,
-          messages: () => (messages?.all() ?? []).map(message => message.text),
-          fix: async (text, last, onStart) => {
-            const next = await inRound(round =>
-              turn(text, laterArgs, {
-                ...taskOptions,
-                ...round,
-                askConsent: undefined,
-                onTurnStart: async () => {
-                  await round.onTurnStart?.();
-                  onStart();
-                },
-              }),
-            );
-            // A fix round's report replaces the one before it, but never the answer to a message.
-            return messages?.all().some(message => message.delivered) ? afterFurtherTurn(last, next) : afterReplacedTurn(last, next);
+      runSteerable(options.messages, steerable =>
+        runTask('delegate', {
+          prompt: text,
+          publicInput: turnInput,
+          args: turnArgs,
+          cwd,
+          abortSignal,
+          onProgress,
+          options: {
+            ...turnOptions,
+            // An adapter's own recovery turn is a backend turn too, in the first turn as in a later one.
+            ...(beforeRound ? { beforeExtraTurn: beforeRound } : {}),
+            ...steerable,
+            writeScope: scope,
           },
-        });
-        fixRounds += report.loop?.fixRounds ?? 0;
-        const supervised = report.loop ? { ...report, loop: { ...report.loop, fixRounds } } : report;
-        // Whatever the checks and the review said, a waiting message gets its turn unless the worker itself failed.
-        if (!supervised.loop || supervised.loop.outcome === 'worker_failed' || !hasTurnForMessages(supervised)) {
-          messages?.close();
-          return treeUnconfirmed && supervised.loop?.outcome === 'passed' ? unconfirmed(supervised) : supervised;
-        }
-        const waiting = messages!.waiting();
-        const after = await runMessages(supervised);
-        // Refused before its CLI started: the work and its evidence are what they were.
-        if (!waiting[0]!.delivered) {
-          messages!.close();
-          return after;
-        }
-        // A message changed the work after its checks and review: they no longer count, so the loop runs again.
-        const { loop: _outdated, ...changed } = after;
-        current = changed;
-      }
+        }),
+      );
+    const bounds = { budget: options.budget, signal: abortSignal, clock: options.clock, beforeRound };
+    /** One more turn of the worker's session. */
+    const laterTurn = (text: string, last: TaskExecutionResult, round: LaterTurn, turnInput?: string) =>
+      turn(
+        text,
+        { ...args, session_handle: last.sessionHandle ?? undefined },
+        { ...taskOptions, ...round, askConsent: undefined },
+        turnInput,
+      );
+    // A worker process that may still run could change the tree after the checks and the review,
+    // so no loop starts on it and none passes after it (#211 review).
+    const unconfirmed = (result: TaskExecutionResult): TaskExecutionResult => ({
+      ...result,
+      loop: { ...(result.loop ?? { fixRounds, checks: [] }), outcome: 'worker_failed', detail: UNCONFIRMED_WORKER_TREE },
+    });
+    const inRound: Supervision['inRound'] = run => runLaterTurn(bounds, loopTurnMs, run);
+    let fixRounds = 0;
+    const superviseWork = async (last: TaskExecutionResult, runMessages: Supervision['runMessages']) => {
+      // A message changed the work after its checks and review: they no longer count, so the loop runs again.
+      const { loop: _outdated, ...current } = last;
+      if (treeUnconfirmed) return { result: unconfirmed(current), final: true };
+      const report = await supervise!(current, {
+        signal: abortSignal ?? null,
+        budget: options.budget,
+        context: options.context,
+        inRound,
+        runMessages,
+        messages: () => messages.all().map(message => message.text),
+        fix: async (text, before, onStart) => {
+          const next = await inRound(round =>
+            laterTurn(text, before, {
+              ...round,
+              onTurnStart: async () => {
+                await round.onTurnStart?.();
+                onStart();
+              },
+            }),
+          );
+          // A fix round's report replaces the one before it, but never the answer to a message.
+          return messages.all().some(message => message.delivered) ? afterFurtherTurn(before, next) : afterReplacedTurn(before, next);
+        },
+      });
+      fixRounds += report.loop?.fixRounds ?? 0;
+      const supervised = report.loop ? { ...report, loop: { ...report.loop, fixRounds } } : report;
+      if (treeUnconfirmed && supervised.loop?.outcome === 'passed') return { result: unconfirmed(supervised), final: true };
+      // Whatever the checks and the review said, a waiting message gets its turn unless the worker itself failed.
+      return { result: supervised, final: !supervised.loop || supervised.loop.outcome === 'worker_failed' };
     };
-    const runGrouped = () => withWorkerGroups(runSupervised, lease).finally(() => messages?.close());
+    const runSupervised = () =>
+      runWithMessages({
+        messages,
+        bounds,
+        first: () => turn(prompt, args, taskOptions),
+        turn: (texts, round, last) => laterTurn(messagePrompt!(texts), last, round, texts.join('\n\n')),
+        join: afterFurtherTurn,
+        isBlocked: () => treeUnconfirmed || !messagePrompt,
+        onDelivered: onMessagesDelivered,
+        ...(supervise ? { supervise: superviseWork } : {}),
+      });
+    const runGrouped = () => withWorkerGroups(runSupervised, lease);
     outcome = await (process.platform === 'win32'
       ? withRequiredJobHelper(runGrouped, () => {
           treeUnconfirmed = true;
@@ -437,8 +325,8 @@ type ActiveDelegationEntry = {
   workspace: string;
   /** Git state before the first turn of a write task, kept while it runs. */
   baseline?: TaskBaseline;
-  /** Accepts a message for a running `delegate` task; nothing once it takes none any more (#330). */
-  accept?: (text: string, requestKey?: string) => Promise<'steered' | 'queued' | undefined>;
+  /** Accepts a message for the running task; nothing once it takes none any more (#330). */
+  accept: (text: string, requestKey?: string) => Promise<'steered' | 'queued' | undefined>;
 };
 
 /** Git state of a write task's workspace before its first turn. */
@@ -713,7 +601,7 @@ export function stopActiveDelegations(): Promise<unknown> {
 }
 
 /**
- * Hands a message to a `delegate` task this server runs (#330).
+ * Hands a message to a task this server runs (#330).
  * @returns `steered` when it joined the running turn, `queued` when it waits for the next one,
  * `ended` once the task takes no more messages and its end is stored, or
  * `unknown` when this server runs no such task.
@@ -725,7 +613,7 @@ export async function sendToRunningTask(
   requestKey?: string,
 ): Promise<'steered' | 'queued' | 'ended' | 'unknown'> {
   const entry = delegationByTask.get(taskHandle);
-  if (!entry?.accept) return 'unknown';
+  if (!entry) return 'unknown';
   const accepted = await entry.accept(text, requestKey);
   if (accepted) return accepted;
   await waitDelegationEntry(entry.settled);
@@ -813,16 +701,6 @@ function requestedRoot(start: Pick<BackgroundTaskStart, 'root' | 'args'>): strin
 /** Longest turn of a later round of the loop, fix or review. */
 const LOOP_TURN_MS = MAX_ASYNC_TIMEOUT_MS;
 
-/** What a turn after the first one runs with. */
-export interface LaterTurn {
-  budget: NonNullable<TaskOptions['budget']>;
-  context: NonNullable<TaskOptions['context']>;
-  /** Pass to the turn, so it runs just before each backend turn of the round. */
-  onTurnStart: (() => Promise<void>) | undefined;
-  /** Pass to the turn too, for a recovery turn its adapter starts. */
-  beforeExtraTurn: (() => Promise<void>) | undefined;
-}
-
 /** What a supervisor gets to work with. */
 export interface Supervision {
   signal: AbortSignal | null;
@@ -851,12 +729,14 @@ export interface BackgroundTaskRunEnv {
   context: BackendReadContext;
   onTurnStart: NonNullable<TaskOptions['onTurnStart']>;
   beforeRound: () => Promise<void>;
-  /** Messages the caller sends to a `delegate` task while it runs (#330). */
-  messages: TaskMessages | undefined;
+  /** Messages the caller sends while the task runs (#330); the runner closes the list when it takes none any more. */
+  messages: TaskMessages;
   onMessagesDelivered: () => Promise<void>;
   onWriter: (writer: { file: string; token: string }) => void;
   onTreeUnconfirmed: () => void;
   beforeRelease: (outcome: TaskExecutionResult) => Promise<void>;
+  /** Stores the result so far before a further round, for a server that ends in it. */
+  storeInterim: (outcome: TaskExecutionResult) => Promise<void>;
   /** Keeps a write task's Git state before its first turn for progress reads. */
   onBaseline: (baseline: TaskBaseline) => void;
 }
@@ -1200,7 +1080,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
       announce = resolve;
     });
     const logUnstored = () => process.stderr.write(`CoAgent8: task ${taskHandle} could not be recorded.\n`);
-    const messages = start.role === 'delegate' ? createTaskMessages() : undefined;
+    const messages = createTaskMessages();
     /** Writes of the record, one after another, so an earlier state never replaces a later one. */
     let writes: Promise<unknown> = Promise.resolve();
     const inOrder = <T>(write: () => Promise<T>): Promise<T> => {
@@ -1211,12 +1091,16 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     /** Changes the record and stores it with the messages as they are now; a failed write only delays them to the next. */
     const store = (update: Partial<DelegationTask> = {}, write: (record: DelegationTask) => Promise<unknown> = writeTask) => {
       if (!task) return Promise.resolve(undefined);
-      const texts = (delivered: boolean) => (messages?.all() ?? []).filter(m => m.delivered === delivered).map(m => m.text);
+      const texts = (delivered: boolean) =>
+        messages
+          .all()
+          .filter(m => m.delivered === delivered)
+          .map(m => m.text);
       // Both lists are rebuilt, so one that became empty does not keep its stored entries.
       const { messages: _delivered, queuedMessages: _queued, ...rest } = task;
       const delivered = [...(start.taskMetadata?.messages ?? []), ...texts(true)];
       const queued = texts(false);
-      const requests = (messages?.all() ?? []).flatMap(m => m.requestKey ?? []);
+      const requests = messages.all().flatMap(m => m.requestKey ?? []);
       const record: DelegationTask = {
         ...rest,
         ...update,
@@ -1311,27 +1195,23 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
       controller,
       settled: outcomeStored,
       workspace: start.cwd,
-      ...(messages
-        ? {
-            accept: async (text: string, requestKey?: string) => {
-              const requests = messages.all().flatMap(message => message.requestKey ?? []);
-              if (requestKey && isRepeatedMessage(requests, requestKey)) {
-                return messages.all().find(message => message.requestKey === requestKey)?.steered ? 'steered' : 'queued';
-              }
-              const refusal = taskMessageRefusal(
-                start.taskMetadata?.originalTask,
-                [...(start.taskMetadata?.messages ?? []), ...messages.all().map(message => message.text)],
-                text,
-              );
-              if (refusal) throw new ToolError('INPUT_LIMIT', refusal);
-              const message = messages.push(text, requestKey);
-              if (!message) return undefined;
-              await store().catch(logUnstored);
-              const steered = await messages.steer(message, () => void store().catch(logUnstored));
-              return steered ? 'steered' : 'queued';
-            },
-          }
-        : {}),
+      accept: async (text: string, requestKey?: string) => {
+        const requests = messages.all().flatMap(message => message.requestKey ?? []);
+        if (requestKey && isRepeatedMessage(requests, requestKey)) {
+          return messages.all().find(message => message.requestKey === requestKey)?.steered ? 'steered' : 'queued';
+        }
+        const refusal = taskMessageRefusal(
+          start.taskMetadata?.originalTask,
+          [...(start.taskMetadata?.messages ?? []), ...messages.all().map(message => message.text)],
+          text,
+        );
+        if (refusal) throw new ToolError('INPUT_LIMIT', refusal);
+        const message = messages.push(text, requestKey);
+        if (!message) return undefined;
+        await store().catch(logUnstored);
+        const steered = await messages.steer(message, () => void store().catch(logUnstored));
+        return steered ? 'steered' : 'queued';
+      },
     };
 
     const onTurnStart: NonNullable<TaskOptions['onTurnStart']> = async turn => {
@@ -1416,6 +1296,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
         onBaseline: baseline => {
           taskEntry.baseline = baseline;
         },
+        storeInterim: outcome => storeResult(start.format({ ...outcome, budgetBound })),
         // The evidence is stored while the writer is held; the state turns final after the release, so
         // a woken caller can start the next delegation at once.
         beforeRelease: outcome => storeResult(start.format(withUndelivered({ ...outcome, budgetBound }))),

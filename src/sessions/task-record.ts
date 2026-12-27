@@ -52,7 +52,7 @@ export interface DelegationTask {
   reviewRequest?: { target: string; reviewerChecks: 'none' | 'run' };
   /** Follow-up texts of this task chain, without those in `queuedMessages` (#330). */
   messages?: readonly string[];
-  /** Follow-up messages accepted for a running `delegate` task and not yet delivered (#330). */
+  /** Follow-up messages accepted for a running task and not yet delivered (#330). */
   queuedMessages?: readonly string[];
   /** The hashed key of each message that came with a `request_id` while this task ran (#330). */
   messageRequests?: readonly string[];

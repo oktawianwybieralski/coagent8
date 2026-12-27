@@ -1,10 +1,10 @@
 /**
  * Sending a follow-up message to a task through `session` action `send` (#330, #477): starts one linked
- * task when the task has ended; a `delegate` task that runs in this server gets the message in its running
- * turn or as the next one.
+ * task when the task has ended; a task that runs in this server gets the message in its running turn, as the
+ * next one or, for a `review`, as a new round.
  *
  * @remarks
- * A `consult` goes on in its session. A `review` gets a new round: the target is collected and the checks
+ * An ended `consult` goes on in its session. An ended `review` gets a new round: the target is collected and the checks
  * run again, and the verdict is that of the new round. Keeps the original task's role, scope, checks,
  * loop supervision, backend, model, explicit reasoning effort, price limit and workspace without
  * restating the task, and its root while that is stored. An ended `delegate` or `consult` whose CoAgent8 session record expired continues the CLI's own session, under a
@@ -20,8 +20,6 @@ import { ToolError, type TaskRole } from '../../contracts/index.js';
 import type { ExecutionRequest } from '../../execution/controller.js';
 import { sendToRunningTask, type TaskContinuation } from '../../execution/delegation.js';
 import { carriedInstructionsHash } from '../../execution/project-instructions.js';
-import { truncateToByteLength } from '../../execution/runtime/stream.js';
-import { MAX_PASSED_ON_BYTES, reportsBlocker } from '../../review/index.js';
 import { isRecordedProcessAlive } from '../../sessions/activity.js';
 import { readRoot } from '../../sessions/roots.js';
 import { closeSession, continueNativeSession, getSession, unavailableSessionState } from '../../sessions/session.js';
@@ -44,8 +42,9 @@ import { canonicalPath } from '../../workspace/identity.js';
 import { resolveWorkspacePath } from '../../workspace/workspace.js';
 import { formatTaskStarted } from './async-task.js';
 import { handleConsult } from './consult.tool.js';
-import { delegatePrompt, formatLoopReviewTask, startAsyncDelegate, type DelegateHandlerOptions } from './delegate.tool.js';
+import { delegatePrompt, startAsyncDelegate, type DelegateHandlerOptions } from './delegate.tool.js';
 import { handleReview } from './review.tool.js';
+import { formatLoopReviewTask, passOnResults, type FinishedRound } from './review-rounds.js';
 
 /** Execution options passed from the MCP server (or direct caller) to `session` action `send`. */
 export interface SendTaskMessageOptions extends DelegateHandlerOptions {
@@ -82,26 +81,19 @@ function seededRequest(role: TaskRole, originalTask: string, earlierMessages: re
 }
 
 /**
- * What a new review round gets of the last round that judged the whole change and of those after it, newest
- * first: each result with a P1 or P2 finding, as it is stored.
- * @param warnings - Gets a warning when a round cannot be read any more or its result is cut.
+ * The task records of a review and the ones it continues, the newest first.
+ * @param warnings - Gets a warning when one cannot be read any more.
  */
-function earlierResults(last: DelegationTask, warnings: string[]): string {
-  const results: string[] = [];
-  let left = MAX_PASSED_ON_BYTES;
+function* finishedRounds(last: DelegationTask, warnings: string[]): Generator<FinishedRound> {
   for (let round = last; ;) {
     const { taskHandle, continues } = round;
-    const text = round.result?.text ?? '';
-    if (reportsBlocker(text)) {
-      const kept = truncateToByteLength(text, left, '');
-      left -= Buffer.byteLength(kept);
-      results.push(`Review round ${taskHandle}:`, kept);
-      if (kept !== text) {
-        results.push(`[The result is cut here; the whole is in session action "task", task_handle=${taskHandle}.]`);
-        warnings.push(`The result of the earlier review ${taskHandle} was cut in the request of this one: it is too long.`);
-      }
-    }
-    if (round.review?.judgedWhole || !continues) return results.join('\n');
+    yield {
+      name: taskHandle,
+      text: round.result?.text ?? '',
+      judgedWhole: Boolean(round.review?.judgedWhole),
+      whole: `session action "task", task_handle=${taskHandle}`,
+    };
+    if (!continues) return;
     let earlier: DelegationTask | null = null;
     try {
       earlier = readTask(continues);
@@ -110,7 +102,7 @@ function earlierResults(last: DelegationTask, warnings: string[]): string {
     }
     if (!earlier) {
       warnings.push(`The review ${continues} cannot be read, so its findings are not in this request.`);
-      return results.join('\n');
+      return;
     }
     round = earlier;
   }
@@ -190,10 +182,10 @@ function closedMeanwhile(err: unknown, sessionHandle: string, workspace: string)
 
 /**
  * Sends a follow-up message to a task: starts one linked task when it has ended (in its native session or
- * in a new one), or hands it to a `delegate` task that is running in this server.
+ * in a new one), or hands it to a task that is running in this server.
  * @throws `INPUT_LIMIT` for missing/empty arguments, records that do not hold their request, oversized messages/chains
  * or mismatched `request_id`; `SESSION_INVALID` for unknown tasks, workspace mismatches or seeds
- * without stored task text; `SESSION_BUSY` for a running `consult` or `review`, closing tasks, tasks
+ * without stored task text; `SESSION_BUSY` for closing tasks, tasks
  * running in another live server, already-continued tasks, busy sessions or overlapping writers; and all consent, price, check and root refusals.
  */
 export async function handleSendTaskMessage(
@@ -233,12 +225,6 @@ export async function handleSendTaskMessage(
     formatTaskStarted(task, { role, clientName: options.clientName, delivery });
   const repeated = requestKey ? isRepeatedMessage(prev.messageRequests ?? [], requestKey) : false;
   if (prev.state === 'running') {
-    if (role !== 'delegate') {
-      throw new ToolError(
-        'SESSION_BUSY',
-        `Task ${prev.taskHandle} is still running, and a ${role} takes no message meanwhile; send it again once the task has ended.`,
-      );
-    }
     const sent = await sendToRunningTask(prev.taskHandle, message, requestKey);
     const now = readTask(prev.taskHandle) ?? prev;
     if (sent === 'steered' || sent === 'queued') return accepted(now, sent);
@@ -324,7 +310,7 @@ export async function handleSendTaskMessage(
   const resultSection = config.delegate?.resultSection === true;
   const nextMessages = [...earlierMessages, message];
   const text = shouldSeed ? seededRequest(role, prev.originalTask!, earlierMessages, message) : message;
-  const earlierRounds = role === 'review' ? earlierResults(prev, startWarnings) : '';
+  const earlierRounds = role === 'review' ? passOnResults(finishedRounds(prev, startWarnings), startWarnings) : '';
   const reviewTask = (acceptedMessages: readonly string[]) =>
     formatLoopReviewTask(prev.originalTask, [...nextMessages, ...acceptedMessages]);
 

@@ -14,6 +14,7 @@ import { reviewOnAnotherBackend, superviseChange } from '../../execution/loop.js
 import { getCallerProvider, resolveBackend } from '../../execution/routing.js';
 import { loadConfig, resolveExecutionLimits, resolveTurnTimeout } from '../../config.js';
 import { executeReview } from './review.tool.js';
+import { formatLoopReviewTask } from './review-rounds.js';
 import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode, waitCommand } from './async-task.js';
 import { findRootOfSession } from '../../sessions/roots.js';
 import { storedTaskTexts } from '../../sessions/tasks.js';
@@ -238,17 +239,6 @@ function withResultSection(outcome: TaskExecutionResult, enabled: boolean): Task
     ...(resultSection !== undefined ? { resultSection } : {}),
     ...(warnings === outcome.warnings ? {} : { warnings }),
   };
-}
-
-/**
- * Builds what a reviewer is told was asked for, combining the original task and every follow-up
- * message sent since (#330). Without a stored original task, the messages alone describe it.
- */
-export function formatLoopReviewTask(originalTask: string | undefined, messages: readonly string[]): string {
-  if (!messages.length) return originalTask ?? '';
-  if (!originalTask && messages.length === 1) return messages[0];
-  const heading = originalTask ? `${originalTask}\n\nFollow-up messages sent since:` : 'Messages sent, oldest first:';
-  return [heading, ...messages.map((msg, i) => `${i + 1}. ${msg}`)].join('\n');
 }
 
 /** The loop of one delegation: the review runs on another backend, in one session across rounds. */
