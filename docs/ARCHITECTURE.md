@@ -1549,7 +1549,15 @@ Root dispatch enforces strict isolation to prevent unnecessary initialization ov
   optional setup bundle.
 - Information commands (`models`, `doctor`, `session`) do not load `setup.cjs` or start the MCP server.
 - Management commands (`setup`, `repair`, `status`, `cleanup`, `skills`, `runtime` and `data`) lazily load
-  `setup.cjs` on first dispatch.
+  `setup.cjs` on first dispatch, through the literal `require('./setup.cjs')`.
+- The build parses both emitted bundles and fails when one requires anything but
+  Node builtins and, in `index.cjs`, `./setup.cjs`, when a `require` or `import()`
+  has no literal specifier, or when `require` is used as a value other than
+  `require.main`. `require.main` may only be compared, negated or read for its
+  `filename`, and `module` only compared or read for its `exports`. Static
+  analysis of the published package can thus tell what the bundles load through
+  them; `tooling/scripts/bundle-requires.cjs` names what the check does not see
+  (`SUPPLY-001d`, #184).
 
 ### Global flags and argument parsing
 

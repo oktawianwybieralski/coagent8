@@ -230,26 +230,14 @@ const BOUNDARY_RULES = [
   },
 ];
 
-function isAllowedRootSetupCall(file, node, ts) {
-  if (normalizePath(file) !== 'src/index.ts') return false;
-  if (!node.arguments || node.arguments.length !== 1) return false;
-  const arg = node.arguments[0];
-  if (!ts.isCallExpression(arg)) return false;
-  const callee = arg.expression;
-  if (!ts.isPropertyAccessExpression(callee)) return false;
-  if (callee.expression?.text !== 'path' || callee.name?.text !== 'join') return false;
-  if (!arg.arguments || arg.arguments.length !== 2) return false;
-  const [a0, a1] = arg.arguments;
-  if (!ts.isIdentifier(a0) || a0.text !== '__dirname') return false;
-  if (!ts.isStringLiteral(a1) || a1.text !== 'setup.cjs') return false;
-  return true;
-}
+// The build emits these files, so no source file has the name a module loads them by.
+const BUILT_SPECIFIERS = { 'src/index.ts': { './setup.cjs': './integrations/setup-cli.ts' } };
 
 function resolveSpecifier(fromFile, specifier, rootDir) {
   if (!specifier.startsWith('.')) return 'EXTERNAL:' + specifier;
 
   const fromAbs = path.resolve(rootDir, fromFile);
-  const base = path.resolve(path.dirname(fromAbs), specifier);
+  const base = path.resolve(path.dirname(fromAbs), BUILT_SPECIFIERS[normalizePath(fromFile)]?.[specifier] ?? specifier);
 
   const candidates = [
     base,
@@ -343,13 +331,11 @@ function buildModuleGraph(files, options = {}) {
         if (node.arguments.length && ts.isStringLiteralLike(node.arguments[0])) {
           addEdge(node, node.arguments[0].text, kind);
         } else {
-          const isAllowedRoot = isAllowedRootSetupCall(file, node, ts);
           computed.push({
             from: normalizePath(file),
             line: sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1,
             kind,
             expression: node.getText(sourceFile),
-            allowed: isAllowedRoot,
           });
         }
       }
@@ -578,16 +564,13 @@ function verifyComputedCalls(computedCalls) {
   const violations = [];
   for (const call of computedCalls) {
     if (!call.from.startsWith('src/')) continue;
-    if (!call.allowed) {
-      violations.push({
-        from: call.from,
-        line: call.line,
-        kind: call.kind,
-        expression: call.expression,
-        reason:
-          'Computed require/import calls cannot be statically verified and are forbidden in src/ (permitted only for fixed sibling bundle path.join(__dirname, "setup.cjs") in src/index.ts).',
-      });
-    }
+    violations.push({
+      from: call.from,
+      line: call.line,
+      kind: call.kind,
+      expression: call.expression,
+      reason: 'Computed require/import calls cannot be statically verified and are forbidden in src/.',
+    });
   }
   return violations;
 }

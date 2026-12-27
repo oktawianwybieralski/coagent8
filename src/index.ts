@@ -334,8 +334,9 @@ export async function runCli(
     const loadSetup =
       deps.loadSetupCli ??
       (async () => {
-        // Optional installation code lives in a separate sibling bundle.
-        const setup: typeof import('./integrations/setup-cli.js') = require(path.join(__dirname, 'setup.cjs'));
+        // Optional installation code is a bundle of its own, loaded at this call. The specifier is a
+        // literal so that static analysis can tell what is loaded.
+        const setup: typeof import('./integrations/setup-cli.js') = require('./setup.cjs');
         return setup;
       });
     const setup = await loadSetup();
