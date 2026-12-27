@@ -4,8 +4,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-
-process.env.COAGENT8_TEST_STATE = 'sqlite';
 const { runSessionCli } = require('../../src/sessions/session-cli.ts');
 const { closeState } = require('../../src/sessions/state.ts');
 const { SESSIONS, contentsOf, createCase, namesIn } = require('../helpers/migration-case.cjs');

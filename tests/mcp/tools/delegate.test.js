@@ -1,3 +1,4 @@
+require('../../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -983,7 +984,7 @@ test('deducts post-reservation elapsed time from root remaining duration and ref
     storeRecord(root.rootHandle, forLockDelay);
 
     let lockNow = 1_000;
-    const releaseLock = await holdRecord(root.rootHandle);
+    const releaseLock = await holdRecord();
 
     const pendingStart = startDelegate(
       { task: 'Lock contention before accounting', backend: 'codex', model: MODEL, root_handle: root.rootHandle, timeout_ms: 100_000 },

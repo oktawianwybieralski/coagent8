@@ -1,5 +1,6 @@
 'use strict';
 
+require('../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -14,28 +15,24 @@ const { saveConfig, loadConfigSnapshot } = require('../../src/config.ts');
 const { validateTaskContext, prepareTask, confirmTaskConsent } = require('../../src/execution/preparation.ts');
 const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
+const { editRecord, storeRecord } = require('../helpers/records.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
 function createMockSession(handle, workspace, backend = 'codex', threadId = 'thread_123', model = 'gpt-6-luna') {
-  const file = path.join(tempDir, 'sessions', `${handle}.json`);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(
-    file,
-    JSON.stringify({
-      schemaVersion: 2,
-      sessionHandle: handle,
-      backend,
-      threadId,
-      workspace,
-      model,
-      reasoningEffort: 'low',
-      activePid: null,
-      activeTurnAt: null,
-      createdAt: new Date().toISOString(),
-      lastUsedAt: new Date().toISOString(),
-    }),
-  );
+  storeRecord(handle, {
+    schemaVersion: 2,
+    sessionHandle: handle,
+    backend,
+    threadId,
+    workspace,
+    model,
+    reasoningEffort: 'low',
+    activePid: null,
+    activeTurnAt: null,
+    createdAt: new Date().toISOString(),
+    lastUsedAt: new Date().toISOString(),
+  });
 }
 
 test('validateTaskContext: rejects invalid model identifiers before any backend or probe run', () => {
@@ -62,8 +59,7 @@ test('a closed session is refused with its state and readable history; another w
     ['syn_sess_closed_foreign', foreign],
   ]) {
     createMockSession(handle, workspace);
-    const file = path.join(tempDir, 'sessions', `${handle}.json`);
-    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), state: 'closed', threadId: null }));
+    editRecord(handle, record => Object.assign(record, { state: 'closed', threadId: null }));
   }
   assert.throws(
     () => validateTaskContext({ session_handle: 'syn_sess_closed_here' }, cwd),

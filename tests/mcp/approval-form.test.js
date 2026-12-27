@@ -1,5 +1,6 @@
 'use strict';
 
+require('../helpers/open-state.cjs');
 /**
  * #410: each approval form names the end of its wait the same way, through a real MCP client over an
  * in-memory transport: the model approval, the host execution consent and the checks of a review and

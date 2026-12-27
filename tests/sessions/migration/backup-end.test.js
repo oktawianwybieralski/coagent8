@@ -33,7 +33,7 @@ const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'co
 const environment = { ...process.env };
 test.after(() => {
   require('../../../src/sessions/state.ts').closeState();
-  for (const name of ['coagent8_DIR', 'COAGENT8_TEST_STATE']) {
+  for (const name of ['coagent8_DIR']) {
     if (environment[name] === undefined) delete process.env[name];
     else process.env[name] = environment[name];
   }
@@ -280,7 +280,7 @@ test('opening the state removes them once in a process, and a failure is a warni
       if (operation.name === 'rename' && operation.target.includes('.backup-0.8-')) throw refusalOf(operation, 'EPERM');
     },
   });
-  await useState(data.dataDir, 'database');
+  await useState(data.dataDir);
   await until(
     () => warnings.length > 0,
     10_000,
@@ -288,12 +288,12 @@ test('opening the state removes them once in a process, and a failure is a warni
   ).finally(restore);
   assert.match(warnings.join(''), /could not be removed/);
   assert.equal(leftOf(data).length, 3);
-  await useState(data.dataDir, 'database');
+  await useState(data.dataDir);
   assert.equal(leftOf(data).length, 3, 'the next process tries again');
 
   const other = await createMigrated();
   endPeriod(other);
-  await useState(other.dataDir, 'database');
+  await useState(other.dataDir);
   await until(
     () => leftOf(other).length === 0,
     10_000,

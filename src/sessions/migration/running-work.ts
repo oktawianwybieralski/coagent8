@@ -14,9 +14,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ToolError } from '../../contracts/error.js';
 import { storageWait } from '../../storage/lock.js';
 import { FILES_FORMAT, isRecordedProcessAlive, otherActiveServer } from '../activity.js';
-import { RECORD_FILES } from '../file-store.js';
 import { isObject } from './entry.js';
-import { lastWrite, listFolder, readText } from './legacy-files.js';
+import { RECORD_FILES, lastWrite, listFolder, readText } from './legacy-files.js';
 import { handleIn, type LegacyFolders } from './legacy.js';
 import type { FoundSessions } from './others.js';
 

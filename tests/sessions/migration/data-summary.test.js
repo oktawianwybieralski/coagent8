@@ -14,11 +14,8 @@ const { createCase, exportState, migrate, readIntent, restoreFirst, writeOld } =
 
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-data-summary-')));
 const environment = { ...process.env };
-test.beforeEach(() => {
-  process.env.COAGENT8_TEST_STATE = 'sqlite';
-});
 test.after(() => {
-  for (const name of ['coagent8_DIR', 'COAGENT8_TEST_STATE']) {
+  for (const name of ['coagent8_DIR']) {
     if (environment[name] === undefined) delete process.env[name];
     else process.env[name] = environment[name];
   }
@@ -136,6 +133,4 @@ test('the health view of the tool and the command has the section; the files say
   assert.match((await handleDoctor({ scope: 'health', backend: 'codex' })).content[0].text, /2 sessions, 1 task/);
   assert.equal(await runDoctorCli(['--scope', 'health', '--backend', 'codex'], sink, sink, undefined, () => dataSummary()), 0);
   assert.match(text, /2 sessions, 1 task/);
-  delete process.env.COAGENT8_TEST_STATE;
-  assert.equal(await dataSummary(), undefined);
 });

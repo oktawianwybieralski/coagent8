@@ -1,4 +1,4 @@
-/** The history in the database: the same as in files, read in parts, written in parts and removed in steps. */
+/** The history in the database: the same as from a log of its events, read in parts, written in parts and removed in steps. */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -8,11 +8,11 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 
-process.env.COAGENT8_TEST_STATE = 'sqlite';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-history-database-'));
 const { DATABASE_FILE, Database, openDatabase } = require('../../src/storage/database.ts');
 const { openDatabaseHistory } = require('../../src/sessions/history/database-store.ts');
-const { openFileHistory } = require('../../src/sessions/history/file-store.ts');
+const { toConversationEvent } = require('../../src/sessions/history/types.ts');
+const { parseHistoryLog } = require('../../src/sessions/migration/history-files.ts');
 const { TOTAL_LIMIT, createHistoryWriter, paginateHistory } = require('../../src/sessions/history/index.ts');
 const { historyPageRange } = require('../../src/sessions/history/page.ts');
 const { handleSession } = require('../../src/mcp/tools/session.tool.ts');
@@ -28,6 +28,7 @@ const {
   storeHistory,
   storeRecord,
 } = require('../helpers/records.cjs');
+const { canonicalPath } = require('../../src/workspace/identity.ts');
 const { startWorkers } = require('../helpers/worker.cjs');
 
 test.beforeEach(async () => {
@@ -100,33 +101,44 @@ function randomTurns(seed) {
   });
 }
 
-test('the database gives the same events, pages, order and cursor positions as the files', async t => {
+/** The tool of a turn that started last and has no finish after it. */
+function runningIn(log, turnId) {
+  const events = log.filter(event => event.turnId === turnId);
+  if (events.some(({ type }) => type === 'turn_finished')) return undefined;
+  const isFinished = ({ toolId, sequence }) =>
+    events.some(event => event.type === 'tool_finished' && event.toolId === toolId && event.sequence > sequence);
+  return events.findLast(event => event.type === 'tool_started' && !isFinished(event));
+}
+
+test('the database gives the same events, pages, order and cursor positions as a log of all events', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-01T00:00:00Z') });
-  // The fence of the migration stands where the file store makes its folder.
-  fs.rmSync(path.join(process.env.coagent8_DIR, 'history'));
-  const stores = [openFileHistory(), state().history];
+  const store = state().history;
   for (let seed = 1; seed <= 12; seed++) {
     const handle = newHandle();
+    const log = [];
     for (const [index, batches] of randomTurns(seed).entries()) {
-      const appenders = stores.map(store => store.appender(turn(handle, `turn-${index}`)));
+      const written = turn(handle, `turn-${index}`);
+      const append = store.appender(written);
       for (const batch of batches) {
         t.mock.timers.tick(1000);
-        for (const append of appenders) await append(structuredClone(batch), true);
-        const [file, database] = await Promise.all(stores.map(store => store.runningTool(handle)));
-        assert.equal(database.tool?.sequence, file.tool?.sequence, `seed ${seed}: the running tool`);
+        await append(structuredClone(batch));
+        for (const event of batch) log.push(toConversationEvent(event, written, log.length + 1));
+        const { tool } = await store.runningTool(handle);
+        assert.equal(tool?.sequence, runningIn(log, written.turnId)?.sequence, `seed ${seed}: the running tool`);
       }
     }
     // Only the identifiers of events and of the revision are random.
     const normal = history => ({ ...history, revision: 'r', events: history.events.map(e => ({ ...e, eventId: 'e' })) });
-    const files = normal(await stores[0].read(handle));
-    const whole = normal(await stores[1].read(handle));
-    assert.equal(JSON.stringify(whole.events), JSON.stringify(files.events), `seed ${seed}: the whole history`);
-    assert.equal(whole.nextSequence, files.nextSequence);
-    assert.equal(whole.workspace, files.workspace);
-    const turns = { workspace: files.workspace, turnIds: ['turn-0', 'turn-1', 'turn-2'] };
-    for (const store of stores) assert.deepEqual(await store.turnIds(handle), turns, `seed ${seed}: the turns in their order`);
+    const { history } = parseHistoryLog(log.map(event => JSON.stringify(event)).join('\n'), handle, 0);
+    const expectedWhole = normal({ ...history, workspace: canonicalPath(root) });
+    const whole = normal(await store.read(handle));
+    assert.equal(JSON.stringify(whole.events), JSON.stringify(expectedWhole.events), `seed ${seed}: the whole history`);
+    assert.equal(whole.nextSequence, expectedWhole.nextSequence);
+    assert.equal(whole.workspace, expectedWhole.workspace);
+    const turns = { workspace: expectedWhole.workspace, turnIds: ['turn-0', 'turn-1', 'turn-2'] };
+    assert.deepEqual(await store.turnIds(handle), turns, `seed ${seed}: the turns in their order`);
 
-    const middle = files.events[files.events.length >> 1].timestamp;
+    const middle = expectedWhole.events[expectedWhole.events.length >> 1].timestamp;
     for (const from of ['start', 'end'])
       for (const messagesOnly of [false, true])
         for (const since of [undefined, middle])
@@ -135,13 +147,13 @@ test('the database gives the same events, pages, order and cursor positions as t
             let cursor;
             let pages = 0;
             do {
-              const expected = paginateHistory(files, handle, cursor, limit, options);
-              const part = normal(await stores[1].read(handle, historyPageRange(handle, cursor, limit, options)));
+              const expected = paginateHistory(expectedWhole, handle, cursor, limit, options);
+              const part = normal(await store.read(handle, historyPageRange(handle, cursor, limit, options)));
               assert.deepEqual(paginateHistory(part, handle, cursor, limit, options), expected, `seed ${seed} ${JSON.stringify(options)}`);
               cursor = expected.nextCursor;
               pages++;
             } while (cursor);
-            assert.ok(limit === 100 || pages > 1 || files.events.length <= limit);
+            assert.ok(limit === 100 || pages > 1 || expectedWhole.events.length <= limit);
           }
   }
 });
@@ -171,15 +183,12 @@ test('a page, the events since a time, the running tool and an append visit no o
   const older = state().history.appender(turn(handle, 'turn-1'));
   for (let i = 0; i < 40; i++) {
     t.mock.timers.tick(1000);
-    await older(
-      Array.from({ length: 100 }, (_, m) => text(`old-${i}-${m}`, 'an old answer')),
-      false,
-    );
+    await older(Array.from({ length: 100 }, (_, m) => text(`old-${i}-${m}`, 'an old answer')));
   }
   t.mock.timers.tick(1000);
   const since = new Date().toISOString();
   const started = { type: 'tool_started', toolId: 't', name: 'shell' };
-  await state().history.appender(turn(handle, 'turn-2'))([{ type: 'user_message', text: 'x' }, started, text('m', 'answer')], false);
+  await state().history.appender(turn(handle, 'turn-2'))([{ type: 'user_message', text: 'x' }, started, text('m', 'answer')]);
   closeState();
   destroyOldRows();
   await openState();
@@ -198,7 +207,7 @@ test('a page, the events since a time, the running tool and an append visit no o
   }
   assert.equal((await history.runningTool(handle)).tool.toolId, 't');
 
-  await history.appender(turn(handle, 'turn-2'))([delta('m', ' and more'), { type: 'warning', message: 'w' }], true);
+  await history.appender(turn(handle, 'turn-2'))([delta('m', ' and more'), { type: 'warning', message: 'w' }]);
   const { events } = await history.read(handle, historyPageRange(handle, undefined, 2, { from: 'end' }));
   assert.deepEqual(
     events.map(e => e.text ?? e.type),
@@ -210,7 +219,7 @@ test('a page reads no more texts than it can hold', async () => {
   const handle = newHandle();
   const { history } = state();
   const append = history.appender(turn(handle));
-  for (let i = 0; i < 8; i++) await append([text(`m${i}`, 'x'.repeat(200 * 1024))], false);
+  for (let i = 0; i < 8; i++) await append([text(`m${i}`, 'x'.repeat(200 * 1024))]);
   for (const from of ['start', 'end']) {
     const { events } = await history.read(handle, historyPageRange(handle, undefined, 100, { from }));
     assert.equal(events.length, 3, 'the page is full after the second text; the third one shows that there is more');
@@ -221,10 +230,10 @@ test('a page of characters divided between parts leads to the events after it', 
   const handle = newHandle();
   const { history } = state();
   const append = history.appender(turn(handle));
-  await append([text('before-1', 'first'), text('before-2', 'second')], false);
+  await append([text('before-1', 'first'), text('before-2', 'second')]);
   // Each part ends with the first half of a character and the next one begins with the other half.
-  await append([delta('m', '\ud83d'), ...Array.from({ length: 21_000 }, () => delta('m', '\ude00\ud83d')), delta('m', '\ude00')], true);
-  await append([text('after-1', 'third'), text('after-2', 'fourth')], false);
+  await append([delta('m', '\ud83d'), ...Array.from({ length: 21_000 }, () => delta('m', '\ude00\ud83d')), delta('m', '\ude00')]);
+  await append([text('after-1', 'third'), text('after-2', 'fourth')]);
   const messages = ['before-1', 'before-2', 'm', 'after-1', 'after-2'];
   for (const from of ['start', 'end']) {
     const seen = [];
@@ -242,11 +251,11 @@ test('a page of characters divided between parts leads to the events after it', 
 test('turns are numbered without reading their events', async () => {
   const handle = newHandle();
   const { history } = state();
-  for (const id of ['first', 'second']) await history.appender(turn(handle, id))([text('m', `answer of ${id}`)], false);
+  for (const id of ['first', 'second']) await history.appender(turn(handle, id))([text('m', `answer of ${id}`)]);
   damageFirstEvent(handle);
   await assert.rejects(history.read(handle));
   // The page needs one event more than it shows, so it begins after the damaged one.
-  await history.appender(turn(handle, 'second'))([{ type: 'turn_finished', status: 'completed' }], false);
+  await history.appender(turn(handle, 'second'))([{ type: 'turn_finished', status: 'completed' }]);
   const answer = await handleSession({ action: 'history', session_handle: handle, from: 'end', limit: 1 }, root);
   assert.match(answer.content[0].text, /### Turn 2/);
 });
@@ -254,7 +263,7 @@ test('turns are numbered without reading their events', async () => {
 test('delete_history empties the log, or says that it could not, also when the tasks cannot be listed', async t => {
   const handle = newHandle();
   const { history, tasks } = state();
-  await history.appender(turn(handle))([text('m', 'MARKER')], false);
+  await history.appender(turn(handle))([text('m', 'MARKER')]);
   assert.ok(occurrences('MARKER') > 0);
   const { remove } = history;
   const { entries } = tasks;
@@ -291,7 +300,7 @@ test('delete_history empties the log, or says that it could not, also when the t
 
 test('a streamed message is written in its parts, not again and again', async () => {
   const append = state().history.appender(turn(newHandle()));
-  for (let i = 0; i < 150; i++) await append([delta('m', 'x'.repeat(400))], true);
+  for (let i = 0; i < 150; i++) await append([delta('m', 'x'.repeat(400))]);
   const written = fs.statSync(`${databaseFile()}-wal`).size;
   // Rewriting the message each time wrote 10 MiB (measured); a full log would be 4 MiB here.
   assert.ok(written < 3 * 1024 * 1024, `the log has ${written} bytes for a message of ${150 * 400}`);
@@ -301,18 +310,15 @@ test('a long history is removed in steps that leave nothing behind and let the s
   const { history } = state();
   const handle = newHandle();
   const kept = newHandle();
-  await history.appender(turn(kept))([text('m', 'KEPT')], false);
+  await history.appender(turn(kept))([text('m', 'KEPT')]);
   // Near the limit of one session
   const append = history.appender(turn(handle));
   const events = Array.from({ length: 400 }, (_, i) => [
     { type: 'tool_started', toolId: `MARKER-${i}`, name: 'MARKER' },
     delta(`MARKER-m${i % 7}`, 'MARKER '.repeat(20)),
   ]).flat();
-  for (let i = 0; i < 10; i++) await append(events, true);
-  await append(
-    Array.from({ length: 6 }, (_, i) => text(`big${i}`, 'MARKER '.repeat(140_000))),
-    true,
-  );
+  for (let i = 0; i < 10; i++) await append(events);
+  await append(Array.from({ length: 6 }, (_, i) => text(`big${i}`, 'MARKER '.repeat(140_000))));
   assert.ok(occurrences('MARKER') > 1000);
 
   // A clock that makes each piece of work take 2 ms, so that the number of steps does not depend on the computer
@@ -344,8 +350,8 @@ test('what a crash left of a removed history goes with the next removal or turn'
   const crash = () => other.transact(prepare => void prepare('UPDATE history_sessions SET handle = NULL').run());
   const handle = newHandle();
   try {
-    for (const clean of [() => history.remove(newHandle(), root), () => history.appender(turn(handle))([text('m', 'NEW')], false)]) {
-      await history.appender(turn(handle))([text('m', 'MARKER')], false);
+    for (const clean of [() => history.remove(newHandle(), root), () => history.appender(turn(handle))([text('m', 'NEW')])]) {
+      await history.appender(turn(handle))([text('m', 'MARKER')]);
       await crash();
       assert.equal(await history.read(handle), null);
       await clean();
@@ -407,7 +413,7 @@ test('nothing is asked about a process while the database is held', async t => {
 test('a removal on request refuses another workspace, damaged content or not, and says what stays', async t => {
   const { history } = state();
   const [handle, busy] = [newHandle(), newHandle()];
-  for (const one of [handle, busy]) await history.appender(turn(one))([text('m', 'MARKER')], false);
+  for (const one of [handle, busy]) await history.appender(turn(one))([text('m', 'MARKER')]);
   damageFirstEvent(handle);
   await assert.rejects(history.read(handle));
   await assert.rejects(history.remove(handle, os.tmpdir()), /History workspace mismatch/);
@@ -441,7 +447,7 @@ test('a removal on request refuses another workspace, damaged content or not, an
     [newHandle(), root],
     [busy, os.tmpdir()],
   ]) {
-    await history.appender(turn(busy))([text('m', 'MARKER')], false);
+    await history.appender(turn(busy))([text('m', 'MARKER')]);
     await removeHalf();
     assert.deepEqual(await history.remove(other, workspace), [], 'the rest of a history is named only to its owner');
   }
@@ -459,7 +465,7 @@ const REMOVED_MEANWHILE = {
   },
   'removed and began again': async handle => {
     removeHistory(handle);
-    await state().history.appender(turn(handle))([text('m', 'NEW')], false);
+    await state().history.appender(turn(handle))([text('m', 'NEW')]);
   },
 };
 
@@ -483,11 +489,11 @@ for (const [what, removeMeanwhile] of Object.entries(REMOVED_MEANWHILE)) {
         return { activePid: handle === busy ? process.pid : null };
       };
       const append = openDatabaseHistory(database, { read }).appender(turn(writing));
-      await append([text('m0', 'x')], false);
+      await append([text('m0', 'x')]);
       storeHistory(busy, TOTAL_LIMIT - (hasSecond ? 2 : 1) * size - 2000, new Date(Date.now() - 3000));
       storeHistory(first, size, new Date(Date.now() - 2000));
       if (hasSecond) storeHistory(second, size, new Date(Date.now() - 1000));
-      await append([text('m1', 'x'.repeat(10_000))], false);
+      await append([text('m1', 'x'.repeat(10_000))]);
       assert.ok(meanwhile, 'the first history was chosen');
       assert.equal(hasHistory(second), hasSecond);
       assert.equal(hasHistory(busy), true);
@@ -499,7 +505,7 @@ for (const [what, removeMeanwhile] of Object.entries(REMOVED_MEANWHILE)) {
 test('a removal whose freed space cannot be given back is complete, and the next one gives it back', async t => {
   const { history } = state();
   const handle = newHandle();
-  await history.appender(turn(handle))([text('m', 'MARKER '.repeat(100_000))], false);
+  await history.appender(turn(handle))([text('m', 'MARKER '.repeat(100_000))]);
   const ask = sql => {
     const connection = new DatabaseSync(databaseFile());
     try {
@@ -563,7 +569,7 @@ test('two processes append to one history without a lost event, a gap or a repea
   const workers = await startWorkers(t, path.join(__dirname, '..', 'fixtures', 'storage', 'state-worker.cjs'), 2);
   const { history } = state();
   const handle = newHandle();
-  await history.appender(turn(handle, 'before'))([{ type: 'turn_started' }], false);
+  await history.appender(turn(handle, 'before'))([{ type: 'turn_started' }]);
   const count = 150;
   const turnIds = ['one', 'two'];
   const revisions = await Promise.all(

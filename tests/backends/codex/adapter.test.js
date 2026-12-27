@@ -1,3 +1,4 @@
+require('../../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -816,6 +817,8 @@ test('#341: codex honors configured maxEventLineBytes (default, lower, higher, n
     delete process.env.CODEX_FIXTURE_RECORD_BYTES;
     if (prevDir === undefined) delete process.env.coagent8_DIR;
     else process.env.coagent8_DIR = prevDir;
+    // Windows refuses to remove an open database.
+    require('../../../src/sessions/state.ts').closeState();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

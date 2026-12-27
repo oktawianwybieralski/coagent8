@@ -57,10 +57,9 @@ jobs:
     needs: decide
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.decide.outputs.skip != 'true') }}
     runs-on: ${{ matrix.os }}
-    # A hung test must not hold a runner for six hours. The slowest Windows job took 29 minutes before
-    # the state tests ran on a second store, and was cancelled at 30 with them (2026-12-25, #468).
-    # One of the two stores goes with the migration (#383).
-    timeout-minutes: 60
+    # A hung test must not hold a runner for six hours. The slowest Windows job took 40 minutes while
+    # the state tests ran on two stores (2026-12-26, #486), and needs less with one (#383).
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

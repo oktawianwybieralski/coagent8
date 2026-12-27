@@ -16,14 +16,13 @@ import type { ConversationEvent } from '../../contracts/index.js';
 import type { Database } from '../../storage/database.js';
 import { createDurably, storageWait, syncDirectory } from '../../storage/lock.js';
 import { databaseStore } from '../database-store.js';
-import { RECORD_FILES } from '../file-store.js';
-import { parseHistoryLog } from '../history/file-reader.js';
 import { historyHeader } from '../history/jsonl.js';
 import { SESSION_LIMIT, TOTAL_LIMIT, type History } from '../history/types.js';
 import { DamagedRecordError, type StateStore } from '../record-store.js';
 import type { ExportContent, ExportFinding } from './export-entry.js';
+import { parseHistoryLog } from './history-files.js';
 import { historySteps, TABLES } from './import-item.js';
-import type { LegacyKind } from './legacy-files.js';
+import { RECORD_FILES, type LegacyKind } from './legacy-files.js';
 import { readLegacyHistory } from './legacy-history.js';
 import { IS_VALID, ROOTS, readLegacyState, type LegacyFolders, type LegacyHistory, type LegacyRecord } from './legacy.js';
 

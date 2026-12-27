@@ -16,10 +16,10 @@ const {
 } = require('../src/security/index.ts');
 
 // Activity contract
-const { isProcessAlive, getSessionsDir, getSessionFilePath } = require('../src/sessions/activity.ts');
+const { isProcessAlive, getSessionsDir } = require('../src/sessions/activity.ts');
 
 // History submodules
-const { SESSION_LIMIT, TOTAL_LIMIT, getHistoryDir, fileFor, logFileFor } = require('../src/sessions/history/types.ts');
+const { SESSION_LIMIT, TOTAL_LIMIT } = require('../src/sessions/history/types.ts');
 const { paginateHistory } = require('../src/sessions/history/page.ts');
 const { getHistory, sessionHistory } = require('../src/sessions/history/reader.ts');
 const { deleteHistory, pruneHistoryDirectory } = require('../src/sessions/history/removal.ts');
@@ -62,20 +62,14 @@ test('S4 activity: narrow process and session activity queries', () => {
   assert.equal(isProcessAlive(999999999), false);
 
   assert.equal(typeof getSessionsDir(), 'string');
-  assert.equal(getSessionFilePath('bad handle with spaces'), null);
-
-  const validHandle = 'syn_sess_0123456789abcdef01234567';
-  const filePath = getSessionFilePath(validHandle);
-  assert.ok(filePath && filePath.endsWith(`${validHandle}.json`));
 });
 
-test('S4 history: module decomposition and compatibility shims', () => {
+test('S4 history: module decomposition', () => {
   // Types & limits
   assert.equal(SESSION_LIMIT, 10 * 1024 * 1024);
   assert.equal(TOTAL_LIMIT, 100 * 1024 * 1024);
-  assert.equal(typeof getHistoryDir(), 'string');
 
-  // Functions are re-exported correctly by index and shims
+  // Functions are re-exported correctly by index
   assert.equal(historyMain.createHistoryWriter, createHistoryWriter);
   assert.equal(historyMain.getHistory, getHistory);
   assert.equal(historyMain.sessionHistory, sessionHistory);

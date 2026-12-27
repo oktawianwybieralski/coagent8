@@ -1,5 +1,6 @@
 'use strict';
 
+require('../helpers/open-state.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const os = require('node:os');
@@ -415,7 +416,7 @@ test('diagnostic redaction does not throw or print the home when its canonical p
 
 test('AUD-P0-2: user_message stored in history preserves user code and token keywords without diagnostic alteration', async () => {
   const { createHistoryWriter, sessionHistory, deleteHistory } = require('../../src/sessions/history/index.ts');
-  const { createSession, getSessionFilePath } = require('../../src/sessions/session.ts');
+  const { createSession } = require('../../src/sessions/session.ts');
   const fs = require('node:fs');
   const path = require('node:path');
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-hist-test-'));
@@ -435,8 +436,6 @@ test('AUD-P0-2: user_message stored in history preserves user code and token key
   } finally {
     if (sess) {
       await deleteHistory(sess.sessionHandle, tempDir).catch(() => {});
-      const file = getSessionFilePath(sess.sessionHandle);
-      if (file && fs.existsSync(file)) fs.unlinkSync(file);
     }
     fs.rmSync(tempDir, { recursive: true, force: true });
   }

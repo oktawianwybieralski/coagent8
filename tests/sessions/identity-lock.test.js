@@ -1,3 +1,4 @@
+require('../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -11,12 +12,11 @@ process.env.coagent8_DIR = tempDir;
 delete process.env.coagent8_HISTORY;
 
 const { withFileLock } = require('../../src/storage/lock.ts');
-const { createRoot, readRoot, reserveRootTask } = require('../../src/sessions/roots.ts');
-const { createSession, getSessionFilePath } = require('../../src/sessions/session.ts');
+const { createRoot, readRoot } = require('../../src/sessions/roots.ts');
+const { createSession } = require('../../src/sessions/session.ts');
 const { createTaskHandle } = require('../../src/sessions/tasks.ts');
 const { WRITER_RECORD_FILE } = require('../../src/sessions/writer.ts');
-const { deadPid } = require('../helpers/dead-pid.cjs');
-const { recordFile, storeRecord } = require('../helpers/records.cjs');
+const { isAnyRecordHeld } = require('../helpers/records.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
@@ -53,9 +53,10 @@ const holdIdentityRead = gate => `
   require('tsx/cjs');
 `;
 
-/** Runs `operation` in a child and takes `resource` here while the child reads its identity. */
-async function assertLockFreeWhileReading(resource, operation) {
-  const gate = path.join(tempDir, `gate-${path.basename(resource)}-${Date.now()}`);
+let gates = 0;
+/** Runs `operation` in a child, and `take` here, which needs the lock, while the child reads its identity. */
+async function assertLockFreeWhileReading(take, operation) {
+  const gate = path.join(tempDir, `gate-${++gates}`);
   const script = `${holdIdentityRead(gate)}
     Promise.resolve()
       .then(async () => { ${operation} })
@@ -72,7 +73,7 @@ async function assertLockFreeWhileReading(resource, operation) {
   try {
     await Promise.race([reading, exited]);
     assert.match(output, /^reading\n/, 'the operation reads the identity of its process');
-    await withFileLock(resource, async () => {});
+    await take();
   } finally {
     fs.writeFileSync(gate, '');
     await exited;
@@ -80,29 +81,38 @@ async function assertLockFreeWhileReading(resource, operation) {
   assert.equal(output, 'reading\ndone\n');
 }
 
-test('a slow identity read does not keep the root lock', async () => {
+test('a slow identity read does not keep the database', async () => {
   const { rootHandle } = await createRoot();
+  const { sessionHandle } = await createSession('codex', tempDir);
   await assertLockFreeWhileReading(
-    path.join(tempDir, 'delegations', 'roots', `${rootHandle}.json`),
-    `await require(${source('sessions/roots.ts')}).reserveRootTask('${rootHandle}', { taskHandle: '${createTaskHandle('root')}' });`,
+    () => assert.equal(isAnyRecordHeld(), false),
+    `await require(${source('sessions/state.ts')}).openState();
+     await require(${source('sessions/roots.ts')}).reserveRootTask('${rootHandle}', { taskHandle: '${createTaskHandle('root')}' });
+     const turn = await require(${source('sessions/session.ts')}).acquireSessionTurn('${sessionHandle}');
+     if (!turn.ok) throw new Error(turn.error);`,
   );
 });
 
-// Makes each identity read of the child take `ms`, and notes the reads made while the child itself holds
-// the lease. Where the system is asked through a program, the program is replaced: its real duration
+// Makes each identity read of the child take `ms`, and notes the reads made inside an immediate
+// transaction of the child. Where the system is asked through a program, the program is replaced: its real duration
 // must not decide the result.
-const slowIdentityReads = (lease, ms) => `
+const slowIdentityReads = ms => `
   const fs = require('node:fs');
   const childProcess = require('node:child_process');
   const reads = { all: 0, locked: 0 };
   const read = fs.readFileSync;
+  const { DatabaseSync } = require('node:sqlite');
+  const { exec } = DatabaseSync.prototype;
+  let isHolding = false;
+  DatabaseSync.prototype.exec = function (sql) {
+    const result = exec.call(this, sql);
+    if (sql === 'BEGIN IMMEDIATE') isHolding = true;
+    if (sql === 'COMMIT' || sql === 'ROLLBACK') isHolding = false;
+    return result;
+  };
   const slow = () => {
     reads.all++;
-    try {
-      if (JSON.parse(read(${JSON.stringify(lease)}, 'utf8')).pid === process.pid) reads.locked++;
-    } catch {
-      // No lease, or one that another process is just replacing: not held by this process.
-    }
+    if (isHolding) reads.locked++;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${ms});
   };
   if (process.platform === 'linux') {
@@ -122,19 +132,18 @@ const slowIdentityReads = (lease, ms) => `
   require('tsx/cjs');
 `;
 
-test('servers that stay alive reserve on one root without reading an identity under its lock', async () => {
+test('servers that stay alive reserve on one root without reading an identity in a transaction', async () => {
   const servers = 6;
   const root = await createRoot({ maxCalls: servers - 1, maxConcurrent: 64 });
-  const lease = `${recordFile(root.rootHandle)}.lease`;
-  // On the code before the fix the last server waits for 1 + 2 + 3 + 4 reads of the others, longer than the 5 s of the lock.
-  const script = `${slowIdentityReads(lease, 700)}
+  // Read in a transaction, the identities of the others would keep the last server waiting for 1 + 2 + 3 + 4 reads, longer than the 5 s of a wait.
+  const script = `${slowIdentityReads(700)}
     const { reserveRootTask } = require(${source('sessions/roots.ts')});
     process.stdin.once('data', () =>
       reserveRootTask('${root.rootHandle}', { taskHandle: 'task_' + String(process.pid).padStart(32, '0') })
         .then(() => 'reserved', err => err.code ?? err.message)
         .then(answer => console.log(JSON.stringify({ answer, ...reads }))));
     process.stdin.once('end', () => process.exit(0));
-    console.log('ready');`;
+    require(${source('sessions/state.ts')}).openState().then(() => console.log('ready'));`;
   const children = Array.from({ length: servers }, () => {
     const child = spawn(process.execPath, ['-e', script], { cwd: repoRoot, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
     const exited = new Promise(resolve => child.once('close', resolve));
@@ -154,7 +163,7 @@ test('servers that stay alive reserve on one root without reading an identity un
     assert.deepEqual(
       answers.map(({ locked }) => locked),
       Array(servers).fill(0),
-      'identity reads of a server while it holds the lock',
+      'identity reads of a server while it holds the database',
     );
     assert.equal(readRoot(root.rootHandle).calls, servers - 1);
   } finally {
@@ -163,128 +172,10 @@ test('servers that stay alive reserve on one root without reading an identity un
   }
 });
 
-/** Calls `asked` whenever this process tests whether `isSought` accepts the PID of a process. */
-function onLivenessCheck(t, isSought, asked) {
-  const kill = process.kill;
-  t.mock.method(process, 'kill', (pid, signal) => {
-    if (signal === 0 && isSought(pid)) asked(pid);
-    return kill.call(process, pid, signal);
-  });
-}
-
-test('a server that joins between the questions and the lock makes the update start over', async t => {
-  const { rootHandle } = await createRoot();
-  const file = recordFile(rootHandle);
-  // The process that started this test lives as long as it does. Without an identity no program is needed.
-  const joiner = { taskHandle: createTaskHandle(), pid: process.ppid, depth: 1, startedAt: new Date().toISOString() };
-  const joined = JSON.stringify({ ...readRoot(rootHandle), calls: 1, tasks: [joiner] });
-  const asked = [];
-  onLivenessCheck(
-    t,
-    pid => pid === joiner.pid,
-    () => asked.push({ locked: fs.existsSync(`${file}.lease`), unchanged: fs.readFileSync(file, 'utf8') === joined }),
-  );
-
-  let changes = 0;
-  const clock = () => {
-    changes++;
-    return performance.now();
-  };
-  const own = createTaskHandle();
-  let reservation;
-  await withFileLock(file, async () => {
-    // The call asks its questions before it first waits, which here is for this lock.
-    reservation = reserveRootTask(rootHandle, { taskHandle: own, clock });
-    storeRecord(rootHandle, joined);
-  });
-  await reservation;
-
-  assert.deepEqual(asked, [{ locked: false, unchanged: true }], 'asked once, without the lock, before anything was written');
-  assert.equal(changes, 1, 'the change ran once');
-  const root = readRoot(rootHandle);
-  assert.equal(root.calls, 2);
-  assert.deepEqual(
-    root.tasks.map(task => task.taskHandle),
-    [joiner.taskHandle, own],
-  );
-  assert.ok(root.tasks[0].seenAt, 'the server that joined counts as running');
-});
-
-test('an update gives up unchanged when servers join in every round', async t => {
-  const { rootHandle } = await createRoot();
-  const file = recordFile(rootHandle);
-  const highest = deadPid();
-  const joiner = pid => ({ taskHandle: createTaskHandle(), pid, depth: 1, startedAt: new Date().toISOString() });
-  let newest = highest;
-  let stored = JSON.stringify({ ...readRoot(rootHandle), tasks: [joiner(newest)] });
-  storeRecord(rootHandle, stored);
-  // The question about the newest server is the moment in which the next one joins.
-  onLivenessCheck(
-    t,
-    pid => pid === newest,
-    () => {
-      const record = JSON.parse(stored);
-      record.tasks.push(joiner(--newest));
-      stored = JSON.stringify(record);
-      storeRecord(rootHandle, stored);
-    },
-  );
-  await assert.rejects(reserveRootTask(rootHandle, { taskHandle: createTaskHandle() }), { code: 'SESSION_BUSY' });
-  assert.equal(highest - newest, 64, 'one server joined in each round');
-  assert.equal(fs.readFileSync(file, 'utf8'), stored, 'no round wrote anything');
-});
-
 test('a slow identity read does not keep the writer lock', async () => {
   const gitDir = fs.mkdtempSync(path.join(tempDir, 'git-'));
   await assertLockFreeWhileReading(
-    path.join(gitDir, WRITER_RECORD_FILE),
+    () => withFileLock(path.join(gitDir, WRITER_RECORD_FILE), async () => {}),
     `await (await require(${source('sessions/writer.ts')}).acquireWriterLease(${JSON.stringify(gitDir)})).release();`,
-  );
-});
-
-test('a slow identity read does not keep the session lock', async () => {
-  const { sessionHandle } = await createSession('codex', tempDir);
-  await assertLockFreeWhileReading(
-    getSessionFilePath(sessionHandle),
-    `const turn = await require(${source('sessions/session.ts')}).acquireSessionTurn('${sessionHandle}');
-     if (!turn.ok) throw new Error(turn.error);`,
-  );
-});
-
-test('a slow identity read does not keep the lock of a request claim', async () => {
-  const handle = createTaskHandle('claim');
-  await assertLockFreeWhileReading(
-    path.join(tempDir, 'delegations', `${handle}.json.starting`),
-    `await (await require(${source('sessions/tasks.ts')}).claimTaskRequest('${handle}'))();`,
-  );
-});
-
-test('a slow identity read does not keep the lock of a continued task', async () => {
-  const handle = createTaskHandle('continued');
-  const file = path.join(tempDir, 'delegations', `${handle}.json`);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify({ schemaVersion: 1, taskHandle: handle, state: 'completed', workspace: tempDir }));
-  await assertLockFreeWhileReading(
-    file,
-    `await require(${source('sessions/tasks.ts')}).claimTaskContinuation('${handle}', '${createTaskHandle('successor')}');`,
-  );
-});
-
-// The sweep reads the identity only for a record with this PID, as one left by an earlier process.
-test('a slow identity read does not keep the history capacity lock', async () => {
-  const { sessionHandle } = await createSession('codex', tempDir);
-  const session = getSessionFilePath(sessionHandle);
-  const history = path.join(tempDir, 'history');
-  const log = path.join(history, `${sessionHandle}.jsonl`);
-  fs.mkdirSync(history, { recursive: true });
-  fs.writeFileSync(log, '');
-  const old = new Date(Date.now() - 8 * 24 * 3600 * 1000);
-  fs.utimesSync(log, old, old);
-  await assertLockFreeWhileReading(
-    path.join(history, '.capacity.lock'),
-    `const file = ${JSON.stringify(session)};
-     const record = JSON.parse(fs.readFileSync(file, 'utf8'));
-     fs.writeFileSync(file, JSON.stringify({ ...record, activePid: process.pid, activePidIdentity: 'of an earlier process' }));
-     await require(${source('sessions/history/removal.ts')}).pruneHistoryDirectory();`,
   );
 });

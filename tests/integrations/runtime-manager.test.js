@@ -23,6 +23,11 @@ const {
 
 const distBundle = path.resolve(__dirname, '../../dist/index.cjs');
 
+// Another test file can have migrated the data directory that all files share.
+const ownDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-rt-data-'));
+process.env.coagent8_DIR = ownDataDir;
+test.after(() => fs.rmSync(ownDataDir, { recursive: true, force: true, maxRetries: 5 }));
+
 function makeHome(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-rt-mgr-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -804,12 +809,6 @@ test('rollbackOrPinRuntime probes before pinning and keeps incumbent when instal
 });
 
 test('a rollback to a version that cannot read the database is refused until the data is exported', async t => {
-  const stateBefore = process.env.COAGENT8_TEST_STATE;
-  process.env.COAGENT8_TEST_STATE = 'sqlite';
-  t.after(() => {
-    if (stateBefore === undefined) delete process.env.COAGENT8_TEST_STATE;
-    else process.env.COAGENT8_TEST_STATE = stateBefore;
-  });
   const home = makeHome(t);
   const root = coagentRootForHome(home);
   const env = { ...process.env };

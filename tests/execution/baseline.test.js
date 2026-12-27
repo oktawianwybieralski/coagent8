@@ -1,5 +1,6 @@
 'use strict';
 
+require('../helpers/open-state.cjs');
 /**
  * EXEC-001-T01b: Fixture-only execution baseline harness.
  *

@@ -1,5 +1,6 @@
 'use strict';
 
+require('../helpers/open-state.cjs');
 // AX-002: a user's price limit through the execution controller, with fixture CLIs and the
 // recorded price list (gpt-6-sol 10, gpt-6-luna 0.5, gpt-5.6-luna 1.2, gpt-6-astra 50,
 // gemini-3.8-flash 3.75 USD per million output tokens).

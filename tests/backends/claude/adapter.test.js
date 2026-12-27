@@ -36,6 +36,8 @@ async function withFixture(run) {
   } finally {
     for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];
     Object.assign(process.env, previous);
+    // Windows refuses to remove an open database.
+    require('../../../src/sessions/state.ts').closeState();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }

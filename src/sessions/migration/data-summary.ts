@@ -6,7 +6,6 @@
 import path from 'node:path';
 import { getDataDir } from '../../paths.js';
 import { getSessionsDir } from '../activity.js';
-import { usesDatabase } from '../state-choice.js';
 import { backupsEndAt, hasRetiredDatabase, isInUse } from './backups.js';
 import { fencesOf, isFolder, isThere } from './fence.js';
 import { currentIntent, type MigrationIntent } from './intent.js';
@@ -37,10 +36,9 @@ export async function backupLines(dataDir: string, intent: MigrationIntent): Pro
 /**
  * Describes the data of a data directory from its `migration.json`, without opening the database or taking a lock.
  * @param dataDir - The data directory (default: the current one).
- * @returns A few lines, one of them for a file that is not valid; undefined without the file, and where state is kept in files.
+ * @returns A few lines, one of them for a file that is not valid; undefined without the file.
  */
 export async function dataSummary(dataDir = getDataDir()): Promise<string[] | undefined> {
-  if (!usesDatabase()) return undefined;
   const directory = path.resolve(dataDir);
   try {
     const intent = await currentIntent(directory);

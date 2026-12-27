@@ -1,4 +1,5 @@
 /** The limits of the history: 100 MiB in total and 7 days, kept by removing whole sessions. */
+require('../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

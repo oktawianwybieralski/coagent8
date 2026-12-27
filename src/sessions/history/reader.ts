@@ -3,7 +3,7 @@
  *
  * @remarks
  * Each event's `sequence` is its 1-based stored position. A message combined from streamed parts keeps
- * the position of the first one, so gaps are expected and do not indicate lost events.
+ * the position of the first one, so a gap does not by itself indicate lost events.
  *
  * @packageDocumentation
  */
@@ -31,7 +31,7 @@ function owned<T extends { workspace: string }>(history: T | null, workspace: st
  *
  * @param handle - Validated session handle string (e.g. `syn_sess_abc123`).
  * @returns History snapshot, or null if no history exists.
- * @throws When the stored history is damaged, in files beyond a torn last line, or cannot be read.
+ * @throws When the stored history is damaged or cannot be read.
  */
 export async function getHistory(handle: string): Promise<History | null> {
   return (await openHistory()).read(handle);

@@ -238,6 +238,8 @@ test('a review whose process tree was not confirmed ended is not READY and not r
   } finally {
     adapterRegistry.agy = original;
     process.env.coagent8_DIR = previousDir;
+    // Windows refuses to remove an open database.
+    require('../../src/sessions/state.ts').closeState();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

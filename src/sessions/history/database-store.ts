@@ -109,7 +109,7 @@ export async function storeWrittenHistory(database: Database, history: History, 
 
 /**
  * Stores the events of a turn and accounts for them as for lines of a log, so that a message that was
- * streamed and then sent whole counts twice, as in the files.
+ * streamed and then sent whole counts twice.
  * @returns 0, or with nothing stored the bytes to account for when they do not fit into the total limit.
  */
 function storeEvents(prepare: Prepare, turn: HistoryTurn, owner: string, events: AdapterEvent[]): number {
@@ -139,7 +139,7 @@ function turnProcess(sessions: RecordTable, handle: string): { pid?: number | nu
     const record = sessions.read(handle) as { activePid?: number | null; activePidIdentity?: string | null } | undefined;
     return { pid: record?.activePid, identity: record?.activePidIdentity };
   } catch (err) {
-    // A damaged record names no process, as in the files.
+    // A damaged record names no process.
     if (err instanceof DamagedRecordError) return {};
     throw err;
   }
@@ -279,7 +279,7 @@ export function openDatabaseHistory(database: Database, sessions: RecordTable): 
     appender(turn): HistoryAppender {
       const owner = canonicalPath(turn.workspace);
       let hasPruned = false;
-      return async (events, _isStreaming, wait) => {
+      return async (events, wait) => {
         if (!hasPruned) {
           hasPruned = true;
           await prune(turn.handle, wait);

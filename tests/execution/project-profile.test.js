@@ -1,5 +1,6 @@
 'use strict';
 
+require('../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
@@ -25,7 +26,8 @@ const { executeTask } = require('../../src/execution/controller.ts');
 const { handleReview } = require('../../src/mcp/tools/review.tool.ts');
 const { runDoctor, runModelReport, formatDoctorSummary } = require('../../src/diagnostics/doctor.ts');
 const { CLAUDE_TOOLS, CLAUDE_TURN_SYSTEM_PROMPT } = require('../../src/backends/claude/adapter.ts');
-const { getSession, getSessionFilePath } = require('../../src/sessions/session.ts');
+const { getSession } = require('../../src/sessions/session.ts');
+const records = require('../helpers/records.cjs');
 const { readTask, writeTask, createTaskHandle, nativeSessionTasks } = require('../../src/sessions/tasks.ts');
 const { carriedInstructionsHash, UNKNOWN_INSTRUCTIONS_HASH } = require('../../src/execution/project-instructions.ts');
 const { isProcessGroupAlive } = require('../../src/sessions/activity.ts');
@@ -940,7 +942,7 @@ async function startServer(t, repoDir, env = {}) {
     t.diagnostic(`new session record hash: ${getSession(next.sessionHandle).projectInstructionsHash}`);
     return { next, prompt: capture.stdin };
   };
-  const removeRecord = task => fs.rmSync(getSessionFilePath(task.sessionHandle));
+  const removeRecord = task => records.removeRecord(task.sessionHandle);
   return { server, call, finished, send, removeRecord };
 }
 

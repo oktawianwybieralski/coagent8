@@ -5,8 +5,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
-
-process.env.COAGENT8_TEST_STATE = 'sqlite';
 const { DATABASE_FILE } = require('../../src/storage/database.ts');
 const { closeState } = require('../../src/sessions/state.ts');
 const { runWaitCli } = require('../../src/sessions/wait-cli.ts');

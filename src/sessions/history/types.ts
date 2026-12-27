@@ -5,19 +5,15 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { getDataDir } from '../../paths.js';
-import { sanitizeHandle } from '../identity.js';
 import { redactDiagnostic, redactCredentialFormats } from '../../security/index.js';
 import type { AdapterEvent, ConversationEvent, ProviderId } from '../../contracts/index.js';
 import { validEventIdentifier, PROVIDERS, ERROR_CODES } from '../../contracts/index.js';
 import type { TokenUsage } from '../../contracts/index.js';
 
-/** Maximum byte capacity for a single session's history log (10 MiB). */
+/** Maximum of what is accounted for the history of one session when a turn adds to it (10 MiB). */
 export const SESSION_LIMIT = 10 * 1024 * 1024;
 
-/** Maximum of what is accounted for all histories together (100 MiB). */
+/** Maximum of what is accounted for all histories together when a turn adds to one (100 MiB). */
 export const TOTAL_LIMIT = 100 * 1024 * 1024;
 
 /** How long a history is kept after its last event. */
@@ -59,7 +55,7 @@ export interface HistoryPage {
 }
 
 /**
- * Materialized history snapshot representing all validated conversation events for a session.
+ * The validated events of a session, combined, with what is known of the whole.
  */
 export type History = {
   schemaVersion: 1;
@@ -70,49 +66,6 @@ export type History = {
   nextSequence: number;
   events: ConversationEvent[];
 };
-
-/** Internal structure for cached history snapshots in memory. */
-export interface CachedHistorySnapshot {
-  history: History;
-  jsonMtimeMs: number;
-  jsonSize: number;
-  logMtimeMs: number;
-  logSize: number;
-}
-
-/**
- * Returns the resolved directory path where session event logs and snapshots are persisted.
- */
-export function getHistoryDir(): string {
-  return path.join(getDataDir(), 'history');
-}
-
-/** Stats of a file, or null when it does not exist; other I/O errors propagate. */
-export async function statIfExists(file: string): Promise<{ size: number; mtimeMs: number } | null> {
-  try {
-    return await fs.stat(file);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw err;
-  }
-}
-
-/** Size of a file, or 0 when it does not exist. */
-export async function sizeIfExists(file: string): Promise<number> {
-  return (await statIfExists(file))?.size ?? 0;
-}
-
-/** Computes the JSON snapshot file path for a session handle. */
-export function fileFor(handle: string): string {
-  if (!sanitizeHandle(handle)) throw new Error('Invalid history handle.');
-  return path.join(getHistoryDir(), `${handle}.json`);
-}
-
-/** Computes the JSONL append log file path for a session handle. */
-export function logFileFor(handle: string): string {
-  if (!sanitizeHandle(handle)) throw new Error('Invalid history handle.');
-  return path.join(getHistoryDir(), `${handle}.jsonl`);
-}
 
 /** The turn whose events are stored. */
 export interface HistoryTurn {
@@ -250,24 +203,5 @@ export function toConversationEvent(event: AdapterEvent, { handle, provider, tur
     sessionHandle: handle,
     turnId,
     provider,
-  };
-}
-
-/** Deep clones a single conversation event. */
-export function cloneEvent(e: ConversationEvent): ConversationEvent {
-  if (e.type === 'error') return { ...e, error: { ...e.error } };
-  return { ...e };
-}
-
-/** Deep clones a full materialized history snapshot. */
-export function cloneHistory(h: History): History {
-  return {
-    schemaVersion: h.schemaVersion,
-    sessionHandle: h.sessionHandle,
-    workspace: h.workspace,
-    updatedAt: h.updatedAt,
-    revision: h.revision,
-    nextSequence: h.nextSequence,
-    events: h.events.map(cloneEvent),
   };
 }
