@@ -7,7 +7,7 @@
  *
  * 1. `migration.json` with the id is synced before the first folder is moved, so a backup has its intent.
  * 2. All three folders are fenced and the directories synced before the import begins, so that no old
- *    server writes to what it reads.
+ *    server writes to these three.
  * 3. The database is complete before `link` publishes it, and its name is synced before `done` is written,
  *    so `done` without a database means that the database was lost.
  * 4. On the way back the folders are in place and synced before `migration.json` is removed.

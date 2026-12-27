@@ -390,8 +390,6 @@ test('the variable can name the own folder by another path', async () => {
   const root = newRoot();
   const data = createCase(root);
   const link = path.join(root, 'link');
-  linkFolder(link, path.join(root, 'real'));
-  fs.rmdirSync(link);
   fs.symlinkSync(data.dataDir, link, process.platform === 'win32' ? 'junction' : 'dir');
   await migrate({ ...data, sessionsDir: path.join(link, 'sessions') });
   assert.deepEqual([handlesIn(data.dataDir), readIntent(data.dataDir).others], [SESSIONS, []]);

@@ -971,8 +971,8 @@ imported as well.
 - It is noted in `others` by its real path before the first folder is moved, so a run without the variable reads it too. When an interrupted
   migration still has to read a noted folder that cannot be reached, it is refused. A folder that the variable names and that does not exist is no error.
 - A live holder of a session there refuses the migration, before it begins and right before the publication. There is no wait for a quiet moment.
-- When a fence stands there, it is the folder of another data directory, and its backup is read. Without that backup the migration is refused: the
-  sessions are only in the database of that directory, which has to be exported first.
+- When a fence stands there, it is the folder of another data directory, and its backup is read. Without that backup the migration is refused, unless the
+  folder was read before and the variable does not name it: the sessions are only in the database of that directory, which has to be exported first.
 - A later migration, after an export, reads there only what was modified after `readAt`, so a session that was closed or removed in the new
   version does not come back. A folder that was read once can be deleted.
   On a file system with coarse file times, a write in the moment of `readAt` can be missed there.

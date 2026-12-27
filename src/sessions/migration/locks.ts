@@ -27,7 +27,7 @@ export interface LockWait {
 
 /**
  * Runs `section` under the lock of a data directory; a wait for it that is too long says who holds it up. It is the only
- * lock, since nothing outside the data directory is changed.
+ * lock, since a move changes nothing outside the data directory.
  */
 export function underDataLock<T>(dataDir: string, wait: LockWait, section: () => Promise<T>): Promise<T> {
   let isHeld = false;

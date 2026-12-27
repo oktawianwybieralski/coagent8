@@ -3,7 +3,7 @@
  * they are kept, their removal, and the removal of one session from them.
  *
  * @remarks
- * This deletes data, so only names in the data directory are touched. The time ends only what the id of
+ * This deletes data, so the time ends only names in the data directory, and of them only what the id of
  * `migration.json` or of a retired database accounts for: any other backup can be the only copy of its data. On request a
  * session is also removed from the folders that a migration only read, as far as its file there is still the one it read.
  *

@@ -51,7 +51,8 @@ function assertOnlySessions(dataDir: string, sessionsDir: string): void {
  * The noted folders and the one that `sessionsDir` names. One that is named and does not exist is left out: 0.8 never used it.
  * @param isResumed - Whether the notes are those of an interrupted migration. It has to read each of them that no earlier
  * one has read.
- * @throws ToolError that names the folder, when it cannot be read, or its records are only in the database of another data directory.
+ * @throws ToolError that names the folder, when it cannot be read, or when one that is named or was never read has its records only in the
+ * database of another data directory.
  */
 export async function findOthers(
   dataDir: string,

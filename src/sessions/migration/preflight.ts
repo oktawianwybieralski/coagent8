@@ -32,7 +32,7 @@ export interface LegacySources {
 /** What a migration finds before it changes anything. */
 export interface Preflight {
   intent: MigrationIntent | null;
-  /** The other sessions folders it has to read; none when the database is there. */
+  /** The other sessions folders it has to read; none when no import would follow. */
   others: FoundSessions[];
   /** Absent when no migration would begin: one goes on, is done, or is not asked for. */
   begins?: LegacySources;
