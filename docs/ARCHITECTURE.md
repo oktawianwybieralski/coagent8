@@ -913,7 +913,7 @@ checks that. It puts these names on the disk:
 
 | Name | What it is |
 | --- | --- |
-| `<data>/migration.json` | The id, the folders, the data directory, and the state: `intent` before the first folder is moved, `done` once the database is published, `exported` after an export. With `done` and `exported` also the report, and with `intent` once a folder is merged after the publication |
+| `<data>/migration.json` | The id, the folders, the data directory, and the state: `intent` before the first folder is moved, `done` once the database is published, `exported` after an export. With `done` and `exported` also the report, and with `intent` once a folder is merged after the publication. `earlierSessions` when the sessions folder changed after an export |
 | `<folder>.backup-0.8-<id>` | The old folder as it was |
 | `<folder>` | The fence: a file with the id, the backup and the data directory, at which 0.8 fails |
 | `<folder>.fence-<id>` | A fence before `link` publishes it |
@@ -991,7 +991,9 @@ What cannot be removed is named in a warning, and the next process tries again. 
   and `history` are of that migration. They are not after somebody put the files of an earlier migration back.
 - A name is removed only when its id is the one of `migration.json` or of a retired database that is there. Any other backup can be the only copy
   of its data, for example after somebody deleted the database and went back to 0.8 by hand, so it stays until the user deletes it.
-  A folder outside the data directory counts only while the fence there names this directory. So the
+  A folder outside the data directory counts only while the fence there names this directory. When the sessions folder changed after an export,
+  `earlierSessions` in `migration.json` has the ones before, each with the path the data directory had then, and what is beside them counts as well,
+  outside the data directory only while that path is still the one of this directory. A lost `migration.json` loses this list. So the
   backup that another data directory made of a shared sessions folder stays for that one to remove, and so does an own one after the data directory
   was moved. Links are not followed.
 - Folders `.export-0.8-<id>` of these ids go too: an export that was taken back and then stopped leaves them.
@@ -1000,12 +1002,13 @@ What cannot be removed is named in a warning, and the next process tries again. 
 - The fences stay. A missing backup is no fault from then on: a call, an export and a further migration need none. A data directory that shares the
   sessions folder and migrates only then finds no sessions, and its entry says so.
 
-Closing a session with `delete_history` removes its record, log and snapshot from these backups and folders of an export, also from the backups of an earlier migration that a
-backup of `delegations` or `history` names, and the session and its history from the retired
+Closing a session with `delete_history` removes its record, log and snapshot from these backups and folders of an export, also from those of an earlier migration whose id
+something beside `delegations` or `history` has, and the session and its history from the retired
 databases with the deletion of their stores (`deleteFromBackups`). It waits up to 5 s for each of the two locks. The files of one migration
 stay when one of them or the session's record names another workspace, or when none of these names one; a retired database is judged by itself. Each copy that stays is named with its path and the reason, and the
 answer is an error; the history in use is deleted nevertheless. The backup of another data directory is named and not changed.
-The same holds for copies beside a folder outside the data directory whose fence does not name this directory, as after a move. A file
+The same holds for copies of which nothing tells that they are of this directory: those beside a folder outside it whose fence does not name it, as after a move, and those
+of an unknown id beside the sessions, as a `.older-0.8-` file that an undone migration left. A file
 `<name>.tmp.<uuid>` that a killed write of 0.8 left counts as the file it was to become.
 
 The tasks of the session go as well, since they hold its prompts and answers: the whole task file from the backups of `delegations` and their
@@ -1039,7 +1042,7 @@ The id is the one of the migration. The sequence runs under the two locks of the
    then stays where it is, retired.
 
 While 0.8 is in use, nothing removes the retired database and the backups of earlier migrations, because the new version does not run
-there. They go 7 days after a later migration. `coagent8 data export` ends with the path of the database, and says that the user can delete it
+there. They go 7 days after a later migration, whose preview and report say so for the retired database. `coagent8 data export` ends with the path of the database, and says that the user can delete it
 once 0.8 works. The commands it and the errors print name the data directory with `--data-dir`.
 
 A failure or a cancellation before the first fence is removed puts the database in use again and removes the written

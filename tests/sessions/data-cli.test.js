@@ -121,9 +121,31 @@ test('export --to-0.8 writes the files back, and migrate takes them again only w
   const preview = await runUnchanged(dataDir, 'migrate');
   assert.equal(preview.code, 0);
   assert.match(preview.out, /was exported .*[\s\S]*--apply/);
+  assert.match(preview.out, /retired database, which alone holds what the export left out, would be removed 7 days after that/);
   ageFolders(folders);
-  assert.equal((await run('migrate', '--apply', `--data-dir=${dataDir}`)).code, 0);
+  const again = await run('migrate', '--apply', `--data-dir=${dataDir}`);
+  assert.equal(again.code, 0);
   assert.equal(readIntent(dataDir).state, 'done');
+  assert.match(again.out, /retired database, which alone holds what the export left out, is kept until \d{4}-/);
+  fs.rmSync(retired);
+  assert.doesNotMatch((await run('migrate', '--apply', `--data-dir=${dataDir}`)).out, /retired database/);
+});
+
+test('the report gives a last day only for backups that will be removed', async () => {
+  const sessionsDir = path.join(root, `case-${++cases}`, 'shared');
+  const { dataDir, folders } = newCase({ sessionsDir });
+  process.env.coagent8_SESSIONS_DIR = sessionsDir;
+  const { out } = await run('migrate', '--apply', `--data-dir=${dataDir}`);
+  assert.doesNotMatch(out, /retired database/);
+  const { id } = readIntent(dataDir);
+  const lineWith = (text, folder) => text.split('\n').find(line => line.includes(redactHomePath(`${folder}.backup-0.8-${id}`))) ?? '';
+  for (const folder of Object.values(folders)) assert.match(lineWith(out, folder), /kept until \d/);
+  // As in a copy of the data directory.
+  const fence = JSON.parse(fs.readFileSync(sessionsDir, 'utf8'));
+  fs.writeFileSync(sessionsDir, JSON.stringify({ ...fence, dataDirectory: path.join(root, 'original') }));
+  const later = (await run('migrate', '--apply', `--data-dir=${dataDir}`)).out;
+  assert.match(lineWith(later, sessionsDir), /folders, kept: /);
+  assert.match(lineWith(later, folders.history), /kept until \d/);
 });
 
 test('the printed command names the data directory and can be run as it is, also below the home folder', async t => {

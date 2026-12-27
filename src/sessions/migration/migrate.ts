@@ -27,7 +27,7 @@ import type { MigrationEntry } from './entry.js';
 import { moveRetiredAside } from './export-entry.js';
 import { FOLDERS, fencesOf, isAnyMoved, isFolder, locationsOf, sharedSessionsOf, type Fences } from './fence.js';
 import { importLegacyState } from './import.js';
-import { realLocation, removeIntent, sessionsDirOf, writeIntent, type MigrationIntent } from './intent.js';
+import { noteEarlierSessions, realLocation, removeIntent, sessionsDirOf, writeIntent, type MigrationIntent } from './intent.js';
 import type { LegacyFolders } from './legacy.js';
 import { BOUNDS, explained, underBothLocks, type MoveBounds } from './locks.js';
 import { foldersFor, preflight } from './preflight.js';
@@ -86,7 +86,7 @@ class Migration {
       id: randomUUID(),
       state: 'intent',
       startedAt: new Date().toISOString(),
-      ...(previous ? { previous } : {}),
+      ...(previous ? { previous, ...noteEarlierSessions(this.dataDir, previous, this.folders.sessions) } : {}),
       dataDirectory: await realLocation(this.dataDir),
       folders: this.folders,
     };
@@ -207,6 +207,7 @@ class Migration {
       finishedAt: now,
       dataDirectory: await realLocation(this.dataDir),
       folders: this.folders,
+      ...(intent?.earlierSessions ? { earlierSessions: intent.earlierSessions } : {}),
       report: intent?.report ?? reportOf(entry),
     };
     const work = this.#runningWork(fences);

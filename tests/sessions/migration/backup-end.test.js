@@ -21,6 +21,7 @@ const {
   isFolder,
   linkFolder,
   migrate,
+  moveSessions,
   namesIn,
   readFence,
   readIntent,
@@ -194,6 +195,35 @@ test('the backups of a migration whose database is gone stay, since they can be 
     leftOf(data).map(file => [file, contentOf(file)]),
     before,
   );
+});
+
+for (const isCopied of [false, true]) {
+  const what = isCopied ? 'stays after the data directory was copied' : 'goes too';
+  test(`the backup beside a sessions folder that is no longer in use ${what}`, async () => {
+    const root = newRoot();
+    const data = createCase(root, { sessionsDir: path.join(root, 'first') });
+    const moved = await moveSessions(data, path.join(root, 'second'), { isCopied });
+    assert.equal(isFolder(moved.backup), true);
+    endPeriod(moved);
+    await remove(moved);
+    assert.equal(isFolder(moved.backup), isCopied);
+    assert.deepEqual(leftOf(moved), isCopied ? [moved.backup] : []);
+  });
+}
+
+test('an earlier sessions folder is kept through further migrations, and none is written in the usual case', async () => {
+  const root = newRoot();
+  const [first, second] = ['first', 'second'].map(name => path.join(root, name));
+  const moved = await moveSessions(createCase(root, { sessionsDir: first }), second);
+  const earlier = [{ folder: first, dataDirectory: moved.dataDir }];
+  assert.deepEqual(readIntent(moved.dataDir).earlierSessions, earlier);
+  await exportState(moved);
+  await migrate(moved, { isAfterExport: true, bounds: { quietMs: 0 } });
+  assert.deepEqual(readIntent(moved.dataDir).earlierSessions, earlier);
+  const { data } = await createTwice();
+  assert.equal('earlierSessions' in readIntent(data.dataDir), false);
+  changeIntent(data.dataDir, { earlierSessions: [{ folder: 'relative', dataDirectory: data.dataDir }] });
+  await assert.rejects(remove(data), /is not valid/);
 });
 
 test('nothing is removed when the database and migration.json of an earlier migration were put back', async () => {

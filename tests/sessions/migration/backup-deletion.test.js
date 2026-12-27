@@ -20,6 +20,7 @@ const {
   createLinkedCase,
   exportState,
   migrate,
+  moveSessions,
   readFence,
   readIntent,
   restoreFirst,
@@ -370,6 +371,54 @@ test('the folders of an export that was taken back are searched as well', async 
   assert.equal(isError, false, text);
   assert.deepEqual(copiesOf(dataDir), []);
   assert.equal(fs.existsSync(path.join(exported('delegations'), `${MINE}.json`)), false);
+});
+
+for (const [where, options, isCopied] of [
+  ['in the data directory', () => ({})],
+  ['elsewhere', root => ({ sessionsDir: path.join(root, 'first') })],
+  ['elsewhere, after which the data directory was copied', root => ({ sessionsDir: path.join(root, 'first') }), true],
+]) {
+  test(`the backup beside a sessions folder ${where} that is no longer in use is looked at`, async () => {
+    const root = newRoot();
+    const sessionsDir = path.join(root, 'second', 'sessions');
+    const { dataDir, backup } = await moveSessions(createCase(root, options(root)), sessionsDir, { isCopied });
+    const record = path.join(backup, `${HANDLE}.json`);
+    assert.equal(fs.existsSync(record), true);
+    process.env.coagent8_SESSIONS_DIR = sessionsDir;
+    try {
+      await useState(dataDir, 'database');
+      const { text, isError } = await closeWithHistory();
+      assert.deepEqual([isError, fs.existsSync(record)], [isCopied ?? false, isCopied ?? false], text);
+      if (isCopied) assert.ok(text.includes(path.basename(backup)) && NOT_NAMED.test(text), text);
+      assert.equal(fs.existsSync(path.join(backup, `${OTHER}.json`)), true);
+      assert.deepEqual([copiesOf(dataDir), copiesOf(path.dirname(sessionsDir))], [[], []]);
+    } finally {
+      delete process.env.coagent8_SESSIONS_DIR;
+    }
+  });
+}
+
+test('what a migration left that nothing accounts for goes from a folder of its own, and is named beside the sessions', async () => {
+  const { folders } = await createTwice();
+  const undone = '99999999-2222-4333-8444-555555555555';
+  const task = `${folders.delegations}.older-0.8-${undone}-1-${MINE}.json`;
+  writeOld(task, taskText(MINE));
+  // Another data directory can share the sessions folder.
+  const other = '88888888-2222-4333-8444-555555555555';
+  const record = JSON.stringify(sessionRecord({ sessionHandle: HANDLE }));
+  const beside = [
+    `${folders.sessions}.older-0.8-${other}-1-${HANDLE}.json`,
+    path.join(`${folders.sessions}.backup-0.8-${other}`, `${HANDLE}.json`),
+  ];
+  for (const file of beside) writeOld(file, record);
+  const { text, isError } = await closeWithHistory();
+  assert.equal(isError, true, text);
+  assert.equal(fs.existsSync(task), false);
+  for (const file of beside) {
+    assert.equal(fs.existsSync(file), true);
+    assert.ok(text.includes(path.relative(path.dirname(folders.sessions), file)), text);
+  }
+  assert.match(text, NOT_NAMED);
 });
 
 test('a retired database that cannot be opened is named', async () => {

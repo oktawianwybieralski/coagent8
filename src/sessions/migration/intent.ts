@@ -20,6 +20,12 @@ import { fencesOf, isAnyMoved, isFolder } from './fence.js';
 import type { LegacyFolders } from './legacy.js';
 import { isReport, type MigrationReport } from './report.js';
 
+/** A folder, and the real path that the data directory had when it was noted. */
+export interface NotedFolder {
+  folder: string;
+  dataDirectory: string;
+}
+
 /** What `migration.json` says. */
 export interface MigrationIntent {
   schemaVersion: 1;
@@ -43,6 +49,8 @@ export interface MigrationIntent {
   dataDirectory?: string;
   /** Absolute paths of the folders of 0.8, which hold a fence once they are moved; with `exported` those that got the data. */
   folders: LegacyFolders;
+  /** The sessions folders of migrations before the last export, when they are not the one in use: their backups are beside them. */
+  earlierSessions?: NotedFolder[];
   /** What the migration took over and found, from its end on. */
   report?: MigrationReport;
 }
@@ -53,9 +61,12 @@ const MIGRATION_ID = /^[\w-]{1,80}$/;
 
 const fileIn = (dataDir: string) => path.join(dataDir, 'migration.json');
 
+const isAbsolute = (value: unknown) => isText(value) && path.isAbsolute(value);
+const isNoted = (value: unknown) => isObject(value) && isAbsolute(value.folder) && isAbsolute(value.dataDirectory);
+
 function isIntent(value: unknown): value is MigrationIntent {
   if (!isObject(value)) return false;
-  const { schemaVersion, id, state, startedAt, exportedAt, previous, dataDirectory, folders, report } = value;
+  const { schemaVersion, id, state, startedAt, exportedAt, previous, dataDirectory, folders, earlierSessions, report } = value;
   const isState = state === 'intent' || state === 'done' || (state === 'exported' && isText(exportedAt));
   return (
     schemaVersion === 1 &&
@@ -63,7 +74,8 @@ function isIntent(value: unknown): value is MigrationIntent {
     isState &&
     isText(startedAt) &&
     isFolders(folders) &&
-    (dataDirectory === undefined || (isText(dataDirectory) && path.isAbsolute(dataDirectory))) &&
+    (dataDirectory === undefined || isAbsolute(dataDirectory)) &&
+    (earlierSessions === undefined || (Array.isArray(earlierSessions) && earlierSessions.every(isNoted))) &&
     (report === undefined || isReport(report)) &&
     (previous === undefined || (isIntent(previous) && previous.state === 'exported'))
   );
@@ -141,12 +153,34 @@ const dataDirectoryOf = ({ dataDirectory, folders }: MigrationIntent) => dataDir
 /** Whether the intent names this data directory, which can have been moved or copied since. */
 const isMadeHere = (dataDir: string, intent: MigrationIntent) => canonicalPath(dataDirectoryOf(intent)) === canonicalPath(dataDir);
 
+const sessionsIn = (intent: MigrationIntent): NotedFolder => ({ folder: intent.folders.sessions, dataDirectory: dataDirectoryOf(intent) });
+
+/** Where a noted folder is now: one in the data directory was moved with it. */
+const placeOf = (dataDir: string, { folder, dataDirectory }: NotedFolder): string =>
+  isSameOrInside(folder, dataDirectory) ? path.join(dataDir, path.relative(dataDirectory, folder)) : folder;
+
 /** Where the sessions folder of an intent is, also after its data directory was moved. */
-export function sessionsDirOf(dataDir: string, intent: MigrationIntent): string {
-  const { sessions } = intent.folders;
-  const before = dataDirectoryOf(intent);
-  return isSameOrInside(sessions, before) ? path.join(dataDir, path.relative(before, sessions)) : sessions;
+export const sessionsDirOf = (dataDir: string, intent: MigrationIntent): string => placeOf(dataDir, sessionsIn(intent));
+
+/** What a migration after the export `previous` notes about earlier sessions folders; nothing when all used the same one. */
+export function noteEarlierSessions(
+  dataDir: string,
+  previous: MigrationIntent,
+  sessions: string,
+): Pick<MigrationIntent, 'earlierSessions'> {
+  const inUse = canonicalPath(sessions);
+  const earlier = [...(previous.earlierSessions ?? []), sessionsIn(previous)].filter(
+    noted => canonicalPath(placeOf(dataDir, noted)) !== inUse,
+  );
+  return earlier.length ? { earlierSessions: earlier } : {};
 }
+
+/** The noted sessions folders. One outside is `isOwn` only while the data directory is where it was then: a copy of it can be the owner. */
+export const earlierSessionsOf = (dataDir: string, intent: MigrationIntent | null): { folder: string; isOwn: boolean }[] =>
+  (intent?.earlierSessions ?? []).map(noted => {
+    const folder = placeOf(dataDir, noted);
+    return { folder, isOwn: isWithin(dataDir, folder) || canonicalPath(noted.dataDirectory) === canonicalPath(dataDir) };
+  });
 
 /**
  * The folders a migration works on: those of its intent while that names this data directory, otherwise the ones 0.8

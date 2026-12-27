@@ -8,9 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { getDataDir } from '../paths.js';
 import { redactDiagnostic, redactHomePath, stripTerminalSequences } from '../security/redaction.js';
-import { DATABASE_FILE } from '../storage/database.js';
+import { DATABASE_FILE, hasDatabase } from '../storage/database.js';
 import { getSessionsDir } from './activity.js';
-import { backupsEndAt } from './migration/backups.js';
+import { hasRetiredDatabase } from './migration/backups.js';
+import { backupLines, retiredLines } from './migration/data-summary.js';
 import type { ExportFinding } from './migration/export-entry.js';
 import { exportLegacyState } from './migration/export.js';
 import { BACKUP_DAYS } from './migration/fence.js';
@@ -62,7 +63,7 @@ const workLines = (work?: string) => (work ? [`It waits first, because ${work}.`
 const NOTHING_CHANGED = 'Nothing was changed. To do it, repeat the command with --apply.';
 
 /** What a preview says, without an error of a refusal. */
-function previewLines(dataDir: string, preview: Exclude<MigrationPreview, { next: 'refused' }>): string[] {
+async function previewLines(dataDir: string, preview: Exclude<MigrationPreview, { next: 'refused' }>): Promise<string[]> {
   switch (preview.next) {
     case 'nothing':
       return [`Nothing to do: the data in ${dataDir} is in the database.`, ...reportLines(reportOf(preview.entry))];
@@ -91,6 +92,10 @@ function previewLines(dataDir: string, preview: Exclude<MigrationPreview, { next
       return [
         `The data in ${dataDir} was exported to the files of 0.8 on ${dayOf(preview.exportedAt)} and stays there.`,
         'It would be moved into the database again, with what 0.8 changed since then.',
+        // It can still be in its place, when a program had it open.
+        ...((await hasDatabase(dataDir)) || (await hasRetiredDatabase(dataDir))
+          ? [`The retired database, which alone holds what the export left out, would be removed ${BACKUP_DAYS} days after that.`]
+          : []),
         NOTHING_CHANGED,
       ];
   }
@@ -103,9 +108,7 @@ async function migrate(dataDir: string, sessionsDir: string, abortSignal: AbortS
   return [
     `The data in ${dataDir} ${isNew ? 'was moved into' : 'was already in'} the database:`,
     ...reportLines(intent?.report ?? reportOf(entry)),
-    ...(intent && backupsEndAt(intent) > Date.now()
-      ? [`The old folders are kept as backups until ${dayOf(backupsEndAt(intent))}; their names contain ".backup-0.8-${intent.id}".`]
-      : []),
+    ...(intent ? [...(await backupLines(dataDir, intent)), ...(await retiredLines(dataDir, intent))] : []),
   ];
 }
 
@@ -192,7 +195,7 @@ export async function runDataCli(
       fail(preview.error);
       return 1;
     }
-    print(previewLines(dataDir, preview));
+    print(await previewLines(dataDir, preview));
     return 0;
   } catch (error) {
     fail(error);

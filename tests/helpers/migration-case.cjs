@@ -120,6 +120,25 @@ async function restoreFirst(data) {
   return { first: readIntent(data.dataDir).id, last: id };
 }
 
+/**
+ * Migrates and exports a case, moves its sessions to another folder, and migrates again.
+ * @param isCopied - Whether that is done in a copy of the data directory, made after the export.
+ * @returns The case with the new sessions folder, and the backup that the first migration left beside the old one.
+ */
+async function moveSessions(data, sessionsDir, { isCopied = false } = {}) {
+  await migrate(data);
+  const { id } = readIntent(data.dataDir);
+  await exportState(data);
+  const dataDir = isCopied ? `${data.dataDir}-copy` : data.dataDir;
+  if (isCopied) fs.cpSync(data.dataDir, dataDir, { recursive: true, preserveTimestamps: true });
+  const from = data.folders.sessions;
+  fs.mkdirSync(path.dirname(sessionsDir), { recursive: true });
+  fs.renameSync(from, sessionsDir);
+  const moved = { dataDir, folders: { ...foldersOf(dataDir), sessions: sessionsDir } };
+  await migrate(moved, { isAfterExport: true, bounds: { quietMs: 0 } });
+  return { ...moved, first: id, backup: `${from}.backup-0.8-${id}` };
+}
+
 const isFolder = target => fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false;
 const hasDatabase = dataDir => fs.existsSync(path.join(dataDir, DATABASE_FILE));
 /** The names in a data directory, without the lock files, which stay. */
@@ -213,6 +232,7 @@ module.exports = {
   isFolder,
   linkFolder,
   migrate,
+  moveSessions,
   namesIn,
   readFence,
   readIntent,
