@@ -11,6 +11,7 @@ import { isMigrationId, readMigrationEntry, type MigrationEntry } from './entry.
 import { FOLDERS, fencesOf, isAnyMoved, placeAt, type Fences } from './fence.js';
 import { readIntent, type MigrationIntent } from './intent.js';
 import type { LegacyFolders } from './legacy.js';
+import { dataCommand } from './texts.js';
 
 /** How the database is opened; with `inspect` nothing is changed by it. */
 export type Look = Pick<OpenDatabaseOptions, 'abortSignal' | 'inspect'>;
@@ -24,7 +25,7 @@ async function publishedEntry(dataDir: string, intent: MigrationIntent | null, l
     const advice =
       intent?.state === 'intent'
         ? `Neither version can use this data now, and nothing was changed. The database "${path.join(dataDir, DATABASE_FILE)}" still has all of it, so keep that file.`
-        : 'Repeat the export: it goes on from there. Until then neither version can use this data.';
+        : `Repeat the export with '${dataCommand('export --to-0.8', dataDir)}': it goes on from there. Until then neither version can use this data.`;
     throw new ToolError(
       'PROTOCOL_ERROR',
       `The export of the data in "${dataDir}" to the files of 0.8 has begun and did not finish. ${advice}`,

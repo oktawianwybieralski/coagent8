@@ -68,20 +68,28 @@ export function findingLines({ byReason, named }: MigrationReport['findings']): 
 /** A reason of a newer version has no words here. */
 const wordsFor = (reason: string) => (REASONS as Record<string, string>)[reason] ?? reason;
 
+const readVerb = (isDone: boolean) => (isDone ? 'were read' : 'will be read');
+
 /**
- * What became, or would become, of the sessions in folders that a migration only reads.
+ * What became, or would become, of the sessions in a folder that a migration only reads.
  * @param isDone - Whether they were read.
  */
-export const readLines = (folders: string[], isDone: boolean): string[] =>
-  folders.map(
-    folder =>
-      `The sessions of ${folder} ${isDone ? 'were' : 'will be'} read. Its files stay; what 0.8 writes there after that is not in the database. Delete them once no older version uses them.`,
-  );
+export const readLine = (folder: string, isDone: boolean): string =>
+  `The sessions of ${folder} ${readVerb(isDone)}. Its files stay; what 0.8 writes there after that is not in the database. Delete them once no older version uses them.`;
+
+/**
+ * The same for a folder that another data directory has moved into its own database.
+ * @param backup - The backup they are read from, when that is known.
+ */
+export const movedLine = (folder: string, isDone: boolean, backup?: string): string =>
+  `The sessions of ${folder} ${readVerb(isDone)}${backup ? ` from the backup ${backup}` : ''}. Another data directory has moved them into its own database, so newer states there are not taken over. Leave the files there as they are.`;
 
 /** The same for the folders of one migration, of which those without a path were read by an earlier one. */
 export const otherLines = (others: { folder: string; path?: string }[], isDone: boolean): string[] =>
-  others.flatMap(({ folder, path }) =>
+  others.map(({ folder, path }) =>
     path
-      ? readLines([folder], isDone)
+      ? path === folder
+        ? readLine(folder, isDone)
+        : movedLine(folder, isDone, path)
       : `${folder} is not read again: an earlier migration took over its sessions. What was written there since then is not taken over.`,
   );

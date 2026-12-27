@@ -134,6 +134,11 @@ test('a cancelled call ends with its own reason while the opening goes on, and t
   await stopOpening();
   await stopped;
   await releaseAgain();
+  // A call that arrives during the shutdown would begin a migration that the end of the process cuts off.
+  const before = fs.readdirSync(process.env.coagent8_DIR);
+  await assert.rejects(openState(), { name: 'ToolError', code: 'ABORTED', message: /shutting down/ });
+  assert.deepEqual(fs.readdirSync(process.env.coagent8_DIR), before);
+  closeState();
   await openState();
 });
 

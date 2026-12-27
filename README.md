@@ -394,20 +394,24 @@ Version 0.8 kept sessions, tasks and history in many files. They are now in one
 database, and CoAgent8 moves them there by itself.
 
 **What happens.** The first call that needs a session, such as `consult`, `review`
-or `delegate`, moves the data and then does its work. Before that it waits for
-running work of older clients. If that takes too long, the call answers
-`SESSION_BUSY` and moves nothing; repeat it once the work has ended. The old
-folders stay beside the database as backups with `.backup-0.8-` in their names
-(a sessions folder elsewhere has its backup beside it) and are deleted after 7
-days.
+or `delegate`, moves the data and then does its work. Before that it waits up to
+30 seconds for running work of older clients. If that work goes on, the call
+answers `SESSION_BUSY` and moves nothing; repeat it once the work has ended. The
+old folders `sessions`, `delegations` and `history` stay beside the database for 7
+days as backups with `.backup-0.8-` in their names; then CoAgent8 deletes them.
 
-**Restart your clients.** A client that still runs 0.8 does no new work until you
-restart it, and changes nothing. Its calls answer with an error that has `ENOTDIR`
-or `EEXIST` in it, or say that a session or task does not exist. The data is not
-lost: the new version shows it. A `coagent8 wait` of 0.8 that looks for its
-task after the move prints `No task <task_handle> in this data directory.` and
-ends with exit code 1. Read the result with the `session` tool or repeat the
-command with the new version.
+**Replace links first.** If `sessions`, `delegations` or `history` in the data
+directory is a link, the call is refused and changes nothing. Put the real folder
+in the place of the link and repeat the call.
+
+**Restart your clients.** A client that was open during the update still runs 0.8.
+Its calls answer with an error that has `ENOTDIR` or `EEXIST` in it, or say that a
+session or task does not exist: restart it. The data is not lost: the new version
+shows it. Only with a sessions folder elsewhere (`coagent8_SESSIONS_DIR`) can such a
+client still run a synchronous `consult` or `review`; those sessions are not taken
+over. A `coagent8 wait` of 0.8 that looks for its task after the move prints
+`No task <task_handle> in this data directory.` and ends with exit code 1. Read the
+result with the `session` tool or repeat the command with the new version.
 
 **Look first, or do it yourself.**
 
@@ -418,8 +422,9 @@ coagent8 data migrate --apply    moves the data
 
 Both use `~/.coagent8` unless `coagent8_DIR` names another directory. For the data
 of the VS Code extension, add `--data-dir=<path>` with its storage folder.
-`coagent8_SESSIONS_DIR` now says where the sessions of 0.8 are, if you had
-moved them; new sessions are not stored there.
+`coagent8_SESSIONS_DIR` now only says where the sessions of 0.8 are, if you had
+moved them. That folder is read once and stays as it is, without a backup; new
+sessions are not stored there.
 
 **Go back to 0.8.** Close all clients, write the data back to the old files, then
 start version 0.8.3 or 0.8.4:
@@ -428,14 +433,15 @@ start version 0.8.3 or 0.8.4:
 coagent8 data export --to-0.8
 ```
 
-Work done since the update comes along. The command ends with the next steps and
-names what 0.8 cannot read (at most 10, then how many more). Until you run
-`coagent8 data migrate --apply` again, the new version refuses to work with this
-data.
+This also works after the 7 days, and work done since the update comes along. The
+command ends with the next steps and names what 0.8 cannot read (at most 10, then
+how many more). Until you run `coagent8 data migrate --apply` again, the new version
+refuses to work with this data.
 
 **Deleting a session.** Closing a session with `delete_history: true` also removes
-it, its history and its tasks from the backups. If a copy cannot be removed, the
-answer is an error that names the copy and the reason.
+it, its history and its tasks from the backups. If a copy cannot be removed, or is in
+a sessions folder elsewhere, the answer is an error that names the copy and the
+reason.
 
 ### Safety and bounds
 
