@@ -3,8 +3,7 @@
  *
  * @packageDocumentation
  */
-import path from 'node:path';
-import { areFindings, isCount, isCounts, isObject, isSharedSessions, type MigrationEntry } from './entry.js';
+import { areFindings, isCount, isCounts, isObject, type MigrationEntry } from './entry.js';
 import type { LegacyFinding, LegacyReason } from './legacy-files.js';
 import type { LegacyFolders } from './legacy.js';
 
@@ -13,7 +12,7 @@ const MAX_NAMED = 50;
 const MERGED = 'merged-folder';
 
 /** The result of a migration, with a bounded number of findings. */
-export interface MigrationReport extends Pick<MigrationEntry, 'counts' | 'sharedSessions'> {
+export interface MigrationReport extends Pick<MigrationEntry, 'counts'> {
   findings: {
     /** How many findings there are of each reason. */
     byReason: Partial<Record<LegacyReason, number>>;
@@ -23,20 +22,16 @@ export interface MigrationReport extends Pick<MigrationEntry, 'counts' | 'shared
 }
 
 /** The report of an import. */
-export function reportOf({
-  counts,
-  sharedSessions,
-  findings: { routine, others },
-}: Pick<MigrationEntry, 'counts' | 'sharedSessions' | 'findings'>): MigrationReport {
+export function reportOf({ counts, findings: { routine, others } }: Pick<MigrationEntry, 'counts' | 'findings'>): MigrationReport {
   const byReason = { ...routine };
   for (const { reason } of others) byReason[reason] = (byReason[reason] ?? 0) + 1;
-  return { counts, ...(sharedSessions ? { sharedSessions } : {}), findings: { byReason, named: others.slice(0, MAX_NAMED) } };
+  return { counts, findings: { byReason, named: others.slice(0, MAX_NAMED) } };
 }
 
 /** The report with a folder that is merged into its backup: once, and before the other findings. */
-export function withMerged(report: MigrationReport, folders: LegacyFolders, folder: keyof LegacyFolders): MigrationReport {
+export function withMerged(report: MigrationReport, folder: keyof LegacyFolders): MigrationReport {
   const { byReason, named } = report.findings;
-  const merged: LegacyFinding = { type: 'finding', folder, file: path.basename(folders[folder]), reason: MERGED };
+  const merged: LegacyFinding = { type: 'finding', folder, file: folder, reason: MERGED };
   const all = [merged, ...named.filter(finding => finding.reason !== MERGED || finding.folder !== folder)];
   return {
     ...report,
@@ -50,10 +45,9 @@ export function withMerged(report: MigrationReport, folders: LegacyFolders, fold
 /** Whether a stored value is a report. */
 export function isReport(value: unknown): value is MigrationReport {
   if (!isObject(value)) return false;
-  const { counts, sharedSessions, findings } = value;
+  const { counts, findings } = value;
   return (
     isCounts(counts) &&
-    (sharedSessions === undefined || isSharedSessions(sharedSessions)) &&
     isObject(findings) &&
     isObject(findings.byReason) &&
     Object.values(findings.byReason).every(isCount) &&

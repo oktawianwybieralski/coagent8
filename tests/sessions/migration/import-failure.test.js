@@ -56,7 +56,7 @@ test('a database of another migration, of none or with a damaged entry is refuse
 
   const { id: _id, ...withoutId } = entry;
   const others = [{ file: 'x' }];
-  const invalid = [null, [], withoutId, { ...entry, counts: {} }, { ...entry, folders: { ...entry.folders, history: 'relative' } }];
+  const invalid = [null, [], withoutId, { ...entry, counts: {} }, { ...entry, others: [{ folder: 'relative' }] }];
   for (const value of [...invalid, { ...entry, findings: { routine: {}, others } }].map(item => JSON.stringify(item)).concat('{')) {
     const database = await openDatabase(data);
     await database.transact(prepare => prepare('UPDATE meta SET value = ?').run(value));

@@ -1,24 +1,27 @@
-/** A data directory that was copied or moved, and the sessions folder outside it that it had in use (#475). */
+/** A data directory that was renamed or copied has all of its migration with it (#475). */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { BACKUP_DAYS } = require('../../../src/sessions/migration/fence.ts');
 const { removeEndedBackups } = require('../../../src/sessions/migration/backups.ts');
-const { backupLines } = require('../../../src/sessions/migration/data-summary.ts');
+const { BACKUP_DAYS } = require('../../../src/sessions/migration/fence.ts');
 const { previewMigration } = require('../../../src/sessions/migration/preview.ts');
+const { DATABASE_FILE } = require('../../../src/storage/database.ts');
+const { diskState, foldersOf } = require('../../helpers/legacy-folders.cjs');
 const { sessionRecord } = require('../../helpers/records.cjs');
 const { startWorker } = require('../../helpers/worker.cjs');
 const {
   SESSIONS,
-  contentOf,
+  assertMigrated,
+  contentsOf,
   createCase,
   exportState,
   hasDatabase,
   isFolder,
   migrate,
+  namesIn,
   readFence,
   readIntent,
   rowsOf,
@@ -31,141 +34,169 @@ const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'co
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5 }));
 
 let cases = 0;
+const newRoot = () => path.join(tempDir, `case-${++cases}`);
 const NEW = `syn_sess_${'e'.repeat(24)}`;
 const AGAIN = { isAfterExport: true, bounds: { quietMs: 0 } };
-const fileOf = handle => `${handle}.json`;
-const preview = async ({ dataDir, folders }) => (await previewMigration(dataDir, folders.sessions)).next;
+const handlesIn = dataDir => rowsOf(dataDir).sessions.map(({ handle }) => handle);
+const writeSession = (folder, sessionHandle) =>
+  writeOld(path.join(folder, `${sessionHandle}.json`), JSON.stringify(sessionRecord({ sessionHandle })));
 
-/** A migrated data directory with its sessions elsewhere. */
-async function createShared() {
-  const root = path.join(tempDir, `case-${++cases}`);
-  const data = createCase(root, { sessionsDir: path.join(root, 'shared') });
-  await migrate(data);
-  const { sessions } = data.folders;
-  return { data, sessions, backup: `${sessions}.backup-0.8-${readIntent(data.dataDir).id}` };
+/** The same data directory under another name. */
+function transfer({ dataDir }, isRenamed) {
+  const other = path.join(path.dirname(dataDir), 'other');
+  if (isRenamed) fs.renameSync(dataDir, other);
+  else fs.cpSync(dataDir, other, { recursive: true, preserveTimestamps: true });
+  return { dataDir: other, folders: foldersOf(other) };
 }
 
-/** The same case in a copy of the data directory; without `sessions` the variable is not set there. */
-function copyOf({ dataDir }, sessions, transfer = fs.cpSync) {
-  const copy = path.join(path.dirname(dataDir), 'other');
-  transfer(dataDir, copy, { recursive: true, preserveTimestamps: true });
-  return { dataDir: copy, folders: { sessions: sessions ?? path.join(copy, 'sessions') } };
-}
-
-/** Exports, and lets 0.8 write a session then. */
-async function workInFiles(data) {
-  await exportState(data);
-  writeOld(path.join(data.folders.sessions, fileOf(NEW)), JSON.stringify(sessionRecord({ sessionHandle: NEW })));
-}
-
-/** Removes the backups as if their days were over. */
-async function removeEnded({ dataDir, folders }) {
+async function removeEnded({ dataDir }) {
   const finishedAt = new Date(Date.now() - (BACKUP_DAYS + 1) * 24 * 3600 * 1000).toISOString();
   fs.writeFileSync(path.join(dataDir, 'migration.json'), JSON.stringify({ ...readIntent(dataDir), finishedAt }));
-  await removeEndedBackups(dataDir, folders.sessions);
+  await removeEndedBackups(dataDir);
 }
 
-for (const [what, isSet, isLost] of [
-  ['', true, false],
-  [' in which the variable is not set', false, false],
-  [' that lost migration.json', true, true],
-]) {
-  test(`a copy${what} leaves the sessions alone in which the original goes on with 0.8`, async () => {
-    const { data, sessions, backup } = await createShared();
-    const copy = copyOf(data, isSet ? sessions : undefined);
-    if (isLost) fs.rmSync(path.join(copy.dataDir, 'migration.json'));
-    await workInFiles(data);
-    const lookAt = () => [contentOf(sessions), contentOf(backup)];
-    const before = lookAt();
-    // The second call goes by what the first one wrote.
-    for (let call = 0; call < 2; call++) {
-      await migrate(copy);
-      assert.deepEqual(lookAt(), before);
-    }
-    assert.equal(await preview(copy), 'nothing');
-    // Something to do in the copy does not lead to the folder either.
-    fs.rmSync(path.join(copy.dataDir, 'history'));
-    writeOld(path.join(copy.dataDir, 'history', 'file.txt'), '');
-    await migrate(copy);
-    if (isSet)
-      assert.match(
-        (await backupLines(copy.dataDir, readIntent(copy.dataDir))).join('\n'),
-        /Backups of the old folders, kept: .*shared\.backup/,
-      );
-    await removeEnded(copy);
-    await migrate(copy);
-    assert.deepEqual(lookAt(), before);
+for (const isRenamed of [true, false]) {
+  const what = isRenamed ? 'renamed' : 'copied';
 
-    await migrate(data, AGAIN);
-    assert.ok(rowsOf(data.dataDir).sessions.some(({ handle }) => handle === NEW));
-  });
-}
-
-for (const isMoved of [true, false]) {
-  test(`a ${isMoved ? 'moved' : 'copied'} data directory goes on, and exports its sessions into itself`, async () => {
-    const { data, sessions, backup } = await createShared();
+  test(`a data directory that was ${what} after a migration goes on, exports into itself and ends its backups`, async () => {
+    const data = createCase(newRoot());
+    const contents = contentsOf(data.folders);
+    await migrate(data);
     const rows = rowsOf(data.dataDir);
-    const other = copyOf(data, sessions, isMoved ? fs.renameSync : fs.cpSync);
-    const lookAt = () => [readFence(sessions), contentOf(backup)];
-    const before = lookAt();
-    assert.equal((await migrate(other)).isNew, false);
-    assert.equal(await preview(other), 'nothing');
-    fs.rmSync(path.join(other.dataDir, 'history'));
-    await migrate(other);
-    assert.equal(readFence(path.join(other.dataDir, 'history')).migration, readIntent(other.dataDir).id);
+    const other = transfer(data, isRenamed);
+    const original = isRenamed ? undefined : diskState(data.dataDir);
 
-    const { folders, sharedSessionsDir } = await exportState(other);
-    assert.deepEqual([folders.sessions, sharedSessionsDir], [path.join(other.dataDir, 'sessions'), sessions]);
-    assert.deepEqual(fs.readdirSync(folders.sessions).sort(), SESSIONS.map(fileOf));
-    assert.deepEqual(lookAt(), before);
-    await migrate({ ...other, folders }, AGAIN);
+    assert.equal((await migrate(other)).isNew, false);
+    fs.rmSync(other.folders.sessions);
+    await migrate(other);
+    if (isRenamed) assertMigrated(other, { rows, contents }, what);
+    assert.equal(readFence(other.folders.sessions).migration, readIntent(other.dataDir).id);
+    assert.equal((await previewMigration(other.dataDir, other.folders.sessions)).next, 'nothing');
+
+    await exportState(other);
+    assert.deepEqual(
+      fs.readdirSync(other.folders.sessions).sort(),
+      SESSIONS.map(handle => `${handle}.json`),
+    );
+    await migrate(other, AGAIN);
     assert.deepEqual(rowsOf(other.dataDir).sessions, rows.sessions);
-    await removeEnded({ ...other, folders });
-    assert.deepEqual(lookAt(), before);
-    if (!isMoved) assert.equal(await preview(data), 'nothing');
+    await removeEnded(other);
+    assert.deepEqual(namesIn(other.dataDir), [DATABASE_FILE, 'delegations', 'history', 'migration.json', 'sessions'].sort());
+
+    if (isRenamed) assert.equal(fs.existsSync(data.dataDir), false, 'nothing is made at the old place');
+    else assert.deepEqual(diskState(data.dataDir), original, 'the original is not touched');
+  });
+
+  test(`a data directory that was ${what} after an export takes back what is in it`, async () => {
+    const data = createCase(newRoot());
+    await migrate(data);
+    await exportState(data);
+    const other = transfer(data, isRenamed);
+    writeSession(other.folders.sessions, NEW);
+    const original = isRenamed ? undefined : diskState(data.dataDir);
+    await assert.rejects(exportState(other), /was already exported/);
+    await migrate(other, AGAIN);
+    assert.deepEqual(handlesIn(other.dataDir), [...SESSIONS, NEW]);
+    await removeEnded(other);
+    if (isRenamed) assert.equal(fs.existsSync(data.dataDir), false);
+    else {
+      assert.deepEqual(diskState(data.dataDir), original);
+      await migrate(data, AGAIN);
+      assert.deepEqual(handlesIn(data.dataDir), SESSIONS);
+    }
   });
 }
 
-test('an export that was stopped is not completed in a copy, whose sessions folder is the one of the original', async t => {
-  const { data, sessions } = await createShared();
-  await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...data, isExport: true, killAfter: 5 }), /the worker ended/);
-  const copy = copyOf(data, sessions);
-  await workInFiles(data);
-  const before = contentOf(sessions);
-  await assert.rejects(exportState(copy), { code: 'PROTOCOL_ERROR', message: /if this one is a copy/ });
-  assert.deepEqual(contentOf(sessions), before);
-  assert.equal(hasDatabase(copy.dataDir), true);
-});
-
-test('a further export in a copy does not clear up beside the sessions of the original', async () => {
-  const { data, sessions } = await createShared();
-  await exportState(data);
-  const copy = copyOf(data, sessions);
-  const left = `${sessions}.export-0.8-${readIntent(data.dataDir).id}`;
-  fs.mkdirSync(left);
-  for (const [{ dataDir }, isLeft] of [
-    [copy, true],
-    [data, false],
-  ]) {
-    await assert.rejects(exportState({ dataDir }), /was already exported/);
-    assert.equal(isFolder(left), isLeft);
+/** An interrupted migration whose sessions are neither moved nor in their place, as a copy can show that was made meanwhile. */
+async function createTorn(t, isAfterExport) {
+  const data = createCase(newRoot());
+  if (isAfterExport) {
+    await migrate(data);
+    await exportState(data);
   }
-});
+  const worker = path.join(__dirname, '../../helpers/after-export-worker.cjs');
+  const start = async () => startWorker(t, isAfterExport ? worker : WORKER);
+  const plain = createCase(newRoot());
+  if (isAfterExport) {
+    await migrate(plain);
+    await exportState(plain);
+  }
+  const { operations } = await (await start()).call('migrate', plain);
+  const killAfter = operations.find(({ name, target }) => name === 'rename' && target.endsWith('migration.json')).n;
+  await assert.rejects((await start()).call('migrate', { ...data, killAfter }), /the worker ended/);
+  assert.equal(readIntent(data.dataDir).state, 'intent');
+  assert.equal(isFolder(data.folders.sessions), true);
+  const copy = transfer(data, false);
+  fs.rmSync(copy.folders.sessions, { recursive: true });
+  return { data, copy };
+}
 
-test('a copy that takes the shared sessions back after an export leaves the earlier backup of the original', async () => {
-  const { data, sessions, backup } = await createShared();
-  await exportState(data);
-  const copy = copyOf(data, sessions);
-  await migrate(copy, AGAIN);
-  const own = `${sessions}.backup-0.8-${readIntent(copy.dataDir).id}`;
-  assert.deepEqual([backup, own].map(isFolder), [true, true]);
-  await removeEnded(copy);
-  assert.deepEqual([backup, own].map(isFolder), [true, false]);
-});
+for (const isAfterExport of [false, true]) {
+  test(`a copy that was made while a migration${isAfterExport ? ' after an export' : ''} ran and lacks the sessions is refused`, async t => {
+    const { data, copy } = await createTorn(t, isAfterExport);
+    const before = diskState(copy.dataDir);
+    const refusal = err =>
+      err.code === 'PROTOCOL_ERROR' &&
+      err.message.includes(`"${copy.folders.sessions}" was there when the migration`) &&
+      /If this data directory is a copy, it was made while the migration ran: make it again/.test(err.message);
+    // A second call finds the same.
+    for (let call = 0; call < 2; call++) await assert.rejects(migrate(copy), refusal);
+    const { next, error } = await previewMigration(copy.dataDir, copy.folders.sessions);
+    assert.equal(next, 'refused');
+    assert.ok(refusal(error), error.message);
+    assert.equal(hasDatabase(copy.dataDir), false);
+    assert.deepEqual(diskState(copy.dataDir), before);
+    await migrate(data, isAfterExport ? AGAIN : {});
+    assert.deepEqual(handlesIn(data.dataDir), SESSIONS);
+  });
+}
 
-test('without migration.json the fence of an own sessions folder elsewhere comes back', async () => {
-  const { data, sessions, backup } = await createShared();
-  for (const file of [sessions, path.join(data.dataDir, 'migration.json')]) fs.rmSync(file);
+test('a copy of a migrated data directory without its database and backups is refused', async () => {
+  const data = createCase(newRoot());
   await migrate(data);
-  assert.equal(readFence(sessions).backup, backup);
+  const { id } = readIntent(data.dataDir);
+  const copy = transfer(data, false);
+  for (const name of [DATABASE_FILE, 'migration.json']) fs.rmSync(path.join(copy.dataDir, name));
+  for (const folder of Object.values(copy.folders)) fs.rmSync(`${folder}.backup-0.8-${id}`, { recursive: true });
+  const before = diskState(copy.dataDir);
+  await assert.rejects(migrate(copy), { code: 'PROTOCOL_ERROR', message: /whose database and backup are not here/ });
+  assert.equal((await previewMigration(copy.dataDir, copy.folders.sessions)).next, 'refused');
+  assert.deepEqual(diskState(copy.dataDir), before);
+});
+
+test('a fence finds its backup beside it, whatever path it names', async () => {
+  const data = createCase(newRoot());
+  await migrate(data);
+  for (const name of [DATABASE_FILE, 'migration.json']) fs.rmSync(path.join(data.dataDir, name));
+  const elsewhere = path.join(newRoot(), 'sessions');
+  writeSession(elsewhere, NEW);
+  const { sessions } = data.folders;
+  fs.writeFileSync(sessions, JSON.stringify({ ...readFence(sessions), backup: elsewhere }));
+  await migrate(data);
+  assert.deepEqual(handlesIn(data.dataDir), SESSIONS);
+  assert.equal(isFolder(elsewhere), true);
+});
+
+test('a renamed data directory with a sessions folder elsewhere repeats an interrupted export, and its backups end', async t => {
+  const root = newRoot();
+  const sessionsDir = path.join(root, 'shared');
+  const data = createCase(root, { sessionsDir });
+  const before = diskState(sessionsDir);
+  await migrate(data);
+  await exportState(data);
+  const renamed = { ...transfer(data, true), sessionsDir };
+  await migrate(renamed, AGAIN);
+  await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...renamed, isExport: true, killAfter: 20 }), /the worker ended/);
+  const { counts } = await exportState(renamed);
+  assert.equal(counts.session, 2);
+  assert.equal(fs.readdirSync(renamed.folders.sessions).length, 2);
+  await migrate(renamed, AGAIN);
+  await removeEnded(renamed);
+  assert.deepEqual(
+    fs.readdirSync(renamed.dataDir).filter(name => /backup|retired|expired/.test(name)),
+    [],
+  );
+  assert.deepEqual(fs.readdirSync(root), ['other', 'shared']);
+  assert.deepEqual(diskState(sessionsDir), before);
+  assert.deepEqual(handlesIn(renamed.dataDir), SESSIONS);
 });

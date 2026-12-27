@@ -18,7 +18,7 @@ const {
 } = require('../../helpers/migration-case.cjs');
 
 const WORKER = path.join(__dirname, '../../fixtures/migration/migrate-worker.cjs');
-// The real path, which the migration records: on macOS the temporary folder is behind a link.
+// The real path: on macOS the temporary folder is behind a link.
 const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-move-exclusion-')));
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5 }));
 
@@ -33,7 +33,7 @@ const stateOf = ({ dataDir }) =>
       .map(file => [file, fs.readFileSync(file, 'base64')]),
   );
 
-/** Some operations of the file system from the first to the last after both locks are held; a name `.tmp.` that is removed at the end changes no state. */
+/** Some operations of the file system from the first to the last after the lock is held; a name `.tmp.` that is removed at the end changes no state. */
 function pointsOf(operations, from = 0) {
   const isStep = ({ n, name, target }) =>
     n > Math.max(from, 2) && !['commit', 'checkpoint'].includes(name) && !(name === 'rm' && target.includes('.tmp.'));

@@ -13,17 +13,7 @@ const { unpackDataSet } = require('../../helpers/migration-data.cjs');
 const { sessionRecord } = require('../../helpers/records.cjs');
 const { startWorker } = require('../../helpers/worker.cjs');
 const { DATABASE_FILE, openDatabase } = require('../../../src/storage/database.ts');
-const {
-  SESSIONS,
-  createCase,
-  exportState,
-  isFolder,
-  linkFolder,
-  migrate,
-  readFence,
-  readIntent,
-  writeOld,
-} = require('../../helpers/migration-case.cjs');
+const { SESSIONS, createCase, exportState, isFolder, migrate, readIntent, writeOld } = require('../../helpers/migration-case.cjs');
 
 const WORKER = path.join(__dirname, '../../fixtures/migration/migrate-worker.cjs');
 const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-preview-')));
@@ -33,12 +23,12 @@ let roots = 0;
 const newRoot = () => fs.mkdtempSync(path.join(tempDir, `case-${++roots}-`));
 
 /** The preview; it must change nothing below the root. */
-async function preview(root, { dataDir, folders }) {
+async function preview(root, { dataDir, sessionsDir = path.join(dataDir, 'sessions') }) {
   const before = diskState(root);
   const operations = [];
   const restore = interceptOperations({ before: ({ name, target }) => void operations.push(`${name} ${target}`) });
   try {
-    return await previewMigration(dataDir, folders.sessions);
+    return await previewMigration(dataDir, sessionsDir);
   } finally {
     restore();
     assert.deepEqual(operations, []);
@@ -49,7 +39,7 @@ async function preview(root, { dataDir, folders }) {
 test('a directory without old data would get an empty database, and is not created', async () => {
   const root = newRoot();
   const dataDir = path.join(root, 'new', 'data');
-  assert.deepEqual(await preview(root, { dataDir, folders: foldersOf(dataDir) }), { next: 'create' });
+  assert.deepEqual(await preview(root, { dataDir, folders: foldersOf(dataDir) }), { next: 'create', others: [] });
   assert.equal(fs.existsSync(dataDir), false);
 });
 
@@ -61,8 +51,8 @@ for (const version of ['0.8.3', '0.8.4']) {
     const data = { dataDir, folders: foldersOf(dataDir) };
     writeOld(path.join(data.folders.sessions, `syn_sess_${'e'.repeat(24)}.json`), 'damaged');
     writeOld(path.join(data.folders.history, 'notes.txt'), 'mine');
-    const { next, counts, findings, bytes, folders, work, sharedSessions } = await preview(root, data);
-    assert.deepEqual([next, work, sharedSessions, folders], ['migrate', undefined, undefined, data.folders]);
+    const { next, counts, findings, bytes, others, work } = await preview(root, data);
+    assert.deepEqual([next, work, others], ['migrate', undefined, []]);
     assert.deepEqual(
       findings.others.map(({ file, reason }) => [file, reason]).filter(([, reason]) => ['damaged', 'unknown-name'].includes(reason)),
       [
@@ -92,9 +82,9 @@ test('a finished migration has nothing to do; one that lost a fence gets it back
   const { entry } = await migrate(data);
   assert.deepEqual(await preview(root, data), { next: 'nothing', entry });
   fs.rmSync(data.folders.history);
-  assert.deepEqual(await preview(root, data), { next: 'continue', id: entry.id, merged: [] });
+  assert.deepEqual(await preview(root, data), { next: 'continue', id: entry.id, merged: [], others: [] });
   writeOld(path.join(data.folders.history, 'x.jsonl'), '');
-  assert.deepEqual(await preview(root, data), { next: 'continue', id: entry.id, merged: ['history'] });
+  assert.deepEqual(await preview(root, data), { next: 'continue', id: entry.id, merged: ['history'], others: [] });
 });
 
 test('an interrupted migration would go on, wherever it stopped', async t => {
@@ -104,7 +94,7 @@ test('an interrupted migration would go on, wherever it stopped', async t => {
     const root = newRoot();
     const data = createCase(root);
     await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...data, killAfter: n }), /the worker ended/);
-    assert.deepEqual(await preview(root, data), { next: 'continue', id: readIntent(data.dataDir).id, merged: [] });
+    assert.deepEqual(await preview(root, data), { next: 'continue', id: readIntent(data.dataDir).id, merged: [], others: [] });
   }
 });
 
@@ -123,7 +113,9 @@ test('running work is named too when an interrupted migration would go on or a f
   const interruptedIn = newRoot();
   const interrupted = createCase(interruptedIn);
   await assert.rejects((await startWorker(t, WORKER)).call('migrate', { ...interrupted, killAfter }), /the worker ended/);
-  assert.deepEqual(await previewWith(interruptedIn, interrupted, readFence(interrupted.folders.sessions).backup), []);
+  const backup = `${interrupted.folders.sessions}.backup-0.8-${readIntent(interrupted.dataDir).id}`;
+  assert.equal(isFolder(backup), true);
+  assert.deepEqual(await previewWith(interruptedIn, interrupted, backup), []);
 
   const finishedIn = newRoot();
   const finished = createCase(finishedIn);
@@ -141,7 +133,7 @@ test('exported data stays exported, and an unfinished export is a refusal', asyn
   assert.deepEqual([next, error.code], ['refused', 'PROTOCOL_ERROR']);
   assert.match(error.message, /did not finish\. Repeat the export/);
   const { exportedAt } = await exportState(data);
-  assert.deepEqual(await preview(root, data), { next: 'exported', exportedAt });
+  assert.deepEqual(await preview(root, data), { next: 'exported', exportedAt, others: [] });
 });
 
 test('after an export the preview gives the refusal of the migration that takes the data back', async () => {
@@ -155,8 +147,7 @@ test('after an export the preview gives the refusal of the migration that takes 
   const data = createCase(root);
   await migrate(data);
   await exportState(data);
-  const sessions = path.join(root, 'another');
-  await refusedAsApplied(root, { ...data, folders: { ...data.folders, sessions } }, /sessions would be left out/);
+  await refusedAsApplied(root, { ...data, sessionsDir: data.dataDir }, /holds only sessions/);
   fs.rmSync(data.folders.history, { recursive: true });
   fs.writeFileSync(data.folders.history, 'mine');
   await refusedAsApplied(root, data, /There is a file at/);
@@ -171,7 +162,7 @@ test('what the migration refuses is given as its error', async () => {
     await assert.rejects(migrate(data), { message: error.message });
   };
   const data = createCase(path.join(root, 'one'));
-  await refusedWith({ ...data, folders: { ...data.folders, sessions: data.dataDir } }, /holds only sessions/);
+  await refusedWith({ ...data, sessionsDir: data.dataDir }, /holds only sessions/);
   const foreign = createCase(path.join(root, 'two'));
   fs.rmSync(foreign.folders.history, { recursive: true });
   fs.writeFileSync(foreign.folders.history, 'mine');
@@ -242,42 +233,9 @@ test('a foreign file in the place of a fence is a refusal, also without migratio
   await refused(interruptedRoot, interrupted);
 });
 
-test('a folder that is a link without a target is a refusal, and nothing is moved', async () => {
-  const root = newRoot();
-  const data = createCase(root);
-  const target = path.join(root, 'elsewhere', 'tasks');
-  linkFolder(data.folders.delegations, target);
-  fs.rmSync(target, { recursive: true });
-  const { next, error } = await previewMigration(data.dataDir, data.folders.sessions);
-  assert.equal(next, 'refused');
-  assert.match(error.message, /link without a target/);
-  await assert.rejects(migrate(data), { message: error.message });
-  assert.ok(isFolder(data.folders.sessions));
-});
-
-test('without other old data, the missing backup of the shared sessions is named too', async () => {
-  const root = newRoot();
-  const sessionsDir = path.join(root, 'shared');
-  const { entry } = await migrate(createCase(path.join(root, 'one'), { sessionsDir }));
-  fs.rmSync(`${sessionsDir}.backup-0.8-${entry.id}`, { recursive: true });
-  const dataDir = path.join(root, 'two');
-  const data = { dataDir, folders: { ...foldersOf(dataDir), sessions: sessionsDir } };
-  const sharedSessions = { migration: entry.id, isBackupMissing: true };
-  assert.deepEqual(await preview(root, data), { next: 'create', sharedSessions });
-  assert.deepEqual((await migrate(data)).entry.sharedSessions, sharedSessions);
-});
-
 test('a cancelled preview is no refusal', async () => {
   const { dataDir, folders } = createCase(newRoot());
   await assert.rejects(previewMigration(dataDir, folders.sessions, { abortSignal: AbortSignal.abort() }), { code: 'ABORTED' });
-});
-
-test('the sessions of a shared folder that another directory moved are counted from its backup', async () => {
-  const root = newRoot();
-  const [one, two] = ['one', 'two'].map(name => createCase(path.join(root, name), { sessionsDir: path.join(root, 'shared') }));
-  const { entry } = await migrate(one);
-  const { counts, sharedSessions } = await preview(root, two);
-  assert.deepEqual([counts.session, sharedSessions], [2, { migration: entry.id, isBackupMissing: false }]);
 });
 
 test('the preview beside a server that has the database open reads it with its log', async () => {

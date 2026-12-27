@@ -825,7 +825,7 @@ test('a rollback to a version that cannot read the database is refused until the
   fs.rmSync(path.join(path.dirname(silent.runtimePath), 'version.json'));
   const folders = Object.fromEntries(['sessions', 'delegations', 'history'].map(name => [name, path.join(root, name)]));
   const says = (state, dataDir = root, more = {}) => {
-    const intent = { schemaVersion: 1, id: 'x', state, startedAt: 'x', exportedAt: 'x', dataDirectory: dataDir, folders, ...more };
+    const intent = { schemaVersion: 1, id: 'x', state, startedAt: 'x', exportedAt: 'x', others: [], ...more };
     fs.mkdirSync(dataDir, { recursive: true });
     fs.writeFileSync(path.join(dataDir, 'migration.json'), JSON.stringify(intent));
   };

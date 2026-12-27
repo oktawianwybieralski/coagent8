@@ -14,7 +14,7 @@ let resume = () => {};
  * @param failAt - Refuses this operation, and each later one with the same name and target, as a full disk.
  * @param hangBefore - Says `hanging` on stdout before this operation of the file system, and waits for `resume`.
  */
-async function run({ dataDir, folders, isExport, killAfter, failAt, hangBefore }) {
+async function run({ dataDir, sessionsDir, isExport, killAfter, failAt, hangBefore }) {
   let refused;
   const operations = [];
   const keyOf = ({ name, target }) => `${name} ${target}`;
@@ -34,7 +34,7 @@ async function run({ dataDir, folders, isExport, killAfter, failAt, hangBefore }
     },
   });
   try {
-    const { isNew } = await (isExport ? exportState : migrate)({ dataDir, folders });
+    const { isNew } = await (isExport ? exportState : migrate)({ dataDir, sessionsDir });
     return { isNew, operations };
   } catch (err) {
     return { error: err.message, code: err.code, operations };

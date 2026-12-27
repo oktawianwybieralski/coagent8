@@ -624,11 +624,11 @@ export async function handleCloseSession(args: ToolArguments, workspace = resolv
     }
     try {
       const { removed, kept } = await deleteBackedUpSession(args.session_handle, workspace, recordedWorkspace);
-      if (removed.length) text += ' It was also removed from the backups of the migration.';
+      if (removed.length) text += ' It was also removed from the backups of the migration and the folders it read.';
       if (kept.length) {
         failed = true;
         const named = kept.map(({ path, reason }) => `${redactDiagnostic(path)} (${redactDiagnostic(reason)})`);
-        text += ` It is still in these backups of the migration: ${named.join(', ')}. Close with delete_history again to retry, or delete what is yours there yourself.`;
+        text += ` It is still, or can still be, in these backups or folders of 0.8: ${named.join(', ')}. Close with delete_history again to retry, or delete what is yours there yourself.`;
       }
     } catch (err) {
       failed = true;

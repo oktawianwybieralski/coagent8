@@ -4,7 +4,6 @@
  * @packageDocumentation
  */
 import { stripTerminalSequences } from '../../security/redaction.js';
-import type { MigrationEntry } from './entry.js';
 import type { LegacyKind, LegacyReason } from './legacy-files.js';
 import type { MigrationReport } from './report.js';
 import { ROUTINE } from './tally.js';
@@ -30,6 +29,7 @@ const REASONS: Record<LegacyReason, string> = {
   renumbered: 'with events that got new numbers',
   vanished: 'gone before it was read',
   'not-a-file': 'a folder in the place of a file',
+  'older-copy': 'in several folders, of which the newer file was taken',
   'merged-folder': 'created again by an older version and moved into the backup, not into the database',
   claim: 'start of a task',
   lock: 'lock',
@@ -68,12 +68,12 @@ export function findingLines({ byReason, named }: MigrationReport['findings']): 
 /** A reason of a newer version has no words here. */
 const wordsFor = (reason: string) => (REASONS as Record<string, string>)[reason] ?? reason;
 
-/** What became of sessions whose folder another data directory had moved; empty without one. */
-export const sharedLines = ({ sharedSessions }: Pick<MigrationEntry, 'sharedSessions'>): string[] =>
-  sharedSessions
-    ? [
-        sharedSessions.isBackupMissing
-          ? 'The sessions folder is shared with another data directory, which moved it before and whose backup has ended, so there are no sessions to take over.'
-          : 'The sessions come from the backup of another data directory, which shares the sessions folder and moved it before.',
-      ]
-    : [];
+/**
+ * What became, or would become, of the sessions in folders that a migration only reads.
+ * @param isDone - Whether they were read.
+ */
+export const otherLines = (folders: string[], isDone: boolean): string[] =>
+  folders.map(
+    folder =>
+      `The sessions of ${folder} ${isDone ? 'were' : 'will be'} read. Its files stay; what 0.8 writes there from now on is not in the database. Delete them once no older version uses them.`,
+  );

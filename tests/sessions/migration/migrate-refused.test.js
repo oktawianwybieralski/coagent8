@@ -9,7 +9,7 @@ const { interceptOperations } = require('../../helpers/disk-operations.cjs');
 const { assertMigrated, contentsOf, createCase, migrate, namesIn, rowsOf } = require('../../helpers/migration-case.cjs');
 const { assertRefusalsHarmless } = require('../../helpers/refused-migration.cjs');
 
-// The real path, which the migration records: on macOS the temporary folder is behind a link.
+// The real path: on macOS the temporary folder is behind a link.
 const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-migrate-refused-')));
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5 }));
 

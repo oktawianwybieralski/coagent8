@@ -2,7 +2,7 @@
  * Reads the state that 0.8 keeps in files, for its import into the database (#383).
  *
  * @remarks
- * It changes nothing on the disk and takes no lock, so an import needs that no server writes to the folders meanwhile.
+ * It changes nothing on the disk and takes no lock, so an import needs that no server writes to the own folders meanwhile.
  * Records are given as they are stored: whoever reads them later validates and completes them, so a field
  * of a version not known here is kept. Expired ones are given too, since their time tells when they go.
  *
@@ -24,6 +24,19 @@ export interface LegacyFolders {
   /** The task records, with the folder `roots` in it. */
   delegations: string;
   history: string;
+}
+
+/** The three folders of 0.8 in a data directory. */
+export const ownFolders = (dataDir: string): LegacyFolders => ({
+  sessions: path.join(dataDir, 'sessions'),
+  delegations: path.join(dataDir, 'delegations'),
+  history: path.join(dataDir, 'history'),
+});
+
+/** Another folder with session records, of which only those are read that were modified after a time in epoch milliseconds. */
+export interface MoreSessions {
+  directory: string;
+  after?: number;
 }
 
 /** A valid session, task or root record. */
@@ -118,6 +131,42 @@ async function* readRecords(source: RecordSource): AsyncGenerator<LegacyItem> {
   }
 }
 
+/**
+ * Reads the sessions of several folders. Of the files of one session the one modified last is given, on a tie that of the
+ * first folder. The other folders are in use, so what vanishes there is passed over, and only their records are looked at.
+ */
+async function* readSessions(own: string, more: MoreSessions[]): AsyncGenerator<LegacyItem> {
+  const files = RECORD_FILES.sessions;
+  const sourceIn = (directory: string) => ({ kind: 'session', folder: 'sessions', directory, files }) as const;
+  if (!more.length) return yield* readRecords(sourceIn(own));
+  const found = new Map<string, { directory: string; name: string; mtimeMs: number }[]>();
+  for (const { directory, after = -Infinity } of [{ directory: own }, ...more] as MoreSessions[]) {
+    for (const { name } of await listFolder(directory)) {
+      const handle = handleIn(name, files);
+      if (handle === undefined) {
+        if (directory === own) yield otherFile('sessions', name);
+        continue;
+      }
+      const mtimeMs = (await lastWrite(path.join(directory, name)))?.mtimeMs ?? -Infinity;
+      if (directory === own || mtimeMs > after) found.set(handle, [...(found.get(handle) ?? []), { directory, name, mtimeMs }]);
+    }
+  }
+  for (const [handle, copies] of found) {
+    let isGiven = false;
+    // The sort keeps the order of the folders on a tie.
+    for (const { directory, name } of copies.sort((a, b) => b.mtimeMs - a.mtimeMs)) {
+      if (isGiven) {
+        yield { type: 'finding', folder: 'sessions', file: name, reason: 'older-copy', kind: 'session', handle };
+        continue;
+      }
+      const item = await readRecord(sourceIn(directory), name, handle);
+      if (item.type === 'finding' && item.reason === 'vanished' && directory !== own) continue;
+      yield item;
+      isGiven = true;
+    }
+  }
+}
+
 async function* readHistories(directory: string): AsyncGenerator<LegacyItem> {
   const isHandle = (handle: string) => sanitizeHandle(handle) !== null;
   const histories = new Map<string, HistoryFiles>();
@@ -139,17 +188,16 @@ async function* readHistories(directory: string): AsyncGenerator<LegacyItem> {
 /**
  * Reads everything in the old folders, one file or history after another: the sessions, the tasks, the
  * roots, then the histories. A folder that does not exist is empty.
+ * @param more - Other folders with sessions.
  * @returns Each valid record and history once, and the findings about the files. Between two items that are read
  * from files the event loop goes on.
  * @throws ToolError `PROTOCOL_ERROR` with the path, when the system keeps refusing to read a folder or a file.
  */
-export async function* readLegacyState({ sessions, delegations, history }: LegacyFolders): AsyncGenerator<LegacyItem> {
-  yield* readRecords({
-    kind: 'session',
-    folder: 'sessions',
-    directory: sessions,
-    files: RECORD_FILES.sessions,
-  });
+export async function* readLegacyState(
+  { sessions, delegations, history }: LegacyFolders,
+  more: MoreSessions[] = [],
+): AsyncGenerator<LegacyItem> {
+  yield* readSessions(sessions, more);
   yield* readRecords({ kind: 'task', folder: 'delegations', directory: delegations, files: RECORD_FILES.tasks });
   yield* readRecords({
     kind: 'root',

@@ -56,11 +56,11 @@ async function openMigrated(dataDir: string, sessionsDir: string, abortSignal: A
 }
 
 /** Begins the removal of ended backups, once in a process for a data directory; the opening does not wait for it. */
-function beginRemoval(dataDir: string, sessionsDir: string): void {
+function beginRemoval(dataDir: string): void {
   if (removals.has(dataDir)) return;
   const controller = new AbortController();
   const { signal } = controller;
-  const done = removeEndedBackups(dataDir, sessionsDir, { abortSignal: signal }).catch((err: Error) => {
+  const done = removeEndedBackups(dataDir, { abortSignal: signal }).catch((err: Error) => {
     if (!signal.aborted) process.stderr.write(`Warning: ${redactDiagnostic(err.message)}\n`);
   });
   removals.set(dataDir, { done, controller });
@@ -83,7 +83,7 @@ function beginOpening(dataDir: string, { readOnly, bounds }: OpenStateOptions) {
     .then(
       store => {
         opened.set(dataDir, { store });
-        if (!readOnly && !signal.aborted) beginRemoval(dataDir, sessionsDir);
+        if (!readOnly && !signal.aborted) beginRemoval(dataDir);
       },
       (failure: unknown) => {
         opened.set(dataDir, { failure });
@@ -131,7 +131,7 @@ export async function openState(options: OpenStateOptions = {}): Promise<void> {
 export async function openSettledState(): Promise<boolean> {
   if (isStateOpen()) return true;
   try {
-    if (!(await settledEntry(path.resolve(getDataDir()), getSessionsDir()))) return false;
+    if (!(await settledEntry(path.resolve(getDataDir())))) return false;
     await openState();
     return true;
   } catch {

@@ -28,7 +28,7 @@ function diskState(directory) {
     .sort()
     .map(name => {
       const file = path.join(directory, name);
-      const stat = fs.statSync(file);
+      const stat = fs.statSync(file, { throwIfNoEntry: false }) ?? fs.lstatSync(file);
       const content = stat.isFile() ? createHash('sha256').update(fs.readFileSync(file)).digest('hex') : null;
       return [name, stat.size, stat.mtimeMs, stat.ctimeMs, content];
     });

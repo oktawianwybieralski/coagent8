@@ -10,16 +10,7 @@ const { runDoctorCli } = require('../../../src/diagnostics/doctor-cli.ts');
 const { handleDoctor } = require('../../../src/mcp/tools/doctor.tool.ts');
 const { DATABASE_FILE } = require('../../../src/storage/database.ts');
 const { diskState } = require('../../helpers/legacy-folders.cjs');
-const {
-  createCase,
-  createLinkedCase,
-  exportState,
-  migrate,
-  readFence,
-  readIntent,
-  restoreFirst,
-  writeOld,
-} = require('../../helpers/migration-case.cjs');
+const { createCase, exportState, migrate, readIntent, restoreFirst, writeOld } = require('../../helpers/migration-case.cjs');
 
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-data-summary-')));
 const environment = { ...process.env };
@@ -68,19 +59,6 @@ test('counts, findings by reason with ten names, backups with their paths and la
 });
 
 test('a backup that no call will remove has no last day', async () => {
-  const home = path.join(root, `case-${++cases}`);
-  const sessionsDir = path.join(home, 'shared');
-  const data = createLinkedCase(home, { sessionsDir });
-  await migrate(data);
-  const { id } = readIntent(data.dataDir);
-  // As in a copy, or after a move.
-  const outside = [sessionsDir, data.folders.delegations];
-  for (const fence of outside) fs.writeFileSync(fence, JSON.stringify({ ...readFence(fence), dataDirectory: path.join(home, 'original') }));
-  const lines = (await dataSummary(data.dataDir)).filter(line => line.startsWith('Backups'));
-  const lineOf = folder => lines.find(line => line.includes(`${folder}.backup-0.8-${id}`)) ?? '';
-  assert.match(lineOf(data.folders.history), /until \d/);
-  for (const folder of outside) assert.match(lineOf(folder), /^Backups of the old folders, kept: /);
-
   const restored = newCase();
   await restoreFirst(restored);
   assert.match(await summaryOf(restored.dataDir), /Backups of the old folders, kept: /);
@@ -101,21 +79,35 @@ test('routine files are not shown as not taken over, and the report keeps their 
   assert.equal(readIntent(mixed.dataDir).report.findings.byReason['size-cache'], 1);
 });
 
-test('the other states, shared sessions and a damaged file', async () => {
+test('the other states, the sessions of another folder and a damaged file', async t => {
+  t.after(() => delete process.env.coagent8_SESSIONS_DIR);
   const sessionsDir = path.join(root, `shared-${cases}`);
-  const [first, second] = [newCase({ sessionsDir }), newCase({ sessionsDir })];
-  await migrate(first);
-  await migrate(second);
-  const text = await summaryOf(second.dataDir);
-  assert.match(text, /sessions .*another data directory/);
-  assert.ok(!text.includes(`${sessionsDir}.backup`), 'that backup is not of this directory');
-  await exportState(first);
-  assert.match(await summaryOf(first.dataDir), /exported to the files of 0\.8/);
-  const file = path.join(second.dataDir, 'migration.json');
-  fs.writeFileSync(file, JSON.stringify({ ...readIntent(second.dataDir), state: 'intent', report: undefined }));
-  assert.match(await summaryOf(second.dataDir), /has not finished/);
+  const data = newCase({ sessionsDir });
+  const { dataDir } = data;
+  await migrate(data);
+  // The shell of the command can lack the variable that a client sets.
+  const text = await summaryOf(dataDir);
+  assert.ok(text.includes(`The sessions of ${sessionsDir} were read. Its files stay; what 0.8 writes there from now on is not`), text);
+  assert.ok(text.includes('Delete them once no older version uses them.') && !text.includes('Warning'), text);
+  assert.ok(!text.includes(`${sessionsDir}.backup`), 'there is none');
+  process.env.coagent8_SESSIONS_DIR = sessionsDir;
+  assert.equal(await summaryOf(dataDir), text);
+  const unread = path.join(root, `unread-${cases}`);
+  process.env.coagent8_SESSIONS_DIR = unread;
+  assert.equal(await summaryOf(dataDir), text, 'a folder that does not exist has no sessions');
+  fs.mkdirSync(unread);
+  assert.match(await summaryOf(dataDir), /Warning: coagent8_SESSIONS_DIR .*unread-\d+, whose sessions were not read/);
+  delete process.env.coagent8_SESSIONS_DIR;
+
+  const file = path.join(dataDir, 'migration.json');
+  const done = readIntent(dataDir);
+  fs.writeFileSync(file, JSON.stringify({ ...done, state: 'intent', report: undefined }));
+  assert.match(await summaryOf(dataDir), /has not finished/);
+  fs.writeFileSync(file, JSON.stringify(done));
+  await exportState(data);
+  assert.match(await summaryOf(dataDir), /exported to the files of 0\.8/);
   fs.writeFileSync(file, '{');
-  assert.match(await summaryOf(second.dataDir), /migration\.json.* is not valid/);
+  assert.match(await summaryOf(dataDir), /migration\.json.* is not valid/);
 });
 
 test('a migration after an export that was stopped before it moved a folder is shown as the export', async () => {

@@ -73,16 +73,18 @@ function ageFolders(folders) {
 /**
  * Creates a data directory with the small state.
  * @param sessionsDir - Where the sessions are, when that is not in the data directory.
+ * @returns Its own folders, and `sessionsDir` when it was given.
  */
 function createCase(root, { sessionsDir } = {}) {
   const dataDir = path.join(root, 'data');
-  const folders = { ...foldersOf(dataDir), ...(sessionsDir ? { sessions: sessionsDir } : {}) };
+  const folders = foldersOf(dataDir);
+  const places = { ...folders, ...(sessionsDir ? { sessions: sessionsDir } : {}) };
   for (const [name, text] of Object.entries(smallState())) {
     const [folder, ...rest] = name.split('/');
-    writeOld(path.join(folders[folder], ...rest), text);
+    writeOld(path.join(places[folder], ...rest), text);
   }
-  ageFolders(folders);
-  return { dataDir, folders };
+  ageFolders(places);
+  return { dataDir, folders, ...(sessionsDir ? { sessionsDir } : {}) };
 }
 
 /** Puts a link in the place of a folder, which goes to `target`. Windows makes a junction without special rights. */
@@ -92,16 +94,9 @@ function linkFolder(folder, target) {
   fs.symlinkSync(target, folder, process.platform === 'win32' ? 'junction' : 'dir');
 }
 
-/** A case whose folder `delegations` is a link to one outside the data directory; `folders` has the real one. */
-function createLinkedCase(root, options) {
-  const data = createCase(root, options);
-  const delegations = path.join(root, 'elsewhere', 'tasks');
-  linkFolder(data.folders.delegations, delegations);
-  return { ...data, folders: { ...data.folders, delegations } };
-}
-
-const migrate = ({ dataDir, folders }, { bounds, ...options } = {}) =>
-  migrateLegacyState(dataDir, folders.sessions, { bounds: { ...BOUNDS, ...bounds }, ...options });
+/** Migrates while the variable names `sessionsDir`; without it, it is not set. */
+const migrate = ({ dataDir, sessionsDir = path.join(dataDir, 'sessions') }, { bounds, ...options } = {}) =>
+  migrateLegacyState(dataDir, sessionsDir, { bounds: { ...BOUNDS, ...bounds }, ...options });
 
 const exportState = ({ dataDir }, { bounds, ...options } = {}) =>
   exportLegacyState(dataDir, { bounds: { ...BOUNDS, ...bounds }, ...options });
@@ -118,45 +113,6 @@ async function restoreFirst(data) {
   for (const ending of ['-wal', '-shm']) fs.rmSync(path.join(data.dataDir, DATABASE_FILE + ending), { force: true });
   for (const name of names) fs.copyFileSync(copy(name), path.join(data.dataDir, name));
   return { first: readIntent(data.dataDir).id, last: id };
-}
-
-/**
- * Migrates and exports a case, moves its sessions to another folder, and migrates again.
- * @param isCopied - Whether that is done in a copy of the data directory, made after the export.
- * @returns The case with the new sessions folder, and the backup that the first migration left beside the old one.
- */
-async function moveSessions(data, sessionsDir, { isCopied = false } = {}) {
-  await migrate(data);
-  const { id } = readIntent(data.dataDir);
-  await exportState(data);
-  const dataDir = isCopied ? `${data.dataDir}-copy` : data.dataDir;
-  if (isCopied) fs.cpSync(data.dataDir, dataDir, { recursive: true, preserveTimestamps: true });
-  const from = data.folders.sessions;
-  fs.mkdirSync(path.dirname(sessionsDir), { recursive: true });
-  fs.renameSync(from, sessionsDir);
-  const moved = { dataDir, folders: { ...foldersOf(dataDir), sessions: sessionsDir } };
-  await migrate(moved, { isAfterExport: true, bounds: { quietMs: 0 } });
-  return { ...moved, first: id, backup: `${from}.backup-0.8-${id}` };
-}
-
-/**
- * A data directory that moved the sessions folder it shares with another one, exported, lost the folder to that one, and
- * so exported to its own `sessions`, from which it migrated again.
- * @returns It, with the backups that it and the other one left beside the shared folder.
- */
-async function loseSharedSessions(root) {
-  const again = { isAfterExport: true, bounds: { quietMs: 0 } };
-  const sessionsDir = path.join(root, 'shared');
-  const [mine, other] = ['mine', 'other'].map(name => createCase(path.join(root, name), { sessionsDir }));
-  await migrate(mine);
-  const { id } = readIntent(mine.dataDir);
-  await exportState(mine);
-  await migrate(other, { bounds: { quietMs: 0 } });
-  await migrate(mine, again);
-  const { folders } = await exportState(mine);
-  await migrate({ ...mine, folders }, again);
-  const backupOf = migration => `${sessionsDir}.backup-0.8-${migration}`;
-  return { ...mine, folders, backup: backupOf(id), foreign: backupOf(readIntent(other.dataDir).id) };
 }
 
 const isFolder = target => fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false;
@@ -216,11 +172,10 @@ function assertMigrated({ dataDir, folders }, { rows, contents }, message) {
   for (const [name, folder] of Object.entries(folders)) {
     const fence = readFence(folder);
     assert.equal(fence.migration, id, message);
-    assert.equal(fence.backup, `${folder}.backup-0.8-${id}`, message);
-    assert.deepEqual(contentOf(fence.backup), contents[name], `${message ?? ''} ${name}`);
+    assert.equal(fence.backup, `${name}.backup-0.8-${id}`, message);
+    assert.deepEqual(contentOf(`${folder}.backup-0.8-${id}`), contents[name], `${message ?? ''} ${name}`);
   }
-  const parents = new Set([dataDir, ...Object.values(folders).map(folder => path.dirname(folder))]);
-  const left = [...parents].flatMap(parent => fs.readdirSync(parent)).filter(name => /\.fence-|\.new-/.test(name));
+  const left = fs.readdirSync(dataDir).filter(name => /\.fence-|\.new-/.test(name));
   assert.deepEqual(left, [], `${message ?? ''} no prepared fence or database is left`);
 }
 
@@ -234,7 +189,6 @@ async function forEachOperation(count, check) {
 }
 
 module.exports = {
-  BOUNDS,
   ROOT,
   SESSIONS,
   TASK,
@@ -245,15 +199,12 @@ module.exports = {
   contentOf,
   contentsOf,
   createCase,
-  createLinkedCase,
   exportState,
   forEachOperation,
   hasDatabase,
   isFolder,
   linkFolder,
-  loseSharedSessions,
   migrate,
-  moveSessions,
   namesIn,
   readFence,
   readIntent,

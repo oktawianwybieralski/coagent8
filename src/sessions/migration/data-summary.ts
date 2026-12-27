@@ -5,11 +5,13 @@
  */
 import path from 'node:path';
 import { getDataDir } from '../../paths.js';
+import { getSessionsDir } from '../activity.js';
 import { usesDatabase } from '../state-choice.js';
-import { backupsEndAt, hasRetiredDatabase, isEnding, isInUse } from './backups.js';
-import { FOLDERS, fencesOf, isFolder } from './fence.js';
-import { currentIntent, foldersOf, sessionsDirOf, type MigrationIntent } from './intent.js';
-import { countsText, dayOf, findingLines, sharedLines } from './texts.js';
+import { backupsEndAt, hasRetiredDatabase, isInUse } from './backups.js';
+import { fencesOf, isFolder, isThere } from './fence.js';
+import { currentIntent, type MigrationIntent } from './intent.js';
+import { isUnknown } from './others.js';
+import { countsText, dayOf, findingLines, otherLines } from './texts.js';
 
 const STATES: Record<MigrationIntent['state'], (intent: MigrationIntent) => string> = {
   intent: () => 'the move into the database has not finished; the next call that needs the data goes on with it.',
@@ -17,29 +19,19 @@ const STATES: Record<MigrationIntent['state'], (intent: MigrationIntent) => stri
   exported: ({ exportedAt }) => `exported to the files of 0.8 on ${dayOf(exportedAt!)}, and in use there.`,
 };
 
-const fencesIn = async (dataDir: string, intent: MigrationIntent) =>
-  fencesOf(await foldersOf(dataDir, sessionsDirOf(dataDir, intent), intent), { id: intent.id, dataDir, refusedMs: 0 });
-
 /** The database that an export retired, when it goes by itself after the migration; empty otherwise. */
 export async function retiredLines(dataDir: string, intent: MigrationIntent): Promise<string[]> {
-  if (intent.state !== 'done' || !(await hasRetiredDatabase(dataDir)) || !(await isInUse(dataDir, await fencesIn(dataDir, intent))))
-    return [];
+  if (intent.state !== 'done' || !(await hasRetiredDatabase(dataDir)) || !(await isInUse(dataDir, intent))) return [];
   return [`The retired database, which alone holds what the export left out, is kept until ${dayOf(backupsEndAt(intent))}.`];
 }
 
 /** The backups that this migration made and that are still there, with a last day when they go by themselves. */
 export async function backupLines(dataDir: string, intent: MigrationIntent): Promise<string[]> {
-  const fences = await fencesIn(dataDir, intent);
-  const [ending, staying]: string[][] = [[], []];
-  for (const name of FOLDERS) {
-    const { backup } = fences[name];
-    if (!(await isFolder(backup))) continue;
-    (intent.state === 'done' && (await isEnding(dataDir, fences, name, intent)) ? ending : staying).push(backup);
-  }
-  return [
-    ...(ending.length ? [`Backups of the old folders, kept until ${dayOf(backupsEndAt(intent))}: ${ending.join(', ')}`] : []),
-    ...(staying.length ? [`Backups of the old folders, kept: ${staying.join(', ')}`] : []),
-  ];
+  const backups: string[] = [];
+  for (const { backup } of Object.values(fencesOf(dataDir, intent.id))) if (await isFolder(backup)) backups.push(backup);
+  if (!backups.length) return [];
+  const isEnding = intent.state === 'done' && (await isInUse(dataDir, intent));
+  return [`Backups of the old folders, kept${isEnding ? ` until ${dayOf(backupsEndAt(intent))}` : ''}: ${backups.join(', ')}`];
 }
 
 /**
@@ -53,10 +45,18 @@ export async function dataSummary(dataDir = getDataDir()): Promise<string[] | un
   try {
     const intent = await currentIntent(directory);
     if (!intent) return undefined;
-    const { report } = intent;
+    const { report, others } = intent;
+    const read = others.filter(({ readAt }) => readAt).map(({ folder }) => folder);
+    const sessionsDir = getSessionsDir(directory);
+    const isUnread =
+      intent.state === 'done' && isUnknown(directory, sessionsDir, others) && (await isThere(sessionsDir).catch(() => false));
     return [
       `Data in ${directory}: ${STATES[intent.state](intent)}`,
-      ...(report ? [`Taken over from 0.8: ${countsText(report.counts)}.`, ...findingLines(report.findings), ...sharedLines(report)] : []),
+      ...(report ? [`Taken over from 0.8: ${countsText(report.counts)}.`, ...findingLines(report.findings)] : []),
+      ...(intent.state === 'done' ? otherLines(read, true) : []),
+      ...(isUnread
+        ? [`Warning: coagent8_SESSIONS_DIR or coagent8_SESSIONS names ${sessionsDir}, whose sessions were not read into the database.`]
+        : []),
       ...(await backupLines(directory, intent)),
     ];
   } catch (err) {

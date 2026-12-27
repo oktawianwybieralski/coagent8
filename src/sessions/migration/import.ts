@@ -8,19 +8,19 @@
  * @packageDocumentation
  */
 import { randomUUID } from 'node:crypto';
-import path from 'node:path';
 import { BRAND } from '../../brand.js';
 import { ToolError } from '../../contracts/error.js';
 import { openDatabase, type Database } from '../../storage/database.js';
 import { storageWait } from '../../storage/lock.js';
 import { readMigrationEntry, storeMigrationEntry, type MigrationEntry } from './entry.js';
 import { importItem } from './import-item.js';
-import { readLegacyState, type LegacyFolders } from './legacy.js';
+import { readLegacyState, type LegacyFolders, type LegacyItem } from './legacy.js';
+import { notesOf, sessionsIn, type FoundSessions } from './others.js';
 import { Tally } from './tally.js';
 
 export interface ImportOptions {
-  /** Said in the entry when the sessions come from the backup of another migration. */
-  sharedSessions?: MigrationEntry['sharedSessions'];
+  /** Other sessions folders to read; servers can work there. */
+  others?: FoundSessions[];
   /** Cancels the import between two steps. */
   abortSignal?: AbortSignal;
   /** Runs when the database is complete, as the last step before it is published; it prevents that by throwing. */
@@ -38,13 +38,14 @@ export interface ImportResult {
 /** Stores everything from the folders, then the entry `identity` belongs to. */
 async function fill(
   database: Database,
-  identity: Pick<MigrationEntry, 'id' | 'attempt' | 'folders' | 'sharedSessions'>,
+  identity: Pick<MigrationEntry, 'id' | 'attempt' | 'others'>,
+  items: AsyncIterable<LegacyItem>,
   abortSignal: AbortSignal | undefined,
 ): Promise<void> {
   const tally = new Tally();
   let events = 0;
 
-  for await (const item of readLegacyState(identity.folders)) {
+  for await (const item of items) {
     storageWait({ abortSignal }).throwIfCancelled();
     if (item.type === 'finding' && item.reason === 'vanished') {
       const message = `The file ${item.file} disappeared from the old folder ${item.folder} during the import, so another program changes this folder.`;
@@ -83,7 +84,7 @@ async function fill(
  *
  * @remarks A failure after the publication, such as a cancellation in that moment, leaves the complete
  * database; the next call then reports it as published earlier.
- * @param folders - The old folders. No server may write to them.
+ * @param folders - The own folders. No server may write to them.
  * @param id - Names the migration. A database of another one is refused and stays as it is.
  * @returns The report, once the database is published and closed again.
  * @throws ToolError `PROTOCOL_ERROR` when something cannot be read, stored or compared, when a file disappears,
@@ -94,18 +95,12 @@ export async function importLegacyState(
   dataDir: string,
   folders: LegacyFolders,
   id: string,
-  { abortSignal, beforePublish, sharedSessions }: ImportOptions = {},
+  { abortSignal, beforePublish, others = [] }: ImportOptions = {},
 ): Promise<ImportResult> {
-  const [sessions, delegations, history] = [folders.sessions, folders.delegations, folders.history].map(folder => path.resolve(folder));
-  const identity = {
-    id,
-    attempt: randomUUID(),
-    folders: { sessions, delegations, history },
-    ...(sharedSessions ? { sharedSessions } : {}),
-  };
+  const identity = { id, attempt: randomUUID(), others: notesOf(others, new Date().toISOString()) };
   const database = await openDatabase(dataDir, {
     abortSignal,
-    content: { fill: filled => fill(filled, identity, abortSignal), beforePublish },
+    content: { fill: filled => fill(filled, identity, readLegacyState(folders, sessionsIn(others)), abortSignal), beforePublish },
   });
   try {
     const entry = readMigrationEntry(database);

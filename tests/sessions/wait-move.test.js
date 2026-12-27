@@ -104,13 +104,12 @@ test('a wait that began before the move goes on during it and prints the result 
 });
 
 /** The intent of a migration that has moved the tasks. */
-const intentOf = ({ dataDir, folders }) => ({
+const intentOf = () => ({
   schemaVersion: 1,
   id: 'fixture',
   state: 'intent',
   startedAt: new Date().toISOString(),
-  dataDirectory: dataDir,
-  folders,
+  others: [],
 });
 
 test('a wait that begins during the move finds the task in the database; an unknown task then has none', async t => {
@@ -130,7 +129,7 @@ test('a wait that begins during the move finds the task in the database; an unkn
 test('a wait that ends during the move says why it knows nothing', async () => {
   const data = newCase();
   fs.renameSync(data.folders.delegations, `${data.folders.delegations}.backup-0.8-fixture`);
-  fs.writeFileSync(path.join(data.dataDir, 'migration.json'), JSON.stringify(intentOf(data)));
+  fs.writeFileSync(path.join(data.dataDir, 'migration.json'), JSON.stringify(intentOf()));
   const { code, text } = await startWait(data, TASK, 100).ended;
   assert.equal(code, 1);
   assert.match(text, /still moving its data into the new database, so task .* cannot be read yet\. Wait again/);
@@ -180,7 +179,7 @@ test('a wait tries a refused database again, and reports one that stays refused 
 
 test('a wait prints an error of the database to its end', async () => {
   const data = createCase(path.join(root, `long-${'x'.repeat(80)}`));
-  fs.writeFileSync(path.join(data.dataDir, 'migration.json'), JSON.stringify({ ...intentOf(data), state: 'done' }));
+  fs.writeFileSync(path.join(data.dataDir, 'migration.json'), JSON.stringify({ ...intentOf(), state: 'done' }));
   fs.writeFileSync(path.join(data.dataDir, `${DATABASE_FILE}-wal`), '');
   const { code, text } = await startWait(data, TASK, 0).ended;
   assert.equal(code, 1);

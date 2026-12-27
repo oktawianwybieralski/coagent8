@@ -122,11 +122,6 @@ test('export --to-0.8 writes the files back, and migrate takes them again only w
   assert.equal(preview.code, 0);
   assert.match(preview.out, /was exported .*[\s\S]*--apply/);
   assert.match(preview.out, /retired database, which alone holds what the export left out, would be removed 7 days after that/);
-  process.env.coagent8_SESSIONS_DIR = path.join(root, 'another');
-  const refused = await runUnchanged(dataDir, 'migrate');
-  delete process.env.coagent8_SESSIONS_DIR;
-  assert.equal(refused.code, 1);
-  assert.match(refused.err, /sessions would be left out/);
   ageFolders(folders);
   const again = await run('migrate', '--apply', `--data-dir=${dataDir}`);
   assert.equal(again.code, 0);
@@ -136,21 +131,23 @@ test('export --to-0.8 writes the files back, and migrate takes them again only w
   assert.doesNotMatch((await run('migrate', '--apply', `--data-dir=${dataDir}`)).out, /retired database/);
 });
 
-test('the report gives a last day only for backups that will be removed', async () => {
+test('the sessions of another folder are named before and after they are read, and after the export', async () => {
   const sessionsDir = path.join(root, `case-${++cases}`, 'shared');
   const { dataDir, folders } = newCase({ sessionsDir });
+  const shown = redactHomePath(sessionsDir);
   process.env.coagent8_SESSIONS_DIR = sessionsDir;
+  const STAYS = 'Its files stay; what 0.8 writes there from now on is not in the database. Delete them once no older version uses them.';
+  assert.ok((await runUnchanged(dataDir, 'migrate')).out.includes(`The sessions of ${shown} will be read. ${STAYS}`));
   const { out } = await run('migrate', '--apply', `--data-dir=${dataDir}`);
-  assert.doesNotMatch(out, /retired database/);
-  const { id } = readIntent(dataDir);
-  const lineWith = (text, folder) => text.split('\n').find(line => line.includes(redactHomePath(`${folder}.backup-0.8-${id}`))) ?? '';
-  for (const folder of Object.values(folders)) assert.match(lineWith(out, folder), /kept until \d/);
-  // As in a copy of the data directory.
-  const fence = JSON.parse(fs.readFileSync(sessionsDir, 'utf8'));
-  fs.writeFileSync(sessionsDir, JSON.stringify({ ...fence, dataDirectory: path.join(root, 'original') }));
-  const later = (await run('migrate', '--apply', `--data-dir=${dataDir}`)).out;
-  assert.match(lineWith(later, sessionsDir), /folders, kept: /);
-  assert.match(lineWith(later, folders.history), /kept until \d/);
+  assert.ok(out.includes(`The sessions of ${shown} were read. ${STAYS}`), out);
+  assert.match(out, /kept until \d/);
+  assert.ok(!out.includes(`${shown}.backup`), out);
+  // The shell can lack the variable that a client sets.
+  delete process.env.coagent8_SESSIONS_DIR;
+  assert.ok((await runUnchanged(dataDir, 'migrate')).out.includes(`The sessions of ${shown} were read.`));
+  const exported = (await run('export', '--to-0.8', `--data-dir=${dataDir}`)).out;
+  const all = `All sessions are in ${redactHomePath(folders.sessions)}. Remove coagent8_SESSIONS_DIR and coagent8_SESSIONS from every client before you start 0.8, otherwise it shows the old state in ${shown}.`;
+  assert.ok(exported.includes(all), exported);
 });
 
 test('the printed command names the data directory and can be run as it is, also below the home folder', async t => {
@@ -176,7 +173,7 @@ test('a lost migration.json comes back with migrate --apply, and the export work
   assert.equal((await run('export', '--to-0.8', `--data-dir=${dataDir}`)).code, 0);
 });
 
-test('an unfinished migration, a new directory and the missing sessions of another one are explained', async () => {
+test('an unfinished migration, a new directory and sessions that only another one has are explained', async () => {
   const { dataDir, folders } = newCase();
   await migrate({ dataDir, folders });
   fs.rmSync(folders.history);
@@ -189,14 +186,17 @@ test('an unfinished migration, a new directory and the missing sessions of anoth
   fs.mkdirSync(empty, { recursive: true });
   assert.match((await runUnchanged(empty, 'migrate')).out, /no data of 0\.8.*[\s\S]*empty database/);
 
-  const sessionsDir = path.join(root, `case-${++cases}`, 'shared');
-  const first = newCase({ sessionsDir });
+  const first = newCase();
+  const { sessions } = first.folders;
   await migrate(first);
-  fs.rmSync(`${sessionsDir}.backup-0.8-${readIntent(first.dataDir).id}`, { recursive: true });
-  process.env.coagent8_SESSIONS_DIR = sessionsDir;
-  const second = await run('migrate', `--data-dir=${empty}`);
-  assert.equal(second.code, 0);
-  assert.match(second.out, /another data directory[\s\S]*no sessions/);
+  fs.rmSync(`${sessions}.backup-0.8-${readIntent(first.dataDir).id}`, { recursive: true });
+  process.env.coagent8_SESSIONS_DIR = sessions;
+  for (const args of [['migrate'], ['migrate', '--apply']]) {
+    const { code, err } = await run(...args, `--data-dir=${empty}`);
+    assert.equal(code, 1);
+    assert.match(err, /Nothing was changed\. Export that data directory first \('coagent8 data export --to-0\.8 --data-dir=/);
+    assert.match(err, /or remove coagent8_SESSIONS_DIR to go on without these sessions/);
+  }
 });
 
 test('a refusal ends with 1 and its reason, and changes nothing', async () => {
