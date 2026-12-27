@@ -144,6 +144,24 @@ test('exported data stays exported, and an unfinished export is a refusal', asyn
   assert.deepEqual(await preview(root, data), { next: 'exported', exportedAt });
 });
 
+test('after an export the preview gives the refusal of the migration that takes the data back', async () => {
+  const refusedAsApplied = async (root, data, message) => {
+    const { next, error } = await preview(root, data);
+    assert.equal(next, 'refused');
+    assert.match(error.message, message);
+    await assert.rejects(migrate(data, { isAfterExport: true }), { code: error.code, message: error.message });
+  };
+  const root = newRoot();
+  const data = createCase(root);
+  await migrate(data);
+  await exportState(data);
+  const sessions = path.join(root, 'another');
+  await refusedAsApplied(root, { ...data, folders: { ...data.folders, sessions } }, /sessions would be left out/);
+  fs.rmSync(data.folders.history, { recursive: true });
+  fs.writeFileSync(data.folders.history, 'mine');
+  await refusedAsApplied(root, data, /There is a file at/);
+});
+
 test('what the migration refuses is given as its error', async () => {
   const root = newRoot();
   const refusedWith = async (data, message) => {

@@ -122,6 +122,11 @@ test('export --to-0.8 writes the files back, and migrate takes them again only w
   assert.equal(preview.code, 0);
   assert.match(preview.out, /was exported .*[\s\S]*--apply/);
   assert.match(preview.out, /retired database, which alone holds what the export left out, would be removed 7 days after that/);
+  process.env.coagent8_SESSIONS_DIR = path.join(root, 'another');
+  const refused = await runUnchanged(dataDir, 'migrate');
+  delete process.env.coagent8_SESSIONS_DIR;
+  assert.equal(refused.code, 1);
+  assert.match(refused.err, /sessions would be left out/);
   ageFolders(folders);
   const again = await run('migrate', '--apply', `--data-dir=${dataDir}`);
   assert.equal(again.code, 0);

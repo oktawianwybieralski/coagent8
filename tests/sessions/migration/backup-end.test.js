@@ -2,6 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -20,6 +21,7 @@ const {
   exportState,
   isFolder,
   linkFolder,
+  loseSharedSessions,
   migrate,
   moveSessions,
   namesIn,
@@ -211,19 +213,76 @@ for (const isCopied of [false, true]) {
   });
 }
 
-test('an earlier sessions folder is kept through further migrations, and none is written in the usual case', async () => {
+test('migration.json notes each sessions folder once, whoever writes it', async () => {
   const root = newRoot();
   const [first, second] = ['first', 'second'].map(name => path.join(root, name));
   const moved = await moveSessions(createCase(root, { sessionsDir: first }), second);
-  const earlier = [{ folder: first, dataDirectory: moved.dataDir }];
-  assert.deepEqual(readIntent(moved.dataDir).earlierSessions, earlier);
+  const noted = [first, second].map(folder => ({ folder, dataDirectory: moved.dataDir }));
+  assert.deepEqual(readIntent(moved.dataDir).sessionsFolders, noted);
   await exportState(moved);
+  assert.deepEqual(readIntent(moved.dataDir).sessionsFolders, noted);
   await migrate(moved, { isAfterExport: true, bounds: { quietMs: 0 } });
-  assert.deepEqual(readIntent(moved.dataDir).earlierSessions, earlier);
-  const { data } = await createTwice();
-  assert.equal('earlierSessions' in readIntent(data.dataDir), false);
-  changeIntent(data.dataDir, { earlierSessions: [{ folder: 'relative', dataDirectory: data.dataDir }] });
-  await assert.rejects(remove(data), /is not valid/);
+  assert.deepEqual(readIntent(moved.dataDir).sessionsFolders, noted);
+  changeIntent(moved.dataDir, { sessionsFolders: [{ folder: 'relative', dataDirectory: root }] });
+  await assert.rejects(remove(moved), /is not valid/);
+});
+
+test('the backup beside a shared folder goes after an export had to go elsewhere, and the one of the other directory stays', async () => {
+  const data = await loseSharedSessions(newRoot());
+  endPeriod(data);
+  await remove(data);
+  assert.deepEqual([data.backup, data.foreign].map(isFolder), [false, true]);
+  assert.deepEqual(leftOf(data), []);
+});
+
+for (const isMoved of [false, true]) {
+  test(`the backup elsewhere ${isMoved ? 'stays after a move' : 'goes'} when the variable is not set any more`, async () => {
+    const root = newRoot();
+    const data = createCase(root, { sessionsDir: path.join(root, 'shared') });
+    await migrate(data);
+    const backup = `${data.folders.sessions}.backup-0.8-${readIntent(data.dataDir).id}`;
+    const dataDir = isMoved ? path.join(root, 'moved') : data.dataDir;
+    if (isMoved) fs.renameSync(data.dataDir, dataDir);
+    const now = { dataDir, folders: { sessions: path.join(dataDir, 'sessions') } };
+    await migrate(now);
+    endPeriod(now);
+    await remove(now);
+    assert.equal(isFolder(backup), isMoved);
+    assert.deepEqual(leftOf(now), []);
+  });
+}
+
+test('a copy that lost its migration.json does not take the backup of the original for its own', async () => {
+  const root = newRoot();
+  const data = createCase(root, { sessionsDir: path.join(root, 'shared') });
+  await migrate(data);
+  const backup = `${data.folders.sessions}.backup-0.8-${readIntent(data.dataDir).id}`;
+  const copy = { ...data, dataDir: `${data.dataDir}-copy` };
+  fs.cpSync(data.dataDir, copy.dataDir, { recursive: true });
+  fs.rmSync(path.join(copy.dataDir, 'migration.json'));
+  await migrate(copy);
+  assert.equal(readIntent(copy.dataDir).dataDirectory, copy.dataDir);
+  endPeriod(copy);
+  await remove(copy);
+  assert.equal(isFolder(backup), true);
+});
+
+test('while a noted folder cannot be searched, the other backups go and the retired database that accounts for it stays', async t => {
+  const root = newRoot();
+  const moved = await moveSessions(createCase(root, { sessionsDir: path.join(root, 'old', 'first') }), path.join(root, 'second'));
+  endPeriod(moved);
+  const { readdir } = fsp;
+  const refused = path.dirname(moved.backup);
+  const mock = t.mock.method(fsp, 'readdir', (folder, ...rest) =>
+    folder === refused
+      ? Promise.reject(Object.assign(new Error('simulated'), { code: 'EACCES', syscall: 'scandir' }))
+      : readdir(folder, ...rest),
+  );
+  await assert.rejects(remove(moved), err => err.message.includes(refused) && err.message.includes('EACCES'));
+  assert.deepEqual(leftOf(moved), [path.join(moved.dataDir, `${DATABASE_FILE}.retired-${moved.first}`)]);
+  mock.mock.restore();
+  await remove(moved);
+  assert.deepEqual([leftOf(moved), isFolder(moved.backup)], [[], false]);
 });
 
 test('nothing is removed when the database and migration.json of an earlier migration were put back', async () => {

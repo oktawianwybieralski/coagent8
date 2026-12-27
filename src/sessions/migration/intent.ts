@@ -49,8 +49,8 @@ export interface MigrationIntent {
   dataDirectory?: string;
   /** Absolute paths of the folders of 0.8, which hold a fence once they are moved; with `exported` those that got the data. */
   folders: LegacyFolders;
-  /** The sessions folders of migrations before the last export, when they are not the one in use: their backups are beside them. */
-  earlierSessions?: NotedFolder[];
+  /** Every sessions folder that a migration or an export used, since backups can be beside each; {@link writeIntent} adds to it. */
+  sessionsFolders?: NotedFolder[];
   /** What the migration took over and found, from its end on. */
   report?: MigrationReport;
 }
@@ -66,7 +66,7 @@ const isNoted = (value: unknown) => isObject(value) && isAbsolute(value.folder) 
 
 function isIntent(value: unknown): value is MigrationIntent {
   if (!isObject(value)) return false;
-  const { schemaVersion, id, state, startedAt, exportedAt, previous, dataDirectory, folders, earlierSessions, report } = value;
+  const { schemaVersion, id, state, startedAt, exportedAt, previous, dataDirectory, folders, sessionsFolders, report } = value;
   const isState = state === 'intent' || state === 'done' || (state === 'exported' && isText(exportedAt));
   return (
     schemaVersion === 1 &&
@@ -75,7 +75,7 @@ function isIntent(value: unknown): value is MigrationIntent {
     isText(startedAt) &&
     isFolders(folders) &&
     (dataDirectory === undefined || isAbsolute(dataDirectory)) &&
-    (earlierSessions === undefined || (Array.isArray(earlierSessions) && earlierSessions.every(isNoted))) &&
+    (sessionsFolders === undefined || (Array.isArray(sessionsFolders) && sessionsFolders.every(isNoted))) &&
     (report === undefined || isReport(report)) &&
     (previous === undefined || (isIntent(previous) && previous.state === 'exported'))
   );
@@ -124,9 +124,10 @@ export async function areTasksOnTheWay(dataDir: string): Promise<boolean> {
   return !(await isFolder(path.join(dataDir, 'delegations')));
 }
 
-/** Stores `migration.json`; it survives a power loss once the call returned. */
-export function writeIntent(dataDir: string, intent: MigrationIntent): Promise<void> {
-  return atomicWrite(fileIn(dataDir), `${JSON.stringify(intent, null, 2)}\n`, { isDurable: true });
+/** Stores `migration.json` with the sessions folders of the one before; it survives a power loss once the call returned. */
+export async function writeIntent(dataDir: string, intent: MigrationIntent): Promise<void> {
+  const content = { ...intent, sessionsFolders: notesOf(await readIntent(dataDir), intent) };
+  return atomicWrite(fileIn(dataDir), `${JSON.stringify(content, null, 2)}\n`, { isDurable: true });
 }
 
 export function removeIntent(dataDir: string): Promise<void> {
@@ -162,25 +163,23 @@ const placeOf = (dataDir: string, { folder, dataDirectory }: NotedFolder): strin
 /** Where the sessions folder of an intent is, also after its data directory was moved. */
 export const sessionsDirOf = (dataDir: string, intent: MigrationIntent): string => placeOf(dataDir, sessionsIn(intent));
 
-/** What a migration after the export `previous` notes about earlier sessions folders; nothing when all used the same one. */
-export function noteEarlierSessions(
-  dataDir: string,
-  previous: MigrationIntent,
-  sessions: string,
-): Pick<MigrationIntent, 'earlierSessions'> {
-  const inUse = canonicalPath(sessions);
-  const earlier = [...(previous.earlierSessions ?? []), sessionsIn(previous)].filter(
-    noted => canonicalPath(placeOf(dataDir, noted)) !== inUse,
-  );
-  return earlier.length ? { earlierSessions: earlier } : {};
+/** The sessions folders that these intents used, the first note of each: a copy that notes one again is not its owner. */
+function notesOf(...intents: (MigrationIntent | null)[]): NotedFolder[] {
+  const notes = new Map<string, NotedFolder>();
+  for (const intent of intents) {
+    for (const note of intent ? [...(intent.sessionsFolders ?? []), sessionsIn(intent)] : []) {
+      if (!notes.has(note.folder)) notes.set(note.folder, note);
+    }
+  }
+  return [...notes.values()];
 }
 
-/** The noted sessions folders. One outside is `isOwn` only while the data directory is where it was then: a copy of it can be the owner. */
-export const earlierSessionsOf = (dataDir: string, intent: MigrationIntent | null): { folder: string; isOwn: boolean }[] =>
-  (intent?.earlierSessions ?? []).map(noted => {
-    const folder = placeOf(dataDir, noted);
-    return { folder, isOwn: isWithin(dataDir, folder) || canonicalPath(noted.dataDirectory) === canonicalPath(dataDir) };
-  });
+/** Every sessions folder of this data directory, and whether that was noted while the data directory was where it is now. */
+export const notedSessions = (dataDir: string, intent: MigrationIntent | null): { folder: string; isHere: boolean }[] =>
+  notesOf(intent).map(note => ({
+    folder: placeOf(dataDir, note),
+    isHere: canonicalPath(note.dataDirectory) === canonicalPath(dataDir),
+  }));
 
 /**
  * The folders a migration works on: those of its intent while that names this data directory, otherwise the ones 0.8

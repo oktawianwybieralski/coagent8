@@ -19,6 +19,7 @@ const {
   createCase,
   createLinkedCase,
   exportState,
+  loseSharedSessions,
   migrate,
   moveSessions,
   readFence,
@@ -295,7 +296,7 @@ test('what a killed write left goes as well, and is named when nothing says whos
 
 const NOT_NAMED = /nothing beside it says that it belongs to this data directory/;
 
-test('a copy beside a folder elsewhere whose fence was deleted is named with a reason that is true', async () => {
+test('a copy beside a noted folder elsewhere goes also when its fence was deleted', async () => {
   const sessionsDir = path.join(newRoot(), 'shared');
   const data = createCase(newRoot(), { sessionsDir });
   await migrate(data);
@@ -305,10 +306,8 @@ test('a copy beside a folder elsewhere whose fence was deleted is named with a r
     await useState(data.dataDir, 'database');
     fs.rmSync(sessionsDir);
     const { text, isError } = await closeWithHistory();
-    assert.equal(isError, true, text);
-    assert.equal(fs.existsSync(record), true);
-    assert.ok(text.includes(path.basename(path.dirname(record))), text);
-    assert.match(text, NOT_NAMED);
+    assert.equal(isError, false, text);
+    assert.equal(fs.existsSync(record), false);
   } finally {
     delete process.env.coagent8_SESSIONS_DIR;
   }
@@ -395,6 +394,94 @@ for (const [where, options, isCopied] of [
     } finally {
       delete process.env.coagent8_SESSIONS_DIR;
     }
+  });
+}
+
+/** Closes the session with its history while the variable has this value. */
+async function closeWith(dataDir, sessionsDir) {
+  if (sessionsDir) process.env.coagent8_SESSIONS_DIR = sessionsDir;
+  try {
+    await useState(dataDir, 'database');
+    return await closeWithHistory();
+  } finally {
+    delete process.env.coagent8_SESSIONS_DIR;
+  }
+}
+
+test('the backup beside a shared folder is looked at after an export had to go elsewhere', async () => {
+  const { dataDir, backup, foreign } = await loseSharedSessions(newRoot());
+  const [record, other] = [backup, foreign].map(folder => path.join(folder, `${HANDLE}.json`));
+  assert.deepEqual([record, other].map(fs.existsSync), [true, true]);
+  const { text, isError } = await closeWith(dataDir);
+  assert.deepEqual([record, other].map(fs.existsSync), [false, true], text);
+  assert.equal(isError, true);
+  assert.ok(text.includes(path.basename(foreign)) && !text.includes(path.basename(backup)), text);
+  assert.deepEqual(copiesOf(dataDir), []);
+});
+
+for (const [isMoved, hasOther, hasList] of [
+  [false, false, true],
+  [false, true, true],
+  [true, false, true],
+  [true, true, true],
+  [true, false, false],
+]) {
+  const variable = hasOther ? 'names another folder' : 'is not set';
+  test(`the backup elsewhere is looked at when the variable ${variable}${isMoved ? ' after a move' : ''}${hasList ? '' : ', without the list'}`, async () => {
+    const root = newRoot();
+    const sessionsDir = path.join(root, 'shared');
+    const data = createCase(root, { sessionsDir });
+    await migrate(data);
+    const { sessionsFolders, ...intent } = readIntent(data.dataDir);
+    if (!hasList) fs.writeFileSync(path.join(data.dataDir, 'migration.json'), JSON.stringify(intent));
+    const record = path.join(`${sessionsDir}.backup-0.8-${intent.id}`, `${HANDLE}.json`);
+    const dataDir = isMoved ? path.join(root, 'moved') : data.dataDir;
+    if (isMoved) fs.renameSync(data.dataDir, dataDir);
+    const { text, isError } = await closeWith(dataDir, hasOther && path.join(root, 'another'));
+    assert.deepEqual([isError, fs.existsSync(record)], [isMoved, isMoved], text);
+    if (isMoved) assert.ok(text.includes(path.basename(path.dirname(record))) && NOT_NAMED.test(text), text);
+    assert.deepEqual(copiesOf(dataDir), []);
+  });
+}
+
+test('a file that is no fence at the sessions folder is named, and the copies go', async () => {
+  const data = createCase(newRoot());
+  await migrate(data);
+  await useState(data.dataDir, 'database');
+  fs.writeFileSync(data.folders.sessions, 'no fence');
+  const { text, isError } = await closeWithHistory();
+  assert.equal(isError, true, text);
+  assert.match(text, /expects a folder or its own note/);
+  assert.deepEqual(copiesOf(data.dataDir), []);
+});
+
+test('a noted folder whose parent is a file now is an absent one', async () => {
+  const root = newRoot();
+  const parent = path.join(root, 'old');
+  const { dataDir } = await moveSessions(createCase(root, { sessionsDir: path.join(parent, 'first') }), path.join(root, 'second'));
+  fs.rmSync(parent, { recursive: true });
+  fs.writeFileSync(parent, '');
+  const { text, isError } = await closeWith(dataDir);
+  assert.equal(isError, false, text);
+  assert.deepEqual(copiesOf(dataDir), []);
+});
+
+for (const what of ['parent of a noted folder', 'backup']) {
+  test(`a ${what} that cannot be listed is named, and the other copies go`, async t => {
+    const root = newRoot();
+    const moved = await moveSessions(createCase(root, { sessionsDir: path.join(root, 'old', 'first') }), path.join(root, 'second'));
+    const refused = what === 'backup' ? moved.backup : path.dirname(moved.backup);
+    const { readdir } = fsp;
+    t.mock.method(fsp, 'readdir', (folder, ...rest) =>
+      folder === refused
+        ? Promise.reject(Object.assign(new Error('simulated'), { code: 'EACCES', syscall: 'scandir' }))
+        : readdir(folder, ...rest),
+    );
+    const { text, isError } = await closeWith(moved.dataDir);
+    assert.equal(isError, true, text);
+    assert.ok(text.includes(refused) && text.includes('EACCES'), text);
+    assert.equal(text.split(`${refused} (`).length, 2, text);
+    assert.deepEqual([copiesOf(moved.dataDir), copiesOf(root).length], [[], 1], text);
   });
 }
 

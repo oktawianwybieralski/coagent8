@@ -27,7 +27,7 @@ export type MigrationPreview =
     >)
   /** An interrupted migration would go on, or a finished one get back what is missing of it. Once the database is published, `merged` names the folders that would be merged into their backups. */
   | { next: 'continue'; id: string; merged: (keyof LegacyFolders)[]; work?: string }
-  /** The data was exported, and stays so until a migration is asked for. */
+  /** The data was exported, and stays so until a migration is asked for, which would pass the checks of `preflight`. */
   | { next: 'exported'; exportedAt: string }
   /** The migration would fail with this error, and the data would be as before. */
   | { next: 'refused'; error: ToolError };
@@ -57,7 +57,7 @@ async function readSources(dataDir: string, folders: LegacyFolders, begins: Lega
 async function look(dataDir: string, sessionsDir: string, abortSignal?: AbortSignal): Promise<MigrationPreview> {
   const settled = await settledEntry(dataDir, sessionsDir, { abortSignal, inspect: true });
   if (settled) return { next: 'nothing', entry: settled };
-  const { intent, folders, begins } = await preflight(dataDir, sessionsDir, { abortSignal });
+  const { intent, folders, begins } = await preflight(dataDir, sessionsDir, { isAfterExport: true, abortSignal });
   if (intent?.state === 'exported') return { next: 'exported', exportedAt: intent.exportedAt! };
   if (begins) return readSources(dataDir, folders, begins, abortSignal);
   const entry = await ownEntry(dataDir, folders, intent, { abortSignal, inspect: true });

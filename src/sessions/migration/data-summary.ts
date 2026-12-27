@@ -34,7 +34,7 @@ export async function backupLines(dataDir: string, intent: MigrationIntent): Pro
   for (const name of FOLDERS) {
     const { backup } = fences[name];
     if (!(await isFolder(backup))) continue;
-    (intent.state === 'done' && (await isEnding(dataDir, fences, name)) ? ending : staying).push(backup);
+    (intent.state === 'done' && (await isEnding(dataDir, fences, name, intent)) ? ending : staying).push(backup);
   }
   return [
     ...(ending.length ? [`Backups of the old folders, kept until ${dayOf(backupsEndAt(intent))}: ${ending.join(', ')}`] : []),

@@ -27,10 +27,10 @@ import type { MigrationEntry } from './entry.js';
 import { moveRetiredAside } from './export-entry.js';
 import { FOLDERS, fencesOf, isAnyMoved, isFolder, locationsOf, sharedSessionsOf, type Fences } from './fence.js';
 import { importLegacyState } from './import.js';
-import { noteEarlierSessions, realLocation, removeIntent, sessionsDirOf, writeIntent, type MigrationIntent } from './intent.js';
+import { realLocation, removeIntent, writeIntent, type MigrationIntent } from './intent.js';
 import type { LegacyFolders } from './legacy.js';
 import { BOUNDS, explained, underBothLocks, type MoveBounds } from './locks.js';
-import { foldersFor, preflight } from './preflight.js';
+import { assertExportedSessions, foldersFor, preflight } from './preflight.js';
 import { fencedFolders, ownEntry, recreatedFolders, settledEntry } from './published.js';
 import { reportOf, withMerged } from './report.js';
 import { RunningWork, RunningWorkError, WorkOnFiles } from './running-work.js';
@@ -76,7 +76,7 @@ class Migration {
     const intent = previous ? null : found;
     if (previous) {
       if (!isAfterExport) throw exportedError(this.dataDir, previous);
-      await this.#assertExportedSessions(previous);
+      await assertExportedSessions(this.dataDir, this.folders, previous);
       await this.#clearRetired(previous);
     }
     const published = await ownEntry(this.dataDir, this.folders, intent, { abortSignal: this.abortSignal });
@@ -86,7 +86,7 @@ class Migration {
       id: randomUUID(),
       state: 'intent',
       startedAt: new Date().toISOString(),
-      ...(previous ? { previous, ...noteEarlierSessions(this.dataDir, previous, this.folders.sessions) } : {}),
+      ...(previous ? { previous } : {}),
       dataDirectory: await realLocation(this.dataDir),
       folders: this.folders,
     };
@@ -207,7 +207,6 @@ class Migration {
       finishedAt: now,
       dataDirectory: await realLocation(this.dataDir),
       folders: this.folders,
-      ...(intent?.earlierSessions ? { earlierSessions: intent.earlierSessions } : {}),
       report: intent?.report ?? reportOf(entry),
     };
     const work = this.#runningWork(fences);
@@ -231,21 +230,6 @@ class Migration {
     await syncDirectory(this.dataDir);
     await writeIntent(this.dataDir, done);
     return entry;
-  }
-
-  /**
-   * Makes sure that the sessions are read from the folder they were exported to, as long as it is there.
-   * @throws ToolError `PROTOCOL_ERROR` when 0.8 is to use another one: its sessions would be taken for all.
-   */
-  async #assertExportedSessions(previous: MigrationIntent): Promise<void> {
-    const { sessions } = this.folders;
-    const exported = sessionsDirOf(this.dataDir, previous);
-    if (canonicalPath(exported) === canonicalPath(sessions) || !(await isFolder(exported))) return;
-    const isFenced = await this.#fences(previous.id).sessions.stands();
-    throw new ToolError(
-      'PROTOCOL_ERROR',
-      `The sessions of "${this.dataDir}" were exported to "${exported}", but the sessions folder is "${sessions}" now, so sessions would be left out. Nothing was changed. Set coagent8_SESSIONS_DIR to "${exported}" and start again${isFenced ? '' : `; or, to use the other folder, move the files of "${exported}" there and remove that folder, so that only one is left`}.`,
-    );
   }
 
   /** Moves the database of an export out of the way of a new one. */

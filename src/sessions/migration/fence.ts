@@ -101,6 +101,11 @@ export class Fence {
     this.#prepared = `${folder}${PREPARED}${context.id}`;
   }
 
+  /** The fence of the same migration at another path. */
+  at(folder: string): Fence {
+    return new Fence(folder, this.context, this.isShared);
+  }
+
   async #place(): Promise<Place> {
     if (await isFolder(this.folder)) return 'folder';
     const text = await readText(this.folder, MAX_FENCE_BYTES);

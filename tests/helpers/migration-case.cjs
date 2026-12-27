@@ -139,6 +139,26 @@ async function moveSessions(data, sessionsDir, { isCopied = false } = {}) {
   return { ...moved, first: id, backup: `${from}.backup-0.8-${id}` };
 }
 
+/**
+ * A data directory that moved the sessions folder it shares with another one, exported, lost the folder to that one, and
+ * so exported to its own `sessions`, from which it migrated again.
+ * @returns It, with the backups that it and the other one left beside the shared folder.
+ */
+async function loseSharedSessions(root) {
+  const again = { isAfterExport: true, bounds: { quietMs: 0 } };
+  const sessionsDir = path.join(root, 'shared');
+  const [mine, other] = ['mine', 'other'].map(name => createCase(path.join(root, name), { sessionsDir }));
+  await migrate(mine);
+  const { id } = readIntent(mine.dataDir);
+  await exportState(mine);
+  await migrate(other, { bounds: { quietMs: 0 } });
+  await migrate(mine, again);
+  const { folders } = await exportState(mine);
+  await migrate({ ...mine, folders }, again);
+  const backupOf = migration => `${sessionsDir}.backup-0.8-${migration}`;
+  return { ...mine, folders, backup: backupOf(id), foreign: backupOf(readIntent(other.dataDir).id) };
+}
+
 const isFolder = target => fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false;
 const hasDatabase = dataDir => fs.existsSync(path.join(dataDir, DATABASE_FILE));
 /** The names in a data directory, without the lock files, which stay. */
@@ -231,6 +251,7 @@ module.exports = {
   hasDatabase,
   isFolder,
   linkFolder,
+  loseSharedSessions,
   migrate,
   moveSessions,
   namesIn,

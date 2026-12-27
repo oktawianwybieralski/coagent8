@@ -13,8 +13,9 @@ import path from 'node:path';
 import { ToolError } from '../../contracts/error.js';
 import { DATABASE_FILE, assertLocal, hasDatabase } from '../../storage/database.js';
 import { storageWait } from '../../storage/lock.js';
-import { fencesOf, type FencedSource } from './fence.js';
-import { currentIntent, foldersOf, type MigrationIntent } from './intent.js';
+import { canonicalPath } from '../../workspace/identity.js';
+import { fencesOf, isFolder, type FencedSource } from './fence.js';
+import { currentIntent, foldersOf, sessionsDirOf, type MigrationIntent } from './intent.js';
 import type { LegacyFolders } from './legacy.js';
 
 /** The files of an import, and as much again for the database with its log. */
@@ -86,10 +87,25 @@ async function assertSpace(directory: string, bytes: number): Promise<void> {
 }
 
 /**
+ * Makes sure that the sessions are read from the folder they were exported to, as long as it is there.
+ * @throws ToolError `PROTOCOL_ERROR` when 0.8 is to use another one: its sessions would be taken for all.
+ */
+export async function assertExportedSessions(dataDir: string, folders: LegacyFolders, previous: MigrationIntent): Promise<void> {
+  const { sessions } = folders;
+  const exported = sessionsDirOf(dataDir, previous);
+  if (canonicalPath(exported) === canonicalPath(sessions) || !(await isFolder(exported))) return;
+  const isFenced = await fencesOf(folders, { id: previous.id, dataDir, refusedMs: 0 }).sessions.stands();
+  throw new ToolError(
+    'PROTOCOL_ERROR',
+    `The sessions of "${dataDir}" were exported to "${exported}", but the sessions folder is "${sessions}" now, so sessions would be left out. Nothing was changed. Set coagent8_SESSIONS_DIR to "${exported}" and start again${isFenced ? '' : `; or, to use the other folder, move the files of "${exported}" there and remove that folder, so that only one is left`}.`,
+  );
+}
+
+/**
  * Looks at a data directory, changes nothing in it, and refuses a migration that could not succeed there.
  * @param isAfterExport - Whether data that was exported is to be taken back.
- * @throws DatabaseError `network`; ToolError when a directory cannot be written, the space is missing or the old folders
- * are none that can be moved.
+ * @throws DatabaseError `network`; ToolError when a directory cannot be written, the space is missing, the old folders
+ * are none that can be moved, or exported sessions would be left out.
  */
 export async function preflight(
   dataDir: string,
@@ -100,6 +116,7 @@ export async function preflight(
   const folders = await foldersFor(dataDir, sessionsDir, intent);
   const isExported = intent?.state === 'exported';
   if (intent?.state === 'done' || (isExported && !isAfterExport)) return { intent, folders };
+  if (isExported) await assertExportedSessions(dataDir, folders, intent);
   const directory = await existing(dataDir);
   await assertLocal(path.join(dataDir, DATABASE_FILE), directory, storageWait({ abortSignal }));
   // A folder behind a link gets its fence and its backup beside the target.

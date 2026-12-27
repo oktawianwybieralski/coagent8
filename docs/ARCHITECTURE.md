@@ -913,7 +913,7 @@ checks that. It puts these names on the disk:
 
 | Name | What it is |
 | --- | --- |
-| `<data>/migration.json` | The id, the folders, the data directory, and the state: `intent` before the first folder is moved, `done` once the database is published, `exported` after an export. With `done` and `exported` also the report, and with `intent` once a folder is merged after the publication. `earlierSessions` when the sessions folder changed after an export |
+| `<data>/migration.json` | The id, the folders, the data directory, and the state: `intent` before the first folder is moved, `done` once the database is published, `exported` after an export. With `done` and `exported` also the report, and with `intent` once a folder is merged after the publication. `sessionsFolders` has every sessions folder that a migration or an export used, each with the path the data directory had at its first use; `writeIntent` adds to it from the file before |
 | `<folder>.backup-0.8-<id>` | The old folder as it was |
 | `<folder>` | The fence: a file with the id, the backup and the data directory, at which 0.8 fails |
 | `<folder>.fence-<id>` | A fence before `link` publishes it |
@@ -974,8 +974,8 @@ nothing, and returns data:
 | `create` | There is no old data; an empty database would be created. Says also when the backup of shared sessions is gone |
 | `migrate` | There is old data; with its size, the counts and findings that the import would count, and the work that runs |
 | `continue` | An interrupted migration would go on, or missing fences would come back; with the work that runs and, once the database is published, the folders that would be merged |
-| `exported` | The data was exported and stays so until a migration is asked for |
-| `refused` | The migration would fail with this error, and the data would be as before. A file that is no fence, or a link without a target, in the place of a folder is one of these |
+| `exported` | The data was exported and stays so until a migration is asked for, which would pass the checks of `preflight` |
+| `refused` | The migration would fail with this error, and the data would be as before, also after an export. A file that is no fence, or a link without a target, in the place of a folder is one of these |
 
 A fence of another migration can stand at the sessions folder, since data directories can share it. Its backup is read
 and not changed; without that backup there are no sessions, and the entry says so. Only when that migration was
@@ -991,11 +991,12 @@ What cannot be removed is named in a warning, and the next process tries again. 
   and `history` are of that migration. They are not after somebody put the files of an earlier migration back.
 - A name is removed only when its id is the one of `migration.json` or of a retired database that is there. Any other backup can be the only copy
   of its data, for example after somebody deleted the database and went back to 0.8 by hand, so it stays until the user deletes it.
-  A folder outside the data directory counts only while the fence there names this directory. When the sessions folder changed after an export,
-  `earlierSessions` in `migration.json` has the ones before, each with the path the data directory had then, and what is beside them counts as well,
-  outside the data directory only while that path is still the one of this directory. A lost `migration.json` loses this list. So the
-  backup that another data directory made of a shared sessions folder stays for that one to remove, and so does an own one after the data directory
-  was moved. Links are not followed.
+  It looks beside the folders in use and beside each one in `sessionsFolders`. What is beside a folder outside the data directory counts
+  while the fence there names this directory, or when the folder was noted while the data directory was where it is now, unless the
+  fence of this migration there names another one. So the backup that another data directory made of a shared sessions folder stays for that
+  one to remove, and so does an own one after the data directory was moved. A lost `migration.json` loses the list. Links are not followed.
+- A folder that cannot be searched is named in the warning and does not stop the rest. The retired databases stay until it can be, since
+  they tell whose the backups there are.
 - Folders `.export-0.8-<id>` of these ids go too: an export that was taken back and then stopped leaves them.
 - An ended backup gets the name `.expired-0.8-` before its content is deleted, so that no migration takes what a stopped process left of
   it for old data. The retired database of a migration goes last, after its `-wal` and `-shm`, since it tells whose the backups are.
@@ -1006,8 +1007,9 @@ Closing a session with `delete_history` removes its record, log and snapshot fro
 something beside `delegations` or `history` has, and the session and its history from the retired
 databases with the deletion of their stores (`deleteFromBackups`). It waits up to 5 s for each of the two locks. The files of one migration
 stay when one of them or the session's record names another workspace, or when none of these names one; a retired database is judged by itself. Each copy that stays is named with its path and the reason, and the
-answer is an error; the history in use is deleted nevertheless. The backup of another data directory is named and not changed.
-The same holds for copies of which nothing tells that they are of this directory: those beside a folder outside it whose fence does not name it, as after a move, and those
+answer is an error; the history in use is deleted nevertheless. The backup of another data directory is named and not changed,
+and a folder that cannot be searched is named as well.
+The same holds for copies of which nothing tells that they are of this directory: those beside a folder outside it to which neither the fence nor the note ties it, as after a move, and those
 of an unknown id beside the sessions, as a `.older-0.8-` file that an undone migration left. A file
 `<name>.tmp.<uuid>` that a killed write of 0.8 left counts as the file it was to become.
 
