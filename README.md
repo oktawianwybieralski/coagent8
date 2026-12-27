@@ -405,6 +405,10 @@ next opens the data after that.
 directory is a link, the call is refused and changes nothing. Put the real folder
 in the place of the link and repeat the call.
 
+**Keep the data on a local disk.** The database does not work on a network drive (also
+`/mnt/c` in WSL): there the call is refused and changes nothing. Close all clients, copy
+the data directory to a local disk and name the copy with `coagent8_DIR` in every client.
+
 **Restart your clients.** A client that was open during the update still runs 0.8.
 Its calls answer with an error that has `ENOTDIR` or `EEXIST` in it, or say that a
 session or task does not exist: restart it. The data is not lost: the new version
@@ -776,7 +780,7 @@ profile are read and refuse when wrong only for the matching project. See the
 | Variable | Effect |
 | --- | --- |
 | `coagent8_CONFIG` | Configuration file path |
-| `coagent8_DIR` | Storage root for sessions, history and caches (default `~/.coagent8`) |
+| `coagent8_DIR` | Storage root for sessions, history and caches, on a local disk (default `~/.coagent8`) |
 | `coagent8_HISTORY` | `off` stops new archives; stored ones still expire after seven days |
 | `coagent8_PRICES_URL` | Price list URL or local file instead of OpenRouter |
 | `coagent8_QUOTA_CACHE` | Quota cache file |
