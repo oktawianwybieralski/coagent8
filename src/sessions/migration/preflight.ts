@@ -117,7 +117,7 @@ async function assertSpace(directory: string, bytes: number): Promise<void> {
  * Looks at a data directory, changes nothing in it, and refuses a migration that could not succeed there.
  * @param isAfterExport - Whether data that was exported is to be taken back.
  * @throws DatabaseError `network`; ToolError when the directory cannot be written, the space is missing, an own folder is
- * none that can be moved, or another sessions folder cannot be read or has running work.
+ * none that can be moved, or another sessions folder that is to be read cannot be or has running work.
  */
 export async function preflight(
   dataDir: string,

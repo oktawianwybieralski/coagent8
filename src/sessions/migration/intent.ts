@@ -37,7 +37,7 @@ export interface MigrationIntent {
   previous?: MigrationIntent;
   /** The own folders that had content when the migration began: one of which nothing is left is an error, and no empty one. */
   existing?: (keyof LegacyFolders)[];
-  /** The real paths of the other sessions folders. With `intent`, those that `previous` does not have are still to be read. */
+  /** The real paths of the other sessions folders. With `intent` and no database, those that `previous` lacks are still to be read. */
   others: string[];
   /** What the migration took over and found, from its end on. */
   report?: MigrationReport;

@@ -928,7 +928,7 @@ The report has the counts by kind, the number of findings by reason, the first 5
 entry has the findings of the import without this limit. A `migration.json` without a report is valid.
 
 Before the lock file is made, and again under the lock, `preflight` refuses a new or interrupted migration that could not succeed: when one of the three folders is a link, when the data directory is on
-a [network file system](#sqlite-database), when the data directory cannot be written, when another sessions folder cannot be read or has running work, or when the
+a [network file system](#sqlite-database), when the data directory cannot be written, when another sessions folder that is to be read cannot be or has running work, or when the
 disk has less free space than twice the size of the old files. An interrupted migration and one whose database is
 published go on without the check of the space. On Windows the check of the write permission does not see
 access control lists or a write-protected disk; there the first change fails and is undone.
@@ -971,10 +971,10 @@ imported as well.
 
 - It is noted in `others` by its real path before the first folder is moved, so a run without the variable reads it too. When an interrupted
   migration still has to read a noted folder that cannot be reached, it is refused. A folder that the variable names and that does not exist is no error.
-- A live holder of a session there refuses the migration, before it begins and right before the publication. There is no wait for a quiet moment.
-- When a fence stands there, it is the folder of another data directory, and its backup is read. Without that backup the migration is refused: the sessions are only in the database of that directory, which has to be exported first.
+- A live holder of a session in a folder that is to be read refuses the migration, before it begins and right before the publication. There is no wait for a quiet moment.
+- When a fence stands there, it is the folder of another data directory, and its backup is read. Without that backup a migration that has to read it is refused: the sessions are only in the database of that directory, which has to be exported first.
 - It is read once. A later migration, after an export, reads the three folders of the data directory and other folders that are not noted yet, so a session that
-  was closed or removed in the new version does not come back. An interrupted one still has to read what `others` has and `previous.others` has not.
+  was closed or removed in the new version does not come back. One that was interrupted before the publication still has to read what `others` has and `previous.others` has not.
   File times cannot tell what is new there, since an export gives a file the time of its last use. The preview and the result name each folder that is not read
   again: what was written there since then is not taken over. Nothing is looked at there, so the folder can be deleted.
 - A folder of another name inside the data directory is noted by its whole path like any other, so it is not found again after the data directory was renamed.
@@ -1640,7 +1640,7 @@ Loaded lazily from `setup.cjs` (`src/integrations/setup-cli.ts`):
   it the command is a usage error.
 
 Both `data` commands exist only where the database is in use (#383); elsewhere `data` is an unknown command and not in the help.
-`--data-dir` stands for the data directory of that call; `~` at its start is the home folder, as the printed paths show it. `data migrate` moves the sessions in `<path>/sessions`, and also reads those in the folder that
+`--data-dir` stands for the data directory of that call; `~` at its start is the home folder, as the printed paths show it. `data migrate` moves the sessions in `<path>/sessions`, and reads once those in the folder that
 `coagent8_SESSIONS_DIR` (or the older `coagent8_SESSIONS`) names. `data export` always writes to `<path>/sessions`. A path that does not exist is refused and not created. Ctrl+C cancels as the migration and the export allow.
 
 #### Server command
