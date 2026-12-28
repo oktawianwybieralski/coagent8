@@ -818,7 +818,7 @@ test('a review turn that leaves an untracked file in the snapshot stays READY, w
     assert.equal(readyOutcome.review.verdict, 'READY');
 
     mutateTracked = true;
-    const blockedOutcome = await executeReview({ backend: 'agy', instructions: 'recheck' }, dir);
+    const blockedOutcome = await executeReview({ backend: 'agy', task: 'recheck' }, dir);
     assert.equal(blockedOutcome.review.verdict, 'BLOCKED');
     assert.match(blockedOutcome.review.reason, /changed files in the snapshot/i);
   } finally {
@@ -891,7 +891,7 @@ test('follow-up review allocates a fresh snapshot directory, runs a fresh native
     // Failed follow-up runs in a new snapshot directory as a FRESH native session and leaves the session unchanged.
     mode = 'fail-followup';
     fs.writeFileSync(path.join(dir, 'a.txt'), 'second-fail\n');
-    const failed = await executeReview({ backend: 'agy', session_handle: first.sessionHandle, instructions: 'fail follow-up' }, dir);
+    const failed = await executeReview({ backend: 'agy', session_handle: first.sessionHandle, task: 'fail follow-up' }, dir);
     assert.equal(failed.isError, true);
     assert.notEqual(seen[1].cwd, seen[0].cwd, 'follow-up allocates a fresh snapshot directory');
     assert.equal(seen[1].nativeSessionId, null, 'follow-up in new snapshot does not pass earlier nativeSessionId');
@@ -903,7 +903,7 @@ test('follow-up review allocates a fresh snapshot directory, runs a fresh native
     // Successful follow-up starts fresh, persists new threadId + snapshotName together, and resumes on COVERAGE: PARTIAL in the same snapshot.
     mode = 'partial-then-complete';
     fs.writeFileSync(path.join(dir, 'a.txt'), 'third-ok\n');
-    const ok = await executeReview({ backend: 'agy', session_handle: first.sessionHandle, instructions: 'ok follow-up' }, dir);
+    const ok = await executeReview({ backend: 'agy', session_handle: first.sessionHandle, task: 'ok follow-up' }, dir);
     assert.equal(ok.isError, false);
     assert.equal(ok.review.verdict, 'READY');
     assert.equal(seen.length, 4, 'ran initial turn plus one COVERAGE: PARTIAL continuation');
@@ -1456,7 +1456,7 @@ test('[P1] replace refs (git replace) are disabled across collection, snapshot c
   };
   try {
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
-    const outcome = await executeReview({ backend: 'agy', scope: originalCommit }, dir);
+    const outcome = await executeReview({ backend: 'agy', target: originalCommit }, dir);
     assert.equal(outcome.review.verdict, 'READY');
     assert.equal(seenContent, 'original-commit\n', 'snapshot copy checked out original commit, not replacement');
     assert.match(seenCommandDiff, /\+original-commit/, 'prompt command showed original commit diff');
@@ -1919,7 +1919,7 @@ test('[P3] follow-up review falling back to workspace after a snapshot turn star
 
     // Force fallback to workspace on the follow-up via an oversized untracked file.
     fs.writeFileSync(path.join(dir, 'big.bin'), Buffer.alloc(SNAPSHOT_MAX_UNTRACKED_FILE_BYTES + 1));
-    const second = await executeReview({ backend: 'agy', session_handle: first.sessionHandle, instructions: 'workspace fallback' }, dir);
+    const second = await executeReview({ backend: 'agy', session_handle: first.sessionHandle, task: 'workspace fallback' }, dir);
     assert.equal(second.isError, false);
     assert.equal(seen.length, 2);
     assert.equal(canonicalPath(seen[1].cwd), canonicalPath(dir), 'follow-up ran in the workspace');
@@ -1927,10 +1927,7 @@ test('[P3] follow-up review falling back to workspace after a snapshot turn star
     assert.equal(seen[1].threadId, null);
     assert.equal(getSession(first.sessionHandle).snapshotName, undefined, 'successful workspace fallback clears recorded snapshotName');
 
-    const third = await executeReview(
-      { backend: 'agy', session_handle: first.sessionHandle, instructions: 'second workspace follow-up' },
-      dir,
-    );
+    const third = await executeReview({ backend: 'agy', session_handle: first.sessionHandle, task: 'second workspace follow-up' }, dir);
     assert.equal(third.isError, false);
     assert.equal(seen.length, 3);
     assert.equal(canonicalPath(seen[2].cwd), canonicalPath(dir), 'second follow-up also ran in the workspace');
@@ -2031,7 +2028,7 @@ test('Codex follow-up in a new snapshot resumes the same thread and updates snap
 
     fs.writeFileSync(path.join(codexDir, 'a.txt'), 'codex-2\n');
     const codexSecond = await executeReview(
-      { backend: 'codex', session_handle: codexFirst.sessionHandle, instructions: 'follow-up' },
+      { backend: 'codex', session_handle: codexFirst.sessionHandle, task: 'follow-up' },
       codexDir,
       null,
       null,
@@ -2058,7 +2055,7 @@ test('Codex follow-up in a new snapshot resumes the same thread and updates snap
 
     fs.writeFileSync(path.join(claudeDir, 'a.txt'), 'claude-2\n');
     const claudeSecond = await executeReview(
-      { backend: 'claude', session_handle: claudeFirst.sessionHandle, instructions: 'follow-up' },
+      { backend: 'claude', session_handle: claudeFirst.sessionHandle, task: 'follow-up' },
       claudeDir,
       null,
       null,

@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-// AX-007c: an unchanged repeat review (same snapshot, scope, backend and model in the same
+// AX-007c: an unchanged repeat review (same snapshot, target, backend and model in the same
 // workspace) starts no model turn and refers to the earlier server verdict.
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-review-repeat-'));
@@ -92,12 +92,12 @@ test('an unchanged repeat review starts no model turn, refers to the earlier ver
   assert.match(
     repeat.answer,
     new RegExp(
-      `^No model turn: this request matches a completed review with complete coverage and input \\(same snapshot, scope, instructions, reviewer checks, backend, model and reasoning effort\\) in session ${first.sessionHandle}, completed `,
+      `^No model turn: this request matches a completed review with complete coverage and input \\(same snapshot, target, task, reviewer checks, backend, model and reasoning effort\\) in session ${first.sessionHandle}, completed `,
     ),
   );
   assert.match(
     repeat.answer,
-    /Change the code, the scope, the instructions or the reasoning effort, or choose another backend or model, to review again/,
+    /Change the code, the target, the task or the reasoning effort, or choose another backend or model, to review again/,
   );
   assert.equal(repeat.verdict, first.verdict, 'the earlier server verdict is reported');
   assert.equal(repeat.reason, first.reason);
@@ -179,7 +179,7 @@ test('an unchanged repeat review starts no model turn, refers to the earlier ver
   assert.ok(!otherFirst.text.includes(repeat.sessionHandle), 'never discloses another workspace handle');
 });
 
-test('a changed snapshot, scope, model or backend proceeds', async () => {
+test('a changed snapshot, target, model or backend proceeds', async () => {
   const { repo, git } = fixtureRepo('changes');
   const turns = installReviewers();
   await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy', 'codex'] } });
@@ -189,13 +189,13 @@ test('a changed snapshot, scope, model or backend proceeds', async () => {
   await handleReview('review', {}, repo, null, null, approve);
   assert.equal(turns.agy, 2, 'changed snapshot');
   git('add', '.');
-  await handleReview('review', { scope: 'staged' }, repo, null, null, approve);
-  assert.equal(turns.agy, 3, 'changed scope');
-  await handleReview('review', { scope: 'staged', model: 'fixture-model-b' }, repo, null, null, approve);
+  await handleReview('review', { target: 'staged' }, repo, null, null, approve);
+  assert.equal(turns.agy, 3, 'changed target');
+  await handleReview('review', { target: 'staged', model: 'fixture-model-b' }, repo, null, null, approve);
   assert.equal(turns.agy, 4, 'changed model');
-  await handleReview('review', { scope: 'staged', backend: 'codex' }, repo, null, null, approve);
+  await handleReview('review', { target: 'staged', backend: 'codex' }, repo, null, null, approve);
   assert.equal(turns.codex, 1, 'changed backend');
-  await handleReview('review', { scope: 'staged', backend: 'codex' }, repo, null, null, approve);
+  await handleReview('review', { target: 'staged', backend: 'codex' }, repo, null, null, approve);
   assert.equal(turns.codex, 1, 'and its own repeat is refused');
 });
 
@@ -676,46 +676,39 @@ test('changed instructions start a new model turn while same normalized instruct
   });
   await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
 
-  const first = readResult(await handleReview('review', { instructions: 'Check all changes' }, repo, null, null, approve));
+  const first = readResult(await handleReview('review', { task: 'Check all changes' }, repo, null, null, approve));
   assert.equal(turns.agy, 1);
   assert.equal(first.verdict, 'BLOCKED');
 
   // Same instructions reuse the cached verdict
-  const sameRepeat = readResult(await handleReview('review', { instructions: 'Check all changes' }, repo, null, null, approve));
+  const sameRepeat = readResult(await handleReview('review', { task: 'Check all changes' }, repo, null, null, approve));
   assert.equal(turns.agy, 1);
   assert.equal(sameRepeat.verdict, 'BLOCKED');
   assert.match(sameRepeat.answer, /^No model turn/);
 
   // Whitespace-only differences normalize to the same instructions and reuse
-  const trimmedRepeat = readResult(await handleReview('review', { instructions: '  Check all changes \n' }, repo, null, null, approve));
+  const trimmedRepeat = readResult(await handleReview('review', { task: '  Check all changes \n' }, repo, null, null, approve));
   assert.equal(turns.agy, 1);
   assert.equal(trimmedRepeat.verdict, 'BLOCKED');
   assert.match(trimmedRepeat.answer, /^No model turn/);
 
   // Changed instructions without session_handle start a new model turn (reproduces #268)
   const freshChanged = readResult(
-    await handleReview('review', { instructions: 'Check all changes; deferred finding to #269' }, repo, null, null, approve),
+    await handleReview('review', { task: 'Check all changes; deferred finding to #269' }, repo, null, null, approve),
   );
   assert.equal(turns.agy, 2, 'changed instructions without session_handle start a new turn');
   assert.equal(freshChanged.verdict, 'READY');
 
   // Same new instructions now reuse the new READY verdict
   const sameNewRepeat = readResult(
-    await handleReview('review', { instructions: 'Check all changes; deferred finding to #269' }, repo, null, null, approve),
+    await handleReview('review', { task: 'Check all changes; deferred finding to #269' }, repo, null, null, approve),
   );
   assert.equal(turns.agy, 2);
   assert.equal(sameNewRepeat.verdict, 'READY');
 
   // Changed instructions with explicit session_handle also start a new model turn
   const handleChanged = readResult(
-    await handleReview(
-      'review',
-      { session_handle: first.sessionHandle, instructions: 'Focus on error handling' },
-      repo,
-      null,
-      null,
-      approve,
-    ),
+    await handleReview('review', { session_handle: first.sessionHandle, task: 'Focus on error handling' }, repo, null, null, approve),
   );
   assert.equal(turns.agy, 3, 'changed instructions with session_handle start a new turn');
   assert.equal(handleChanged.sessionHandle, first.sessionHandle);
@@ -727,10 +720,10 @@ test('changed instructions start a new model turn while same normalized instruct
   assert.equal(absentInstructions.verdict, 'READY');
 
   // Empty and whitespace-only instructions match absent instructions
-  const emptyRepeat = readResult(await handleReview('review', { instructions: '' }, repo, null, null, approve));
+  const emptyRepeat = readResult(await handleReview('review', { task: '' }, repo, null, null, approve));
   assert.equal(turns.agy, 4, 'empty instructions match omitted instructions');
   assert.match(emptyRepeat.answer, /^No model turn/);
-  const blankRepeat = readResult(await handleReview('review', { instructions: '   \t\n ' }, repo, null, null, approve));
+  const blankRepeat = readResult(await handleReview('review', { task: '   \t\n ' }, repo, null, null, approve));
   assert.equal(turns.agy, 4, 'whitespace-only instructions match omitted instructions');
   assert.match(blankRepeat.answer, /^No model turn/);
 });
@@ -767,21 +760,21 @@ test('a legacy session record without instructionsHash never matches and runs a 
   assert.equal(noInstr.verdict, 'READY');
 
   // Once the upgraded review is stored, a subsequent empty/whitespace request reuses it
-  const repeatBlankAfterUpgrade = readResult(await handleReview('review', { instructions: '  ' }, repo, null, null, approve));
+  const repeatBlankAfterUpgrade = readResult(await handleReview('review', { task: '  ' }, repo, null, null, approve));
   assert.equal(turns.agy, 2, 'subsequent whitespace-only request reuses the upgraded review');
   assert.equal(repeatBlankAfterUpgrade.sessionHandle, noInstr.sessionHandle);
   assert.match(repeatBlankAfterUpgrade.answer, /^No model turn/);
 
   // Clear the upgraded review so only the legacy record remains, then verify whitespace-only instructions also run a new turn
   await updateSession(noInstr.sessionHandle, { lastReview: undefined });
-  const blankInstr = readResult(await handleReview('review', { instructions: '  ' }, repo, null, null, approve));
+  const blankInstr = readResult(await handleReview('review', { task: '  ' }, repo, null, null, approve));
   assert.equal(turns.agy, 3, 'legacy record without instructionsHash does not match whitespace-only instructions');
   assert.notEqual(blankInstr.sessionHandle, legacySession.sessionHandle);
   assert.equal(blankInstr.verdict, 'READY');
 
   // Request with non-empty instructions does not match the legacy record and runs a new turn
   await updateSession(blankInstr.sessionHandle, { lastReview: undefined });
-  const withInstr = readResult(await handleReview('review', { instructions: 'Focus on edge cases' }, repo, null, null, approve));
+  const withInstr = readResult(await handleReview('review', { task: 'Focus on edge cases' }, repo, null, null, approve));
   assert.equal(turns.agy, 4, 'legacy record without instructionsHash does not match a request with instructions');
   assert.notEqual(withInstr.sessionHandle, legacySession.sessionHandle);
   assert.equal(withInstr.verdict, 'READY');

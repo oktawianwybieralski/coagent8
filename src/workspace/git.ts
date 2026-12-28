@@ -821,7 +821,7 @@ export async function collectGitScope(
   const scope = typeof rawScope === 'string' && rawScope.trim() ? rawScope.trim() : 'uncommitted';
 
   if (scope !== 'uncommitted' && scope.startsWith('-')) {
-    throw new Error('Validation Error: scope cannot start with a dash or flag.');
+    throw new Error('Validation Error: target cannot start with a dash or flag.');
   }
 
   // Outside a repository, or in one Git refuses (dubious ownership), `git diff` falls back to

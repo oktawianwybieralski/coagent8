@@ -4,6 +4,7 @@
  * @packageDocumentation
  */
 import { ToolError, type TaskExecutionResult, type TaskRole } from '../../contracts/index.js';
+import { DEFAULT_MODES, type ExecutionMode } from '../../execution/task.js';
 import { getDataDir, getRuntimePath } from '../../paths.js';
 import type { DelegationTask } from '../../sessions/task-record.js';
 import { endNotesPath, isTaskFinished } from '../../sessions/tasks.js';
@@ -13,15 +14,36 @@ import { formatExecutionResult, TIMEOUT_BOUND_LABELS } from '../result.js';
 const BACKGROUND_WAKE_CLIENTS = /^claude-code/i;
 
 /**
- * Validates `mode` and returns the effective execution mode for a tool.
+ * Validates `mode` and returns the effective execution mode of a call.
  * @param mode - Caller-supplied mode argument.
- * @param defaultMode - Tool's default mode (`'async'` for `delegate`, `'sync'` for `review` and `consult`).
+ * @param role - Role whose default applies without one.
  * @throws `ToolError` (`INPUT_LIMIT`) when `mode` is neither `'async'`, `'sync'`, nor `undefined`.
  */
-export function resolveExecutionMode(mode: unknown, defaultMode: 'async' | 'sync'): 'async' | 'sync' {
-  if (mode === undefined) return defaultMode;
+export function resolveExecutionMode(mode: unknown, role: TaskRole): ExecutionMode {
+  if (mode === undefined) return DEFAULT_MODES[role];
   if (mode === 'async' || mode === 'sync') return mode;
   throw new ToolError('INPUT_LIMIT', 'mode must be async or sync.');
+}
+
+/** The sentence of a tool's description that states the default mode of its role. */
+export function describeMode(role: TaskRole): string {
+  return DEFAULT_MODES[role] === 'sync' ? 'Mode sync (default) or async.' : 'Mode async (default) or sync.';
+}
+
+/**
+ * The place in a root that a call asks for.
+ * @throws `INPUT_LIMIT` for a synchronous call that names one: it has no task, so nothing could stop or count
+ * it under a root.
+ */
+export function requestedPlace(
+  mode: ExecutionMode,
+  args: { root_handle?: string; parent_task?: string },
+): { handle?: string; parentTask?: string } {
+  const { root_handle: handle, parent_task: parentTask } = args;
+  if (mode === 'sync' && (handle || parentTask)) {
+    throw new ToolError('INPUT_LIMIT', 'root_handle and parent_task need mode: async.');
+  }
+  return { ...(handle ? { handle } : {}), ...(parentTask ? { parentTask } : {}) };
 }
 
 /**
@@ -116,10 +138,10 @@ export function formatTaskStarted(
     ...(warnings.length ? ['', ...warnings.map(warning => `Warning: ${warning}`)] : []),
     '',
     footer,
-    ...(finished || accepted || !task.rootHandle || options.role !== 'delegate'
+    ...(finished || accepted || !task.rootHandle
       ? []
       : [
-          'For more workers under the same limits pass root_handle; session with action cancel and root_handle stops them all. A worker finishing does not accept the work: that stays yours.',
+          `For more tasks under the same limits pass root_handle; session with action cancel and root_handle stops them all.${options.role === 'delegate' ? ' A worker finishing does not accept the work: that stays yours.' : ''}`,
         ]),
   ];
   return {

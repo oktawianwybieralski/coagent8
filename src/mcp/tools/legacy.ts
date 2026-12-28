@@ -21,7 +21,7 @@ export type LegacyAliasName =
 
 /** Mapping contract exposed by LEGACY_ALIASES for deprecated tool compatibility. */
 export interface LegacyAlias {
-  /** Argument holding the request; it becomes the consult proposal. */
+  /** Argument holding the request; it becomes the `task` of the consult. */
   input: 'task' | 'error_message' | 'specification';
   taskType: 'architecture' | 'debug' | 'implementation';
   /** `context` replaces the consult's specific questions; otherwise they pass through. */
@@ -95,7 +95,7 @@ import type { PhaseTracker } from '../../execution/runtime/timing.js';
  */
 export async function handleLegacyAlias(
   name: LegacyAliasName,
-  args: ToolArguments,
+  args: ToolArguments & { file_paths?: string[] },
   workspaceCwd: string,
   abortSignal: AbortSignal | null = null,
   onProgress: ToolProgress = null,
@@ -120,9 +120,11 @@ export async function handleLegacyAlias(
     via === 'run'
       ? `Subcommand '${name}' in run gateway is deprecated. Use action 'consult' with task_type='${alias.taskType}' instead.`
       : `Tool '${name}' is deprecated and will be removed in v1.1.0. Use 'consult' with task_type='${alias.taskType}' instead.`;
+  const { file_paths: filePaths, ...shared } = args;
   const mapped: ToolArguments = {
-    ...args,
-    proposal: request,
+    ...shared,
+    task: request,
+    context_files: args.context_files ?? filePaths,
     task_type: alias.taskType,
     specific_questions: alias.contextAsQuestions ? args.context : args.specific_questions,
   };

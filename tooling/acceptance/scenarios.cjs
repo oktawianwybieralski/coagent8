@@ -192,7 +192,7 @@ async function runScenarios(options) {
           : async () => {
               const result = await call(main, 'consult', {
                 ...modelArgs,
-                proposal: `Remember the token ${nonce}. Reply with the token only.`,
+                task: `Remember the token ${nonce}. Reply with the token only.`,
               });
               const text = resultText(result),
                 meta = footer(text);
@@ -214,7 +214,7 @@ async function runScenarios(options) {
               const result = await call(main, 'consult', {
                 ...modelArgs,
                 session_handle: consultHandle,
-                proposal: 'Which token did I ask you to remember? Reply with the token only.',
+                task: 'Which token did I ask you to remember? Reply with the token only.',
               });
               const text = resultText(result);
               if (result.isError) throw new Error(`follow-up failed: ${text.slice(0, 400)}`);
@@ -286,8 +286,8 @@ async function runScenarios(options) {
           : async () => {
               const result = await call(main, 'review', {
                 ...modelArgs,
-                scope: 'uncommitted',
-                instructions: 'Check notes.md for statements that contradict each other.',
+                target: 'uncommitted',
+                task: 'Check notes.md for statements that contradict each other.',
               });
               const text = resultText(result),
                 meta = footer(text);
@@ -314,9 +314,9 @@ async function runScenarios(options) {
               );
               const result = await call(main, 'review', {
                 ...modelArgs,
-                scope: 'uncommitted',
+                target: 'uncommitted',
                 session_handle: reviewHandle,
-                instructions: 'Check notes.md for statements that contradict each other.',
+                task: 'Check notes.md for statements that contradict each other.',
               });
               const text = resultText(result);
               const after = (await call(main, 'session', { action: 'list' })).structuredContent.sessions.find(
@@ -337,7 +337,7 @@ async function runScenarios(options) {
         !usable
           ? skip(`${id} health did not pass.`)
           : async () => {
-              const result = await call(main, 'consult', { ...modelArgs, proposal: 'Reply with OK.', timeout_ms: timeoutProbeMs });
+              const result = await call(main, 'consult', { ...modelArgs, task: 'Reply with OK.', timeout_ms: timeoutProbeMs });
               const text = resultText(result);
               if (!result.isError) throw new NotRun(`the turn finished within ${timeoutProbeMs} ms.`);
               if (!/\[TIMEOUT\b/.test(text)) throw new Error(`expected a TIMEOUT error: ${text.slice(0, 300)}`);
@@ -366,7 +366,7 @@ async function runScenarios(options) {
                   'consult',
                   {
                     ...modelArgs,
-                    proposal: `Read each of the ${READING_FILES} files in reading/ with a separate tool call, in order, then list their first lines.`,
+                    task: `Read each of the ${READING_FILES} files in reading/ with a separate tool call, in order, then list their first lines.`,
                   },
                   {
                     onProgress: params => {
@@ -398,7 +398,7 @@ async function runScenarios(options) {
                 );
                 if (!after || after.state !== 'idle' || after.activePid) throw new Error('the session lease was not released.');
                 await runner.close();
-                const reuse = await call(main, 'consult', { ...modelArgs, session_handle: handle, proposal: 'Reply with OK.' });
+                const reuse = await call(main, 'consult', { ...modelArgs, session_handle: handle, task: 'Reply with OK.' });
                 if (reuse.isError) throw new Error(`the session could not be reused: ${resultText(reuse).slice(0, 300)}`);
                 return { details: `cancelled after "${started}"; other server refused; lease released; reused from another server` };
               } finally {
@@ -430,12 +430,12 @@ async function runScenarios(options) {
                   return page.isError ? { error: resultText(page) } : { events: page.structuredContent?.events || [] };
                 };
                 await closeResult(consultHandle);
-                const closed = await call(main, 'consult', { ...modelArgs, session_handle: consultHandle, proposal: 'Reply with OK.' });
+                const closed = await call(main, 'consult', { ...modelArgs, session_handle: consultHandle, task: 'Reply with OK.' });
                 if (!closed.isError || !resultText(closed).includes('SESSION_INVALID'))
                   throw new Error('a closed session accepted a turn.');
                 const kept = await historyEvents(consultHandle);
                 if (kept.error || !kept.events.length) throw new Error(`the closed session lost its history: ${kept.error || 'no events'}`);
-                const disposable = await call(main, 'consult', { ...modelArgs, proposal: 'Reply with OK.' });
+                const disposable = await call(main, 'consult', { ...modelArgs, task: 'Reply with OK.' });
                 const handle = footer(resultText(disposable)).handle;
                 if (disposable.isError || !handle) throw new Error('could not create a disposable session.');
                 const before = await historyEvents(handle);

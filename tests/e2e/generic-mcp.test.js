@@ -69,7 +69,7 @@ test('MCP-001 & STARTUP-001: arbitrary client initializes and lists tools withou
   // Calling a tool with missing backend returns actionable CLI_NOT_FOUND error without crashing server
   const call = await c.request('tools/call', {
     name: 'consult',
-    arguments: { proposal: 'Evaluate architecture without installed backend', backend: 'claude', workspace_path: dir },
+    arguments: { task: 'Evaluate architecture without installed backend', backend: 'claude', workspace_path: dir },
   });
   assert.equal(call.result.isError, true);
   const missing = readResult(call.result);
@@ -106,11 +106,11 @@ test('CONSULT-001: consult returns plain advice and NOT_APPLICABLE verdict witho
   });
   c.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
 
-  // Call consult with a proposal discussing [P1] and [P2] defect topics
+  // Call consult with a task discussing [P1] and [P2] defect topics
   const res = await c.request('tools/call', {
     name: 'consult',
     arguments: {
-      proposal: 'How should we handle [P1] critical bugs and [P2] latency bottlenecks in our service?',
+      task: 'How should we handle [P1] critical bugs and [P2] latency bottlenecks in our service?',
       backend: 'agy',
       workspace_path: dir,
     },
@@ -174,7 +174,7 @@ test('CONSULT-001 & REVIEW: review evaluates State Envelope gate and states the 
   const res = await c.request('tools/call', {
     name: 'review',
     arguments: {
-      instructions: 'Audit recent changes for security defects.',
+      task: 'Audit recent changes for security defects.',
       backend: 'agy',
       workspace_path: dir,
     },

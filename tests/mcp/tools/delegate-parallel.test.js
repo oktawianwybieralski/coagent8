@@ -1062,7 +1062,7 @@ test('a later turn of a loop is charged just before it starts, and a refusal sta
       assert.equal(fixed.result.error.code, 'ROOT_LIMIT');
       assert.equal(charged, 1);
       const reviewed = await turn.inRound(round =>
-        executeReview({ backend: 'codex', scope: 'uncommitted' }, repo, null, null, { ...round }),
+        executeReview({ backend: 'codex', target: 'uncommitted' }, repo, null, null, { ...round }),
       );
       assert.equal(reviewed.result.error.code, 'ROOT_LIMIT');
       assert.equal(charged, 2);
@@ -1079,7 +1079,7 @@ test('a large review is one backend turn, charged once (#282)', async () => {
   fs.writeFileSync(path.join(repo, 'a', 'one.ts'), lines);
   fs.writeFileSync(path.join(repo, 'b', 'two.ts'), lines);
   let turns = 0;
-  const reviewed = await executeReview({ backend: 'codex', scope: 'uncommitted' }, repo, null, null, {
+  const reviewed = await executeReview({ backend: 'codex', target: 'uncommitted' }, repo, null, null, {
     ...approve,
     onTurnStart: async () => {
       turns++;

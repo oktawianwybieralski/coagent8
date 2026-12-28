@@ -30,7 +30,7 @@ import { getCanonicalReviewToolDefinition, handleReview } from './tools/review.t
 import { getCanonicalConsultToolDefinition, handleConsult } from './tools/consult.tool.js';
 import { getCanonicalDelegateToolDefinition, handleDelegate, type DelegateArguments } from './tools/delegate.tool.js';
 import { handleLegacyAlias, legacyAliasToolDefinitions } from './tools/legacy.js';
-import { runToolDefinition, handleRun } from './tools/run.tool.js';
+import { runToolDefinition, handleRun, type RunArguments } from './tools/run.tool.js';
 import { issueToolDefinition, handleIssue } from './tools/issue.tool.js';
 import { formatExecutionResult, setResultStyle, withWorkspace } from './result.js';
 import {
@@ -40,6 +40,7 @@ import {
   type ExecutionBudget,
   type BackendReadContext,
   type MonotonicClock,
+  type TaskRole,
 } from '../contracts/index.js';
 import { createExecutionBudget } from '../execution/runtime/budget.js';
 import { listSessions } from '../sessions/session.js';
@@ -59,6 +60,7 @@ import { isValidModelIdentifier } from '../models/identifier.js';
 import { resolveExecutionLimits, resolveTurnTimeout } from '../config.js';
 import { resolveExecutionMode } from './tools/async-task.js';
 import type { ToolArguments } from './arguments.js';
+import { withPresentNames } from './old-names.js';
 
 export { SERVER_INSTRUCTIONS };
 
@@ -189,6 +191,12 @@ export function validateToolArguments(value: unknown, schema: Schema, field = 'a
   const args = value ?? {};
   validate(args, schema, field);
   return args as Record<string, unknown>;
+}
+
+/** The role whose turns a call of an execution tool starts; the deprecated tools ask for advice. */
+function calledRole(name: string, action: unknown): TaskRole {
+  if (name === CANONICAL_TOOL_NAMES.DELEGATE) return 'delegate';
+  return name === CANONICAL_TOOL_NAMES.REVIEW || (name === CANONICAL_TOOL_NAMES.RUN && action === 'review') ? 'review' : 'consult';
 }
 
 /** Bound on the client's answer to roots/list. */
@@ -426,7 +434,11 @@ export function createServer(options?: { clock?: MonotonicClock; moveBounds?: Pa
       ) {
         throw new ToolError('INPUT_LIMIT', COORDINATE_REMOVED);
       }
-      const args = validateToolArguments(request.params.arguments, definition.inputSchema as Schema) as ToolArguments;
+      const schema = definition.inputSchema as Schema;
+      const named = withPresentNames(name, request.params.arguments, (parameter, value, field) =>
+        validateToolArguments(value, schema.properties![parameter], field),
+      );
+      const args = validateToolArguments(named, schema) as ToolArguments;
       const isSessionSend = name === CANONICAL_TOOL_NAMES.SESSION && args.action === 'send';
       const isIssue = name === CANONICAL_TOOL_NAMES.ISSUE || (name === CANONICAL_TOOL_NAMES.RUN && args.action === 'issue');
       const startsTurns = isSessionSend || (executionNames.has(name) && !isIssue);
@@ -461,7 +473,7 @@ export function createServer(options?: { clock?: MonotonicClock; moveBounds?: Pa
         // The issue action returns a bug report, not an execution result.
         return name === CANONICAL_TOOL_NAMES.RUN ? await handleRun(args, cwd, extra.signal, progress) : await handleSession(args, cwd);
       }
-      const mode = isSessionSend ? 'async' : resolveExecutionMode(args.mode, name === CANONICAL_TOOL_NAMES.DELEGATE ? 'async' : 'sync');
+      const mode = isSessionSend ? 'async' : resolveExecutionMode(args.mode, calledRole(name, args.action));
       // A continued task keeps the timeout it was started with, so this call's budget must not cut it (#330).
       if (isSessionSend) messaged = messagedTask(args as { task_handle?: string });
       const requestedMs = isSessionSend ? continuedTimeoutMs(messaged) : args.timeout_ms;
@@ -558,10 +570,7 @@ export function createServer(options?: { clock?: MonotonicClock; moveBounds?: Pa
           sanitizeHandle(typeof raw?.session_handle === 'string' ? raw.session_handle : null),
           { turn: 0, toolCount: 0, durationMs: elapsedMs, totalMs: elapsedMs, historyAvailable: false },
           {
-            requireEnvelope:
-              name === CANONICAL_TOOL_NAMES.REVIEW ||
-              (name === CANONICAL_TOOL_NAMES.RUN && raw?.action === 'review') ||
-              messaged?.role === 'review',
+            requireEnvelope: calledRole(name, raw?.action) === 'review' || messaged?.role === 'review',
           },
         );
       }

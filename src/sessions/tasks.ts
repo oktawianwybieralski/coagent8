@@ -41,12 +41,11 @@ const TASK_RETENTION_MS = 7 * 24 * 3600 * 1000;
 
 /**
  * Ensures the original text of a task fits the stored bound, refusing rather than cutting it.
- * @param name - What the caller knows the text as.
  * @throws `INPUT_LIMIT` when the UTF-8 byte length exceeds {@link MAX_STORED_TASK_BYTES}.
  */
-export function assertTaskTextFits(text: string, name = 'task'): void {
+export function assertTaskTextFits(text: string): void {
   if (Buffer.byteLength(text, 'utf8') > MAX_STORED_TASK_BYTES) {
-    throw new ToolError('INPUT_LIMIT', `${name} exceeds the ${MAX_STORED_TASK_BYTES} byte limit.`);
+    throw new ToolError('INPUT_LIMIT', `task exceeds the ${MAX_STORED_TASK_BYTES} byte limit.`);
   }
 }
 

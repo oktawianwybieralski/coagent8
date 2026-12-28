@@ -5,9 +5,9 @@
  * @packageDocumentation
  */
 import type { ToolArguments, ToolProgress } from '../arguments.js';
-import { EXECUTION_PARAMETERS } from '../schema.js';
+import { sharedParameters } from '../schema.js';
 import { CANONICAL_TOOL_NAMES } from '../constants.js';
-import { formatExecutionResult } from '../result.js';
+import { formatExecutionResult, formatSyncResult } from '../result.js';
 import { executeDelegation, startDelegation, type Supervise, type TaskContinuation } from '../../execution/delegation.js';
 import { approveChecks, parseCheckCommand, type CheckApprovalPrompt } from '../../execution/checks.js';
 import { reviewOnAnotherBackend, superviseChange } from '../../execution/loop.js';
@@ -15,7 +15,7 @@ import { getCallerProvider, resolveBackend } from '../../execution/routing.js';
 import { loadConfig, resolveExecutionLimits, resolveTurnTimeout } from '../../config.js';
 import { executeReview } from './review.tool.js';
 import { formatLoopReviewTask } from './review-rounds.js';
-import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode, waitCommand } from './async-task.js';
+import { describeMode, formatTaskOutcome, formatTaskStarted, requestedPlace, resolveExecutionMode, waitCommand } from './async-task.js';
 import { findRootOfSession } from '../../sessions/roots.js';
 import { storedTaskTexts } from '../../sessions/tasks.js';
 import type { ExecutionRequest, TaskOptions } from '../../execution/controller.js';
@@ -24,16 +24,10 @@ import type { TaskExecutionResult } from '../../contracts/execution.js';
 import { normalizeScopeEntry } from '../../workspace/changes.js';
 import { ToolError } from '../../contracts/error.js';
 
-/** Arguments of `delegate`; its `scope` is a path list, unlike the review range of `review`. */
-export type DelegateArguments = Omit<ToolArguments, 'scope'> & {
-  task?: string;
+/** Arguments of `delegate`; `scope` holds the paths the worker may edit. */
+export type DelegateArguments = ToolArguments & {
   scope?: string[];
-  checks?: string[];
   loop?: boolean;
-  mode?: 'async' | 'sync';
-  request_id?: string;
-  root_handle?: string;
-  parent_task?: string;
 };
 
 /** The refusal of the removed delegated coordinator, naming what replaces it (#212). */
@@ -46,26 +40,15 @@ const MAX_LIST_ENTRIES = 50;
 export function getCanonicalDelegateToolDefinition() {
   return {
     name: CANONICAL_TOOL_NAMES.DELEGATE,
-    description:
-      'Another agent edits code here, no commits; returns task_handle (mode async default) or waits (sync), plus files seen changing. Review it.',
+    description: `Another agent edits code here, no commits; returns its report and the files seen changing. Review it. ${describeMode('delegate')}`,
     inputSchema: {
       type: 'object',
       properties: {
         // An empty task is refused by the handler; `minLength` would cost bytes on every Codex request.
-        task: { type: 'string', description: 'Change and acceptance; name files, do not paste.' },
+        ...sharedParameters('delegate', 'Change and acceptance; name files, do not paste.'),
         scope: { type: 'array', items: { type: 'string' }, description: 'Paths it may edit.' },
-        checks: { type: 'array', items: { type: 'string' }, description: 'Commands.' },
+        checks: { type: 'array', items: { type: 'string' }, description: 'Worker runs; loop: server too.' },
         loop: { type: 'boolean', description: 'Server checks, review.' },
-        request_id: { type: 'string' },
-        root_handle: { type: 'string' },
-        parent_task: { type: 'string' },
-        ...EXECUTION_PARAMETERS,
-        // Said in full on consult; the budget of the tool definitions counts every copy.
-        backend: { ...EXECUTION_PARAMETERS.backend, description: 'As in consult.' },
-        reasoning_effort: { ...EXECUTION_PARAMETERS.reasoning_effort, description: 'As in consult.' },
-        output_price_below: { ...EXECUTION_PARAMETERS.output_price_below, description: 'As in consult.' },
-        mode: { ...EXECUTION_PARAMETERS.mode, description: 'async (default) or sync; see consult.' },
-        timeout_ms: { ...EXECUTION_PARAMETERS.timeout_ms, description: 'As in consult.' },
       },
       required: ['task'],
     },
@@ -280,8 +263,8 @@ function loopSupervisor(
               executeReview(
                 {
                   backend,
-                  scope: 'uncommitted',
-                  instructions: `A change delegated with this task: ${task}`,
+                  target: 'uncommitted',
+                  task: `A change delegated with this task: ${task}`,
                   ...(backend === reviewBackend && reviewSession ? { session_handle: reviewSession } : {}),
                 },
                 workspaceCwd,
@@ -437,11 +420,12 @@ export async function handleDelegate(
     loop: loopArgument,
     mode,
     request_id: requestId,
-    root_handle: rootHandle,
-    parent_task: parentTask,
+    root_handle: _rootHandle,
+    parent_task: _parentTask,
     ...request
   } = args;
-  const effectiveMode = resolveExecutionMode(mode, 'async');
+  const effectiveMode = resolveExecutionMode(mode, 'delegate');
+  const root = requestedPlace(effectiveMode, args);
   const config = loadConfig();
   const limits = resolveExecutionLimits(config);
   const resolvedTimeoutMs =
@@ -492,10 +476,7 @@ export async function handleDelegate(
       workspaceCwd,
       abortSignal,
       requestId: typeof requestId === 'string' && requestId ? requestId : undefined,
-      root: {
-        ...(rootHandle ? { handle: rootHandle } : {}),
-        ...(parentTask ? { parentTask } : {}),
-      },
+      root,
       taskMetadata: {
         loop,
         ...(storedOriginalTask !== undefined ? { originalTask: storedOriginalTask } : {}),
@@ -507,8 +488,7 @@ export async function handleDelegate(
     });
   }
   const looped = loop ? loopParts(() => task, checks, workspaceCwd, options) : undefined;
-  // A synchronous call has no task, so nothing could stop or count it under a root.
-  if (rootHandle || parentTask) throw new ToolError('INPUT_LIMIT', 'root_handle and parent_task need mode async.');
+  // A synchronous call has no task, so nothing could stop or count it under the root of its session.
   if (typeof request.session_handle === 'string' && findRootOfSession(request.session_handle)) {
     throw new ToolError('INPUT_LIMIT', 'This session belongs to a root; continue it with mode async.');
   }
@@ -521,5 +501,5 @@ export async function handleDelegate(
     exclusive: loop,
     approveStart: looped?.approve,
   });
-  return formatExecutionResult(withResultSection(outcome, resultSection));
+  return formatSyncResult(withResultSection(outcome, resultSection), 'delegate');
 }

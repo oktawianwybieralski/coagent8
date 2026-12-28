@@ -73,6 +73,7 @@ function readResult(result) {
     answer: placeholder || /^Error \[/.test(body) ? body : answerOf(body),
     price: null,
     projectProfile: null,
+    continueWith: null,
   };
   const error = /^Error \[/.test(body) ? ERROR.exec(body.split('\n\n')[0]) : null;
   if (error) {
@@ -96,6 +97,8 @@ function readResult(result) {
     else if ((match = /^Workspace: (.+) \(server directory\)$/.exec(line))) parsed.workspace = match[1];
     else if ((match = /^The answer as far as it was written: session tool, action messages, session_handle=(\S+)\.$/.exec(line)))
       parsed.messagesHandle = match[1];
+    else if ((match = /^To continue: call (consult|review|delegate) again with this session_handle\.$/.exec(line)))
+      parsed.continueWith = match[1];
     else if ((match = /^Denied \(observed from tool events\): (.*)$/.exec(line))) parsed.denials.push(match[1]);
     else throw new Error(`unexpected footer line: ${line}`);
   }

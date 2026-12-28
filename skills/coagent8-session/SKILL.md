@@ -14,21 +14,21 @@ description: List CoAgent8 sessions, read a session's history, close a session o
 - Send: call `session` with `action: send`, `task_handle` and `message` (optional `request_id`) to send a follow-up message to an async task without restating it. On a running task in this server the same wait continues: the message to a `delegate` or `consult` joins the running turn (`delivery: "steered"`, Codex only) or runs as the next turn in the same session (`delivery: "queued"`), and one to a `review` waits for the verdict and then starts a new round in the same task; on an ended task (`rate_limited`, `completed`, `failed`, `cancelled`, `timed_out`, `interrupted`), CoAgent8 starts a linked task (`delivery: "continued"`) on the same backend and model. The result names a message that was not delivered. A task running in another live server process is refused.
   - `delegate`: keeps its scope, checks and loop, and edits files again. A fresh session is seeded if the earlier one cannot be continued.
   - `consult`: goes on in its session, or in a fresh one seeded with the question.
-  - `review`: a new round. The target is collected and the checks run again, the reviewer gets the instructions, your messages and the results with P1 or P2 findings from the last round that judged the whole change on, and only the new verdict counts. In a running task the result keeps the earlier rounds, and checks approved at its start are not asked about again.
-  - A synchronous call has no task; continue it with `session_handle`.
+  - `review`: a new round. The target is collected and the checks run again, the reviewer gets the `task`, your messages and the results with P1 or P2 findings from the last round that judged the whole change on, and only the new verdict counts. In a running task the result keeps the earlier rounds, and checks approved at its start are not asked about again.
+  - A synchronous call has no task; continue it with `session_handle`; the result of a stopped one says so when that is possible.
 - Continue: call consult, review or delegate again with the same `session_handle`. That
   keeps the other agent's context; a call without it starts from nothing. A
   review on Claude Code or agy is the exception: a review normally runs in a new
   copy, where these CLIs start a fresh session.
 - Cancel: call `session` with `action: cancel` and exactly one of `session_handle`
   to stop the running turn with its async task (the session is not closed), `task_handle` to stop one
-  async task, or `root_handle` to stop every delegated agent of that root and block
+  async task, or `root_handle` to stop every running task of that root and block
   new starts in it. Read the `state` in the answer: `running` means that no end is
   stored yet, also with `cancelled: true`: processes may still be running.
 - Permission: a client's permission for `session` also covers cancel, of work of
   any role, and the turns `send` starts, including those that edit files.
 - Root: call `session` with `action: root` and the `root_handle` to see the limits,
-  what they used and the state of each delegated task.
+  what they used and the state of each task.
 - Close: call `session` with `action: close` when the conversation is finished.
   `delete_history: true` also deletes its history; ask the user before deleting.
 

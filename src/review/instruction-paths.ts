@@ -1,5 +1,5 @@
 /**
- * Non-blocking detection of review instruction paths missing from the reviewer's copy (#333).
+ * Non-blocking detection of paths in the `task` of a review that are missing from the reviewer's copy (#333).
  *
  * @remarks
  * Inspects path-like tokens lazily via async metadata probes under one short overall deadline
@@ -137,10 +137,10 @@ function normalizeCandidate(raw: string): string {
 }
 
 /**
- * Lazily extracts bounded, deduplicated path-like words from review instructions text without
+ * Lazily extracts bounded, deduplicated path-like words from the `task` of a review without
  * splitting large inputs into an unbounded array or normalizing oversized words.
  *
- * @param instructions - Caller-supplied review instructions.
+ * @param instructions - The `task` of the review.
  * @returns Up to {@link MAX_INSTRUCTION_PATH_CANDIDATES} normalized path-like candidates.
  */
 export function extractInstructionPathCandidates(instructions: string): string[] {
@@ -278,10 +278,10 @@ async function checkWindowsComponents(
 }
 
 /**
- * Asynchronously finds existing regular files named in review instructions that the reviewer will
+ * Asynchronously finds existing regular files named in the `task` of a review that the reviewer will
  * not see in its working copy, bounded by one overall deadline.
  *
- * @param instructions - Caller-supplied review instructions.
+ * @param instructions - The `task` of the review.
  * @param workspaceCwd - Original workspace directory.
  * @param options - Snapshot/repository roots, reviewed diff paths, deadline and probe overrides.
  * @returns Deduplicated redacted caller-written paths for missing files.
@@ -421,14 +421,14 @@ export function formatMissingInstructionPathsWarning(missingPaths: readonly stri
   const suffix = extra > 0 ? ` (and ${extra} more)` : '';
   const noun = missingPaths.length === 1 ? 'a file' : 'files';
   const pronoun = missingPaths.length === 1 ? 'its' : 'their';
-  return `Review instructions mention ${noun} not in the reviewer's copy; if the reviewer needs ${pronoun} content, pass the text in instructions: ${shown.join(', ')}${suffix}.`;
+  return `The task of this review mentions ${noun} not in the reviewer's copy; if the reviewer needs ${pronoun} content, pass the text in task: ${shown.join(', ')}${suffix}.`;
 }
 
 /**
- * Checks review instructions for references to existing regular files absent from the reviewer's
+ * Checks the `task` of a review for references to existing regular files absent from the reviewer's
  * copy and returns a non-blocking warning when any are found.
  *
- * @param instructions - Caller-supplied review instructions.
+ * @param instructions - The `task` of the review.
  * @param workspaceCwd - Original workspace directory.
  * @param options - Snapshot/repository roots, reviewed diff paths, deadline and probe overrides.
  * @returns Warning text naming at most {@link MAX_WARNED_INSTRUCTION_PATHS} paths, or undefined.

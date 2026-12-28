@@ -74,9 +74,9 @@ function handleOf(started) {
 }
 const START = {
   consult: (repo, args, options) =>
-    handleConsult('consult', { proposal: 'Which cache fits?', backend: 'codex', mode: 'async', ...args }, repo, null, null, options),
+    handleConsult('consult', { task: 'Which cache fits?', backend: 'codex', mode: 'async', ...args }, repo, null, null, options),
   review: (repo, args, options) =>
-    handleReview('review', { instructions: 'Check the constant.', backend: 'codex', mode: 'async', ...args }, repo, null, null, options),
+    handleReview('review', { task: 'Check the constant.', backend: 'codex', mode: 'async', ...args }, repo, null, null, options),
 };
 const start = async (role, repo, args = {}, options = approve) => handleOf(await START[role](repo, args, options));
 const send = (task_handle, repo, message, more = {}) => handleSession({ action: 'send', task_handle, message, ...more }, repo, approve);
@@ -292,7 +292,7 @@ test('a round refused before its CLI starts keeps the earlier verdict and names 
 test('a consult whose question is too long to keep goes on after its end only when it got a message while it ran', async () => {
   const repo = newRepo();
   const first = await finishedTask(await start('consult', repo));
-  const long = { proposal: 'x'.repeat(65 * 1024), session_handle: first.sessionHandle };
+  const long = { task: 'x'.repeat(65 * 1024), session_handle: first.sessionHandle };
   for (const messaged of [false, true]) {
     const held = heldTurn({ reply: 'ANSWER' });
     await withTurns([held.turn, { reply: 'NEXT' }, { reply: 'LAST' }], async () => {

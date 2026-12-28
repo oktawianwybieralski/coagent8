@@ -56,20 +56,79 @@ test('SURFACE-001: consult inputSchema supports optional task_type and context_f
   assert.ok(schema.properties.task_type, 'task_type property must exist');
   assert.deepEqual(schema.properties.task_type.enum, ['architecture', 'debug', 'implementation']);
   assert.ok(schema.properties.context_files, 'context_files property must exist');
-  assert.ok(schema.properties.file_paths, 'file_paths property must exist');
-  assert.deepEqual(schema.required, ['proposal']);
+  assert.deepEqual(schema.required, ['task']);
 });
 
-test('consult and review accept request_id as delegate declares it (#387)', () => {
-  const { validateToolArguments } = require('../../src/mcp/server.ts');
-  const tools = createToolDefinitions();
-  const schema = name => tools.find(t => t.name === name).inputSchema;
-  for (const [name, args] of [
-    ['consult', { proposal: 'Is this safe?' }],
-    ['review', {}],
-  ]) {
-    assert.deepEqual(schema(name).properties.request_id, schema('delegate').properties.request_id, name);
-    validateToolArguments({ ...args, mode: 'async', request_id: 'r1' }, schema(name));
+test('parameters with one meaning have one name, type and text in consult, review and delegate (#505)', () => {
+  const { POINTER_MIN_SAVING, SEE_CONSULT } = require('../../src/mcp/schema.ts');
+  const definitions = createToolDefinitions();
+  const tools = ['consult', 'review', 'delegate'].map(name => definitions.find(t => t.name === name));
+  const names = new Set(tools.flatMap(tool => Object.keys(tool.inputSchema.properties)));
+  // The request, and who runs the commands when, are said per role.
+  const saidPerRole = ['task', 'checks'];
+  const shared = [];
+  for (const name of names) {
+    const having = tools.filter(tool => Object.hasOwn(tool.inputSchema.properties, name));
+    if (having.length < 2) continue;
+    if (having.length === 3) shared.push(name);
+    const [first, ...others] = having.map(tool => tool.inputSchema.properties[name]);
+    const { description: fullText, ...shape } = first;
+    assert.ok(fullText, `${name} is described`);
+    for (const { description, ...otherShape } of others) {
+      assert.deepEqual(otherShape, shape, `${name} has one type, enum and bounds`);
+      if (saidPerRole.includes(name)) assert.ok(description, `${name} is described for each role`);
+      else if (fullText.length - SEE_CONSULT.length < POINTER_MIN_SAVING) assert.equal(description, fullText, `${name} is short`);
+      else assert.equal(description, SEE_CONSULT, `${name} has its text once, on consult`);
+    }
+  }
+  assert.deepEqual(shared.sort(), [
+    'backend',
+    'mode',
+    'model',
+    'output_price_below',
+    'parent_task',
+    'reasoning_effort',
+    'request_id',
+    'root_handle',
+    'session_handle',
+    'task',
+    'timeout_ms',
+    'workspace_path',
+  ]);
+  // A client that loads review or delegate without consult still learns what these mean.
+  const inFull = tool => shared.filter(name => ![SEE_CONSULT, undefined].includes(tool.inputSchema.properties[name].description));
+  for (const tool of tools.slice(1)) {
+    assert.deepEqual(inFull(tool), ['parent_task', 'root_handle', 'session_handle', 'task', 'workspace_path'], tool.name);
+  }
+  const own = tool => Object.keys(tool.inputSchema.properties).filter(name => !shared.includes(name));
+  assert.deepEqual(tools.map(own), [
+    ['task_type', 'context_files', 'specific_questions'],
+    ['target', 'checks', 'reviewer_checks'],
+    ['scope', 'checks', 'loop'],
+  ]);
+  assert.deepEqual(
+    tools.map(tool => tool.inputSchema.required),
+    [['task'], undefined, ['task']],
+  );
+});
+
+test('the default mode comes from the role and is stated in the description of its tool (#505)', () => {
+  const { DEFAULT_MODES } = require('../../src/execution/task.ts');
+  const { resolveExecutionMode } = require('../../src/mcp/tools/async-task.ts');
+  assert.deepEqual(DEFAULT_MODES, { consult: 'sync', review: 'sync', delegate: 'async' });
+  for (const [role, mode] of Object.entries(DEFAULT_MODES)) {
+    const tool = createToolDefinitions().find(t => t.name === role);
+    assert.ok(tool.description.includes(`Mode ${mode} (default)`), tool.description);
+    assert.doesNotMatch(tool.inputSchema.properties.mode.description, /default/);
+    assert.equal(resolveExecutionMode(undefined, role), mode);
+    for (const given of ['sync', 'async']) assert.equal(resolveExecutionMode(given, role), given);
+    assert.throws(() => resolveExecutionMode('auto', role), { code: 'INPUT_LIMIT' });
+  }
+});
+
+test('no tool claims to be read-only: every turn runs on the host and nothing enforces it (#505)', () => {
+  for (const tool of [...createToolDefinitions(), ...getAllCallableToolDefinitions()]) {
+    assert.notEqual(tool.annotations?.readOnlyHint, true, tool.name);
   }
 });
 
@@ -316,7 +375,7 @@ test('CONTEXT-001 budgets: server instructions and model-visible tool definition
     'model',
     'reasoning_effort',
     'output_price_below',
-    'proposal',
+    'task',
     'specific_questions',
     'context_files',
     'task_type',
@@ -336,7 +395,7 @@ test('CONTEXT-001 budgets: server instructions and model-visible tool definition
     assert.match(tool.description, /async/i, `${toolName} description mentions async`);
   }
   // PROPOSALS-001d: arguments travel as escaped JSON, so the caller names files instead of pasting them.
-  assert.match(consultProperties.proposal.description, /name files instead of pasting them/);
+  assert.match(consultProperties.task.description, /name files instead of pasting them/);
   assert.match(consultProperties.context_files.description, /only the paths are sent/);
   assert.ok(tools.find(t => t.name === 'session').inputSchema.properties.action.enum.includes('cancel'));
   // No model names in descriptions (owner decision of 2026-10-07): doctor lists them, and a
@@ -352,11 +411,6 @@ test('CONTEXT-001 budgets: server instructions and model-visible tool definition
     /Tag ask: ask the user first, a form follows; deny: never runs\./,
     'model warns before a call that needs approval or is denied',
   );
-  assert.equal(
-    tools.find(t => t.name === 'review').inputSchema.properties.model.description,
-    consultProperties.model.description,
-    'review warns the same way',
-  );
   assert.match(
     consultProperties.reasoning_effort.description,
     /Required where listed, or as a model name suffix/,
@@ -370,11 +424,6 @@ test('CONTEXT-001 budgets: server instructions and model-visible tool definition
   assert.match(
     consultProperties.output_price_below.description,
     /USD per million output tokens, strict \(5 excludes 5\)\. Only verified prices qualify/,
-  );
-  assert.deepEqual(
-    tools.find(t => t.name === 'review').inputSchema.properties.output_price_below,
-    consultProperties.output_price_below,
-    'review takes the same limit',
   );
   const reviewReviewerChecks = tools.find(t => t.name === 'review').inputSchema.properties.reviewer_checks;
   assert.deepEqual(reviewReviewerChecks.enum, ['none', 'run'], 'review exposes reviewer_checks enum (#296)');
@@ -449,6 +498,9 @@ test('SIMPLIFY-001: one alias table maps each deprecated tool and run action to 
         );
       }
     }
+    const both = { workspace_path: tempDir, specification: 'REQUEST', context_files: ['b.ts'], file_paths: ['a.ts'] };
+    await call({ method: 'tools/call', params: { name: 'implement', arguments: both } }, { signal: new AbortController().signal });
+    assert.ok(prompt.includes('Target files:\nb.ts') && !prompt.includes('a.ts'), 'context_files goes before file_paths');
   } finally {
     adapterRegistry.agy = original;
   }
@@ -497,7 +549,7 @@ test('server activity registry writes no file at startup, tracks admitted tools/
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, hostConsent: true });
     const call = server._requestHandlers.get('tools/call');
     const pending = call(
-      { method: 'tools/call', params: { name: 'consult', arguments: { workspace_path: tempDir, proposal: 'Check activity' } } },
+      { method: 'tools/call', params: { name: 'consult', arguments: { workspace_path: tempDir, task: 'Check activity' } } },
       { signal: new AbortController().signal },
     );
     await awaitBeforeCallSettles(enteredPromise, pending, 'adapter execute');
@@ -555,7 +607,7 @@ test('a turn is not started when its activity file cannot be written (#379)', as
         { signal: new AbortController().signal },
       );
     for (const [name, args] of [
-      ['consult', { proposal: 'Check activity' }],
+      ['consult', { task: 'Check activity' }],
       ['delegate', { task: 'Change a file' }],
       ['session', { action: 'send', task_handle: `task_${'0'.repeat(32)}`, message: 'continue' }],
     ]) {

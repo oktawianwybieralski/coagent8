@@ -60,7 +60,7 @@ the user's authority; the delegated agent never does.
    delegate session continues only with delegate.)
 10. **Review.** Use `coagent8-review` in a separate session, ideally another
    backend, with the acceptance criteria and your check results in
-   `instructions`. The author of a change never approves it.
+   `task`. The author of a change never approves it.
 
 **Server loop.** With `loop: true` the server itself runs `checks`, then an independent
 review on another backend, returns failures to the agent for up to two fix rounds,
@@ -79,7 +79,7 @@ a turn needed the user's approval: the change stays for you.
 **Parallel agents.** Several agents can work at once when their `scope`s do not
 overlap; an overlapping start is refused with `SESSION_BUSY`, also from another
 client. No `scope` or `loop: true` takes the whole work tree. Pass the first
-result's `root_handle` to each further delegate, so they share the user's limits
+result's `root_handle` to each further delegate, or consult and review with `mode: "async"`, so they share the user's limits
 (`ROOT_LIMIT` when one is reached: wait, or ask the user; you cannot raise it) and
 `session` with `action: cancel` and `root_handle` stops them all. `session` with `action: root` shows them.
 Start one wait per task. Split only work that does not touch the same files: a scope

@@ -504,7 +504,7 @@ test('review of branch modifying rules/hooks uses pinned ref and includes profil
   try {
     const claudeRev = await handleReview(
       'review',
-      { backend: 'claude', model: 'claude-sonnet-4-6', scope: 'origin/develop..feature-branch' },
+      { backend: 'claude', model: 'claude-sonnet-4-6', target: 'origin/develop..feature-branch' },
       repoDir,
     );
     const parsedClaude = readResult(claudeRev);
@@ -526,7 +526,7 @@ test('review of branch modifying rules/hooks uses pinned ref and includes profil
   process.env.CODEX_FIXTURE_MODE = 'acceptance';
   try {
     const runCodexReview = () =>
-      handleReview('review', { backend: 'codex', model: 'gpt-6.1-sol', scope: 'origin/develop..feature-branch' }, repoDir);
+      handleReview('review', { backend: 'codex', model: 'gpt-6.1-sol', target: 'origin/develop..feature-branch' }, repoDir);
 
     const rev1 = await runCodexReview();
     const parsed1 = readResult(rev1);
@@ -555,7 +555,7 @@ test('review of branch modifying rules/hooks uses pinned ref and includes profil
     // Unreadable profile refuses handleReview before snapshot creation or job helper check.
     writeConfig({ projects: [{ root: repoDir, ref: 'missing-review-ref' }] });
     await assert.rejects(
-      handleReview('review', { backend: 'codex', model: 'gpt-6.1-sol', scope: 'origin/develop..feature-branch' }, repoDir),
+      handleReview('review', { backend: 'codex', model: 'gpt-6.1-sol', target: 'origin/develop..feature-branch' }, repoDir),
       err => err.code === 'POLICY_DENIED' && err.message.includes('missing-review-ref'),
     );
   } finally {

@@ -89,11 +89,11 @@ function fixture() {
   return { seen, restore: () => (adapterRegistry.agy = original) };
 }
 
-async function reviewOnce(dir, scope) {
+async function reviewOnce(dir, target) {
   const f = fixture();
   try {
-    const outcome = await executeReview({ backend: 'agy', ...(scope ? { scope } : {}) }, dir);
-    assert.equal(f.seen.length, 1, `${scope}: one turn`);
+    const outcome = await executeReview({ backend: 'agy', ...(target ? { target } : {}) }, dir);
+    assert.equal(f.seen.length, 1, `${target}: one turn`);
     return { outcome, ...f.seen[0] };
   } finally {
     f.restore();
@@ -255,12 +255,12 @@ test('executeReview refuses a historical range in a repo with a checkout filter 
   const f = fixture();
   try {
     await assert.rejects(
-      executeReview({ backend: 'agy', scope: `${base}..${two}` }, path.join(dir, 'pkg')),
+      executeReview({ backend: 'agy', target: `${base}..${two}` }, path.join(dir, 'pkg')),
       err => err.code === 'POLICY_DENIED' && /checkout filter/.test(err.message),
     );
     assert.equal(f.seen.length, 0, 'no model turn started for refused historical range');
     fs.writeFileSync(path.join(dir, 'pkg', 'sub.txt'), 'edited\n');
-    const uncommittedOutcome = await executeReview({ backend: 'agy', scope: 'uncommitted' }, path.join(dir, 'pkg'));
+    const uncommittedOutcome = await executeReview({ backend: 'agy', target: 'uncommitted' }, path.join(dir, 'pkg'));
     assert.equal(uncommittedOutcome.review.verdict, 'READY');
     assert.equal(f.seen.length, 1);
   } finally {
@@ -321,7 +321,7 @@ test('review.maxDiffLines counts in the snapshot, so live attributes cannot hide
   const f = fixture();
   try {
     await assert.rejects(
-      executeReview({ backend: 'agy', scope: 'HEAD' }, dir),
+      executeReview({ backend: 'agy', target: 'HEAD' }, dir),
       err => err.code === 'INPUT_LIMIT' && /This change has 101 added and removed lines/.test(err.message),
     );
     assert.equal(f.seen.length, 0, 'no model turn');
@@ -442,7 +442,7 @@ test('a review that ends PARTIAL continues in its session until COMPLETE, stops 
   await config(undefined);
   let f = partialReviewer({ completeAt: 3 });
   try {
-    const outcome = await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
+    const outcome = await executeReview({ backend: 'agy', target: 'HEAD' }, dir);
     assert.equal(f.seen.length, 3, 'two continuations');
     assert.match(f.seen[1].prompt, /Continue this review: your previous answer reported COVERAGE: PARTIAL/);
     assert.equal(f.seen[1].nativeSessionId, '11111111-2222-3333-4444-555555555555', 'the same session');
@@ -456,7 +456,7 @@ test('a review that ends PARTIAL continues in its session until COMPLETE, stops 
   git('commit', '-qam', 'again');
   f = partialReviewer({ completeAt: 99, same: true });
   try {
-    const outcome = await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
+    const outcome = await executeReview({ backend: 'agy', target: 'HEAD' }, dir);
     assert.equal(f.seen.length, 4, 'at most three continuations by default');
     assert.equal(outcome.review.verdict, 'BLOCKED');
   } finally {
@@ -468,7 +468,7 @@ test('a review that ends PARTIAL continues in its session until COMPLETE, stops 
   await config({ maxContinuations: 0 });
   f = partialReviewer({ completeAt: 2 });
   try {
-    await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
+    await executeReview({ backend: 'agy', target: 'HEAD' }, dir);
     assert.equal(f.seen.length, 1, 'continuations off');
   } finally {
     f.restore();
@@ -542,7 +542,7 @@ test('a continuation that fails keeps the earlier turn findings, and a staged ge
     },
   };
   try {
-    const outcome = await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
+    const outcome = await executeReview({ backend: 'agy', target: 'HEAD' }, dir);
     assert.equal(calls, 2);
     assert.equal(outcome.review.verdict, 'BLOCKED', 'earlier judged turn keeps BLOCKED when continuation fails');
     assert.match(outcome.result.output, /The early finding/);
@@ -606,7 +606,7 @@ test('a continuation that runs out of time ends the call as timed out, with the 
     },
   };
   try {
-    const outcome = await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
+    const outcome = await executeReview({ backend: 'agy', target: 'HEAD' }, dir);
     assert.equal(outcome.result.status, 'timed_out');
     assert.equal(outcome.isError, true);
     assert.equal(outcome.review.verdict, 'BLOCKED', 'earlier judged turn keeps BLOCKED when continuation times out');
@@ -656,7 +656,7 @@ test('a continuation without a usable envelope keeps the earlier findings', asyn
     },
   };
   try {
-    const outcome = await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
+    const outcome = await executeReview({ backend: 'agy', target: 'HEAD' }, dir);
     assert.equal(calls, 2);
     assert.match(outcome.result.output, /The finding to keep/);
     assert.ok(outcome.warnings.some(w => /no usable review envelope/.test(w)));
@@ -697,7 +697,7 @@ test('a reviewer that changes its snapshot cannot get READY', async () => {
     },
   };
   try {
-    const outcome = await executeReview({ backend: 'agy', scope: 'HEAD' }, dir);
+    const outcome = await executeReview({ backend: 'agy', target: 'HEAD' }, dir);
     assert.equal(outcome.review.verdict, 'BLOCKED');
     assert.match(outcome.review.reason, /changed files in the snapshot/);
   } finally {
@@ -755,7 +755,7 @@ test('a committed review with server checks is invalidated when the checked work
     },
   };
   try {
-    const outcome = await executeReview({ backend: 'agy', scope: 'HEAD', checks: ['node -e 0'] }, dir);
+    const outcome = await executeReview({ backend: 'agy', target: 'HEAD', checks: ['node -e 0'] }, dir);
     assert.equal(outcome.review.verdict, 'BLOCKED');
     assert.match(outcome.review.reason, /work tree where the server checks ran changed/);
   } finally {
@@ -904,7 +904,7 @@ test('a snapshot is not made inside the workspace it copies', async () => {
   const f = fixture();
   try {
     await assert.rejects(
-      executeReview({ backend: 'agy', scope: 'HEAD' }, dir),
+      executeReview({ backend: 'agy', target: 'HEAD' }, dir),
       err => err.code === 'POLICY_DENIED' && /inside the workspace/.test(err.message),
     );
     assert.equal(f.seen.length, 0, 'no model turn');

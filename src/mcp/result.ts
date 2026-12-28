@@ -16,6 +16,7 @@ import type {
   EarlierReviewRound,
   TaskBudgetBound,
   TaskExecutionResult,
+  TaskRole,
   ExecutionMeta,
   TerminalExecutionResult,
   ListPrice,
@@ -443,14 +444,30 @@ export function formatExecutionResult(
 }
 
 /**
+ * Formats the result of a synchronous call. It has no task to send a message to, so one that stopped says how
+ * its session goes on, when it can (owner decision 2026-12-27, #505).
+ * @param role - Role of the call, whose tool continues the session.
+ */
+export function formatSyncResult(outcome: TaskExecutionResult, role: TaskRole): ExecutionToolResult {
+  const result = formatExecutionResult(outcome);
+  const { status, continuationAvailable } = outcome.result;
+  if (status === 'completed' || !continuationAvailable || !outcome.sessionHandle) return result;
+  return withFooterNote(result, `To continue: call ${role} again with this session_handle.`);
+}
+
+/**
  * Reports the workspace an execution used when it is the server-directory fallback, the one
  * case the caller may need to correct, so a fallback is never silent. An explicit argument
  * or a client root is the workspace the caller already chose.
  */
 export function withWorkspace<T extends { content: Array<{ type: string; text?: string }> }>(result: T, workspace: ResolvedWorkspace): T {
   if (workspace.source !== 'server_directory') return result;
+  return withFooterNote(result, footerLine(`Workspace: ${redactDiagnostic(workspace.path, 1024)} (server directory)`));
+}
+
+/** Adds a line to the footer of a formatted result. */
+function withFooterNote<T extends { content: Array<{ type: string; text?: string }> }>(result: T, note: string): T {
   const [first, ...rest] = result.content;
-  const note = footerLine(`Workspace: ${redactDiagnostic(workspace.path, 1024)} (server directory)`);
   const content =
     first?.type === 'text'
       ? [{ ...first, text: withFooterLine(first.text ?? '', note) }, ...rest]

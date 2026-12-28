@@ -351,20 +351,17 @@ export async function handleSendTaskMessage(
     };
     const asked = { ...requestIn(session), mode: 'async' as const, request_id: requestId };
     if (role === 'consult') {
-      return handleConsult(role, { ...asked, proposal: text }, verifiedWorkspace, abortSignal, null, { ...delegateOptions, continuation });
+      return handleConsult(role, { ...asked, task: text }, verifiedWorkspace, abortSignal, null, { ...delegateOptions, continuation });
     }
     if (role === 'review') {
       const { target, reviewerChecks } = prev.reviewRequest!;
-      // As instructions the messages add to the full review, and an unchanged tree is no repeat of the earlier request.
-      const instructions = formatLoopReviewTask(prev.originalTask, nextMessages);
-      return handleReview(
-        role,
-        { ...asked, scope: target, reviewer_checks: reviewerChecks, checks, instructions },
-        verifiedWorkspace,
-        abortSignal,
-        null,
-        { ...delegateOptions, continuation, earlierRounds },
-      );
+      // As the request the messages add to the full review, and an unchanged tree is no repeat of the earlier request.
+      const task = formatLoopReviewTask(prev.originalTask, nextMessages);
+      return handleReview(role, { ...asked, target, reviewer_checks: reviewerChecks, checks, task }, verifiedWorkspace, abortSignal, null, {
+        ...delegateOptions,
+        continuation,
+        earlierRounds,
+      });
     }
     return startAsyncDelegate({
       ...continuation,

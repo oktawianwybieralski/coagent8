@@ -300,7 +300,7 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
 ### Review gate
 
 - Scopes: uncommitted (default), staged, a commit, a branch or a range, with
-  optional review instructions. From 0.8.2 the reviewer is asked for the change the way you
+  an optional focus. From 0.8.2 the reviewer is asked for the change the way you
   would ask it in a chat: the prompt names the scope, the Git command that shows it (such as
   `git diff <base> HEAD`) and the changed files, and the reviewer reads the change and any
   other file with its own tools, in one turn however large the change is. CoAgent8 sets no
@@ -349,7 +349,7 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   judgement was reached (a refusal before the turn, timeout, cancellation,
   rate limit or execution error), it reports `NOT_RUN (reason)` instead of
   `BLOCKED`.
-- A review of unchanged code with the same scope, instructions, effective
+- A review of unchanged code with the same target, `task`, effective
   `reviewer_checks`, backend, model and effective reasoning effort starts no
   new turn and returns the earlier verdict.
 - Staged, commit and range scopes are reviewed only when their files match the
@@ -376,9 +376,8 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   reasoning and raw tool output are never archived or returned.
 - Sessions, tasks and history are in one database, `coagent8.db`, in the data
   directory (`~/.coagent8`, or the extension's storage in VS Code).
-- The records of asynchronous tasks store the original text (the task of a
-  `delegate`, the question of a `consult`, the `instructions` of a `review`; up to
-  256 KiB), delivered and queued follow-up `send` messages (up to 64 KiB each, 100
+- The records of asynchronous tasks store the original request (the `task`
+  text, for a `consult` with its `task_type`, `context_files` and `specific_questions`; up to 256 KiB), delivered and queued follow-up `send` messages (up to 64 KiB each, 100
   messages and 512 KiB combined with that text), `scope` or the reviewed target,
   `checks`, the CLI's own session id (not for a `review`) and task metadata even when
   `coagent8_HISTORY=off`. A later `send` uses that id to continue the CLI's
@@ -486,16 +485,16 @@ reason.
 | --- | --- |
 | `consult` | A second opinion on a question, design, plan or bug; optional architecture, debugging or implementation analysis; synchronous by default, or `mode: "async"` for a task handle |
 | `review` | An independent review of Git changes with a verdict CoAgent8 derives; the reviewer reads the whole change itself (0.8.2), with more turns only when it reports partial coverage, and `checks` CoAgent8 runs first (0.8.0); synchronous by default, or `mode: "async"` for a task handle whose result includes the verdict |
-| `delegate` (0.8.0) | Another agent makes a code change in the workspace, asked to keep to the `scope` paths (changes outside them are reported, not prevented) and to run `checks`; with `loop: true` CoAgent8 runs the checks and an independent review and returns failures to the agent. The call returns once the agent runs, with a task handle and a `wait` command; `mode: "sync"` waits instead; the result adds the files CoAgent8 saw change in Git, with warnings for changes outside the scope, to files that already had uncommitted changes, and commits. Agents in a work tree must have disjoint `scope`s: an overlapping start is refused, and no `scope` or `loop: true` takes the whole work tree. `root_handle` puts agents under one budget; it never commits |
+| `delegate` (0.8.0) | Another agent makes a code change in the workspace, asked to keep to the `scope` paths (changes outside them are reported, not prevented) and to run `checks`; with `loop: true` CoAgent8 runs the checks and an independent review and returns failures to the agent. The call returns once the agent runs, with a task handle and a `wait` command; `mode: "sync"` waits instead; the result adds the files CoAgent8 saw change in Git, with warnings for changes outside the scope, to files that already had uncommitted changes, and commits. Agents in a work tree must have disjoint `scope`s: an overlapping start is refused, and no `scope` or `loop: true` takes the whole work tree. `root_handle` puts tasks under one budget; it never commits |
 | `doctor` | Models, efforts, output prices, defaults and approval per backend; `scope: "health"` checks installation, versions, sign-in and quota; `detail: "full"` returns data |
-| `session` | List the workspace's sessions (`mine: true` for your own), page a session's history (`cursor` and `limit`, from the start or with `from: "end"` from the latest events) or its messages only, read a task with its progress (latest events, the tool running now, files changed so far; `rate_limited` with the reset time), send a follow-up message to a running or ended async `consult`, `review` or `delegate` task without restating it, close a session, or cancel with `action: cancel`: a running turn (interrupted where the CLI supports it, then the CLI process ends), one async task, or every delegated agent of a root |
+| `session` | List the workspace's sessions (`mine: true` for your own), page a session's history (`cursor` and `limit`, from the start or with `from: "end"` from the latest events) or its messages only, read a task with its progress (latest events, the tool running now, files changed so far; `rate_limited` with the reset time), send a follow-up message to a running or ended async `consult`, `review` or `delegate` task without restating it, close a session, or cancel with `action: cancel`: a running turn (interrupted where the CLI supports it, then the CLI process ends), one async task, or every running task of a root |
 | `issue` | Fill in the GitHub bug report form link with a sanitized report (detected CLI versions when `include_doctor` is `true`, the default) and return the report for review; it opens the browser only with `open_browser: true`, and the user submits it |
 
 A consultation can be as small as:
 
 ```json
 {
-  "proposal": "Is this retry loop safe with concurrent writers? <code>",
+  "task": "Is this retry loop safe with concurrent writers? <code>",
   "backend": "codex"
 }
 ```
@@ -504,10 +503,11 @@ A consultation can be as small as:
 Results are Markdown: the answer or a typed error, then the backend, model,
 duration and `session_handle=<handle> (<state>)`. Pass that handle for a
 follow-up on the same topic; a call without it starts a fresh agent that
-rereads everything. `review` adds its verdict.
+rereads everything. When a synchronous turn stops, such as at a rate limit, and its
+session can go on, the footer says how. `review` adds its verdict.
 
 The deprecated `analyze`, `debug` and `implement` aliases, the `run` gateway and,
-for one release, the `cancel` tool (now `session` with `action: cancel`) still work
+for one release (`0.9.0`), the `cancel` tool (now `session` with `action: cancel`) still work
 but are not listed. Every client receives the same six tools.
 
 From 0.8.0, `delegate` needs a Git work tree and, on Windows, the job helper the package carries. Every
@@ -524,8 +524,8 @@ need your approval as in reviews. Without the loop, run the checks yourself
 before accepting the change. On Windows a cancelled agent's child processes end
 with it; partial changes stay, so check `git status` after a cancel or timeout.
 
-Agents can work side by side. Every asynchronous `delegate` belongs to a root and
-returns its `root_handle`; pass it to the next call to share the limits, which
+Agents can work side by side. Every asynchronous `delegate`, `consult` or `review` belongs to
+a root and returns its `root_handle`; pass it to the next asynchronous call to share the limits, which
 come from `rootLimits` in your configuration (`maxCalls` 64, `maxConcurrent` 8,
 `maxChildren` 16, `maxDepth` 3, `maxMinutes` 240, `graceMinutes` 60) and which a calling agent cannot raise.
 `maxMinutes` counts running time, while at least one task of the root runs; idle time between
@@ -566,7 +566,7 @@ last):
 
 ```json
 {
-  "proposal": "Calculate 17 * 23. Reply only with the result.",
+  "task": "Calculate 17 * 23. Reply only with the result.",
   "output_price_below": 5
 }
 ```
@@ -600,7 +600,7 @@ accepted effort:
 
 ```json
 {
-  "proposal": "Calculate 17 * 23. Reply only with the result.",
+  "task": "Calculate 17 * 23. Reply only with the result.",
   "model": "<model ID from doctor>",
   "reasoning_effort": "low",
   "output_price_below": 5
@@ -802,8 +802,11 @@ save context budget; this section is the complete reference.
 
 ### Shared execution parameters
 
-`consult`, `review` and `delegate` share these execution parameters (with tool-specific defaults noted in each subsection):
+`consult`, `review` and `delegate` take the request as `task` and share these parameters (with tool-specific defaults noted in each subsection):
 
+- `request_id` (string, optional): Caller-supplied idempotency key for `mode: "async"` per workspace, shared with the other tools that take one; `mode: "sync"` ignores it. While the task record is kept, a repeat with the same arguments returns that task without a second turn (`SESSION_BUSY` while it is still starting); reusing it with different arguments fails with `INPUT_LIMIT`. The work tree is not one of the arguments: after it changes, the same id still returns the earlier task, so use a new id to review the new state.
+- `root_handle` (string, optional): Handle of an existing root, whose limits (`rootLimits`) the task shares, whatever the roles of its tasks. Without it a task starts a new root, unless its `parent_task` or `session_handle` belongs to one; `session` with `action: cancel` and `root_handle` stops the running tasks of a root. Requires `mode: "async"`.
+- `parent_task` (string, optional): `task_handle` of a parent task in the root, recording task hierarchy against `rootLimits.maxChildren` and `rootLimits.maxDepth`. Requires `mode: "async"`. If multiple of `root_handle`, `parent_task` and `session_handle` are set, they must not belong to different roots. A continued session keeps its original parent; passing a different `parent_task` fails with `INPUT_LIMIT`.
 - `backend` (`"auto" | "codex" | "claude" | "agy" | "smart_quota"`, default `"auto"`): Backend CLI to run. `"auto"` uses `defaultBackend` or `routing.strategy` over `routing.allowedBackends`; when `model` is also set, `"auto"` picks a backend whose catalog lists that model (or one that accepts unlisted names). With `session_handle`, cannot switch to a different concrete provider (`SESSION_INVALID`).
 - `model` (string, optional): Model identifier or CLI alias (see `doctor`). Omit unless the user names a model; unknown names fail where the backend's catalog is checked, while `auto` routing may pick a backend whose CLI accepts unlisted names (such as Claude Code) and let the CLI decide. Models tagged `ask` require user approval via MCP elicitation form; models tagged `deny` never run. With `session_handle`, overrides the session's model for the turn; if omitted, reuses the session's model. With `output_price_below`, an explicit model over the limit is never replaced and fails with `PRICE_LIMIT`.
 - `reasoning_effort` (`"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`, optional): Reasoning effort for the turn. Omit to reuse the effort a continued session was given explicitly, as long as the call keeps that session's model (naming another model drops it); otherwise `backends.<id>.defaultEffort` applies, then the CLI's default. Accepted values per model are listed by `doctor`; required where listed (or pass as a `<model>-<effort>` suffix).
@@ -813,23 +816,25 @@ save context budget; this section is the complete reference.
 - `timeout_ms` (integer >= 100, optional): Monotonic call budget in milliseconds. Interacts with `mode` and `limits` in `config.json`: sync defaults to `900000` (15m, cap `1800000` / 30m); async defaults to `3600000` (60m, cap `14400000` / 4h).
 - `workspace_path` (string, optional): Repository path. If omitted, CoAgent8 uses the client's single workspace root; with several roots, the one containing the server's working directory; with no root, the server's working directory. It fails with `INPUT_LIMIT` (pass `workspace_path`) when several roots exist and none contains the server's directory, or when the client reports no usable root and the server's directory is the home or a system directory.
 
+In `mode: "async"` the request is stored in the task record: the `task` text, for a `consult` with its `task_type`, `context_files` and `specific_questions`. It is limited to 256 KiB (refused instead of truncated). A `consult` or `delegate` with a `session_handle` is not refused for it: a text that does not fit the stored bounds is not kept for later messages, and the result carries a warning.
+
+Old names still work for one release (`0.9.0`) but are not listed: `proposal` (now `task`) and `file_paths` (now `context_files`) of `consult`, `instructions` (now `task`) and `scope` (now `target`) of `review`. An old and a new name with different values are refused with `INPUT_LIMIT`. A client that validates arguments against the listed parameters may refuse an old name itself. The deprecated `run`, `analyze`, `debug` and `implement` keep the names they had.
+
 ### consult
 
 Second opinion on a question, design, bug or plan. The agent is told not to edit files; nothing enforces that.
 
-- `proposal` (string, required): Self-contained question, design or plan; name files and symbols instead of pasting them.
+- `task` (string, required): Self-contained question, design or plan; name files and symbols instead of pasting them.
 - `task_type` (`"architecture" | "debug" | "implementation"`, optional): Analysis focus. Omit for a plain question.
 - `context_files` (string[], optional): Workspace paths the agent reads itself; only the paths are sent (not file contents). Empty entries are ignored.
-- `file_paths` (string[], optional): Accepted alias of `context_files`; used when `context_files` is omitted.
 - `specific_questions` (string, optional): Extra questions or criteria. Overrides the default focus questions of `task_type` when both are set.
-- `request_id` (string, optional): Caller-supplied idempotency key for `mode: "async"` per workspace, shared with the other tools that take one; `mode: "sync"` ignores it. A repeat with the same arguments returns the existing task without a second turn; reusing it with different arguments fails with `INPUT_LIMIT`.
-- Execution parameters: `backend`, `model`, `reasoning_effort`, `output_price_below`, `session_handle`, `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
+- Shared parameters: `request_id`, `root_handle`, `parent_task`, `backend`, `model`, `reasoning_effort`, `output_price_below`, `session_handle`, `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
 
 Example:
 
 ```json
 {
-  "proposal": "Is the retry loop in src/storage/lock.ts safe under concurrent writers?",
+  "task": "Is the retry loop in src/storage/lock.ts safe under concurrent writers?",
   "task_type": "debug",
   "context_files": ["src/storage/lock.ts"],
   "specific_questions": "Check stale lock cleanup on Windows."
@@ -840,20 +845,18 @@ Example:
 
 Independent review of Git changes with a server-derived `Verdict: READY | BLOCKED | NOT_RUN`.
 
-- `scope` (string, default `"uncommitted"`): Git scope to review: `"uncommitted"`, `"staged"`, a commit, a branch or a range `a...b`.
-- `target` (string, optional): Accepted alias of `scope`; used when `scope` is omitted.
-- `instructions` (string, optional): Extra review focus (acceptance criteria or risky areas). Adds to the full review and never narrows it. Pass the text itself rather than a path to a local or Git-ignored note file: CoAgent8 warns without blocking when `instructions` references an existing file missing from the reviewer's copy. Default: `"Review correctness, security, edge cases and architecture."`.
+- `target` (string, default `"uncommitted"`): What to review: `"uncommitted"`, `"staged"`, a commit, a branch or a range `a...b`.
+- `task` (string, optional): Extra review focus (acceptance criteria or risky areas). Adds to the full review and never narrows it. Pass the text itself rather than a path to a local or Git-ignored note file: CoAgent8 warns without blocking when `task` references an existing file missing from the reviewer's copy. Default: `"Review correctness, security, edge cases and architecture."`.
 - `checks` (string[], optional): Commands the server runs on the reviewed state before the model turn (one command with arguments, not parsed by a shell). Requires user approval via MCP form unless listed verbatim in `allowedChecks`. If a check modifies reviewed files, the review fails with `POLICY_DENIED` before any turn starts.
 - `reviewer_checks` (`"none" | "run"`, default from `review.reviewerChecks`, which defaults to `"none"`): Whether the reviewer may run project checks in its snapshot. `"none"`: the reviewer is told to read Git, files and searches, may use the network, and is told to run no typecheck, tests, builds or other project commands (`CHECKS: not run by the reviewer`) and relies on server `checks`. `"run"`: reviewer may run project checks itself, though only server `checks` are gate evidence.
-- `request_id` (string, optional): Caller-supplied idempotency key for `mode: "async"` per workspace, shared with the other tools that take one; `mode: "sync"` ignores it. A repeat with the same arguments returns the existing task without a second turn; reusing it with different arguments fails with `INPUT_LIMIT`. The work tree is not one of the arguments: after it changes, the same id still returns the earlier task and its review, so use a new id to review the new state.
-- Execution parameters: `backend` (`"auto"` follows the effective routing: when it does not fix one backend, which a concrete `defaultBackend` does unless `routing.strategy` is `"smart_quota"`, it prefers a CLI other than the caller's among the eligible backends; a model or price constraint can also move it away from an ineligible default), `model`, `reasoning_effort`, `output_price_below`, `session_handle` (re-reviews in the same session; a repeat of a completed review with complete coverage and input, the same snapshot, scope, instructions, effective `reviewer_checks`, backend, model and effective reasoning effort, and no server `checks` returns the earlier verdict without a model turn), `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
+- Shared parameters: `request_id`, `root_handle`, `parent_task`, `backend` (`"auto"` follows the effective routing: when it does not fix one backend, which a concrete `defaultBackend` does unless `routing.strategy` is `"smart_quota"`, it prefers a CLI other than the caller's among the eligible backends; a model or price constraint can also move it away from an ineligible default), `model`, `reasoning_effort`, `output_price_below`, `session_handle` (re-reviews in the same session; a repeat of a completed review with complete coverage and input, the same snapshot, `target`, `task`, effective `reviewer_checks`, backend, model and effective reasoning effort, and no server `checks` returns the earlier verdict without a model turn), `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
 
 Example:
 
 ```json
 {
-  "scope": "staged",
-  "instructions": "Verify error handling and input validation.",
+  "target": "staged",
+  "task": "Verify error handling and input validation.",
   "checks": ["npm run typecheck", "npm test"],
   "reviewer_checks": "none"
 }
@@ -863,14 +866,11 @@ Example:
 
 Another agent edits files in the workspace without committing.
 
-- `task` (string, required, non-empty): Self-contained task description and acceptance criteria; name files and symbols instead of pasting contents. In `mode: "async"` (the default), stored in the task record. Without `session_handle` it is limited to 256 KiB (refused instead of truncated); with one, a text that does not fit the stored bounds is not kept for later messages, and the result carries a warning.
+- `task` (string, required, non-empty): Self-contained task description and acceptance criteria; name files and symbols instead of pasting contents.
 - `scope` (string[], optional, max 50 entries): Workspace-relative paths the worker may edit (whole path segments; empty means whole workspace). Overlapping active scopes in the same work tree fail with `SESSION_BUSY`.
 - `checks` (string[], optional, max 50 entries): Commands for the worker to run, and for the server to run when `loop: true`.
 - `loop` (boolean, default `false`): When `true`, after the worker finishes, the server runs `checks` (requiring form approval or `allowedChecks`); checks must pass before the independent `review` runs on another backend, and either a failing check or a `BLOCKED` review with findings goes back to the worker for up to two fix rounds. Takes an exclusive lock on the work tree.
-- `request_id` (string, optional): Caller-supplied idempotency key for `mode: "async"` per workspace; reusing the same `request_id` with different arguments fails with `INPUT_LIMIT`.
-- `root_handle` (string, optional): Handle of an existing delegation root (`rootLimits`). Omit on the first async `delegate` to create a new root; pass it on subsequent calls to share limits and allow `session` with `action: cancel` and `root_handle`. Requires `mode: "async"`.
-- `parent_task` (string, optional): `task_handle` of a parent task in the root, recording task hierarchy against `rootLimits.maxChildren` and `rootLimits.maxDepth`. Requires `mode: "async"`. If multiple of `root_handle`, `parent_task` and `session_handle` are set, they must belong to the same root. A continued session keeps its original parent; passing a different `parent_task` fails with `INPUT_LIMIT`.
-- Execution parameters: `backend`, `model`, `reasoning_effort`, `output_price_below`, `session_handle` (continues a `delegate` session; continuing a root session requires `mode: "async"`), `mode` (default `"async"`), `timeout_ms`, `workspace_path`.
+- Shared parameters: `request_id`, `root_handle`, `parent_task`, `backend`, `model`, `reasoning_effort`, `output_price_below`, `session_handle` (continues a `delegate` session; continuing a root session requires `mode: "async"`), `mode` (default `"async"`), `timeout_ms`, `workspace_path`.
 
 Example:
 
@@ -909,7 +909,7 @@ A client's permission for `session` also covers `cancel`, which stops work of an
 
 A refused or failed call of `session` answers with `Error [CODE]`, such as `INPUT_LIMIT`, `SESSION_INVALID` or `SESSION_BUSY`, as errors of the execution tools do. Reading a task is no failed call, whatever its `state`; the answer is marked as an error only for an ended task that was interrupted, stopped at a rate limit or has an error as its result.
 
-- `action` (`"list" | "history" | "messages" | "close" | "task" | "root" | "send" | "cancel"`, required): `"list"` lists the workspace's sessions; `"history"` pages a session's events and `"messages"` only its messages, without tool events; `"close"` closes a session; `"task"` shows an async task's state and progress; `"root"` shows a delegation root's limits, usage and tasks; `"send"` hands a follow-up message to a running task of any role owned by this server while the same wait continues (for a `delegate` or `consult`, `delivery: "steered"`: it joins the running turn, on Codex; `delivery: "queued"`: all waiting messages run together as the next turn in the same session, on every other backend and whenever the turn cannot take it; for a `review` always `"queued"`: after the verdict of the running round the waiting messages start a new round in the same task; refuses tasks running in another live server process) or continues an ended async task of any role (`delivery: "continued"`, for `rate_limited`, `completed`, `failed`, `cancelled`, `timed_out`, `interrupted`) in a linked task with its original backend, model, effort, price limit, workspace and root, or a new root when the earlier one was removed. A `delegate` also keeps its scope, checks and loop supervision, and a `consult` goes on in its session; both seed a fresh session with the original text when the earlier one cannot be continued. A `review` gets a new round: the target is collected again, the `checks` run again, the reviewer gets the instructions, all messages and the results with P1 or P2 findings from the last round that judged the whole change on (up to 128 KiB in all; a warning names a result that was cut), and the verdict is that of the new round. A round in a running task works the same way: checks approved when the task started run again without a second question, the verdict of the task is that of its last round, and the result keeps the earlier rounds with their verdicts, which no message changes. A message whose turn or round could not start is named in the result. A `consult` or `review` record that does not hold its request, such as one of an earlier version, is refused with the call to make instead. `"cancel"` stops work: pass exactly one of `task_handle` (one async task), `session_handle` (the session's running turn, with the async task it belongs to; the session stays open) or `root_handle` (every running task of a delegation root, and no new task starts in it). It needs no `workspace_path`, also when the client has several roots. The answer gives the `state` each cancelled record then has (a root cancel for 30 tasks at most): `cancelled`, the state it ended with first, or `running` when the end was not observed within the wait or the final state could not be stored. A cancel that was carried out always answers with the states it observed, also then: `cancelled: true` with `running` means that the cancellation was requested and processes may still be running. An error means that the cancel was refused or could not be tried, or that a state could not be read or written. A `task_handle` or `session_handle` that is not found answers `cancelled: false`; a `root_handle` that is not found is an error. A state can also be `unreadable`, and in a root cancel `starting` or `not_started`. With `task_handle` or `session_handle`, `cancelled` is `false` when its task ended in another state first, with `session_handle` only once the session's turn is over; with `root_handle` it is always `true`, as the root takes no new task. A session cancel also gives the session record's `state` and lists the tasks that were running in it when the cancel came; a root cancel reports only the tasks without an end in the root when it came: `tasks` holds 30 at most, with the rest counted in `omittedTasks`, while `ended`, `running` and `interrupted` name all of theirs. A start that the cancel stopped before its turn is `not_started` in `tasks` and in none of these three.
+- `action` (`"list" | "history" | "messages" | "close" | "task" | "root" | "send" | "cancel"`, required): `"list"` lists the workspace's sessions; `"history"` pages a session's events and `"messages"` only its messages, without tool events; `"close"` closes a session; `"task"` shows an async task's state and progress; `"root"` shows a root's limits, usage and tasks; `"send"` hands a follow-up message to a running task of any role owned by this server while the same wait continues (for a `delegate` or `consult`, `delivery: "steered"`: it joins the running turn, on Codex; `delivery: "queued"`: all waiting messages run together as the next turn in the same session, on every other backend and whenever the turn cannot take it; for a `review` always `"queued"`: after the verdict of the running round the waiting messages start a new round in the same task; refuses tasks running in another live server process) or continues an ended async task of any role (`delivery: "continued"`, for `rate_limited`, `completed`, `failed`, `cancelled`, `timed_out`, `interrupted`) in a linked task with its original backend, model, effort, price limit, workspace and root, or a new root when the earlier one was removed. A `delegate` also keeps its scope, checks and loop supervision, and a `consult` goes on in its session; both seed a fresh session with the original text when the earlier one cannot be continued. A `review` gets a new round: the target is collected again, the `checks` run again, the reviewer gets the `task`, all messages and the results with P1 or P2 findings from the last round that judged the whole change on (up to 128 KiB in all; a warning names a result that was cut), and the verdict is that of the new round. A round in a running task works the same way: checks approved when the task started run again without a second question, the verdict of the task is that of its last round, and the result keeps the earlier rounds with their verdicts, which no message changes. A message whose turn or round could not start is named in the result. A `consult` or `review` record that does not hold its request, such as one of an earlier version, is refused with the call to make instead. `"cancel"` stops work: pass exactly one of `task_handle` (one async task), `session_handle` (the session's running turn, with the async task it belongs to; the session stays open) or `root_handle` (every running task of a root, and no new task starts in it). It needs no `workspace_path`, also when the client has several roots. The answer gives the `state` each cancelled record then has (a root cancel for 30 tasks at most): `cancelled`, the state it ended with first, or `running` when the end was not observed within the wait or the final state could not be stored. A cancel that was carried out always answers with the states it observed, also then: `cancelled: true` with `running` means that the cancellation was requested and processes may still be running. An error means that the cancel was refused or could not be tried, or that a state could not be read or written. A `task_handle` or `session_handle` that is not found answers `cancelled: false`; a `root_handle` that is not found is an error. A state can also be `unreadable`, and in a root cancel `starting` or `not_started`. With `task_handle` or `session_handle`, `cancelled` is `false` when its task ended in another state first, with `session_handle` only once the session's turn is over; with `root_handle` it is always `true`, as the root takes no new task. A session cancel also gives the session record's `state` and lists the tasks that were running in it when the cancel came; a root cancel reports only the tasks without an end in the root when it came: `tasks` holds 30 at most, with the rest counted in `omittedTasks`, while `ended`, `running` and `interrupted` name all of theirs. A start that the cancel stopped before its turn is `not_started` in `tasks` and in none of these three.
 - `task_handle` (string, optional): Required for `action: "task"` and `action: "send"`; a target of `action: "cancel"`.
 - `root_handle` (string, optional): Required for `action: "root"`; a target of `action: "cancel"`.
 - `mine` (boolean, default `false`): Used with `action: "list"`; filters to sessions started by the current caller session (`CLAUDE_CODE_SESSION_ID`; fails with `INPUT_LIMIT` if unavailable).
@@ -973,7 +973,7 @@ All keys of `~/.coagent8/config.json` (schema in `extensions/vscode/schemas/conf
 | `projects` | `{ root, ref }[]` (max 64) | unset | User `config.json` only. Repositories whose `.agents/coagent8.json` instructions and Claude Code hooks/attribution load from a pinned Git commit into turns of that repository or its worktrees. Guards stop mistakes and are no sandbox; Codex and agy get instructions, not hooks. |
 | `projects[].root` | string (`1..1024`, absolute or `~/...`) | required | Repository or worktree path matched by `git rev-parse --git-common-dir` (worktrees match, separate clones do not). |
 | `projects[].ref` | string (`1..256`, Git ref) | required | Git ref (for example `origin/develop`) whose commit supplies `.agents/coagent8.json`, `instructions`, optional `claude.settings` (`hooks` and `attribution` only) and optional `files`. |
-| `rootLimits` | object | defaults below | Shared budget for all delegated tasks under one `root_handle`; a calling agent cannot raise these. |
+| `rootLimits` | object | defaults below | Shared budget for all asynchronous tasks under one `root_handle`; a calling agent cannot raise these. |
 | `rootLimits.maxCalls` | integer `1..1000` | `64` | Total backend turns (first turns, fix rounds and loop reviews) in one root; subagents of agy are not counted. |
 | `rootLimits.maxConcurrent` | integer `1..64` | `8` | Tasks running simultaneously in one root. |
 | `rootLimits.maxChildren` | integer `1..256` | `16` | Tasks that may name one task as `parent_task`. |

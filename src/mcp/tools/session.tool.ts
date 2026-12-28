@@ -496,7 +496,7 @@ function rootReport(handle: unknown) {
         `- ${task.taskHandle}: ${task.state === 'unreadable' ? 'unreadable (its record cannot be read)' : task.state}${task.parentTask ? ` (parent ${task.parentTask})` : ''}`,
     ),
     '',
-    'Finished workers do not make the root accepted: check and review the work yourself.',
+    'Finished tasks do not make the root accepted: check and review the work yourself.',
   ];
   // The host's clock reading, with the Linux boot_id, is internal to the time accounting.
   const { hostClock: _hostClock, ...record } = root;

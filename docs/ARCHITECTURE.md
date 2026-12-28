@@ -111,23 +111,33 @@ The retired src/constants.ts forwarding module has no compatibility exemption.
 
 | Tool | Contract |
 | --- | --- |
-| consult | Plain second opinion; proposal required, optional `task_type` (`architecture`, `debug`, `implementation`), `context_files` (alias `file_paths`), `specific_questions` and `request_id` (async idempotency per workspace) |
-| review | Git review the reviewer reads itself (REVIEW-002, #282), partial coverage continued in further turns of the same session, `scope` (alias `target`), State Envelope and server-derived READY/BLOCKED/NOT_RUN (#284); approved `checks` run by the server first (REVIEW-003); `reviewer_checks` (`none` \| `run`, #296) and `request_id` (async idempotency per workspace) |
-| delegate | Host turn (after consent) that edits the work tree, with `task`, `scope`, `checks`, `request_id` (async idempotency per workspace), `root_handle` and `parent_task`; disjoint writers per work tree under a root budget; observed Git changes reported apart from the answer ([DELEGATE-001w](#write-delegation-delegate-001w)); returns a task handle at once, `wait` and caller wake-up, optional server-owned `loop` ([DELEGATE-001c](#asynchronous-delegation-and-caller-wake-up-delegate-001c)) |
+| consult | Plain second opinion; `task` required, optional `task_type` (`architecture`, `debug`, `implementation`), `context_files` and `specific_questions` |
+| review | Git review the reviewer reads itself (REVIEW-002, #282), partial coverage continued in further turns of the same session, `target`, optional `task` as focus, State Envelope and server-derived READY/BLOCKED/NOT_RUN (#284); approved `checks` run by the server first (REVIEW-003); `reviewer_checks` (`none` \| `run`, #296) |
+| delegate | Host turn (after consent) that edits the work tree, with `task`, `scope` and `checks`; disjoint writers per work tree under a root budget; observed Git changes reported apart from the answer ([DELEGATE-001w](#write-delegation-delegate-001w)); returns a task handle at once, `wait` and caller wake-up, optional server-owned `loop` ([DELEGATE-001c](#asynchronous-delegation-and-caller-wake-up-delegate-001c)) |
 | doctor | Default model view (cached): per backend its models, efforts, output prices, default and approval need; scope health: installation/auth/profile evidence, server version and runtime build (`version (short digest)`), runtime path, defaults, quotas |
-| session | Workspace-scoped list (`mine`), history or messages only (`from: start|end`, `cursor`, `limit`), a delegation's task record with a progress view (elapsed time against the budget; from a backward history scan of at most 4 pages of 50 events, redacted like diagnostics: the running tool matched by tool id, the latest 10 events and the last assistant text, redacted whole before its end is taken and omitted when only a fragment was read; for a running delegate the files changed so far, by Git status entries compared both ways with the status at its start plus committed paths when this server runs the task, else the uncommitted paths, no file content read, every Git read lock-free under one 5 s deadline; a part that cannot be read or established is `unavailable`), a root's limits and tasks, close (with optional `delete_history`), and `action: cancel` (#495, owner decision 2026-12-23), by exactly one handle: a known active or abandoned session turn with the async task it belongs to (`session_handle`), a single async task (`task_handle`), nothing running returns false, or every task of a root (`root_handle`, [parallel workers](#parallel-workers-159-to-162)); it reports the state each cancelled record then has (a root cancel for 30 tasks at most), `running` when no end is stored. A cancel that was carried out answers also when its wait ran out, and then releases no session turn; an error is for one that was refused or could not be tried, or a state that cannot be read or written. `action: send` hands a follow-up message to a running or ended task by its `task_handle`; a synchronous call leaves no task and is continued with its `session_handle`. A client's permission for `session` therefore covers cancelling work of any role, and `send` can start turns that edit files. A refused or failed call carries a typed code (`Error [CODE]`); reading a task is no failed call whatever its `state`; the answer is marked as an error only for an ended task that was interrupted, stopped at a rate limit or has an error as its result |
+| session | Workspace-scoped list (`mine`), history or messages only (`from: start|end`, `cursor`, `limit`), an async task's record with a progress view (elapsed time against the budget; from a backward history scan of at most 4 pages of 50 events, redacted like diagnostics: the running tool matched by tool id, the latest 10 events and the last assistant text, redacted whole before its end is taken and omitted when only a fragment was read; for a running delegate the files changed so far, by Git status entries compared both ways with the status at its start plus committed paths when this server runs the task, else the uncommitted paths, no file content read, every Git read lock-free under one 5 s deadline; a part that cannot be read or established is `unavailable`), a root's limits and tasks, close (with optional `delete_history`), and `action: cancel` (#495, owner decision 2026-12-23), by exactly one handle: a known active or abandoned session turn with the async task it belongs to (`session_handle`), a single async task (`task_handle`), nothing running returns false, or every task of a root (`root_handle`, [parallel workers](#parallel-workers-159-to-162)); it reports the state each cancelled record then has (a root cancel for 30 tasks at most), `running` when no end is stored. A cancel that was carried out answers also when its wait ran out, and then releases no session turn; an error is for one that was refused or could not be tried, or a state that cannot be read or written. `action: send` hands a follow-up message to a running or ended task by its `task_handle`; a synchronous call leaves no task and is continued with its `session_handle`. A client's permission for `session` therefore covers cancelling work of any role, and `send` can start turns that edit files. A refused or failed call carries a typed code (`Error [CODE]`); reading a task is no failed call whatever its `state`; the answer is marked as an error only for an ended task that was interrupted, stopped at a rate limit or has an error as its result |
 | issue | Fills in the GitHub bug report form link with a sanitized report (`include_doctor` default `true`, CLI versions only) and returns it for review; opens the browser only with `open_browser: true` (the CLI asks first on a terminal, or takes `--open`); does not submit it |
 
-Deprecated analyze/debug/implement and legacy run remain callable, unadvertised, as does, for one release, the tool `cancel`, which answers as `session` with `action: cancel`.
+consult, review and delegate take the request as `task` and share `request_id` (async idempotency per
+workspace), `root_handle`, `parent_task` and the execution parameters, each with one name, type and meaning
+(owner decision 2026-12-27, #505). `SHARED_PARAMETERS` in `src/mcp/schema.ts` declares them once: consult carries
+the full texts, and the other two point to it where that saves at least 30 bytes, since a client can load them without
+consult. The default mode is data of the role (`DEFAULT_MODES`) and stated
+in each tool's description. The old names `proposal` and `file_paths` (consult), `instructions` and
+`scope` (review) are renamed once, before validation (`src/mcp/old-names.ts`), for one release (`0.9.0`) and
+unadvertised; an old and a present name with different values are refused. No tool sets `readOnlyHint`: every turn runs
+on the host and nothing enforces reading only.
+Deprecated analyze/debug/implement and legacy run remain callable, unadvertised, as does, for one release (`0.9.0`), the tool `cancel`, which answers as `session` with `action: cancel`.
 Implement still means advice without edits, an instruction to the agent that is not enforced. Unknown arguments are rejected; there is
-no per-call history or session_mode argument today; delegation task records are read through `session`. Execution tools
+no per-call history or session_mode argument today; task records are read through `session`. Execution tools
 accept output_price_below ([price limit](#price-limit)).
 Client-independent discovery requires no installer or recognized client name.
 
 Synchronous execution results are one Markdown block plus isError, without outputSchema or
 structuredContent: answer or typed error/secured partial answer; backend, resolved
 model, duration, operation count and session state; review verdict when applicable;
-price evidence when the call set a price limit; warnings and fallback workspace. An asynchronous start returns structured data with the handles. Full doctor, session list/history and cancel, and
+price evidence when the call set a price limit; warnings and fallback workspace. One that stopped and whose
+session can continue says to call the tool again with its `session_handle`. An asynchronous start returns structured data with the handles. Full doctor, session list/history and cancel, and
 issue return structured data; session close is text-only.
 
 The footer duration (`durationMs` / `totalMs` in `ExecutionMeta`) reflects total elapsed
@@ -159,7 +169,8 @@ only at its end, so take it from `action: list` or use host request cancellation
 
 The source surface budget is 512 initialization characters and 7,700 model-visible
 tool-definition bytes (server icon excluded; owner decision 2026-10-21 for delegate,
-after 5,900 B on 2026-10-11 and 5,800 B on 2026-10-10); Codex loads definitions with every
+after 5,900 B on 2026-10-11 and 5,800 B on 2026-10-10; 7,326 used since most shared texts are
+pointers, #505); Codex loads definitions with every
 request, so each byte is paid per turn there. Hosts control ToolSearch, instruction
 visibility, UI rendering and cached schemas. A skill is not required for a plain call.
 
@@ -578,9 +589,9 @@ working changes allow, the prompt names the workspace's commands (`git --no-repl
 untracked files, or `git --no-replace-objects diff --cached`). The commands show every changed file;
 generated ones (lockfiles, source maps, `dist/`) are named as generated, for the reviewer to check
 that they agree with the rest of the change, and their contents bind working changes. The prompt always asks for a full, neutral review of every changed file; the caller's
-`instructions` add a focus to it and never narrow it, so a coordinator asking whether a fix closes a
+`task` adds a focus to it and never narrows it, so a coordinator asking whether a fix closes a
 finding still gets the whole change reviewed. Once the snapshot exists and before the turn, CoAgent8
-inspects up to 50 path-like words in the first 64 KiB of `instructions` (words are split at
+inspects up to 50 path-like words in the first 64 KiB of `task` (words are split at
 whitespace, so a path with a space is not recognized; up to 512 characters each, skipping URLs,
 `.env` files and paths in the reviewed diff) via async metadata probes under a 1 s overall deadline
 (`src/review/instruction-paths.ts`, rejecting Windows UNC/device paths after resolution,
@@ -680,7 +691,7 @@ judged, the earlier judged verdict (`BLOCKED` for `PARTIAL`) stands alongside th
 warning. `NOT_RUN` is never recorded as a completed review for repeat reuse, and the
 server-owned delegate loop treats it as a failed review round.
 A judged review (complete, untruncated envelope for the collected snapshot)
-without server `checks` stores its snapshot, scope, instructions hash, effective `reviewerChecks`,
+without server `checks` stores its snapshot, target, hash of the `task` (`instructionsHash`), effective `reviewerChecks`,
 model, effective reasoning effort (`null` when none applies or when the adapter
 folds effort into the model name via `effortReplacesModelSuffix`, as agy does;
 otherwise explicit or session-kept effort, else applicable
@@ -689,7 +700,7 @@ when present, else for Claude its inherited `CLAUDE_CODE_EFFORT_LEVEL` from the
 turn environment when present, which also applies instead of an effort Claude
 Code does not know, compared in lower case, #307), active project
 profile identity (when present, #335) and server verdict in its session record. A later request in the same workspace with the
-same snapshot, scope, instructions, effective `reviewerChecks`, resolved
+same snapshot, target, `task`, effective `reviewerChecks`, resolved
 backend, model, effective reasoning effort and project profile, while that
 session is live (2 h retention) and unless a message asked for the round (#494), starts no model turn, asks no consent and
 answers with a bounded reference to that session and its verdict; records
@@ -2268,7 +2279,7 @@ or queue is `session` with `action: send` (for a running or ended task of any ro
 `delegate` with `session_handle`, and cancel is `session` with `action: cancel`. Task records live in the [database](#where-the-state-is-kept)
 and carry `taskHandle`, `rootHandle`, optional `parentTask`, `depth`, `scope`, `sessionHandle`,
 actual backend and model, plus the continuation metadata added for `send` (`loop`, bounded
-`originalTask` up to 256 KiB: the task, the question of a consult or the instructions of a review,
+`originalTask` up to 256 KiB: the `task` of the call, for a consult with its files and questions,
 `reviewRequest` with the target and `reviewerChecks` of a review, delivered follow-up `messages` and
 not-yet-delivered `queuedMessages` up to 64 KiB each / 100 entries / 512 KiB combined with
 `originalTask`, opaque `messageRequests` keys per accepted `request_id`, `continues`, `continuedBy`,
@@ -2357,7 +2368,7 @@ stored, so a server that dies in it does not take the findings along.
 An ended `consult` goes on in its session through the async start of `consult`. An ended `review`
 gets a new round through the async start of `review`, with the recorded target, `reviewerChecks` and
 `checks`: the target is collected and the checks run again under the same consent rules, and the verdict comes from that
-round alone. The messages are part of the review instructions and so of the repeat check, so an unchanged tree is not
+round alone. The messages are part of the review request and so of the repeat check, so an unchanged tree is not
 answered with the old verdict. Nor does an equal review of another task answer for a round (`reviewAgain`): it did not
 check the findings this one passes on. A plain call that repeats a completed review starts no turn and has no
 task; its answer names the task of that review, if it was asynchronous and still holds its request, for a message. The reviewer also gets the results of the last round that judged
@@ -2416,8 +2427,8 @@ and continuation grace by matching `continuesTask` in the root reservation (star
 root with a warning if the earlier root was pruned, and refusing a cancelled root). Pre-change
 `delegate` records without `loop` continue with a warning (and refuse seeding if they lack stored
 task text). Roles and profiles per task belong to group 3 of the
-[0.8.0 plan](ROADMAP.md#080-plan). `mode: "sync"` has no task, so it refuses `root_handle`,
-`parent_task` and the continuation of a session in a root.
+[0.8.0 plan](ROADMAP.md#080-plan). `mode: "sync"` has no task, so it refuses `root_handle`
+and `parent_task`, and for `delegate` also the continuation of a session in a root.
 
 **Writer ownership.** A scope becomes a claim: repository-relative paths, following the
 symbolic links that exist at the start, refused when they leave the repository or enter
@@ -2442,7 +2453,7 @@ writer of a claim is left, so one still running can name it; a writer that ended
 started is not its peer. The comparison covers the task's own workspace, so a worker in a subfolder
 does not see changes outside it. A check a worker runs sees the half-finished work of the others.
 
-**Root.** `delegate` starts a root, unless `root_handle` names one or a root holds its `parent_task` or
+**Root.** An asynchronous `delegate`, `consult` or `review` starts a root, unless `root_handle` names one or a root holds its `parent_task` or
 `session_handle`. Its record is in the database. The limits are `rootLimits` of the user's
 configuration when the root is created: `maxCalls` 64 (first turns, every later backend turn of a loop
 and agy's recovery turn), `maxConcurrent` 8 (owner decision 2026-11-06, with `maxCalls`), `maxChildren`
@@ -2934,6 +2945,7 @@ only with a new owner decision; details and evidence remain in Git history.
 | 2026-12-02 | Owner request (#294): a backend's default reasoning effort is a CoAgent8 setting, `backends.<id>.defaultEffort` (`none` to `max`) in config.json. A turn without an explicit or session `reasoning_effort` uses it ahead of the CLI's own default, governed by the user's model rules like an explicit effort (also in price-limited selection and in doctor's approval view); without either, the CLI default runs exactly as before; an effort the CLI's catalog does not list for the model is left out with a warning instead of failing the turn; agy, whose models carry the effort in their name, ignores it. Manage Model Approvals' "Set as Default" offers it for models with an optional effort, with "CLI default" to remove it. |
 | 2026-12-23 | Owner decision (#335): CoAgent8 may load project instructions and Claude Code hooks (`hooks` and `attribution` only, with hooks validated for structure and restricted to `command` hooks) per project when opted in by the user's `config.json` (`projects`), matched by Git common directory and read strictly from the pinned `ref` commit's `.agents/coagent8.json`, failing closed (`POLICY_DENIED`) on any unreadable configured `root` or invalid matching profile. Claude Code receives non-empty fresh-thread instructions via `--append-system-prompt-file` and hooks/attribution via `--settings <file>` (2.1.354, 2026-12-23); Codex and agy receive delimited prompt instructions (`'prompt'`, since `codex-cli 0.180.0-alpha.5` let `thread/start` developer instructions outrank a later replacement, probe of 2026-12-23) with hooks off; and resumed sessions across all backends receive missing, updated or cleared instructions before the task text via `projectInstructionsHash`. Guards stop mistakes and are no sandbox. |
 | 2026-12-23 | Owner decision (#341): the user decides whether a line of a backend turn's event stream is bounded and by how much: `limits.maxEventLineMiB` (`1..511`, default 16, `null` for no bound) in config.json only, never a tool argument. Non-turn reads keep 512 KiB. |
+| 2026-12-27 | Owner decision (#505): consult, review and delegate take the same parameters: the request is `task`, the Git range of a review is `target`, and `request_id`, `root_handle` and `parent_task` work for every role. The old names work for one more release (`0.9.0`), unadvertised. A synchronous call that stopped says how its session goes on, when it can, and no tool claims `readOnlyHint`. |
 
 ## Known limitations
 

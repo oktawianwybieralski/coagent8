@@ -72,7 +72,7 @@ async function connect(answer) {
   await server.connect(serverTransport);
   await client.connect(clientTransport);
   const consult = async () =>
-    readResult(await client.callTool({ name: 'consult', arguments: { proposal: 'Question?', workspace_path: tempDir } }));
+    readResult(await client.callTool({ name: 'consult', arguments: { task: 'Question?', workspace_path: tempDir } }));
   return { client, server, asked, consult, close: async () => (await client.close(), await server.close()) };
 }
 

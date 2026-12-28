@@ -62,7 +62,7 @@ const newRepo = () => changedRepo(path.join(tempDir, `repo-${++repos}`));
 async function review(repo, args = {}, options = approve) {
   const started = await handleReview(
     'review',
-    { instructions: 'Check the constant.', backend: 'codex', mode: 'async', ...args },
+    { task: 'Check the constant.', backend: 'codex', mode: 'async', ...args },
     repo,
     null,
     null,
@@ -202,7 +202,7 @@ for (const [name, answer] of [
 
 test('the recorded target and reviewer_checks are used, not the defaults', async () => {
   const repo = newRepo();
-  const first = await finishedTask(await review(repo, { scope: 'HEAD', reviewer_checks: 'run' }));
+  const first = await finishedTask(await review(repo, { target: 'HEAD', reviewer_checks: 'run' }));
   assert.deepEqual(first.reviewRequest, { target: 'HEAD', reviewerChecks: 'run' });
   const firstPrompt = lastTurn('codex').prompt;
   await sent(first, repo, 'Go on');
@@ -322,7 +322,7 @@ test('a record without its request is refused with the way out', async () => {
 
 test('a review without instructions gets a round too; its request is hidden and removed with the history', async () => {
   const repo = newRepo();
-  const first = await finishedTask(await review(repo, { instructions: undefined }));
+  const first = await finishedTask(await review(repo, { task: undefined }));
   const next = await sent(first, repo, 'Only this message');
   assert.equal(next.state, 'completed', next.result.text);
   assert.ok(lastTurn('codex').prompt.includes('Only this message'));

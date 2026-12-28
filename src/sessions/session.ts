@@ -47,7 +47,7 @@ export function rateLimitRetentionDeadlineMs(anchorMs: number, resumeAfter: stri
   return Math.max(anchorMs, boundedResumeMs) + DEFAULT_SESSION_TTL_MS;
 }
 /**
- * Normalizes review instructions (trimmed; absent and empty are identical) and returns their
+ * Normalizes the `task` of a review (trimmed; absent and empty are identical) and returns their
  * SHA-256 hex digest (`#268`).
  */
 export function hashReviewInstructions(instructions?: string | null): string {

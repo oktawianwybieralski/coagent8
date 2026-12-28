@@ -55,7 +55,7 @@ test('MCP stdio reviews uncommitted changes past a 4 MiB index listing as READY 
   });
   connection.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
   const review = () =>
-    connection.request('tools/call', { name: 'review', arguments: { scope: 'uncommitted', backend: 'codex', workspace_path: dir } });
+    connection.request('tools/call', { name: 'review', arguments: { target: 'uncommitted', backend: 'codex', workspace_path: dir } });
   const turns = () => fs.readFileSync(turnLog, 'utf8').trim().split('\n').length;
 
   const ready = await review();

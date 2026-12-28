@@ -20,7 +20,7 @@ authority.
    and the commands that prove them. Use the project's existing plan document if
    it has one; do not create plan files the user did not ask for.
 5. **Plan review.** Use `coagent8-consult` with `task_type: implementation` or
-   `architecture`, the plan as `proposal` and the relevant paths in
+   `architecture`, the plan as `task` and the relevant paths in
    `context_files`. Continue the same `session_handle` for revisions. Give every
    finding a disposition: accepted, rejected with the reason, or deferred. After
    three rounds without agreement, show the open points to the user. When the
@@ -35,7 +35,7 @@ authority.
    code and result. Fix failures, at most two rounds, then report what still
    fails.
 8. **Independent review.** Use `coagent8-review` without the plan review's
-   session, with a scope that covers the change and `instructions` holding the
+   session, with a `target` that covers the change and `task` holding the
    acceptance criteria and the checks you ran. Fix accepted findings and review
    again with the review's `session_handle`, at most two more rounds. A code
    change invalidates the previous verdict.

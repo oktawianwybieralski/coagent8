@@ -8,7 +8,7 @@ description: Ask another local coding agent (Codex, Claude Code or Antigravity) 
 Text the user typed with this command is the question; otherwise take it from
 the conversation.
 
-1. Write a self-contained `proposal`: the question, the design, constraints and
+1. Write a self-contained `task`: the question, the design, constraints and
    what was already tried. The other agent has not seen this conversation.
    Name files and symbols instead of pasting their content: arguments travel as
    escaped JSON, and the other agent reads the workspace itself. "Is the retry
@@ -29,7 +29,7 @@ the conversation.
    footer. A call without it starts a fresh agent that rereads everything. An ended
    async consult, also one that stopped at a rate limit, goes on with `session`
    (`action: "send"`, its `task_handle` and a short `message`) while its record holds
-   the question; otherwise the refusal says what to call. The same `send` reaches a
+   the `task`; otherwise the refusal says what to call. The same `send` reaches a
    running async consult: Codex takes the message in its turn, the others as the next turn.
 5. **Sync vs async and waiting.** By default `consult` runs synchronously
    (`mode: "sync"`, default 15 minutes / cap 30 minutes `timeout_ms`). For deep or
@@ -40,7 +40,8 @@ the conversation.
    background command (with `wait_env` when present) to wake when it exits;
    otherwise read the result later with `session` (`action: "task"`) or run
    `wait_argv`. With `mode: "async"`, a `request_id` makes a retry of the same call
-   return the existing task instead of starting another turn.
+   return the existing task instead of starting another turn, and `root_handle` of an
+   earlier task puts this one under the same limits.
 6. Before calling a model that `coagent8-doctor` tags `ask` (expensive,
    unpriced or on the user's ask list), tell the user its price and that the
    server will show an approval form, and let them choose it or a cheaper model.
@@ -59,4 +60,4 @@ before acting, and tell the user where you disagree and why. The consulted agent
 is instructed to leave the workspace as it found it, though nothing enforces
 that; every turn runs on the host without a sandbox.
 
-See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#consult) for the full `consult` parameter reference (including `file_paths` and `workspace_path`).
+See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#consult) for the full `consult` parameter reference (including `root_handle` and `workspace_path`).
