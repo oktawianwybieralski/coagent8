@@ -153,8 +153,9 @@ downloads or stores CLI binaries; every CLI stays in its vendor's location.
 
 Installer, sign-in and removal commands are typed into a terminal without
 running them: press Enter there, then choose **Check Now** (or **Reload
-Window** if an installer changed PATH). Sign-in is read from each CLI's own
-silent check; it never starts a login or a model turn.
+Window** if an installer changed PATH). Google can ask you to confirm the
+sign-in on your phone; until then `agy` is not signed in. Sign-in is read
+from each CLI's own silent check; it never starts a login or a model turn.
 
 **Uninstall VS Code Extension** opens the extension's page, where VS Code's own
 **Uninstall** and **Restart Extensions** remove it from every running extension
