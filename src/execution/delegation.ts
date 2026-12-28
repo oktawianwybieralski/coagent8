@@ -4,7 +4,7 @@
  *
  * @remarks
  * The order is: Git work tree check, writer slot, snapshot, turns, snapshot, release. The slot
- * is taken before the approval of checks or a model and before session acquisition, so a second
+ * is taken before the approval of checks or a model and before session acquisition, so an overlapping
  * writer is refused before it asks for either approval. The second snapshot runs after failed, cancelled and timed-out turns
  * too, with its own Git deadlines instead of the call's spent budget; a failed snapshot is
  * reported in the result instead of replacing it, and so is a failed release.
@@ -102,7 +102,7 @@ export const UNCONFIRMED_WORKER_TREE =
  * Runs one delegated write turn.
  * @param scope - Normalized workspace-relative scope entries; empty means the whole workspace.
  * @returns The turn's result with the observed changes.
- * @throws `INPUT_LIMIT` outside a Git work tree, `SESSION_BUSY` while another writer holds the
+ * @throws `INPUT_LIMIT` outside a Git work tree, `SESSION_BUSY` while an overlapping writer holds the
  * workspace, and every refusal `executeTask` raises before a turn starts.
  */
 export async function executeDelegation(
@@ -646,7 +646,7 @@ export interface RootCancellation {
   tasks: { taskHandle: string; entry?: RootTask }[];
   /** Reached tasks that ended within the wait, in whatever state; a refunded start is no task that ended. */
   ended: string[];
-  /** Reached tasks still running when the wait ended. */
+  /** Reached tasks of a live server that the root still held open, or whose record was `running`, when the wait ended. */
   running: string[];
   /** Reached tasks whose server process died while their turn may have run: on POSIX a guard normally ends them some seconds after it. */
   interrupted: string[];

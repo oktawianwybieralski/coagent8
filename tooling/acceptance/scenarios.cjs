@@ -7,8 +7,8 @@
  * server behavior, never the wording of a model's answer beyond a nonce it is asked to
  * repeat. A review's verdict is recorded, not asserted: transport smoke does not prove
  * detection of the seeded defect, and the gate semantics have their own fixture tests.
- * A scenario whose precondition was not observed (a turn that finished before it could be
- * cancelled, a deadline the turn beat) is NOT_RUN, never PASS.
+ * A scenario whose precondition was not observed (a turn that ended before the backend reported
+ * work, a deadline the turn beat) is NOT_RUN, never PASS. A later end before the cancel fails.
  */
 const fs = require('node:fs');
 const path = require('node:path');

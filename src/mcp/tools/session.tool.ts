@@ -509,7 +509,7 @@ function rootReport(handle: unknown) {
 /** Tasks listed with their states in the answer of a root cancel. */
 const CANCEL_LISTED_TASKS = 30;
 
-/** A cancelled task and the state its record has afterwards. */
+/** A task that a cancel reached and its state afterwards. */
 export interface CancelledTask {
   taskHandle: string;
   state: ReturnType<typeof rootTaskState>;
@@ -564,7 +564,7 @@ function observedCancel(result: { cancelled: boolean; message: string }, subject
 /**
  * Cancels the active turn of a session or running background task owned by this CoAgent8 server
  * process (`activePid`), cancels a root, or reclaims a stale turn lease from a dead server process.
- * The answer gives the state each cancelled record has afterwards, so it can still be `running`.
+ * The answer gives states read afterwards, a root cancel for 30 tasks at most; one can still be `running`.
  * @throws Only for a cancel that was refused, or whose state cannot be read or written; an end that
  * was not observed within the wait is an answer.
  */
