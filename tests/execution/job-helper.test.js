@@ -6,8 +6,16 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
-const { jobHelperPath, jobTreeEnded, locateJobHelper, parseJobStatus } = require('../../src/execution/job-helper.ts');
-const { activeProcesses, runCommand, withRequiredJobHelper } = require('../../src/execution/process.ts');
+const {
+  assertJobHelper,
+  jobHelperDisappeared,
+  jobHelperPath,
+  jobHelperProblem,
+  jobTreeEnded,
+  locateJobHelper,
+  parseJobStatus,
+} = require('../../src/execution/job-helper.ts');
+const { activeProcesses, assertRequiredJobHelper, runCommand, withRequiredJobHelper } = require('../../src/execution/process.ts');
 
 // WINDOWS-001: the helper is built by CI on Windows and by `cargo build --release` locally.
 // The helper starts children with CREATE_NO_WINDOW and is started hidden, so no window can open.
@@ -81,6 +89,97 @@ test('the helper is found in the package or a source checkout, never outside the
 
   // A module elsewhere has no package root to look in.
   assert.equal(locateJobHelper(path.join(root, checkout, 'scripts'), 'x64'), undefined);
+});
+
+// #411: each way back was observed to write the file again, or names the step for when it does not.
+test('the message names the cause, the antivirus program and the way back for where the server runs', t => {
+  const home = path.join(os.tmpdir(), 'synthetic home');
+  const start =
+    'The Windows job helper coagent8-job.exe is missing or was changed. An antivirus program may have removed or blocked it. ' +
+    'Look in its protection history, then restore or allow the file. ';
+  const problem = (...parts) => jobHelperProblem(undefined, path.join(home, ...parts));
+  assert.equal(
+    problem('node_modules', 'coagent8', 'dist'),
+    `${start}Otherwise reinstall CoAgent8 and restart the client.`,
+    'an installed package, which repair does not write',
+  );
+  assert.equal(
+    problem('.coagent8', 'runtime', 'a'.repeat(64)),
+    `${start}Otherwise run \`npx -y coagent8 repair\` and restart the client. If the file is still missing, run \`npm install -g coagent8\`, then \`coagent8 repair\`.`,
+    'a registered runtime copy',
+  );
+  assert.equal(
+    problem('_npx', '0123abcd', 'node_modules', 'coagent8', 'dist'),
+    `${start}Otherwise delete CoAgent8's folder under \`_npx\` in the npm cache, so that npx downloads it again, and restart the client.`,
+    'a package that npx would not download again',
+  );
+  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-checkout-'));
+  t.after(() => fs.rmSync(checkout, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ name: 'coagent8' }));
+  fs.mkdirSync(path.join(checkout, 'native', 'coagent8-job'), { recursive: true });
+  fs.writeFileSync(path.join(checkout, 'native', 'coagent8-job', 'Cargo.toml'), '');
+  assert.equal(
+    jobHelperProblem(undefined, path.join(checkout, 'src', 'execution')),
+    `${start}Otherwise run \`cargo build --release\` in native/coagent8-job.`,
+  );
+  assert.match(jobHelperProblem('disappeared', home), /^The Windows job helper coagent8-job\.exe disappeared\. An antivirus program may/);
+});
+
+/** A clock that only its own waits advance, and the waits it saw. */
+function fakeTime() {
+  let now = 0;
+  const waits = [];
+  return {
+    waits,
+    clock: () => now,
+    sleep: async ms => {
+      waits.push(ms);
+      now += ms;
+    },
+  };
+}
+const waited = time => time.waits.reduce((sum, ms) => sum + ms, 0);
+
+test('a helper that is gone is reported at once, and one that goes shortly after within the wait', async () => {
+  const gone = fakeTime();
+  assert.equal(await jobHelperDisappeared(3000, { ...gone, locate: () => undefined }), true);
+  assert.deepEqual(gone.waits, []);
+
+  const later = fakeTime();
+  assert.equal(await jobHelperDisappeared(3000, { ...later, locate: () => (later.clock() < 500 ? 'helper' : undefined) }), true);
+  assert.equal(waited(later), 500);
+});
+
+test('the wait for a helper that stays ends at 2 s, or sooner with the teardown allowance', async () => {
+  for (const [allowance, expected] of [
+    [3000, 2000],
+    [250, 250],
+    [0, 0],
+    [-5, 0],
+  ]) {
+    const time = fakeTime();
+    assert.equal(await jobHelperDisappeared(allowance, { ...time, locate: () => 'helper' }), false);
+    assert.equal(waited(time), expected, `allowance ${allowance}`);
+  }
+});
+
+test('a caller that requires the helper fails once it is gone, and no one else does', async () => {
+  assert.doesNotThrow(() => assertRequiredJobHelper());
+  await withRequiredJobHelper(
+    async () => assert.doesNotThrow(() => assertRequiredJobHelper()),
+    () => {},
+    () => 'helper',
+  );
+  await withRequiredJobHelper(
+    async () =>
+      assert.throws(() => assertRequiredJobHelper(), { code: 'SANDBOX_UNAVAILABLE', message: /antivirus program may have removed/ }),
+    () => {},
+    () => undefined,
+  );
+});
+
+test('a role is not refused for a helper that is there', { skip }, () => {
+  assert.doesNotThrow(() => assertJobHelper('consult'));
 });
 
 test('a launch inside a writer that finds no helper fails instead of starting uncontained', async t => {

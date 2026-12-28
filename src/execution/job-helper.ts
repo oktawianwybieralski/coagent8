@@ -1,5 +1,5 @@
 /**
- * Locates the Windows job helper and reads its status line (WINDOWS-001).
+ * Locates the Windows job helper, says why it is unavailable and reads its status line (WINDOWS-001).
  *
  * @packageDocumentation
  */
@@ -7,7 +7,9 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ExecutionError } from '../contracts/index.js';
+import { performance } from 'node:perf_hooks';
+import { setTimeout as delay } from 'node:timers/promises';
+import { ToolError, type ExecutionError, type MonotonicClock } from '../contracts/index.js';
 
 /** Package name that identifies a source checkout of this project. */
 const PACKAGE_NAME = 'coagent8';
@@ -26,6 +28,18 @@ function isSourceCheckout(root: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** The source checkout whose `dist` or `src/execution` holds a module, or `undefined`. */
+function checkoutRoot(moduleDir: string): string | undefined {
+  const parent = path.dirname(moduleDir);
+  const root =
+    path.basename(moduleDir) === 'dist'
+      ? parent
+      : path.basename(moduleDir) === 'execution' && path.basename(parent) === 'src'
+        ? path.dirname(parent)
+        : undefined;
+  return root && isSourceCheckout(root) ? root : undefined;
 }
 
 /**
@@ -57,14 +71,8 @@ export function locateJobHelper(
     if ((err as NodeJS.ErrnoException).code) return undefined;
     throw err;
   }
-  const parent = path.dirname(moduleDir);
-  const root =
-    path.basename(moduleDir) === 'dist'
-      ? parent
-      : path.basename(moduleDir) === 'execution' && path.basename(parent) === 'src'
-        ? path.dirname(parent)
-        : undefined;
-  if (!root || !isSourceCheckout(root)) return undefined;
+  const root = checkoutRoot(moduleDir);
+  if (!root) return undefined;
   const built = path.join(root, 'native', 'coagent8-job', 'target', 'release', 'coagent8-job.exe');
   return isFile(built) ? built : undefined;
 }
@@ -78,6 +86,73 @@ export function locateJobHelper(
  */
 export function jobHelperPath(): string | undefined {
   return process.platform === 'win32' ? locateJobHelper(__dirname) : undefined;
+}
+
+/**
+ * The way to get the file back when it cannot be restored, which depends on where the server runs.
+ * @remarks Observed with npm 11.17.0 on Windows (2026-12-28): a global install of the same
+ * version writes a deleted file again, a new `npx` run does not. `coagent8 repair` copies the
+ * helper beside a runtime copy from the package it runs from, and nothing when that has none.
+ */
+function jobHelperReinstall(moduleDir: string): string {
+  if (checkoutRoot(moduleDir)) return 'Otherwise run `cargo build --release` in native/coagent8-job.';
+  const parent = path.dirname(moduleDir);
+  // `<home>/.coagent8/runtime/<sha256>`: the copy that setup registers with the clients.
+  if (path.basename(parent) === 'runtime' && path.basename(path.dirname(parent)) === '.coagent8') {
+    return 'Otherwise run `npx -y coagent8 repair` and restart the client. If the file is still missing, run `npm install -g coagent8`, then `coagent8 repair`.';
+  }
+  if (moduleDir.split(path.sep).includes('_npx')) {
+    return "Otherwise delete CoAgent8's folder under `_npx` in the npm cache, so that npx downloads it again, and restart the client.";
+  }
+  return 'Otherwise reinstall CoAgent8 and restart the client.';
+}
+
+/**
+ * What every message about an unavailable helper says: the cause and what the user can do.
+ * @param what - What happened to the file, as far as it is known.
+ * @param moduleDir - Directory of the running bundle or source module.
+ * @returns Whole sentences.
+ */
+export function jobHelperProblem(what = 'is missing or was changed', moduleDir: string = __dirname): string {
+  return `The Windows job helper coagent8-job.exe ${what}. An antivirus program may have removed or blocked it. Look in its protection history, then restore or allow the file. ${jobHelperReinstall(moduleDir)}`;
+}
+
+/**
+ * Refuses a role before its work starts when Windows has no usable helper.
+ * @throws `SANDBOX_UNAVAILABLE`.
+ */
+export function assertJobHelper(role: string): void {
+  if (process.platform === 'win32' && !jobHelperPath()) {
+    throw new ToolError('SANDBOX_UNAVAILABLE', `${role} cannot run. ${jobHelperProblem()}`);
+  }
+}
+
+/**
+ * Longest wait for a file that goes shortly after its process. It stays within the 3 s teardown
+ * allowance of a call and leaves a second of it for the rest of the turn; how long an antivirus
+ * program takes is not measured.
+ */
+const RECHECK_MS = 2000;
+const RECHECK_POLL_MS = 100;
+
+/**
+ * Whether the helper can no longer be located, looking again for a short time.
+ * @param allowanceMs - What the call still has for teardown.
+ * @param options - The lookup, clock and wait; replaceable by tests.
+ * @returns False when the helper is still there after the wait.
+ */
+export async function jobHelperDisappeared(
+  allowanceMs: number,
+  options: { locate?: () => string | undefined; clock?: MonotonicClock; sleep?: (ms: number) => Promise<unknown> } = {},
+): Promise<boolean> {
+  const { locate = jobHelperPath, clock = () => performance.now(), sleep = delay } = options;
+  const deadline = clock() + Math.min(RECHECK_MS, Math.max(0, allowanceMs));
+  while (locate()) {
+    const left = deadline - clock();
+    if (left <= 0) return false;
+    await sleep(Math.min(RECHECK_POLL_MS, left));
+  }
+  return true;
 }
 
 /**

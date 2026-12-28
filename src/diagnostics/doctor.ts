@@ -20,7 +20,7 @@ import {
 } from '../models/selection.js';
 import { findCatalogEntry } from '../models/catalog.js';
 import { selectModel } from '../execution/selection.js';
-import { jobHelperPath } from '../execution/job-helper.js';
+import { jobHelperPath, jobHelperProblem } from '../execution/job-helper.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { isPriceListStale, readPrices, type PriceList } from '../models/prices.js';
 import { decideConsent, type ConsentBasis, type GovernanceSettings } from '../models/governance.js';
@@ -653,9 +653,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         ...configNotes,
         ...observerNotes,
         ...(jobHelperState === 'unavailable'
-          ? [
-              'The Windows job helper is missing or failed its digest check, so delegate refuses to run and a cancelled turn can leave processes behind. Reinstall CoAgent8.',
-            ]
+          ? [`${jobHelperProblem()} Until it is back, consult, review and delegate refuse to run.`]
           : []),
       ],
       ...(jobHelperState ? { windowsJobHelper: jobHelperState } : {}),

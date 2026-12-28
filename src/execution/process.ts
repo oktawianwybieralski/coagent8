@@ -40,7 +40,7 @@ import type { Duplex } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as delay } from 'node:timers/promises';
 import { resolveCliCommand } from './cli-resolver.js';
-import { jobHelperPath, jobTreeEnded, parseJobStatus } from './job-helper.js';
+import { jobHelperPath, jobHelperProblem, jobTreeEnded, parseJobStatus } from './job-helper.js';
 import { createLineDecoder, truncateToByteLength } from './runtime/stream.js';
 import { GUARD_DESCRIPTOR, PROGRAM_STDERR_DESCRIPTOR, guardedCommand, guardedStartFailure } from './runtime/server-death-guard.js';
 import {
@@ -50,7 +50,7 @@ import {
   type ExecutionError,
   type TerminalStatus,
 } from '../contracts/index.js';
-import { errorCodeOf, terminalStatusOf } from '../contracts/index.js';
+import { ToolError, errorCodeOf, terminalStatusOf } from '../contracts/index.js';
 import { redactDiagnostic } from '../security/redaction.js';
 
 /** Default buffer ceiling per output channel (stdout/stderr) in bytes (512 KiB). */
@@ -124,6 +124,21 @@ export function withRequiredJobHelper<T>(
   locate: () => string | undefined = jobHelperPath,
 ): Promise<T> {
   return requiredJobHelper.run({ locate, onTreeUnconfirmed }, run);
+}
+
+/** The refusal of a launch, or of a read through one, that finds no helper. */
+function missingHelperMessage(): string {
+  return `The program was not started. ${jobHelperProblem()}`;
+}
+
+/**
+ * Fails a caller that needs the helper and can no longer locate it. A read whose processes were
+ * refused answers like a CLI that says nothing; this tells the two apart.
+ * @throws `SANDBOX_UNAVAILABLE`.
+ */
+export function assertRequiredJobHelper(): void {
+  const required = requiredJobHelper.getStore();
+  if (required && !required.locate()) throw new ToolError('SANDBOX_UNAVAILABLE', missingHelperMessage());
 }
 
 /** Whether the caller already runs inside a required job helper, whose observer must stay in place. */
@@ -481,9 +496,7 @@ export function runCommand(command: string, args: string[], options: RunCommandO
   const requiredHelper = requiredJobHelper.getStore();
   const helper = requiredHelper ? requiredHelper.locate() : jobHelperPath();
   if (requiredHelper && !helper) {
-    return Promise.resolve(
-      refusal('SANDBOX_UNAVAILABLE', 'The Windows job helper is missing or failed its digest check; the writer was not started.'),
-    );
+    return Promise.resolve(refusal('SANDBOX_UNAVAILABLE', missingHelperMessage()));
   }
   const startObserver = process.platform === 'win32' ? undefined : workerStartObserver.getStore();
   try {

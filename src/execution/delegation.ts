@@ -35,7 +35,7 @@ import { cancelSession, getSession } from '../sessions/session.js';
 import { sweepAsHousekeeping } from '../sessions/record-sweep.js';
 import { acquireWriterLease } from '../sessions/writer.js';
 import { createExecutionBudget } from './runtime/budget.js';
-import { jobHelperPath } from './job-helper.js';
+import { assertJobHelper } from './job-helper.js';
 import { withRequiredJobHelper, withWorkerGroups } from './process.js';
 import {
   claimTaskRequest,
@@ -154,12 +154,8 @@ export async function executeDelegation(
     ...taskOptions
   } = options;
   // A writer's descendants must end with its run; without the helper they could keep writing.
-  if (process.platform === 'win32' && !jobHelperPath()) {
-    throw new ToolError(
-      'SANDBOX_UNAVAILABLE',
-      'delegate needs the Windows job helper, which is missing or failed its digest check. Reinstall CoAgent8; in a source checkout run cargo build --release in native/coagent8-job.',
-    );
-  }
+  // Also checked here: the writer is taken and the user asked before the first turn checks.
+  assertJobHelper('delegate');
   const repo = await readWorkspaceRepository(cwd, options.context).catch(err => {
     if (err instanceof ToolError && ['ABORTED', 'TIMEOUT'].includes(err.code)) throw err;
     throw new ToolError('INPUT_LIMIT', 'delegate needs a Git work tree, so the server can report what changed; run it in a repository.');
