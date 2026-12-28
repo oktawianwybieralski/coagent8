@@ -26,7 +26,7 @@ the user's authority; the delegated agent never does.
 5. **Model.** Leave `backend`, `model` and `reasoning_effort` unset unless the
    user named one or a price limit. The approval rules of `coagent8-consult`
    apply unchanged: the server asks the user for expensive or unpriced models.
-6. **Sync vs async and waiting.** Async (`mode: "async"`) is the default: the call
+6. **Waiting.** `delegate` runs in the background: the call
    returns `task_handle`, `session_handle`, `budget` and `wait_argv` as soon as the
    agent runs, and it goes on after the call. By default an async turn has a
    60-minute budget up to 4 hours (`14,400,000` ms), bounded by the root's remaining
@@ -34,10 +34,14 @@ the user's authority; the delegated agent never does.
    keeps the 15-minute default / 30-minute cap (both configurable under `limits` in
    `config.json`). With `wakeup: background_wait`, start `wait_argv` verbatim as a
    background command (with `wait_env` when present): you are woken when it exits,
-   and its output is the result. With `wakeup: none`, read it later with the
-   `session` tool, action `task`, or run `wait_argv`. Do not edit this work tree
+   and its output is the result. With `wakeup: none`, run `wait_argv` now in the
+   foreground (with `wait_env` when present) and wait for its end: it prints the result.
+   When your shell ends it early, the agent goes on: run it again. When it gives no
+   result, read it with the `session` tool, action `task`. Do not edit this work tree
    meanwhile. `session` with `action: cancel` and the `session_handle` stops the agent; stopping the wait
-   does not. Pass `mode: "sync"` only when you would wait anyway.
+   does not. Pass `mode: "sync"` only for a small change when you have no shell for
+   `wait_argv` or need the result in the call itself; it is refused with the
+   `session_handle` of a background task.
 7. **Read the result.** The agent's report comes first, then the block
    "Observed by CoAgent8", which the server read from Git before and after the
    turn. Trust the block over the report for tracked and untracked files;
@@ -79,10 +83,10 @@ a turn needed the user's approval: the change stays for you.
 **Parallel agents.** Several agents can work at once when their `scope`s do not
 overlap; an overlapping start is refused with `SESSION_BUSY`, also from another
 client. No `scope` or `loop: true` takes the whole work tree. Pass the first
-result's `root_handle` to each further delegate, or consult and review with `mode: "async"`, so they share the user's limits
+result's `root_handle` to each further delegate, consult or review, so they share the user's limits
 (`ROOT_LIMIT` when one is reached: wait, or ask the user; you cannot raise it) and
 `session` with `action: cancel` and `root_handle` stops them all. `session` with `action: root` shows them.
-Start one wait per task. Split only work that does not touch the same files: a scope
+Start one wait per task, with `wakeup: none` only after the last start. Split only work that does not touch the same files: a scope
 is checked at the start and observed at the end, not enforced, so read each result's
 warnings. A note that another worker held a path means either may have changed it.
 Each agent's own checks see the others' half-finished work, so run the checks and

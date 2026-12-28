@@ -7,7 +7,9 @@ import { ToolError, type TaskExecutionResult, type TaskRole } from '../../contra
 import { DEFAULT_MODES, type ExecutionMode } from '../../execution/task.js';
 import { getDataDir, getRuntimePath } from '../../paths.js';
 import type { DelegationTask } from '../../sessions/task-record.js';
-import { endNotesPath, isTaskFinished } from '../../sessions/tasks.js';
+import { findRootOfSession } from '../../sessions/roots.js';
+import { endNotesPath, holdsTaskRequest, isTaskFinished, readTask } from '../../sessions/tasks.js';
+import { canonicalPath } from '../../workspace/identity.js';
 import { formatExecutionResult, TIMEOUT_BOUND_LABELS } from '../result.js';
 
 /** Clients observed to start a new agent turn when a background command exits (`DELEGATE-001a`). */
@@ -44,6 +46,33 @@ export function requestedPlace(
     throw new ToolError('INPUT_LIMIT', 'root_handle and parent_task need mode: async.');
   }
   return { ...(handle ? { handle } : {}), ...(parentTask ? { parentTask } : {}) };
+}
+
+/**
+ * Refuses a synchronous call in a session that belongs to a root: it has no task, so the root could neither
+ * count nor stop it.
+ * @param role - Role whose turn the call starts.
+ * @param workspace - Workspace of the call; a task of another one is not named.
+ * @throws `INPUT_LIMIT` that names the calls which go on in the session, and `PROTOCOL_ERROR` when only a
+ * damaged root could hold it.
+ */
+export function assertSessionTakesMode(mode: ExecutionMode, role: TaskRole, sessionHandle: string | undefined, workspace: string): void {
+  const handle = sessionHandle?.trim();
+  if (mode === 'async' || !handle) return;
+  const root = findRootOfSession(handle);
+  if (!root) return;
+  // A session of a loop's reviewer is in the root too, but a message to that task goes to its worker.
+  const entry = root.tasks.findLast(task => task.sessionHandle === handle);
+  const stored = entry ? readTask(entry.taskHandle) : null;
+  const task = stored && canonicalPath(stored.workspace) === canonicalPath(workspace) ? stored : null;
+  const taskRole = task ? (task.role ?? 'delegate') : role;
+  // Only delegate continues a session of delegate, and it continues no other.
+  const tool = (taskRole === 'delegate') === (role === 'delegate') ? role : taskRole;
+  const send = task && holdsTaskRequest(task) ? `, or call session with action "send", task_handle=${task.taskHandle} and a message` : '';
+  throw new ToolError(
+    'INPUT_LIMIT',
+    `This session belongs to a root, which cannot count or stop a synchronous call. Call ${tool} with mode: async and this session_handle${send}. No turn started.`,
+  );
 }
 
 /**
@@ -122,7 +151,7 @@ export function formatTaskStarted(
         ? 'Read the result with the session tool, action task.'
         : wakeup === 'background_wait'
           ? `Start wait_argv now as a background command: you are woken when it exits.${editWarning}`
-          : `Read the result later with the session tool, action task, or run wait_argv.${editWarning}`;
+          : `Run wait_argv now in the foreground and wait for its end: it prints the result. If your shell ends it early, the task goes on: run it again. If it cannot run or ends without the result, read the result with the session tool, action task.${editWarning}`;
   const lines = [
     heading,
     `task_handle: ${task.taskHandle}`,
@@ -161,6 +190,8 @@ export function formatTaskStarted(
       wakeup,
       waitArgv: argv,
       waitEnv: env,
+      // Some clients show the model only this object, not the text.
+      next: footer,
     },
   };
 }

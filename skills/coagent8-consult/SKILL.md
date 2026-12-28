@@ -31,17 +31,21 @@ the conversation.
    (`action: "send"`, its `task_handle` and a short `message`) while its record holds
    the `task`; otherwise the refusal says what to call. The same `send` reaches a
    running async consult: Codex takes the message in its turn, the others as the next turn.
-5. **Sync vs async and waiting.** By default `consult` runs synchronously
-   (`mode: "sync"`, default 15 minutes / cap 30 minutes `timeout_ms`). For deep or
-   long-running analysis, pass `mode: "async"` (default 60 minutes / cap 4 hours
-   `timeout_ms`, configurable under `limits` in `config.json`): it returns
-   `task_handle`, `session_handle`, `budget`, `wakeup` and `wait_argv` once the
-   turn starts. With `wakeup: background_wait`, start `wait_argv` verbatim as a
-   background command (with `wait_env` when present) to wake when it exits;
-   otherwise read the result later with `session` (`action: "task"`) or run
-   `wait_argv`. With `mode: "async"`, a `request_id` makes a retry of the same call
-   return the existing task instead of starting another turn, and `root_handle` of an
-   earlier task puts this one under the same limits.
+5. **Waiting.** `consult` runs in the background: it returns `task_handle`,
+   `session_handle`, `budget`, `wakeup` and `wait_argv` once the turn starts
+   (default 60 minutes / cap 4 hours `timeout_ms`, configurable under `limits` in
+   `config.json`). With `wakeup: background_wait`, start `wait_argv` verbatim as a
+   background command (with `wait_env` when present) to wake when it exits. With
+   `wakeup: none`, run `wait_argv` now in the foreground (with `wait_env` when
+   present) and wait for its end: it prints the result. When your shell ends it
+   early, the task goes on: run it again. When it gives no result, read it with
+   `session` (`action: "task"`). Do not end your turn without the answer.
+   Pass `mode: "sync"` only for a short question when you have no shell for
+   `wait_argv` or need the answer in the call itself (default 15 minutes / cap 30
+   minutes, and your client may stop the call earlier); it is refused with the
+   `session_handle` of a background task. A `request_id` makes a retry of the same
+   background call return the existing task instead of starting another turn, and
+   `root_handle` of an earlier task puts this one under the same limits.
 6. Before calling a model that `coagent8-doctor` tags `ask` (expensive,
    unpriced or on the user's ask list), tell the user its price and that the
    server will show an approval form, and let them choose it or a cheaper model.

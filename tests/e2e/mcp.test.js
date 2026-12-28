@@ -61,12 +61,12 @@ test('MCP stdio exposes unified schema; two fixture turns, public history, fallb
   assert.equal(invalid.error, undefined);
   const bad = await c.request('tools/call', {
     name: 'consult',
-    arguments: { task: 'x', workspace_path: path.join(dir, 'token=fixtureSecret') },
+    arguments: { mode: 'sync', task: 'x', workspace_path: path.join(dir, 'token=fixtureSecret') },
   });
   assert.ok(!JSON.stringify(bad).includes('fixtureSecret'));
   const first = await c.request('tools/call', {
     name: 'consult',
-    arguments: { task: 'first public turn', backend: 'agy', workspace_path: dir },
+    arguments: { mode: 'sync', task: 'first public turn', backend: 'agy', workspace_path: dir },
     _meta: { progressToken: 'turn-one' },
   });
   assert.equal(first.result.isError, false, JSON.stringify(first));
@@ -113,7 +113,10 @@ test('MCP active EOF cancels CLI and writes terminal history before exit', async
   await c.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } });
   c.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
   const activeRequest = c
-    .request('tools/call', { name: 'consult', arguments: { task: 'active cancellation', backend: 'agy', workspace_path: dir } })
+    .request('tools/call', {
+      name: 'consult',
+      arguments: { mode: 'sync', task: 'active cancellation', backend: 'agy', workspace_path: dir },
+    })
     .catch(error => ({ error }));
   const started = Date.now();
   const watchCapture = new AbortController();
@@ -158,7 +161,7 @@ test('MCP stdio: a time limit that ends between the session lock and the CLI sta
 
   const consulted = await c.request('tools/call', {
     name: 'consult',
-    arguments: { task: 'a question', backend: 'agy', workspace_path: dir, timeout_ms: 600000 },
+    arguments: { mode: 'sync', task: 'a question', backend: 'agy', workspace_path: dir, timeout_ms: 600000 },
   });
   const result = readResult(consulted.result);
   assert.equal(result.error.code, 'TIMEOUT', result.text);

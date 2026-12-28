@@ -101,7 +101,7 @@ export function formatRootHelp(): string {
     '  session list [--json]            List active sessions in current workspace',
     '  session history <handle> [--cursor <cursor>] [--limit <limit>] [--json]',
     '                                   Inspect paginated session turn history',
-    '  wait <task_handle> [--data-dir <dir>] [--timeout-ms <ms>]  Wait for a delegation and print its result',
+    '  wait <task_handle> [--data-dir <dir>] [--timeout-ms <ms>]  Wait for a task and print its result',
     '  issue [--title <t>] [text...]    Open the GitHub bug report form filled in with the text and environment',
     '  setup [--clients=...]            Register CoAgent8 with native CLI hosts',
     '  repair [--clients=...]           Restore missing or corrupted host registrations',

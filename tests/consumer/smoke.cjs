@@ -278,7 +278,8 @@ function npmRun(args, cwd = root) {
           }
           const first = await request('tools/call', {
             name: 'consult',
-            arguments: { task: 'consumer first turn', backend: 'agy', workspace_path: dir },
+            // The answer is read below; `analyze`, without a mode, shows that the deprecated tools still wait.
+            arguments: { mode: 'sync', task: 'consumer first turn', backend: 'agy', workspace_path: dir },
           });
           assert.equal(first.result.isError, false, JSON.stringify(first));
           const handle = readResult(first.result).sessionHandle;
@@ -294,7 +295,7 @@ function npmRun(args, cwd = root) {
           assert.equal(history.result.structuredContent.events.filter(e => e.type === 'assistant_message').length, 2);
           const codexFirst = await request('tools/call', {
             name: 'consult',
-            arguments: { task: 'Codex consumer first turn', backend: 'codex', model: 'gpt-6.1-sol', workspace_path: dir },
+            arguments: { mode: 'sync', task: 'Codex consumer first turn', backend: 'codex', model: 'gpt-6.1-sol', workspace_path: dir },
           });
           assert.equal(codexFirst.result.isError, false, JSON.stringify(codexFirst));
           assert.equal(readResult(codexFirst.result).status, 'completed');

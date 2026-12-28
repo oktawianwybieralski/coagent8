@@ -122,12 +122,12 @@ consult, review and delegate take the request as `task` and share `request_id` (
 workspace), `root_handle`, `parent_task` and the execution parameters, each with one name, type and meaning
 (owner decision 2026-12-27, #505). `SHARED_PARAMETERS` in `src/mcp/schema.ts` declares them once: consult carries
 the full texts, and the other two point to it where that saves at least 30 bytes, since a client can load them without
-consult. The default mode is data of the role (`DEFAULT_MODES`) and stated
+consult. The default mode is data of the role (`DEFAULT_MODES`), `async` for all three, and stated
 in each tool's description. The old names `proposal` and `file_paths` (consult), `instructions` and
 `scope` (review) are renamed once, before validation (`src/mcp/old-names.ts`), for one release (`0.9.0`) and
 unadvertised; an old and a present name with different values are refused. No tool sets `readOnlyHint`: every turn runs
 on the host and nothing enforces reading only.
-Deprecated analyze/debug/implement and legacy run remain callable, unadvertised, as does, for one release (`0.9.0`), the tool `cancel`, which answers as `session` with `action: cancel`.
+Deprecated analyze/debug/implement and legacy run wait for the result unless the call passes `mode: "async"` (`DEPRECATED_TOOLS_MODE`). They remain callable, unadvertised, as does, for one release (`0.9.0`), the tool `cancel`, which answers as `session` with `action: cancel`.
 Implement still means advice without edits, an instruction to the agent that is not enforced. Unknown arguments are rejected; there is
 no per-call history or session_mode argument today; task records are read through `session`. Execution tools
 accept output_price_below ([price limit](#price-limit)).
@@ -137,7 +137,7 @@ Synchronous execution results are one Markdown block plus isError, without outpu
 structuredContent: answer or typed error/secured partial answer; backend, resolved
 model, duration, operation count and session state; review verdict when applicable;
 price evidence when the call set a price limit; warnings and fallback workspace. One that stopped with its
-session `ready` says to call the tool again with its `session_handle` and the arguments that call needs. An asynchronous start returns structured data with the handles. Full doctor, session list/history and cancel, and
+session `ready` says to call the tool again with its `session_handle` and the arguments that call needs. An asynchronous start returns structured data with the handles and, in `next`, the sentence of the text that says what the caller does now, since some clients show the model only one of the two. Full doctor, session list/history and cancel, and
 issue return structured data; session close is text-only.
 
 The footer duration (`durationMs` / `totalMs` in `ExecutionMeta`) reflects total elapsed
@@ -145,10 +145,10 @@ wall-clock time from root call entry through completion, including preparation, 
 collection, consent, execution, and teardown/cleanup overruns. In the event of early
 failure during tool preparation, Git collection, or cancelled consent prompts, error
 footers report actual elapsed monotonic time rather than `0.0s`. `timeout_ms` bounds the
-complete call via `ExecutionBudget`, reserving teardown allowance for cleanup: synchronous
-calls (`consult`, `review`, `delegate` with `mode: "sync"`) default to 15 minutes and cap at
-30 minutes; asynchronous tasks (`delegate` by default, `review` and `consult` with
-`mode: "async"`) default to 60 minutes and cap at 4 hours (`14,400,000` ms). Both are
+complete call via `ExecutionBudget`, reserving teardown allowance for cleanup: asynchronous
+tasks (`consult`, `review` and `delegate` by default) default to 60 minutes and cap at 4 hours
+(`14,400,000` ms); synchronous calls (`mode: "sync"`, and the deprecated tools by default)
+default to 15 minutes and cap at 30 minutes. Both are
 configurable under `limits` in `config.json`.
 Progress cannot extend a host deadline. A measured agy 1.3.1 headless host cancelled
 after 180 seconds; this is not a universal claim about IDE clients.
@@ -169,7 +169,7 @@ only at its end, so take it from `action: list` or use host request cancellation
 
 The source surface budget is 512 initialization characters and 7,700 model-visible
 tool-definition bytes (server icon excluded; owner decision 2026-10-21 for delegate,
-after 5,900 B on 2026-10-11 and 5,800 B on 2026-10-10; 7,331 used since most shared texts are
+after 5,900 B on 2026-10-11 and 5,800 B on 2026-10-10; 7,422 used since most shared texts are
 pointers, #505); Codex loads definitions with every
 request, so each byte is paid per turn there. Hosts control ToolSearch, instruction
 visibility, UI rendering and cached schemas. A skill is not required for a plain call.
@@ -2429,7 +2429,8 @@ root with a warning if the earlier root was pruned, and refusing a cancelled roo
 `delegate` records without `loop` continue with a warning (and refuse seeding if they lack stored
 task text). Roles and profiles per task belong to group 3 of the
 [0.8.0 plan](ROADMAP.md#080-plan). `mode: "sync"` has no task, so it refuses `root_handle`
-and `parent_task`, and for `delegate` also the continuation of a session in a root.
+and `parent_task`, and in every role also the continuation of a session in a root: before the first
+form, check or turn, naming the calls that go on there (`assertSessionTakesMode`, #505).
 
 **Writer ownership.** A scope becomes a claim: repository-relative paths, following the
 symbolic links that exist at the start, refused when they leave the repository or enter
@@ -2736,11 +2737,11 @@ differ from the draft below: completed, notified and fetched are not separate st
 the waiter only reads the record and needs no delivery bookkeeping; the writer record is not
 released on an unconfirmed end of the tree, so it stays until the server restarts; and a repeat
 of `request_id` returns its task only once its turn has started, and is refused before that. Only clients whose wake-up was
-observed get `wakeup: background_wait`; today that is Claude Code. Others get `none` and
-the same `wait_argv`.
+observed get `wakeup: background_wait`; today that is Claude Code. Others get `none`, the
+same `wait_argv` and the instruction to run it now in the foreground until it ends (#505).
 
-**Mode.** `mode: "async" | "sync"`. `async` is the default for `delegate`; `sync` is the default
-for `review` and `consult`, and either accepts `mode: "async"` through the same background task
+**Mode.** `mode: "async" | "sync"`. `async` is the default for `delegate`, `review` and `consult`
+(the last two since #505), through the same background task
 machinery (`startBackgroundTask`, `session` action `task`, `coagent8 wait`, and `wakeup`),
 including the server verdict on finished review tasks. There is no `auto`: the same request
 runs the same way in every client, and client capability selects only how the caller is woken.
@@ -2768,8 +2769,8 @@ wait_argv: ["<node>", "<runtime>/index.cjs", "wait", "--data-dir", "<dir>", "tas
 followed by the instruction for the caller: start the wait command with the
 client's background-task facility now, continue independent work, and do not
 edit the work tree while the worker runs. `wakeup` is `background_wait`,
-`armed` (a push adapter registered successfully) or `none` (fetch the result
-through `session` or a bounded `wait`).
+`armed` (a push adapter registered successfully) or `none` (run the wait command in the
+foreground until it ends, again if the shell ended it early, or fetch the result through `session`).
 
 **Wait command.** The server builds it from its own process, so no PATH, shim or
 standalone CLI is needed: `process.execPath`, the running bundle
@@ -2945,7 +2946,7 @@ only with a new owner decision; details and evidence remain in Git history.
 | 2026-12-02 | Owner request (#294): a backend's default reasoning effort is a CoAgent8 setting, `backends.<id>.defaultEffort` (`none` to `max`) in config.json. A turn without an explicit or session `reasoning_effort` uses it ahead of the CLI's own default, governed by the user's model rules like an explicit effort (also in price-limited selection and in doctor's approval view); without either, the CLI default runs exactly as before; an effort the CLI's catalog does not list for the model is left out with a warning instead of failing the turn; agy, whose models carry the effort in their name, ignores it. Manage Model Approvals' "Set as Default" offers it for models with an optional effort, with "CLI default" to remove it. |
 | 2026-12-23 | Owner decision (#335): CoAgent8 may load project instructions and Claude Code hooks (`hooks` and `attribution` only, with hooks validated for structure and restricted to `command` hooks) per project when opted in by the user's `config.json` (`projects`), matched by Git common directory and read strictly from the pinned `ref` commit's `.agents/coagent8.json`, failing closed (`POLICY_DENIED`) on any unreadable configured `root` or invalid matching profile. Claude Code receives non-empty fresh-thread instructions via `--append-system-prompt-file` and hooks/attribution via `--settings <file>` (2.1.354, 2026-12-23); Codex and agy receive delimited prompt instructions (`'prompt'`, since `codex-cli 0.180.0-alpha.5` let `thread/start` developer instructions outrank a later replacement, probe of 2026-12-23) with hooks off; and resumed sessions across all backends receive missing, updated or cleared instructions before the task text via `projectInstructionsHash`. Guards stop mistakes and are no sandbox. |
 | 2026-12-23 | Owner decision (#341): the user decides whether a line of a backend turn's event stream is bounded and by how much: `limits.maxEventLineMiB` (`1..511`, default 16, `null` for no bound) in config.json only, never a tool argument. Non-turn reads keep 512 KiB. |
-| 2026-12-27 | Owner decision (#505): consult, review and delegate take the same parameters: the request is `task`, the Git range of a review is `target`, and `request_id`, `root_handle` and `parent_task` work for every role. The old names work for one more release (`0.9.0`), unadvertised. A synchronous call that stopped says how its session goes on, when it can, and no tool claims `readOnlyHint`. |
+| 2026-12-27 | Owner decision (#505): consult, review and delegate take the same parameters: the request is `task`, the Git range of a review is `target`, and `request_id`, `root_handle` and `parent_task` work for every role. The old names work for one more release (`0.9.0`), unadvertised. A synchronous call that stopped says how its session goes on, when it can, and no tool claims `readOnlyHint`. `consult` and `review` run in the background by default, as `delegate` does; `mode: "sync"` waits. Delivered. |
 
 ## Known limitations
 

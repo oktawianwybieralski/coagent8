@@ -152,7 +152,7 @@ export interface TaskBudgetBound {
 
 /** Configurable turn timeout and event-stream line limits (`#246`, `#341`). */
 export interface ExecutionLimits {
-  /** Default total call budget for synchronous calls (`consult`, `review`, `delegate` with `mode: "sync"`). */
+  /** Default total call budget for synchronous calls (`mode: "sync"`). */
   syncDefaultMs: number;
   /** Maximum accepted `timeout_ms` for synchronous calls. */
   syncMaxMs: number;

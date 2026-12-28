@@ -1,0 +1,335 @@
+'use strict';
+
+require('../../helpers/open-state.cjs');
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { ENDINGS, changedRepo, finishedTask, useTaskDirectory, withEnvironment } = require('../../helpers/task-case.cjs');
+const { readResult } = require('../../helpers/result.cjs');
+
+// #505: what a call without `mode` does, and how its session goes on, called through the server.
+
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-default-mode-'));
+useTaskDirectory(tempDir);
+process.env.CODEX_PATH = path.resolve(__dirname, '../../fixtures/codex-cli/codex.cjs');
+const turns = path.join(tempDir, 'turns.jsonl');
+process.env.CODEX_FIXTURE_TURN_LOG = turns;
+
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
+const { ElicitRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
+const { createServer } = require('../../../src/mcp/server.ts');
+const { saveConfig } = require('../../../src/config.ts');
+const { stopActiveDelegations } = require('../../../src/execution/delegation.ts');
+const { findRootOfTask, readRoot, reserveRootCall } = require('../../../src/sessions/roots.ts');
+const { finishedTaskText, readTask, stripSessionTaskTexts } = require('../../../src/sessions/tasks.ts');
+
+const BASE = {
+  defaultBackend: 'codex',
+  rootLimits: {},
+  limits: {},
+  allowedChecks: [],
+  routing: { strategy: 'fixed', allowedBackends: ['codex'] },
+};
+test.beforeEach(() => saveConfig(BASE));
+
+test.after(async () => {
+  await stopActiveDelegations();
+  fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+});
+
+const REQUESTS = {
+  consult: { task: 'Is it right?' },
+  review: { task: 'Check the constant.' },
+  delegate: { task: 'Change a file' },
+};
+const ROLES = Object.keys(REQUESTS);
+/** The deprecated calls that start a turn, with the role of that turn. */
+const DEPRECATED = [
+  ['run', { action: 'consult', proposal: 'Is it right?' }, 'consult'],
+  ['run', { action: 'review', instructions: 'Check the constant.' }, 'review'],
+  ['run', { action: 'analyze', task: 'Is it right?' }, 'consult'],
+  ['analyze', { task: 'Is it right?' }, 'consult'],
+  ['debug', { error_message: 'It broke' }, 'consult'],
+  ['implement', { specification: 'A cache' }, 'consult'],
+];
+const titleOf = (name, args) => (args.action ? `${name} ${args.action}` : name);
+
+let repos = 0;
+const fixtureRepo = () => changedRepo(path.join(tempDir, `repo-${++repos}`));
+const turnCount = () => (fs.existsSync(turns) ? fs.readFileSync(turns, 'utf8').trim().split('\n').length : 0);
+
+/** A client that shows forms and declines each one. */
+async function connect(t, name = 'some-client') {
+  const forms = [];
+  const server = createServer();
+  const client = new Client({ name, version: '1' }, { capabilities: { elicitation: { form: {} } } });
+  client.setRequestHandler(ElicitRequestSchema, async request => {
+    forms.push(request.params.message);
+    return { action: 'decline' };
+  });
+  t.after(async () => {
+    await client.close();
+    await server.close();
+  });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  return { forms, call: (tool, args, repo) => client.callTool({ name: tool, arguments: { ...args, workspace_path: repo } }) };
+}
+
+function started(result) {
+  assert.ok(result.structuredContent?.taskHandle, result.content[0].text);
+  return { ...result.structuredContent, text: result.content[0].text };
+}
+
+/** The limit of a task is what the preparation left of its default. */
+function assertTaskLimit({ timeoutMs, timeoutBound }) {
+  assert.ok(timeoutMs > 3_500_000 && timeoutMs <= 3_600_000, `${timeoutMs} ms`);
+  assert.equal(timeoutBound, 'async_default');
+}
+
+/** The handle of a session from the footer; a delegate's answer has a block that `readResult` does not take. */
+const sessionOf = result => /session_handle=(\S+) \(/.exec(result.content[0].text)?.[1];
+
+for (const role of ROLES) {
+  test(`a ${role} without mode starts a task with the time limit of a task, and mode sync waits`, async t => {
+    const { call } = await connect(t);
+    const repo = fixtureRepo();
+    const task = started(await call(role, REQUESTS[role], repo));
+    assertTaskLimit(task);
+    assert.equal((await finishedTask(task.taskHandle)).state, 'completed');
+
+    const waited = await call(role, { ...REQUESTS[role], mode: 'sync' }, repo);
+    assert.equal(waited.structuredContent, undefined);
+    assert.equal(waited.isError, false, waited.content[0].text);
+    assert.ok(sessionOf(waited));
+
+    // This turn never ends by itself, so the limit that ended it is that of a synchronous call.
+    await saveConfig({ ...BASE, limits: { syncDefaultMs: 100 } });
+    const late = await withEnvironment({ CODEX_FIXTURE_MODE: 'interruptible' }, () =>
+      call(role, { ...REQUESTS[role], mode: 'sync' }, repo),
+    );
+    assert.match(late.content[0].text, /^Error \[TIMEOUT/);
+    await finishedTask(started(await call(role, REQUESTS[role], repo)).taskHandle);
+  });
+}
+
+for (const [name, args] of DEPRECATED) {
+  test(`${titleOf(name, args)} without mode answers with the result, within the time limit of a synchronous call`, async t => {
+    const { call } = await connect(t);
+    const repo = fixtureRepo();
+    const result = await call(name, args, repo);
+    assert.equal(result.structuredContent, undefined, result.content[0].text);
+    assert.equal(readResult(result).error, null, result.content[0].text);
+    assert.equal(readResult(result).status, 'completed');
+
+    await saveConfig({ ...BASE, limits: { syncDefaultMs: 100 } });
+    const late = await withEnvironment({ CODEX_FIXTURE_MODE: 'interruptible' }, () => call(name, args, repo));
+    assert.equal(readResult(late).error?.code, 'TIMEOUT', late.content[0].text);
+  });
+}
+
+test('a deprecated tool still takes an explicit mode async', async t => {
+  const { call } = await connect(t);
+  const task = started(await call('analyze', { task: 'Is it right?', mode: 'async' }, fixtureRepo()));
+  assertTaskLimit(task);
+  await finishedTask(task.taskHandle);
+});
+
+/** Asserts that a call is refused before a form, a check or a turn, and returns the message. */
+async function refusal({ call, forms }, name, args, repo) {
+  const [turnsBefore, formsBefore] = [turnCount(), forms.length];
+  // Without the consent every call that goes on asks for it first.
+  const accepted = process.env.COAGENT8_HOST_EXECUTION;
+  delete process.env.COAGENT8_HOST_EXECUTION;
+  let result;
+  try {
+    result = await call(name, args, repo);
+  } finally {
+    if (accepted !== undefined) process.env.COAGENT8_HOST_EXECUTION = accepted;
+  }
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /^Error \[INPUT_LIMIT\]: This session belongs to a root/);
+  assert.deepEqual([turnCount(), forms.length], [turnsBefore, formsBefore], 'no turn and no form');
+  return result.content[0].text;
+}
+
+for (const role of ROLES) {
+  test(`a synchronous ${role} in a session of a root is refused, and both calls the refusal names go on`, async t => {
+    const connected = await connect(t);
+    const { call } = connected;
+    const repo = fixtureRepo();
+    const first = started(await call(role, REQUESTS[role], repo));
+    const { sessionHandle } = await finishedTask(first.taskHandle);
+    const marker = path.join(repo, 'check-ran');
+    const checks = role === 'consult' ? {} : { checks: [`node -e "require('fs').writeFileSync('check-ran','')"`] };
+    const again = { ...REQUESTS[role], session_handle: sessionHandle };
+    const loop = role === 'delegate' ? { loop: true } : {};
+
+    const text = await refusal(connected, role, { ...again, ...checks, ...loop, mode: 'sync' }, repo);
+    assert.equal(fs.existsSync(marker), false);
+    assert.ok(text.includes(`Call ${role} with mode: async and this session_handle`), text);
+    assert.ok(text.includes(`session with action "send", task_handle=${first.taskHandle} and a message`), text);
+    assert.equal(readRoot(first.rootHandle).calls, 1);
+
+    // The default is async, so the advice to continue with session_handle needs no mode.
+    for (const mode of [{ mode: 'async' }, {}]) {
+      const next = started(await call(role, { ...again, ...mode }, repo));
+      assert.equal(next.sessionHandle, sessionHandle);
+      assert.equal(next.rootHandle, first.rootHandle);
+      assert.equal((await finishedTask(next.taskHandle)).state, 'completed');
+    }
+    const latest = /task_handle=(task_\w+)/.exec(await refusal(connected, role, { ...again, mode: 'sync' }, repo))[1];
+    const sent = started(await call('session', { action: 'send', task_handle: latest, message: 'Go on' }, repo));
+    assert.equal(sent.sessionHandle, sessionHandle);
+    assert.equal((await finishedTask(sent.taskHandle)).state, 'completed');
+  });
+
+  test(`the session of a synchronous ${role} belongs to no root and goes on in either mode`, async t => {
+    const { call } = await connect(t);
+    const repo = fixtureRepo();
+    const sessionHandle = sessionOf(await call(role, { ...REQUESTS[role], mode: 'sync' }, repo));
+    const again = { ...REQUESTS[role], session_handle: sessionHandle };
+    const waited = await call(role, { ...again, mode: 'sync' }, repo);
+    assert.equal(waited.isError, false, waited.content[0].text);
+    assert.equal(sessionOf(waited), sessionHandle);
+    const next = started(await call(role, again, repo));
+    assert.equal(next.sessionHandle, sessionHandle);
+    assert.equal((await finishedTask(next.taskHandle)).state, 'completed');
+  });
+
+  test(`a stopped ${role} goes on with the call its advice names, without a mode`, async t => {
+    const { call } = await connect(t);
+    const repo = fixtureRepo();
+    const stopped = await withEnvironment(ENDINGS.codex.rate_limited, () => call(role, { ...REQUESTS[role], mode: 'sync' }, repo));
+    assert.match(stopped.content[0].text, new RegExp(`^To continue: call ${role} again with this session_handle`, 'm'));
+    const next = started(await call(role, { ...REQUESTS[role], session_handle: sessionOf(stopped) }, repo));
+    assert.equal((await finishedTask(next.taskHandle)).state, 'completed');
+
+    const task = await withEnvironment(ENDINGS.codex.rate_limited, async () =>
+      finishedTask(started(await call(role, REQUESTS[role], repo)).taskHandle),
+    );
+    assert.equal(task.state, 'rate_limited');
+    if (role === 'delegate') return;
+    // Without its request the task takes no message, so the notice names the tool instead.
+    await stripSessionTaskTexts(task.sessionHandle);
+    const advice = new RegExp(`call ${role} again with session_handle=(\\S+) and`).exec(finishedTaskText(readTask(task.taskHandle)));
+    const resumed = started(await call(role, { ...REQUESTS[role], session_handle: advice[1] }, repo));
+    assert.equal(resumed.rootHandle, findRootOfTask(task.taskHandle).rootHandle);
+    assert.equal((await finishedTask(resumed.taskHandle)).state, 'completed');
+  });
+}
+
+test('a deprecated tool in a session of a root is refused with the call of the tool that has the session', async t => {
+  const connected = await connect(t);
+  const { call } = connected;
+  const repo = fixtureRepo();
+  const tasks = {};
+  for (const role of ['consult', 'review']) {
+    tasks[role] = await finishedTask(started(await call(role, REQUESTS[role], repo)).taskHandle);
+  }
+  for (const [name, args, role] of DEPRECATED) {
+    const text = await refusal(connected, name, { ...args, session_handle: tasks[role].sessionHandle }, repo);
+    assert.ok(text.includes(`Call ${role} with mode: async`), `${titleOf(name, args)}: ${text}`);
+    assert.ok(text.includes(`task_handle=${tasks[role].taskHandle} `), text);
+  }
+});
+
+test('the refusal names only calls that are accepted', async t => {
+  const connected = await connect(t);
+  const { call } = connected;
+  const repo = fixtureRepo();
+  const worker = await finishedTask(started(await call('delegate', REQUESTS.delegate, repo)).taskHandle);
+  const asked = await finishedTask(started(await call('consult', REQUESTS.consult, repo)).taskHandle);
+  const sync = (role, sessionHandle, workspace = repo) =>
+    refusal(connected, role, { ...REQUESTS[role], mode: 'sync', session_handle: sessionHandle }, workspace);
+
+  // Another tool cannot continue these sessions.
+  assert.match(await sync('consult', worker.sessionHandle), /Call delegate with mode: async/);
+  assert.match(await sync('delegate', asked.sessionHandle), /Call consult with mode: async/);
+
+  // A message to the task of a loop reaches its worker, not the session of its reviewer.
+  const reviewer = 'syn_sess_0123456789abcdef01234567';
+  const { rootHandle } = findRootOfTask(worker.taskHandle);
+  await reserveRootCall(rootHandle, worker.taskHandle, reviewer);
+  const ofReviewer = await sync('review', reviewer);
+  assert.match(ofReviewer, /Call review with mode: async/);
+  assert.doesNotMatch(ofReviewer, /send/);
+
+  // A record without its request takes no message, and a task of another workspace is not shown.
+  assert.doesNotMatch(await sync('consult', asked.sessionHandle, fixtureRepo()), /task_/);
+  await stripSessionTaskTexts(asked.sessionHandle);
+  assert.doesNotMatch(await sync('consult', asked.sessionHandle), /send/);
+});
+
+/** Runs the wait command of a start answer with the source of this checkout; `kill` ends it early. */
+function runWait({ waitArgv, waitEnv }) {
+  const args = ['--require', 'tsx/cjs', path.resolve(__dirname, '../../../src/index.ts'), ...waitArgv.slice(2)];
+  const child = spawn(process.execPath, args, { env: { ...process.env, ...waitEnv }, windowsHide: true });
+  let out = '';
+  child.stdout.on('data', chunk => (out += chunk));
+  child.stderr.resume();
+  const ended = new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', code => resolve({ code, out }));
+  });
+  return { ended, kill: () => child.kill() };
+}
+
+for (const role of ROLES) {
+  test(`the answer of a started ${role} says what to do now, in the text and in the structured content`, async t => {
+    const repo = fixtureRepo();
+    const nextOf = async clientName => {
+      const { call } = await connect(t, clientName);
+      const { text, next, wakeup, taskHandle } = started(await call(role, REQUESTS[role], repo));
+      assert.ok(text.split('\n').includes(next), text);
+      await finishedTask(taskHandle);
+      return { next, wakeup };
+    };
+    const known = await nextOf('claude-code');
+    assert.equal(known.wakeup, 'background_wait');
+    assert.match(known.next, /^Start wait_argv now as a background command: you are woken when it exits\./);
+    const unknown = await nextOf('codex-mcp-client');
+    assert.equal(unknown.wakeup, 'none');
+    assert.match(unknown.next, /^Run wait_argv now in the foreground and wait for its end/);
+    assert.match(unknown.next, /ends without the result, read the result with the session tool, action task\./);
+    for (const { next } of [known, unknown]) assert.equal(/Do not edit this work tree/.test(next), role !== 'consult');
+  });
+}
+
+test('a client without a known wake-up gets the result as its answer says, also after its shell ended the wait', async t => {
+  const { call } = await connect(t);
+  const repo = fixtureRepo();
+  const task = await withEnvironment({ CODEX_FIXTURE_MODE: 'interruptible' }, async () =>
+    started(await call('consult', REQUESTS.consult, repo)),
+  );
+  const cut = runWait(task);
+  cut.kill();
+  assert.equal((await cut.ended).out, '');
+  assert.equal(readTask(task.taskHandle).state, 'running', 'the task goes on');
+
+  const again = runWait(task);
+  await call('session', { action: 'cancel', task_handle: task.taskHandle }, repo);
+  const { out } = await again.ended;
+  const { result } = await finishedTask(task.taskHandle);
+  assert.ok(out.includes('state: cancelled'), out);
+  assert.ok(out.includes(result.text), out);
+
+  const read = await call('session', { action: 'task', task_handle: task.taskHandle }, repo);
+  assert.ok(read.content[0].text.includes(result.text));
+});
+
+test('a repeated request says how to read a task that has ended', async t => {
+  const { call } = await connect(t);
+  const repo = fixtureRepo();
+  const request = { ...REQUESTS.consult, request_id: 'ended' };
+  const { taskHandle } = started(await call('consult', request, repo));
+  await finishedTask(taskHandle);
+  const repeated = started(await call('consult', request, repo));
+  assert.equal(repeated.taskHandle, taskHandle);
+  assert.equal(repeated.next, 'Read the result with the session tool, action task.');
+});
