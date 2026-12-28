@@ -8,7 +8,7 @@ description: Ask every available CoAgent8 backend (Codex, Claude Code, Antigravi
 Text the user typed with this command is the plan or question; otherwise take it
 from the conversation.
 
-1. **Question.** Write one self-contained `proposal` as `coagent8-consult`
+1. **Question.** Write one self-contained `task` as `coagent8-consult`
    describes: the goal, constraints, what was tried, the options if there are
    any and what a good answer must satisfy. Keep it neutral: no preference of
    yours and no hint of the expected answer. Ask the user only about something
@@ -24,7 +24,7 @@ from the conversation.
    and why, and the cost: one turn per backend, plus one for each backend asked
    again in step 6.
 3. **First round.** Call `consult` once per backend with its `backend`,
-   `mode: "async"`, no `session_handle` and identical `proposal`,
+   `mode: "async"`, no `session_handle` and identical `task`,
    `context_files` and `specific_questions`. Start all of them before you read
    any answer. Ask for the recommendation, its reasons, the risks, the strongest
    argument against it and what would change it. No request holds another
