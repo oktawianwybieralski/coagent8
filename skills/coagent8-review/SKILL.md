@@ -65,10 +65,12 @@ Text the user typed with this command names the scope or the review focus.
    `message` starts that round without restating anything: the server passes on the
    instructions and the results with P1 or P2 findings from the last round that judged the
    whole change on, and runs the `checks` again. It
-   also resumes a review that stopped, for example at a rate limit. Any code
+   also resumes a review that stopped, for example at a rate limit. Sent while the review runs, the
+   message starts that round in the same task after the running one's verdict; the last round's verdict
+   counts, the earlier ones stay in the result, and no message waives a finding. Any code
    change invalidates the previous verdict; do not repeat a review of unchanged
    code that completed with full coverage: without `checks` the server then starts no
-   turn and returns the earlier verdict (an incomplete or failed review can be retried).
+   turn and returns the earlier verdict, naming the task to `send` a question to if it was async (an incomplete or failed review can be retried).
    After two further rounds without progress, stop and ask the user.
 
 The reviewer reads the whole change itself in one turn, however large, and always

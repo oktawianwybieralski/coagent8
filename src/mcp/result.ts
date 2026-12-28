@@ -13,6 +13,7 @@
  */
 
 import type {
+  EarlierReviewRound,
   TaskBudgetBound,
   TaskExecutionResult,
   ExecutionMeta,
@@ -151,6 +152,25 @@ export function formatObservedChanges(changes: WorkspaceChanges): string {
   return lines.join('\n');
 }
 
+/**
+ * An earlier round of a review task, under a heading that keeps its verdict apart from the task's.
+ * @param number - Its place in the task, the first being 1.
+ */
+function formatEarlierRound({ output, turn, review: judged }: EarlierReviewRound, number: number): string[] {
+  const review: StateEnvelopeEvaluation | undefined = judged;
+  const reason = review?.reason ? `, ${redactCredentialFormats(footerLine(review.reason))}` : '';
+  const answer = alignEnvelopeSnapshot(alignEnvelopeReviewTurn(redactCredentialFormats(stripAnsi(output).trim()), turn), review?.snapshot);
+  // The gate names an empty answer in its reason; without that, the bound on earlier rounds emptied this one.
+  const noAnswer = evaluateStateEnvelopeGate('', false, true).reason!;
+  const missing = review?.reason?.includes(noAnswer)
+    ? 'The reviewer returned no answer in this round.'
+    : 'The answer is not kept here: the results of this task are too long.';
+  return [
+    `Earlier round ${number} of this review (server verdict then: ${review?.verdict ?? 'NOT_RUN'}${reason}). The verdict of the task is that of the last round, in the footer.`,
+    present(answer ? appendEnvelopeTerminator(answer, review) : missing),
+  ];
+}
+
 /** Human-readable labels for which limit bounded an asynchronous task's turn budget. */
 export const TIMEOUT_BOUND_LABELS: Readonly<Record<TimeoutBound, string>> = Object.freeze({
   async_default: 'async default',
@@ -278,6 +298,7 @@ export function formatExecutionResult(
   let loopReport: LoopReport | undefined;
   let resultSection: string | undefined;
   let earlierOutput: string | undefined;
+  let earlierRounds: TaskExecutionResult['earlierRounds'];
   let budgetBound: TaskBudgetBound | undefined;
   let projectProfile: ProjectProfileSummary | undefined;
   let fallbackText = '';
@@ -297,6 +318,7 @@ export function formatExecutionResult(
     loopReport = outcome.loop;
     resultSection = outcome.resultSection;
     earlierOutput = outcome.earlierOutput;
+    earlierRounds = outcome.earlierRounds;
     budgetBound = outcome.budgetBound;
     projectProfile = outcome.projectProfile;
     fallbackText = typeof resOrDefaultText === 'string' ? resOrDefaultText : '';
@@ -358,6 +380,7 @@ export function formatExecutionResult(
   } else if (output || !cleanedResultSection) {
     parts.push(output ? present(output) : res.status === 'completed' ? 'CLI completed with no public text.' : 'No public response.');
   }
+  for (const [i, round] of (earlierRounds ?? []).entries()) parts.push(...formatEarlierRound(round, earlierRounds!.length - i));
   // A failed or cancelled worker may still have changed files, so the block follows every outcome.
   if (observedChanges) parts.push(present(formatObservedChanges(observedChanges)));
   if (loopReport) parts.push(present(formatLoopReport(loopReport)));

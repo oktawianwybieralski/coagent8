@@ -29,7 +29,8 @@ the conversation.
    footer. A call without it starts a fresh agent that rereads everything. An ended
    async consult, also one that stopped at a rate limit, goes on with `session`
    (`action: "send"`, its `task_handle` and a short `message`) while its record holds
-   the question; otherwise the refusal says what to call.
+   the question; otherwise the refusal says what to call. The same `send` reaches a
+   running async consult: Codex takes the message in its turn, the others as the next turn.
 5. **Sync vs async and waiting.** By default `consult` runs synchronously
    (`mode: "sync"`, default 15 minutes / cap 30 minutes `timeout_ms`). For deep or
    long-running analysis, pass `mode: "async"` (default 60 minutes / cap 4 hours

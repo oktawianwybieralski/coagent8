@@ -146,19 +146,6 @@ test('the model, effort, price limit and timeout of a consult stay, and a repeat
   await assert.rejects(send(first, repo, 'Other'), err => err.code === 'SESSION_BUSY' && err.message.includes(next.taskHandle));
 });
 
-test('a running consult answers SESSION_BUSY and takes the message once it has ended', async () => {
-  const repo = newRepo();
-  await withEnvironment({ CODEX_FIXTURE_MODE: 'interruptible' }, async () => {
-    const task = readTask(await ask(repo));
-    await assert.rejects(
-      send(task, repo),
-      err => err.code === 'SESSION_BUSY' && /send it again once the task has ended/i.test(err.message),
-    );
-    await handleCancelSession({ task_handle: task.taskHandle, workspace_path: repo });
-    assert.doesNotMatch((await finishedTask(task.taskHandle)).result.text, /not delivered/);
-  });
-});
-
 test('a consult record without its question is refused with the way out, and its notice does not promise send', async () => {
   const repo = newRepo();
   const done = await finishedTask(await ask(repo));

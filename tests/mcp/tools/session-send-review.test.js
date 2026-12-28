@@ -303,11 +303,10 @@ test('a stopped review stores the copy its CLI session belongs to', async () => 
   assert.ok(session.snapshotName, 'without the name a later turn in the workspace would resume it from the wrong directory');
 });
 
-test('a running review answers SESSION_BUSY; a record without its request is refused with the way out', async () => {
+test('a record without its request is refused with the way out', async () => {
   const repo = newRepo();
   const done = await withEnvironment({ CODEX_FIXTURE_MODE: 'interruptible' }, async () => {
     const task = readTask(await review(repo));
-    await assert.rejects(send(task, repo), err => err.code === 'SESSION_BUSY' && /once the task has ended/.test(err.message));
     await handleCancelSession({ task_handle: task.taskHandle, workspace_path: repo });
     return finishedTask(task.taskHandle);
   });

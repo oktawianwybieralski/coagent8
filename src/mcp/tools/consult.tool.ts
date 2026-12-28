@@ -6,6 +6,8 @@ import { CANONICAL_TOOL_NAMES, HOST_TOOL_GUIDANCE, LEAVE_WORKSPACE_GUIDANCE } fr
 import { formatExecutionResult } from '../result.js';
 import { loadConfig, resolveExecutionLimits, resolveTurnTimeout } from '../../config.js';
 import { startBackgroundTask, type TaskContinuation } from '../../execution/delegation.js';
+import { afterFurtherTurn } from '../../execution/earlier-turns.js';
+import { runSteerable, runWithMessages } from '../../execution/message-turns.js';
 import { storedTaskTexts } from '../../sessions/tasks.js';
 import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode } from './async-task.js';
 
@@ -39,7 +41,7 @@ export function getCanonicalConsultToolDefinition() {
 }
 
 /** Per-call options of a consult. */
-export type ConsultOptions = Pick<TaskOptions, 'warnings' | 'askConsent' | 'onTurnStart' | 'beforeExtraTurn'> &
+export type ConsultOptions = Pick<TaskOptions, 'warnings' | 'askConsent' | 'onTurnStart' | 'beforeExtraTurn' | 'onSteerable'> &
   CallScopeOptions & {
     /** Connected MCP client name for wake-up capability detection in async mode. */
     clientName?: string;
@@ -122,6 +124,7 @@ export async function executeConsult(
         askConsent: options.askConsent,
         onTurnStart: options.onTurnStart,
         beforeExtraTurn: options.beforeExtraTurn,
+        onSteerable: options.onSteerable,
         budget: call.budget,
         context: call.readContext,
         tracker: call.tracker,
@@ -166,7 +169,12 @@ export async function handleConsult(
         workspaceCwd,
         args.session_handle?.trim(),
       );
-      if (refusal) warnings.push(`The question is not kept with this task: ${refusal} Session action "send" cannot continue it.`);
+      if (refusal) {
+        // A message it takes while it runs is kept, and is then enough to go on in its session.
+        warnings.push(
+          `The question is not kept with this task: ${refusal} Once it has ended, session action "send" cannot continue it, unless it got a message while it ran.`,
+        );
+      }
       continued.taskMetadata = {
         ...texts,
         ...(args.output_price_below !== undefined ? { outputPriceBelow: args.output_price_below } : {}),
@@ -199,18 +207,37 @@ export async function handleConsult(
         clock: options.clock,
         recordedSelection,
       },
-      run: env =>
-        executeConsult(args, workspaceCwd, env.signal, null, {
-          warnings: options.warnings,
-          askConsent: options.askConsent,
-          clock: options.clock,
-          onTiming: options.onTiming,
-          budget: env.budget,
-          context: env.context,
-          onTurnStart: env.onTurnStart,
-          beforeExtraTurn: env.beforeRound,
-          continuation: options.continuation,
-        }),
+      run: env => {
+        const turn = (turnArgs: ToolArguments, turnOptions: ConsultOptions) =>
+          runSteerable(env.messages, steerable =>
+            executeConsult(turnArgs, workspaceCwd, env.signal, null, {
+              warnings: options.warnings,
+              clock: options.clock,
+              onTiming: options.onTiming,
+              continuation: options.continuation,
+              ...turnOptions,
+              ...steerable,
+            }),
+          );
+        // A message is a question of its own in the same session: what the first one asked is not asked again.
+        const { task_type: _type, context_files: _files, file_paths: _paths, specific_questions: _questions, ...laterArgs } = args;
+        return runWithMessages({
+          messages: env.messages,
+          bounds: { budget: env.budget, signal: env.signal, clock: options.clock, beforeRound: env.beforeRound },
+          first: () =>
+            turn(args, {
+              askConsent: options.askConsent,
+              budget: env.budget,
+              context: env.context,
+              onTurnStart: env.onTurnStart,
+              beforeExtraTurn: env.beforeRound,
+            }),
+          turn: (texts, round, last) =>
+            turn({ ...laterArgs, proposal: texts.join('\n\n'), session_handle: last.sessionHandle ?? undefined }, round),
+          join: afterFurtherTurn,
+          onDelivered: env.onMessagesDelivered,
+        });
+      },
     });
     if ('outcome' in started) return formatExecutionResult(started.outcome);
     return formatTaskStarted(started.task, {

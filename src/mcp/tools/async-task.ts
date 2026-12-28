@@ -49,9 +49,19 @@ const ROLE_LABELS: Readonly<Record<TaskRole, string>> = Object.freeze({
   consult: 'Consult',
 });
 
+/** When an accepted message runs, as its sender is told. */
+function messageTiming(role: TaskRole, steered: boolean): string {
+  if (role === 'review') {
+    return 'After the verdict of the running round the message starts a new round of this review, whose verdict is then that of the task; it changes no earlier verdict or finding.';
+  }
+  return steered
+    ? `The ${role === 'delegate' ? 'worker' : 'agent'} gets the message with its next model request, or as the next turn if this one completes first.`
+    : 'The message runs as the next turn after the current one completes.';
+}
+
 /**
  * Formats the immediate handle response returned when an asynchronous tool call starts or queues a
- * follow-up message on a running delegation.
+ * follow-up message on a running task.
  * @param task - Recorded task handle and metadata.
  * @param options - Role label, connected client name for wake-up guidance, start warnings and optional `send` delivery mode.
  */
@@ -78,14 +88,14 @@ export function formatTaskStarted(
   const accepted = delivery === 'steered' || delivery === 'queued';
   const heading = accepted
     ? finished
-      ? 'Message was accepted; delegation already finished.'
+      ? `Message was accepted; ${label.toLowerCase()} already finished.`
       : delivery === 'steered'
-        ? 'Message added to the running turn of the delegation.'
-        : 'Message queued for the running delegation.'
+        ? `Message added to the running turn of the ${label.toLowerCase()}.`
+        : `Message queued for the running ${label.toLowerCase()}.`
     : `${label} ${finished ? 'already finished.' : 'started.'}`;
   const footer =
     accepted && !finished
-      ? `${delivery === 'steered' ? 'The worker gets the message with its next model request, or as the next turn if this one completes first.' : 'The message runs as the next turn after the current one completes.'} The same wait goes on; do not start another wait.${editWarning}`
+      ? `${messageTiming(options.role, delivery === 'steered')} The same wait goes on; do not start another wait.${editWarning}`
       : finished
         ? 'Read the result with the session tool, action task.'
         : wakeup === 'background_wait'

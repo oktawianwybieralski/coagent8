@@ -151,6 +151,8 @@ export interface TaskOptions {
     projectProfileCommit?: string;
     projectProfileHash?: string;
   };
+  /** Runs the turn also when an equal completed review exists: a message asked for another round (#494). */
+  reviewAgain?: boolean;
   /** The model and effort are the ones a task ran with; see {@link PrepareTaskOptions.recordedSelection} (#330). */
   recordedSelection?: boolean;
   /**
@@ -421,7 +423,7 @@ async function executeTaskInternal(
             : {}),
         }
       : undefined;
-    if (reviewIdentity) {
+    if (reviewIdentity && !options.reviewAgain) {
       let previous: ReturnType<typeof findCompletedReview> = null;
       try {
         previous = findCompletedReview(cwd, prepared.backend.id, reviewIdentity);
@@ -463,6 +465,7 @@ async function executeTaskInternal(
             continuationAvailable,
           },
           sessionHandle: retainedHandle,
+          repeatOf: previous.sessionHandle,
           meta: { turn: 0, toolCount: 0, durationMs: totalMs, totalMs, historyAvailable: false, phases: trace.phases },
           warnings: [...(options.warnings || []), ...(prepared.backend.warnings || [])],
           review: { verdict: previous.review.verdict, ...(previous.review.reason ? { reason: previous.review.reason } : {}) },

@@ -2,8 +2,9 @@ import type { ToolArguments, ToolProgress } from '../arguments.js';
 import { EXECUTION_PARAMETERS } from '../schema.js';
 import type { TaskOptions } from '../../execution/controller.js';
 import { openCallScope, runTask, type CallScopeOptions } from '../../execution/task.js';
-import { withEarlierWarnings } from '../../execution/earlier-turns.js';
-import { collectReviewInput } from '../../review/index.js';
+import { afterReviewRound, withEarlierWarnings } from '../../execution/earlier-turns.js';
+import { runWithMessages, type StoppedBeforeTurn } from '../../execution/message-turns.js';
+import { collectReviewInput, notRunReason } from '../../review/index.js';
 import { assertReviewWorkspace, countChangedLines, countSnapshotLines, countStagedDrift, type GitScopeInfo } from '../../workspace/git.js';
 import { CANONICAL_TOOL_NAMES, HOST_TOOL_GUIDANCE, READ_ONLY_REVIEW_TOOL_GUIDANCE } from '../constants.js';
 import { formatExecutionResult } from '../result.js';
@@ -27,12 +28,13 @@ import { getDataDir } from '../../paths.js';
 import { resolveProjectProfile } from '../../workspace/project-profile.js';
 import { startBackgroundTask, type TaskContinuation } from '../../execution/delegation.js';
 import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode } from './async-task.js';
+import { formatLoopReviewTask, passOnResults, type FinishedRound } from './review-rounds.js';
 import { snapshotChanged, withReviewSnapshot, type ReviewSnapshot } from '../../review/snapshot.js';
 import { isRecordedProcessAlive, ownProcessIdentity } from '../../sessions/activity.js';
 import { INSTRUCTION_PATHS_TIMEOUT_MS, warnMissingInstructionPaths } from '../../review/instruction-paths.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { getSession, hashReviewInstructions } from '../../sessions/session.js';
-import { assertTaskTextFits } from '../../sessions/tasks.js';
+import { assertTaskTextFits, findReviewTask } from '../../sessions/tasks.js';
 import type { StateEnvelopeEvaluation } from '../../review/gate.js';
 import type { TaskExecutionResult } from '../../contracts/execution.js';
 import { adapterRegistry } from '../../backends/registry.js';
@@ -121,19 +123,70 @@ export async function handleReview(
       limits,
       format: formatTaskOutcome,
       options: { requireEnvelope: true, askConsent: options.askConsent, clock: options.clock, recordedSelection },
-      run: env =>
-        executeReview(args, workspaceCwd, env.signal, null, {
-          askConsent: options.askConsent,
-          askChecks: options.askChecks,
-          clock: options.clock,
-          onTiming: options.onTiming,
-          budget: env.budget,
-          context: env.context,
-          onTurnStart: env.onTurnStart,
-          beforeExtraTurn: env.beforeRound,
-          continuation: options.continuation,
-          earlierRounds: options.earlierRounds,
-        }),
+      run: env => {
+        const common = { clock: options.clock, onTiming: options.onTiming, continuation: options.continuation };
+        const { originalTask, messages: earlierMessages = [] } = continued.taskMetadata ?? {};
+        const delivered = [...earlierMessages];
+        /** The rounds of this task, the newest first, then what its first round got of the tasks before it. */
+        const rounds: FinishedRound[] = options.earlierRounds
+          ? [{ name: 'before this task', text: options.earlierRounds, judgedWhole: true, whole: 'the tasks this one continues' }]
+          : [];
+        return runWithMessages({
+          messages: env.messages,
+          bounds: { budget: env.budget, signal: env.signal, clock: options.clock, beforeRound: env.beforeRound },
+          first: () =>
+            executeReview(args, workspaceCwd, env.signal, null, {
+              ...common,
+              askConsent: options.askConsent,
+              askChecks: options.askChecks,
+              budget: env.budget,
+              context: env.context,
+              onTurnStart: env.onTurnStart,
+              beforeExtraTurn: env.beforeRound,
+              earlierRounds: options.earlierRounds,
+            }),
+          turn: async (texts, round, last) => {
+            // A server that ends in the new round must not take the findings of this one with it.
+            await env.storeInterim(last);
+            delivered.push(...texts);
+            const { earlierRounds: _older, ...own } = last;
+            rounds.unshift({
+              name: `${(last.earlierRounds?.length ?? 0) + 1} of this task`,
+              text: formatTaskOutcome(own).text,
+              judgedWhole: Boolean(last.review?.judgedWhole),
+              whole: `session action "messages", session_handle=${last.sessionHandle}`,
+            });
+            const cutWarnings: string[] = [];
+            const earlierRounds = passOnResults(rounds, cutWarnings);
+            let started = false;
+            try {
+              const next = await executeReview(
+                { ...args, instructions: formatLoopReviewTask(originalTask, delivered), session_handle: last.sessionHandle ?? undefined },
+                workspaceCwd,
+                env.signal,
+                null,
+                {
+                  ...common,
+                  ...round,
+                  onTurnStart: async () => {
+                    await round.onTurnStart?.();
+                    started = true;
+                  },
+                  earlierRounds,
+                  laterRound: true,
+                },
+              );
+              return cutWarnings.length ? { ...next, warnings: [...next.warnings, ...cutWarnings] } : next;
+            } catch (err) {
+              if (!started) throw err;
+              return unjudgedRound(last, { code: errorCodeOf(err), message: (err as Error).message });
+            }
+          },
+          join: afterReviewRound,
+          stopped: (last, _status, error) => afterReviewRound(last, unjudgedRound(last, error)),
+          onDelivered: env.onMessagesDelivered,
+        });
+      },
     });
     if ('outcome' in started) return formatExecutionResult(started.outcome);
     return formatTaskStarted(started.task, {
@@ -144,6 +197,19 @@ export async function handleReview(
   }
   const syncArgs = resolvedTimeoutMs !== undefined ? { ...args, timeout_ms: resolvedTimeoutMs } : args;
   return formatExecutionResult(await executeReview(syncArgs, workspaceCwd, abortSignal, onProgress, options));
+}
+
+/** A round after `last` that ended without a judgement: the verdict of the round before is not its own. */
+function unjudgedRound(last: TaskExecutionResult, error: StoppedBeforeTurn): TaskExecutionResult {
+  const status = terminalStatusOf(error.code);
+  const { denials: _denials, usage: _usage, ...result } = last.result;
+  return {
+    ...last,
+    isError: true,
+    warnings: [],
+    result: { ...result, status, isError: true, output: '', truncated: false, error: { ...error, retryable: false } },
+    review: { verdict: 'NOT_RUN', reason: notRunReason(status, error) },
+  };
 }
 
 /** Per-call options of a review. */
@@ -157,6 +223,8 @@ export type ReviewOptions = Pick<TaskOptions, 'askConsent' | 'onTurnStart' | 'be
     continuation?: TaskContinuation;
     /** Results of earlier rounds with P1 or P2 findings, for the reviewer to check again. */
     earlierRounds?: string;
+    /** A further round in the same task: the user approved its checks when the task started, and no form can ask again. */
+    laterRound?: boolean;
   };
 
 /** The checks a review asks the server to run. */
@@ -230,7 +298,7 @@ export async function executeReview(
     try {
       // The work tree is the reviewed state: assertReviewWorkspace refused any scope where it is not.
       checkCommands.forEach(parseCheckCommand);
-      await approveChecks(checkCommands, config.allowedChecks ?? [], options.askChecks, budget.executionSignal);
+      if (!options.laterRound) await approveChecks(checkCommands, config.allowedChecks ?? [], options.askChecks, budget.executionSignal);
       serverChecks = [];
       for (const command of checkCommands) {
         const ran = await runCheck(command, workspaceCwd, budget.executionSignal, budget.remainingExecutionMs());
@@ -476,6 +544,8 @@ export async function executeReview(
       beforeExtraTurn: options.beforeExtraTurn,
       resolvedProjectProfile: resolvedProjectProfile ?? null,
       reviewContext: context,
+      // The findings of earlier rounds are part of the request but not of its identity, so no equal review answers for this one.
+      reviewAgain: Boolean(options.continuation || options.laterRound),
       // A repeat with checks runs again: a verdict reached with other check results must not return.
       ...(serverChecks?.length
         ? {}
@@ -495,7 +565,7 @@ export async function executeReview(
       verifyReviewSnapshot,
       ...(workTree ? { executionCwd: workTree.cwd, isolateGitCopy: true, snapshotName: workTree.name } : {}),
     };
-    let outcome = await turn(null);
+    let outcome = withRepeatedTask(await turn(null), workspaceCwd, snapshot, normalizedInstructions);
     // A reviewer that stopped before reading every file finishes in the same session, as a person
     // would ask it to; it stops at COMPLETE, after review.maxContinuations turns, or when the call ends (#282).
     const maxContinuations = config.review?.maxContinuations ?? DEFAULT_REVIEW_CONTINUATIONS;
@@ -578,6 +648,20 @@ export async function executeReview(
   } finally {
     call.dispose();
   }
+}
+
+/** Names the task of the review that answered without a turn: a message sent there gets a round with its P1 and P2 findings. */
+function withRepeatedTask(outcome: TaskExecutionResult, workspace: string, snapshot: string, instructions: string): TaskExecutionResult {
+  if (!outcome.repeatOf) return outcome;
+  const task = findReviewTask(
+    outcome.repeatOf,
+    workspace,
+    ({ review, originalTask, messages = [] }) =>
+      Boolean(review?.judgedWhole) && review?.snapshot === snapshot && formatLoopReviewTask(originalTask, messages) === instructions,
+  );
+  if (!task) return outcome;
+  const output = `${outcome.result.output} To ask more about it, call session with action "send", task_handle=${task.taskHandle} and a message: that starts a new round, which gets its P1 and P2 findings.`;
+  return { ...outcome, result: { ...outcome.result, output } };
 }
 
 /**

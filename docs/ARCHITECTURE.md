@@ -692,7 +692,7 @@ Code does not know, compared in lower case, #307), active project
 profile identity (when present, #335) and server verdict in its session record. A later request in the same workspace with the
 same snapshot, scope, instructions, effective `reviewerChecks`, resolved
 backend, model, effective reasoning effort and project profile, while that
-session is live (2 h retention), starts no model turn, asks no consent and
+session is live (2 h retention) and unless a message asked for the round (#494), starts no model turn, asks no consent and
 answers with a bounded reference to that session and its verdict; records
 written before `instructionsHash`, `reviewerChecks` or `reasoningEffort`
 existed never match, so an upgraded server runs one fresh review. The record
@@ -2265,7 +2265,7 @@ scope never hides a change, the whole-tree record stays where it was, and a requ
 claimed before anything else happens.
 
 **Task contract.** Start is `delegate`, inspect is `session` with `action: task` or `root`, continue
-or queue is `session` with `action: send` (for a running `delegate` or any ended task, #330, #477) or
+or queue is `session` with `action: send` (for a running or ended task of any role, #330, #477, #494) or
 `delegate` with `session_handle`, and cancel is `cancel`. Task records live in the [database](#where-the-state-is-kept)
 and carry `taskHandle`, `rootHandle`, optional `parentTask`, `depth`, `scope`, `sessionHandle`,
 actual backend and model, plus the continuation metadata added for `send` (`loop`, bounded
@@ -2302,17 +2302,16 @@ task with `session` (`action: "send"` and `task_handle`) when its record holds t
 call the tool again with its `session_handle`, or to choose another backend; nothing
 resumes it automatically.
 
-`session` with `action: "send"` accepts running `delegate` tasks and ended tasks of every role. A
-running `consult` or `review` answers `SESSION_BUSY` and says to send again once it has ended. A
+`session` with `action: "send"` accepts running and ended tasks of every role. A
 `consult` or `review` record without its request (written before #477, too long to keep, or stripped by
 `delete_history`) is refused with `INPUT_LIMIT` and the call to make instead. A client's permission
-for `session` covers these turns too, also those that edit files. A `delegate` that runs in this server gets
+for `session` covers these turns too, also those that edit files. A task that runs in this server gets
 the message on its in-memory list (`src/execution/message-queue.ts`), and the call returns the
 running task once the record was written with it; a failed write only delays the text to the next
 write, as with the result.
 
 An adapter whose CLI can add a message to a running turn hands the task a function for it
-(`onSteerable`), which only worker turns get, never a reviewer's. Codex does it with `turn/steer`,
+(`onSteerable`), which `delegate` and `consult` turns get, never a reviewer's. Codex does it with `turn/steer`,
 one request id and one `clientUserMessageId` per message; `delivery: "steered"` says that the
 server accepted it. That is no delivery: an accepted message counts as delivered, and enters the
 session history, when the server reports it as a user message of the turn (`item/started` with that
@@ -2326,9 +2325,10 @@ backends (`delivery: "queued"`), which is also the answer when the server says n
 seconds; the turn may then still take the message. A refusal never fails the turn. A steered
 message the turn ended without taking waits as well.
 
-Waiting messages run together as the next turn of the worker's session, after a turn that
-completed: charged to the root like a fix round, within the rest of the task's budget, without a
-consent form. From then on the task's result keeps the answers of all turns in order, fix rounds
+`src/execution/message-turns.ts` runs the messages of every role and closes the list; a role gives it
+the turn, how its result joins the one before, and for a loop the supervision. Waiting messages run
+together as the next turn of the task's session, after a turn that completed: charged to the root like a fix round, within the rest of the task's budget, without a
+consent form. From then on a `delegate` or `consult` result keeps the answers of all turns in order, fix rounds
 included; its `RESULT` section is the last turn's. In a loop, messages run before the checks of a
 round; one that arrives later, up to the end of the loop, gets its turn afterwards whatever the
 checks and the review said, unless the worker itself failed. That changes the reviewed work, so
@@ -2344,16 +2344,30 @@ that comes later waits for the task to end and is answered with `SESSION_BUSY`, 
 so it cannot undo a `cancel`. A task of another live server process is refused with
 `SESSION_BUSY`.
 
+For a running `review` that next turn is a new round in the same task (owner decision 2026-12-27, #494),
+once the verdict of the running one is final. It is collected, checked and briefed like the round of an ended
+review below, except that its checks are not asked about again: the user approved them, or lists
+them, when the task started, and no form can be shown any more. The verdict of the task is that of the last round,
+also `NOT_RUN` when that round stopped, by a cancel or the end of the task's time also before its CLI started. A round refused
+for another reason before its CLI started leaves the earlier verdict and names the message. So does a cancel seen
+between a completed round and the start of the next: the task ends `completed` with the verdict it has. The result keeps
+the earlier rounds apart (`earlierRounds`, 1 MiB together, the newest first), each with its own turn, snapshot and
+server verdict, and the footer has only the last. Before a further round starts, the result so far is
+stored, so a server that dies in it does not take the findings along.
+
 An ended `consult` goes on in its session through the async start of `consult`. An ended `review`
 gets a new round through the async start of `review`, with the recorded target, `reviewerChecks` and
 `checks`: the target is collected and the checks run again under the same consent rules, and the verdict comes from that
 round alone. The messages are part of the review instructions and so of the repeat check, so an unchanged tree is not
-answered with the old verdict. The reviewer also gets the results of the last round that judged
+answered with the old verdict. Nor does an equal review of another task answer for a round (`reviewAgain`): it did not
+check the findings this one passes on. A plain call that repeats a completed review starts no turn and has no
+task; its answer names the task of that review, if it was asynchronous and still holds its request, for a message. The reviewer also gets the results of the last round that judged
 the whole change and of the rounds after it, where the gate's own test (`reportsBlocker`) finds a P1 or P2.
+An ended task of several rounds passes on its one result, earlier rounds included.
 They go on whole, as stored, with the footer and any frame, since cutting findings out of an answer lost some. The request
 calls them earlier results whose verdicts are not the new one, and data to verify that no message can waive; the
 gate reads only the new answer. Together they have at most 128 KiB (`MAX_PASSED_ON_BYTES`), the newest first: the
-request says where one is cut and that `session` with `action: task` has the whole, and the caller gets a
+request says where one is cut and where `session` has the whole, and the caller gets a
 warning, as for an earlier record that cannot be read. `review.judgedWhole` in the task record says that a round
 judged the whole change. The controller sets it where it records a completed review: a complete answer with
 COVERAGE: COMPLETE, complete input, and a reviewed state that did not change during the turn. A record

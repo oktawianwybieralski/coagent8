@@ -1,5 +1,5 @@
 /**
- * The follow-up messages one running `delegate` task accepted (#330).
+ * The follow-up messages one running task accepted (#330).
  *
  * @remarks
  * Accepting and closing are synchronous: the task closes the list in the same tick in which it

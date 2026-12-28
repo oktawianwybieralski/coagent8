@@ -334,6 +334,13 @@ function findLatestFinishedTask(role: TaskRole, sessionHandle: string, workspace
   );
 }
 
+/** The latest finished review task of a session that holds its request and matches. */
+export function findReviewTask(sessionHandle: string, workspace: string, matches: (task: ListedTask) => boolean): ListedTask | undefined {
+  return finishedTasks('review', workspace, { sessionHandle })
+    .filter(task => task.role === 'review' && task.sessionHandle === sessionHandle && holdsTaskRequest(task) && matches(task))
+    .at(-1);
+}
+
 /**
  * The finished task records of one CLI session, over all its session records, the one that ended last
  * at the end (#363). A record without a `nativeSessionId`, such as an interrupted task's, belongs to it
@@ -764,7 +771,7 @@ export function finishedTaskText(task: DelegationTask): string {
   const warning =
     kind === 'delegation'
       ? `The server ended before this delegation finished. On Linux and macOS its processes normally end within a minute, but one that started its own session may still be running: check them, then inspect the work tree with git status before you edit or continue with session (action "send", task_handle=${task.taskHandle}).${queuedNote}`
-      : `The server ended before this ${kind} finished. On Linux and macOS its processes normally end within a minute, but one that started its own session may still be running: check them before you ${holdsTaskRequest(task) ? `continue with session (action "send", task_handle=${task.taskHandle})` : 'retry'}.`;
+      : `The server ended before this ${kind} finished. On Linux and macOS its processes normally end within a minute, but one that started its own session may still be running: check them before you ${holdsTaskRequest(task) ? `continue with session (action "send", task_handle=${task.taskHandle})` : 'retry'}.${queuedNote}`;
   return task.result ? `${warning}\n\nStored before the server ended, not final:\n\n${task.result.text}` : warning;
 }
 

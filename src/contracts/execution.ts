@@ -95,6 +95,15 @@ export interface ListPrice {
 /** Server-derived review verdict of a turn or task (`#284`). */
 export type ReviewVerdict = 'READY' | 'BLOCKED' | 'NOT_RUN' | 'NOT_APPLICABLE';
 
+/** A finished round of a review task that a message gave a further one (#494). */
+export interface EarlierReviewRound {
+  output: string;
+  /** The session's turn that answered. */
+  turn: number;
+  /** The server's verdict of that round. */
+  review?: TaskExecutionResult['review'];
+}
+
 export interface TaskExecutionResult {
   isError: boolean;
   provider: ProviderId | null;
@@ -102,6 +111,10 @@ export interface TaskExecutionResult {
   result: TerminalExecutionResult;
   /** Answers of the same task's earlier turns, when a message gave it a further one (#330). */
   earlierOutput?: string;
+  /** The earlier rounds of the same review task, the newest first; `review` and `result` are the last round's. */
+  earlierRounds?: readonly EarlierReviewRound[];
+  /** The session of the completed review that answered this request without a turn. */
+  repeatOf?: string;
   sessionHandle: string | null;
   meta: ExecutionMeta;
   warnings: string[];
