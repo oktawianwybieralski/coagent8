@@ -2527,8 +2527,11 @@ seconds for each to store its evidence and end. Every running delegation also re
 a second, which reaches other server processes and also stops the checks and reviews of a loop. So
 another server's turn past its last check can still start, and it stops within that second; five
 failed reads in a row stop the worker too, as a root nobody can read could not cancel it. Nothing
-signals a process by a recorded PID. The answer leaves out tasks that had ended before the root was
-marked, and lists what ended since, what is still stopping, and tasks whose server died, whose processes normally end some seconds after it on POSIX ([guard](#posix-server-death-186)).
+signals a process by a recorded PID. The answer reports the tasks that had no end in the root when it
+was marked, decided once by the record of that transaction: what ended since, what is still stopping, tasks
+whose server died, whose processes normally end some seconds after it on POSIX ([guard](#posix-server-death-186)),
+and, as `not_started`, a reservation that the cancel stopped before its turn, which is refunded and leaves the
+root. A task that had left the root before, but whose final state is not stored yet, is waited for and not reported.
 
 **Native runs (Windows, 2026-11-05, real Codex, Claude Code and agy through the built server over MCP stdio).** On each backend: two workers ran at once on disjoint scopes and wrote their files, an overlapping start was refused, and cancelling the root ended two running workers as `cancelled`. Claude ran below a price limit, as this client shows no form. POSIX is not run.
 

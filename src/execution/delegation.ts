@@ -640,15 +640,15 @@ const ROOT_SETTLE_POLL_MS = 100;
 const ROOT_END_ATTEMPTS = 3;
 const ROOT_END_RETRY_MS = 200;
 
-/** What a root's cancellation reached: a task that had ended when the root was marked cancelled is in none of the lists. */
+/** What a root's cancellation reached: the tasks that had not ended in the root when it was marked cancelled. */
 export interface RootCancellation {
-  /** The reached tasks that the root still holds after the wait, in its order; the other lists are parts of this one. */
-  tasks: RootTask[];
-  /** Tasks that ended within the wait, in whatever state. */
+  /** Every reached task, in the order of the root; `entry` is its place there after the wait, none when its start was refunded. */
+  tasks: { taskHandle: string; entry?: RootTask }[];
+  /** Reached tasks that ended within the wait, in whatever state; a refunded start is no task that ended. */
   ended: string[];
-  /** Tasks still running when the wait ended. */
+  /** Reached tasks still running when the wait ended. */
   running: string[];
-  /** Tasks whose server process died while their turn may have run: on POSIX a guard normally ends them some seconds after it. */
+  /** Reached tasks whose server process died while their turn may have run: on POSIX a guard normally ends them some seconds after it. */
   interrupted: string[];
 }
 
@@ -659,24 +659,32 @@ export interface RootCancellation {
  * @throws `SESSION_INVALID` when this data directory has no such root.
  */
 export async function cancelRootTasks(rootHandle: string, waitMs = CANCEL_SETTLE_MS): Promise<RootCancellation> {
-  // A task leaves the root just before its final state is stored: a read after this cancel must find that state.
-  const hasEnded = (task: RootTask) => Boolean(task.endedAt) && readTaskState(task.taskHandle) !== 'running';
-  const marked = await cancelRoot(rootHandle);
-  const reached = new Set(marked.tasks.filter(task => !hasEnded(task)).map(task => task.taskHandle));
+  const marked = (await cancelRoot(rootHandle)).tasks;
   for (const active of activeDelegations.values()) {
     if (active.rootHandle === rootHandle) active.controller.abort();
   }
+  // A task leaves the root just before its final state is stored: a read after this cancel must find that state.
+  const isStopping = (entry: RootTask) => isRootTaskServerAlive(entry) && (!entry.endedAt || readTaskState(entry.taskHandle) === 'running');
   const deadline = Date.now() + waitMs;
   for (;;) {
-    const tasks = (readRoot(rootHandle)?.tasks ?? []).filter(task => reached.has(task.taskHandle));
-    const running = tasks.filter(task => isRootTaskServerAlive(task) && !hasEnded(task));
-    if (!running.length || Date.now() >= deadline) {
+    const entries = readRoot(rootHandle)?.tasks ?? [];
+    const stopping = new Set(entries.filter(isStopping));
+    if (!stopping.size || Date.now() >= deadline) {
+      const tasks = marked
+        .filter(task => !task.endedAt)
+        .map(({ taskHandle, startedAt }) => ({
+          taskHandle,
+          // A root can hold an earlier entry of the same handle.
+          entry: entries.find(entry => entry.taskHandle === taskHandle && entry.startedAt === startedAt),
+        }));
+      const handlesOf = (holds: (entry: RootTask) => boolean) =>
+        tasks.filter(({ entry }) => entry && holds(entry)).map(task => task.taskHandle);
       return {
         tasks,
-        ended: tasks.filter(task => task.endedAt && !running.includes(task)).map(task => task.taskHandle),
-        running: running.map(task => task.taskHandle),
+        ended: handlesOf(entry => Boolean(entry.endedAt) && !stopping.has(entry)),
+        running: handlesOf(entry => stopping.has(entry)),
         // Without a session the turn had not started, as the session is bound just before it.
-        interrupted: tasks.filter(task => !task.endedAt && !isRootTaskServerAlive(task) && task.sessionHandle).map(task => task.taskHandle),
+        interrupted: handlesOf(entry => !entry.endedAt && !isRootTaskServerAlive(entry) && Boolean(entry.sessionHandle)),
       };
     }
     await new Promise(resolve => setTimeout(resolve, ROOT_SETTLE_POLL_MS));

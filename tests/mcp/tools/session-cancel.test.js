@@ -20,7 +20,9 @@ const { createTaskHandle, readTask, writeTask } = require('../../../src/sessions
 const { ownProcessIdentity } = require('../../../src/sessions/activity.ts');
 const { captureDelegation, startBackgroundTask } = require('../../../src/execution/delegation.ts');
 const { state } = require('../../../src/sessions/state.ts');
-const { editRecord } = require('../../helpers/records.cjs');
+const { createRoot, readRoot } = require('../../../src/sessions/roots.ts');
+const { ToolError } = require('../../../src/contracts/error.ts');
+const { editRecord, rootRecord, storeRecord, taskRecord } = require('../../helpers/records.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
@@ -241,4 +243,68 @@ test('a root cancel speaks only of the tasks that had not ended before it (#495)
   assert.match(again.message, /is cancelled: 0 task\(s\) ended\.$/);
   assert.deepEqual(again.ended, []);
   assert.deepEqual(again.tasks, []);
+});
+
+test('a root cancel waits for the final state of a task that had left the root, and does not report it (#495)', async t => {
+  const task = taskRecord({ state: 'running', finishedAt: undefined });
+  const { taskHandle, sessionHandle, startedAt } = task;
+  const root = rootRecord({
+    calls: 1,
+    tasks: [{ taskHandle, sessionHandle, pid: process.pid, depth: 1, startedAt, endedAt: startedAt }],
+  });
+  storeRecord(taskHandle, task);
+  storeRecord(root.rootHandle, root);
+  const { roots } = state();
+  const { read } = roots;
+  let readsAfterMark = 0;
+  t.mock.method(roots, 'read', handle => {
+    const record = read(handle);
+    // Final only at the second look, so a cancel that does not wait leaves the record running.
+    if (record.state === 'cancelled' && ++readsAfterMark === 2) editRecord(taskHandle, stored => (stored.state = 'completed'));
+    return record;
+  });
+
+  const { structuredContent: cancelled } = await handleSession({ action: 'cancel', root_handle: root.rootHandle });
+  assert.equal(readTask(taskHandle).state, 'completed', 'the cancel waited for the final state');
+  const { tasks, ended, running, interrupted, omittedTasks } = cancelled;
+  assert.deepEqual(
+    { tasks, ended, running, interrupted, omittedTasks },
+    { tasks: [], ended: [], running: [], interrupted: [], omittedTasks: 0 },
+  );
+  assert.match(cancelled.message, /is cancelled: 0 task\(s\) ended\.$/);
+});
+
+test('a root cancel reports a reservation that it stopped before its turn as not started (#495)', async () => {
+  const { rootHandle } = await createRoot();
+  let enter;
+  const entered = new Promise(resolve => (enter = resolve));
+  const start = startBackgroundTask({
+    role: 'consult',
+    publicInput: 'Answer',
+    args: {},
+    cwd: workspaceDir('reserved'),
+    scope: [],
+    root: { handle: rootHandle },
+    format: ({ isError }) => ({ text: '', isError }),
+    options: {},
+    run: async env => {
+      const aborted = new Promise(resolve => env.signal.addEventListener('abort', resolve, { once: true }));
+      enter();
+      await aborted;
+      throw new ToolError('ABORTED', 'Stopped before the turn.');
+    },
+  });
+  const refused = assert.rejects(start, { code: 'ABORTED' });
+  await entered;
+  const [{ taskHandle }] = readRoot(rootHandle).tasks;
+
+  const { structuredContent: cancelled, content } = await handleSession({ action: 'cancel', root_handle: rootHandle });
+  await refused;
+  assert.deepEqual(readRoot(rootHandle).tasks, [], 'the reservation was refunded');
+  const { tasks, ended, running, interrupted, omittedTasks } = cancelled;
+  assert.deepEqual(
+    { tasks, ended, running, interrupted, omittedTasks },
+    { tasks: [{ taskHandle, state: 'not_started' }], ended: [], running: [], interrupted: [], omittedTasks: 0 },
+  );
+  assert.match(content[0].text, new RegExp(`- ${taskHandle}: not_started`));
 });

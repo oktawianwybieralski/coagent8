@@ -452,9 +452,12 @@ function formatTaskProgress(progress: TaskProgress): string {
   return lines.join('\n');
 }
 
-/** A task of a root as its record has it; a reservation has no record until its turn is about to start. */
-function rootTaskState(task: RootTask) {
-  return readTaskState(task.taskHandle) ?? (isRootTaskActive(task) ? 'starting' : 'not_started');
+/**
+ * A task of a root as its record has it; a reservation has no record until its turn is about to start.
+ * @param entry - Its place in the root, none once the reservation was refunded.
+ */
+function rootTaskState(taskHandle: string, entry: RootTask | undefined) {
+  return readTaskState(taskHandle) ?? (entry && isRootTaskActive(entry) ? 'starting' : 'not_started');
 }
 
 /** What a root may use, what it used and how its tasks stand; a root has no state of acceptance. */
@@ -467,7 +470,7 @@ function rootReport(handle: unknown) {
     taskHandle: task.taskHandle,
     ...(task.parentTask ? { parentTask: task.parentTask } : {}),
     depth: task.depth,
-    state: rootTaskState(task),
+    state: rootTaskState(task.taskHandle, task),
   }));
   // On the root's timeline, so a clock set back does not shorten the report.
   const runningMinutes = rootRunningMs(root, rootNow(root)) / 60_000;
@@ -509,7 +512,7 @@ async function cancelRootHandle(rootHandle: string) {
   const { tasks: reached, ended, running, interrupted } = await cancelRootTasks(rootHandle);
   const tasks: CancelledTask[] = reached
     .slice(0, CANCEL_LISTED_TASKS)
-    .map(task => ({ taskHandle: task.taskHandle, state: rootTaskState(task) }));
+    .map(({ taskHandle, entry }) => ({ taskHandle, state: rootTaskState(taskHandle, entry) }));
   const omittedTasks = reached.length - tasks.length;
   const parts = [`Root ${rootHandle} is cancelled: ${ended.length} task(s) ended.`];
   if (running.length) parts.push(`Still stopping: ${running.join(', ')}; read the root again shortly.`);
