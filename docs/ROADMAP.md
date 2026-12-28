@@ -4,7 +4,7 @@ title: Roadmap
 
 # CoAgent8 roadmap
 
-Updated 2026-12-26. CoAgent8 is becoming a client-independent MCP system for
+Updated 2026-12-28. CoAgent8 is becoming a client-independent MCP system for
 orchestrating complete agent tasks. Roles, models and providers are
 independent. Every role runs on the host through one runner, without a sandbox,
 after the user's one-time consent (#208); nothing restricts an agent to reading
@@ -87,11 +87,18 @@ the single runner (#208, #211), documentation access for Codex delegates
 
 Owner decision 2026-12-23: `0.9.0` is a large feature preview, not a release
 candidate. This replaces the decision of 2026-11-28 that `0.9.0` is rc.1. It
-moves the stored state to SQLite with a migration, adds several accounts per
-backend, finer agent roles, a live panel and client plugins, and fixes the bugs.
-`consult`, `review` and `delegate` stay as three tools with one contract (#388).
-This replaces the single `task` tool of 2026-11-21. Form-less consent (#154)
-moved to after `1.0.0`.
+planned the move of the stored state to SQLite with a migration, several
+accounts per backend, finer agent roles, a live panel, client plugins and the
+bug fixes. `consult`, `review` and `delegate` stay as three tools with one
+contract (#388). This replaces the single `task` tool of 2026-11-21.
+
+Owner decision 2026-12-28: `0.9.0` gets smaller. It keeps SQLite (#265), the
+common contract (#388), several accounts with their limits (#352, #353), the
+live panel (#243), wake-up of Codex and agy (#113, #114), steering of a running
+Claude turn (#330) and the bugs. Form-less consent (#154) moved to after
+`1.0.0`, and so did switching between accounts (#354), API keys as accounts
+(#376), roles as data (#321), the explore (#323) and planner (#266) roles and
+native client plugins (#151).
 
 The work is in the epic [#384](https://github.com/oktawianwybieralski/coagent8/issues/384)
 and the [`0.9.0` milestone](https://github.com/oktawianwybieralski/coagent8/milestone/3).
@@ -101,9 +108,8 @@ Its stages are, in order:
 2. State in SQLite (#265).
 3. The tool contract and accounts (#388, #251).
 4. Backends.
-5. Roles (#329).
-6. What the user sees: the live panel, wake-up and plugins (#243, #113, #114, #151).
-7. Rotation of accounts and the release (#354).
+5. What the user sees: the live panel and wake-up (#243, #113, #114).
+6. The release.
 
 ## 0.10.0 plan
 
@@ -159,7 +165,7 @@ previews are `0.8.0` (a preview with full delegation, owner decision 2026-11-28)
 | PATCH-061: 0.6.1 (fix-only preview, released) | `FEEDBACK-060` 0.6.1 fixes, `PUBLIC-001`, `DOCS-002a/b/d`, `LIC-001` MIT relicensing, `SUPPLY-001a-b` packaging fixes, and `PATCH-061-R1..R7`/`N1..N7` release acceptance. |
 | BETA-001: beta.3 (0.7.0, released 2026-10-20) | The `0.7.0` rows of the [release split](https://github.com/oktawianwybieralski/coagent8/blob/a7c6f72/docs/ROADMAP.md#070-beta3-plan): public CLI (CLI-FIRST-001a-e, h), FEEDBACK-061, the acceptance runner (ACCEPT-001a/b; WSL 2.18 deferred to `0.8.0` on 2026-10-19), native acceptance of shipped skills and CLI management, the accepted PROPOSALS-001 rule and description items, RELEASE-001 and a native upgrade from the published `0.6.1` (row 5.10). No write claim. |
 | PREVIEW-080: 0.8.0 | The [0.8.0 plan](#080-plan): full delegation, the scope of its milestone, the `0.7.0` gate. |
-| PREVIEW-090: 0.9.0 | The [0.9.0 plan](#090-plan): the features and bugs of its milestone, with the open owner decision on `PLUGIN-001f`. |
+| PREVIEW-090: 0.9.0 | The [0.9.0 plan](#090-plan): the features and bugs of its milestone. |
 | RC-001: rc.1 (0.10.0, first on `1.0.x`) | The [0.10.0 plan](#0100-plan): feature freeze and release-candidate acceptance, all work complete or explicitly deferred before the freeze, unsupported claims removed. |
 | rc.2 if needed | Corrections with renewed evidence; never replace a published artifact. |
 | 1.0.0 | Accepted audited snapshot, tagged on `1.0.x` through its release PR (rule 12 section 5). |
