@@ -24,7 +24,9 @@ const { ElicitRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
 const { createServer } = require('../../../src/mcp/server.ts');
 const { saveConfig } = require('../../../src/config.ts');
 const { stopActiveDelegations } = require('../../../src/execution/delegation.ts');
+const { continueArguments } = require('../../../src/sessions/continue-arguments.ts');
 const { findRootOfTask, readRoot, reserveRootCall } = require('../../../src/sessions/roots.ts');
+const { closeSession, updateSession } = require('../../../src/sessions/session.ts');
 const { finishedTaskText, readTask, stripSessionTaskTexts } = require('../../../src/sessions/tasks.ts');
 
 const BASE = {
@@ -189,6 +191,25 @@ for (const role of ROLES) {
     assert.equal((await finishedTask(sent.taskHandle)).state, 'completed');
   });
 
+  test(`a message that continues an ended ${role} says what to do now, as the answer of a started one does`, async t => {
+    const repo = fixtureRepo();
+    const sentBy = async clientName => {
+      const { call } = await connect(t, clientName);
+      const { taskHandle } = await finishedTask(started(await call(role, REQUESTS[role], repo)).taskHandle);
+      const sent = started(await call('session', { action: 'send', task_handle: taskHandle, message: 'Go on' }, repo));
+      assert.equal(sent.delivery, 'continued');
+      assert.ok(sent.text.split('\n').includes(sent.next), sent.text);
+      await finishedTask(sent.taskHandle);
+      return sent;
+    };
+    const unknown = await sentBy('codex-mcp-client');
+    assert.equal(unknown.wakeup, 'none');
+    assert.match(unknown.next, /^Run wait_argv now in the foreground and wait for its end/);
+    const known = await sentBy('claude-code');
+    assert.equal(known.wakeup, 'background_wait');
+    assert.match(known.next, /^Start wait_argv now as a background command/);
+  });
+
   test(`the session of a synchronous ${role} belongs to no root and goes on in either mode`, async t => {
     const { call } = await connect(t);
     const repo = fixtureRepo();
@@ -265,6 +286,39 @@ test('the refusal names only calls that are accepted', async t => {
   await stripSessionTaskTexts(asked.sessionHandle);
   assert.doesNotMatch(await sync('consult', asked.sessionHandle), /send/);
 });
+
+for (const role of ['consult', 'review']) {
+  test(`a message to a ${role} whose record lost its request is refused with a call that goes on`, async t => {
+    const { call } = await connect(t);
+    const repo = fixtureRepo();
+    const { taskHandle, sessionHandle } = await finishedTask(started(await call(role, REQUESTS[role], repo)).taskHandle);
+    await stripSessionTaskTexts(sessionHandle);
+    const refusedText = async () => {
+      const before = turnCount();
+      const refused = await call('session', { action: 'send', task_handle: taskHandle, message: 'Go on' }, repo);
+      assert.equal(refused.isError, true);
+      assert.match(refused.content[0].text, /^Error \[INPUT_LIMIT\]: The record of this \w+ task does not hold its request/);
+      assert.equal(turnCount(), before);
+      return refused.content[0].text;
+    };
+
+    const text = await refusedText();
+    assert.ok(text.includes(`Call ${role} again with ${continueArguments(role, `session_handle=${sessionHandle}`)}.`), text);
+    const next = started(await call(role, { ...REQUESTS[role], session_handle: sessionHandle }, repo));
+    assert.equal(next.sessionHandle, sessionHandle);
+    assert.equal((await finishedTask(next.taskHandle)).state, 'completed');
+
+    // Without the CLI's session the call has to bring the request; only a review still goes on in the session.
+    await updateSession(sessionHandle, { threadId: null });
+    const kept = role === 'review' ? { session_handle: sessionHandle } : {};
+    const named = role === 'review' ? ` and session_handle=${sessionHandle}` : '';
+    assert.ok((await refusedText()).includes(`Call ${role} again with the full request${named}.`));
+    const fresh = started(await call(role, { ...REQUESTS[role], ...kept }, repo));
+    assert.equal((await finishedTask(fresh.taskHandle)).state, 'completed');
+    await closeSession(sessionHandle);
+    assert.ok((await refusedText()).includes(`Call ${role} again with the full request.`));
+  });
+}
 
 /** Runs the wait command of a start answer with the source of this checkout; `kill` ends it early. */
 function runWait({ waitArgv, waitEnv }) {

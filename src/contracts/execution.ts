@@ -177,7 +177,7 @@ export interface CheckResult {
   tail: string;
 }
 
-/** What the delegated tasks of one root may use together (#161). */
+/** What the asynchronous tasks of one root, of any role, may use together (#161). */
 export interface RootLimits {
   /** Backend turns: first turns, fix rounds and review attempts of a loop. */
   maxCalls: number;

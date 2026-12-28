@@ -76,7 +76,7 @@ export interface CoAgent8Config {
   hostExecution?: 'accepted';
   /** Commands the server may run after a delegated change without asking, each exactly as written. */
   allowedChecks?: string[];
-  /** What the delegated tasks of one root may use together; a calling agent cannot raise it. */
+  /** What the asynchronous tasks of one root, of any role, may use together; a calling agent cannot raise it. */
   rootLimits?: Partial<RootLimits>;
   /** Turn timeout defaults and caps in milliseconds, and the backend turn event-stream line limit. */
   limits?: Partial<ExecutionLimits>;

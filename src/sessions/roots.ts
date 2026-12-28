@@ -1,5 +1,6 @@
 /**
- * Root records of delegated work (#159, #161): one budget and one cancellation for the tasks of a root.
+ * Root records of asynchronous tasks of every role (#159, #161): one budget and one cancellation for the
+ * tasks of a root.
  *
  * @remarks
  * Every reservation keeps other changes of the record out, so server processes sharing a data directory

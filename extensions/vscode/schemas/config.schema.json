@@ -85,7 +85,7 @@
     "rootLimits": {
       "type": "object",
       "additionalProperties": false,
-      "description": "What the delegated tasks of one root may use together. A calling agent cannot raise these.",
+      "description": "What the asynchronous tasks of one root (consult, review and delegate) may use together. A calling agent cannot raise these.",
       "properties": {
         "maxCalls": {
           "type": "integer",

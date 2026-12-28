@@ -2343,8 +2343,8 @@ consent form. From then on a `delegate` or `consult` result keeps the answers of
 included; its `RESULT` section is the last turn's. In a loop, messages run before the checks of a
 round; one that arrives later, up to the end of the loop, gets its turn afterwards whatever the
 checks and the review said, unless the worker itself failed. That changes the reviewed work, so
-the loop starts again with fresh checks and review (`fixRounds` adds up). The review instructions
-name every accepted message; the reviewer's session gets none. A message with a turn of its own is
+the loop starts again with fresh checks and review (`fixRounds` adds up). The `task` of the
+review names every accepted message; the reviewer's session gets none. A message with a turn of its own is
 stored as delivered just before the adapter runs, so the record of a server that dies in the turn
 says it may have been heard. A result marked `notLaunched` takes the mark back (#439). After such
 a turn, and after one refused before it starts, for whatever reason, the message is in
@@ -2881,8 +2881,8 @@ turn of a message or a continued review, keeps that turn's warnings after its ow
 equal earlier ones stand once; together the earlier ones are cut silently at the cap of a turn's adapter
 warnings (five), the oldest first. The warning that a turn's process tree was not confirmed ended is
 still current: it stays unmarked, once, and outside that cap. A turn refused before it starts, or a
-failed continuation, leaves the earlier result as it was. A delegated task also keeps the denied access
-its earlier turns observed, equal denials once.
+failed continuation, leaves the earlier result as it was. After a fix round or the turn or round
+of a message, the result of any role also keeps the denied access the earlier turns observed, equal denials once.
 
 ## Owner decisions
 

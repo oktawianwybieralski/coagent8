@@ -21,6 +21,7 @@ import type { ExecutionRequest } from '../../execution/controller.js';
 import { sendToRunningTask, type TaskContinuation } from '../../execution/delegation.js';
 import { carriedInstructionsHash } from '../../execution/project-instructions.js';
 import { isRecordedProcessAlive } from '../../sessions/activity.js';
+import { continueArguments } from '../../sessions/continue-arguments.js';
 import { readRoot } from '../../sessions/roots.js';
 import { closeSession, continueNativeSession, getSession, unavailableSessionState } from '../../sessions/session.js';
 import {
@@ -246,10 +247,15 @@ export async function handleSendTaskMessage(
   if (repeated) return accepted(prev, 'queued');
 
   if (!holdsTaskRequest(prev)) {
-    const usable = prev.sessionHandle && getSession(prev.sessionHandle, { workspace: verifiedWorkspace });
+    const session = prev.sessionHandle ? getSession(prev.sessionHandle, { workspace: verifiedWorkspace }) : null;
+    const handle = `session_handle=${prev.sessionHandle}`;
+    // Only a session the CLI can resume still knows the request. Without that a review may go on in it, a consult not.
+    const again = session?.threadId
+      ? continueArguments(role, handle)
+      : `the full request${session && role === 'review' ? ` and ${handle}` : ''}`;
     throw new ToolError(
       'INPUT_LIMIT',
-      `The record of this ${role} task does not hold its request: an earlier CoAgent8 version wrote it, the request was too long to keep, or delete_history removed it. Call ${role} again with the full request${usable ? ` and session_handle=${prev.sessionHandle}` : ''}.`,
+      `The record of this ${role} task does not hold its request: an earlier CoAgent8 version wrote it, the request was too long to keep, or delete_history removed it. Call ${role} again with ${again}.`,
     );
   }
 
