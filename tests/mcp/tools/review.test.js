@@ -1784,7 +1784,7 @@ test('review warns without blocking when instructions reference files absent fro
     assert.equal(ignoredRes.verdict, 'READY');
     assert.ok(
       ignoredRes.warnings.some(
-        w => w.includes('.task/review-instructions.md') && /if the reviewer needs its content, pass the text in task/i.test(w),
+        w => w.includes('.task/review-instructions.md') && /if the reviewer needs its content, pass the text inline/i.test(w),
       ),
       `expected instruction-path warning in: ${JSON.stringify(ignoredRes.warnings)}`,
     );
@@ -1795,7 +1795,7 @@ test('review warns without blocking when instructions reference files absent fro
     assert.equal(commitRes.verdict, 'READY');
     assert.ok(
       commitRes.warnings.some(
-        w => w.includes('untracked-spec.md') && !w.includes('a.ts') && /if the reviewer needs its content, pass the text in task/i.test(w),
+        w => w.includes('untracked-spec.md') && !w.includes('a.ts') && /if the reviewer needs its content, pass the text inline/i.test(w),
       ),
       `expected untracked-file warning under commit scope: ${JSON.stringify(commitRes.warnings)}`,
     );
@@ -1806,7 +1806,7 @@ test('review warns without blocking when instructions reference files absent fro
     assert.equal(runs, 3);
     assert.equal(cleanRes.verdict, 'READY');
     assert.ok(
-      !cleanRes.warnings.some(w => /pass the text in task/i.test(w)),
+      !cleanRes.warnings.some(w => /pass the text inline/i.test(w)),
       `unexpected instruction-path warning: ${JSON.stringify(cleanRes.warnings)}`,
     );
   } finally {

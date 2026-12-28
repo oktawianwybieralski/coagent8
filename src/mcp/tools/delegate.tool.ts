@@ -40,7 +40,7 @@ const MAX_LIST_ENTRIES = 50;
 export function getCanonicalDelegateToolDefinition() {
   return {
     name: CANONICAL_TOOL_NAMES.DELEGATE,
-    description: `Another agent edits code here, no commits; returns its report and the files seen changing. Review it. ${describeMode('delegate')}`,
+    description: `Another agent edits code here, no commits; its result: report and files seen changing. Review it. ${describeMode('delegate')}`,
     inputSchema: {
       type: 'object',
       properties: {

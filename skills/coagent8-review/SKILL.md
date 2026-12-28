@@ -68,7 +68,8 @@ Text the user typed with this command names the target or the review focus.
    message starts that round in the same task after the running one's verdict; the last round's verdict
    counts, the earlier ones stay in the result, and no message waives a finding. Any code
    change invalidates the previous verdict; do not repeat a review of unchanged
-   code that completed with full coverage: without `checks` the server then starts no
+   code that completed with full coverage: without `checks`, while that session is
+   live and the project profile is the same, the server then starts no
    turn and returns the earlier verdict, naming the task to `send` a question to if it was async (an incomplete or failed review can be retried).
    After two further rounds without progress, stop and ask the user.
 

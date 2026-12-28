@@ -5,7 +5,8 @@
  * Inspects path-like tokens lazily via async metadata probes under one short overall deadline
  * (never reading file contents), skips `.env` files and paths already in the reviewed diff, guards
  * against Windows UNC/device paths, symlinks/junctions and unallowed drives before following links,
- * warns on up to three missing files as written (redacted), and treats errors or timeouts as no warning.
+ * warns on up to three missing files as written (redacted). An error or the timeout names no file it left
+ * unchecked; files found before a timeout are still named.
  *
  * @packageDocumentation
  */
@@ -421,7 +422,7 @@ export function formatMissingInstructionPathsWarning(missingPaths: readonly stri
   const suffix = extra > 0 ? ` (and ${extra} more)` : '';
   const noun = missingPaths.length === 1 ? 'a file' : 'files';
   const pronoun = missingPaths.length === 1 ? 'its' : 'their';
-  return `The task of this review mentions ${noun} not in the reviewer's copy; if the reviewer needs ${pronoun} content, pass the text in task: ${shown.join(', ')}${suffix}.`;
+  return `The task of this review mentions ${noun} not in the reviewer's copy; if the reviewer needs ${pronoun} content, pass the text inline: ${shown.join(', ')}${suffix}.`;
 }
 
 /**

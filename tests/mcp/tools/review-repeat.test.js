@@ -6,8 +6,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-// AX-007c: an unchanged repeat review (same snapshot, target, backend and model in the same
-// workspace) starts no model turn and refers to the earlier server verdict.
+// AX-007c: an unchanged repeat review (same snapshot, target, task, reviewer checks, backend, model,
+// effort and project profile, in a live session of the same workspace, after complete coverage, without
+// server checks and not for a message round) starts no model turn and refers to the earlier server verdict.
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-review-repeat-'));
 process.env.coagent8_DIR = path.join(tempDir, 'data');

@@ -15,7 +15,7 @@ description: List CoAgent8 sessions, read a session's history, close a session o
   - `delegate`: keeps its scope, checks and loop, and edits files again. A fresh session is seeded if the earlier one cannot be continued.
   - `consult`: goes on in its session, or in a fresh one seeded with the question.
   - `review`: a new round. The target is collected and the checks run again, the reviewer gets the `task`, your messages and the results with P1 or P2 findings from the last round that judged the whole change on, and only the new verdict counts. In a running task the result keeps the earlier rounds, and checks approved at its start are not asked about again.
-  - A synchronous call has no task; continue it with `session_handle`; the result of a stopped one says so when that is possible.
+  - A synchronous call has no task; continue it with `session_handle`; the result of a stopped one says so, with its session `ready`.
 - Continue: call consult, review or delegate again with the same `session_handle`. That
   keeps the other agent's context; a call without it starts from nothing. A
   review on Claude Code or agy is the exception: a review normally runs in a new

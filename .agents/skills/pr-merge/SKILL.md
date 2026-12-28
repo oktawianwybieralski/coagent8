@@ -117,7 +117,7 @@ list for the agent's own clean topic PRs; it does not cover force-pushing.
    - `git fetch origin`; in the branch's worktree (step 4)
      `git pull --ff-only origin <branch>`,
      and `git rev-parse HEAD` must equal `headRefOid`;
-   - run the CoAgent8 `review` tool in that worktree (`workspace_path`) with scope
+   - run the CoAgent8 `review` tool in that worktree (`workspace_path`) with `target`
      `origin/develop...<branch>`
      and that reviewer's backend (model as the owner named, else the default);
    - require `VERDICT: READY` and `COVERAGE: COMPLETE`; on `BLOCKED`, stop and

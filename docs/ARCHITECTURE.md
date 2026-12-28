@@ -136,8 +136,8 @@ Client-independent discovery requires no installer or recognized client name.
 Synchronous execution results are one Markdown block plus isError, without outputSchema or
 structuredContent: answer or typed error/secured partial answer; backend, resolved
 model, duration, operation count and session state; review verdict when applicable;
-price evidence when the call set a price limit; warnings and fallback workspace. One that stopped and whose
-session can continue says to call the tool again with its `session_handle`. An asynchronous start returns structured data with the handles. Full doctor, session list/history and cancel, and
+price evidence when the call set a price limit; warnings and fallback workspace. One that stopped with its
+session `ready` says to call the tool again with its `session_handle`. An asynchronous start returns structured data with the handles. Full doctor, session list/history and cancel, and
 issue return structured data; session close is text-only.
 
 The footer duration (`durationMs` / `totalMs` in `ExecutionMeta`) reflects total elapsed
@@ -169,7 +169,7 @@ only at its end, so take it from `action: list` or use host request cancellation
 
 The source surface budget is 512 initialization characters and 7,700 model-visible
 tool-definition bytes (server icon excluded; owner decision 2026-10-21 for delegate,
-after 5,900 B on 2026-10-11 and 5,800 B on 2026-10-10; 7,326 used since most shared texts are
+after 5,900 B on 2026-10-11 and 5,800 B on 2026-10-10; 7,331 used since most shared texts are
 pointers, #505); Codex loads definitions with every
 request, so each byte is paid per turn there. Hosts control ToolSearch, instruction
 visibility, UI rendering and cached schemas. A skill is not required for a plain call.
@@ -701,7 +701,8 @@ turn environment when present, which also applies instead of an effort Claude
 Code does not know, compared in lower case, #307), active project
 profile identity (when present, #335) and server verdict in its session record. A later request in the same workspace with the
 same snapshot, target, `task`, effective `reviewerChecks`, resolved
-backend, model, effective reasoning effort and project profile, while that
+backend, model, effective reasoning effort and project profile, without server `checks`, after a review
+with complete coverage, while that
 session is live (2 h retention) and unless a message asked for the round (#494), starts no model turn, asks no consent and
 answers with a bounded reference to that session and its verdict; records
 written before `instructionsHash`, `reviewerChecks` or `reasoningEffort`
@@ -2455,9 +2456,8 @@ does not see changes outside it. A check a worker runs sees the half-finished wo
 
 **Root.** An asynchronous `delegate`, `consult` or `review` starts a root, unless `root_handle` names one or a root holds its `parent_task` or
 `session_handle`. Its record is in the database. The limits are `rootLimits` of the user's
-configuration when the root is created: `maxCalls` 64 (first turns, every later backend turn of a loop
-and agy's recovery turn), `maxConcurrent` 8 (owner decision 2026-11-06, with `maxCalls`), `maxChildren`
-16, `maxDepth` 3, `maxMinutes` 240 and `graceMinutes` 60. A calling agent cannot raise them. Every
+configuration when the root is created: `maxCalls` 64 (every backend turn of its tasks), `maxConcurrent` 8
+(owner decision 2026-11-06, with `maxCalls`), `maxChildren` 16, `maxDepth` 3, `maxMinutes` 240 and `graceMinutes` 60. A calling agent cannot raise them. Every
 reservation runs in a transaction, also across server processes; a task's budget is its
 `timeout_ms` or the async default (60 minutes, configurable via `limits`), cut to what is left of the
 root's running time (and continuation grace when continuing a session of the root), and both the task

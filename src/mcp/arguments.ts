@@ -6,7 +6,7 @@
 
 import type { ExecutionRequest } from '../execution/controller.js';
 
-/** Fields narrowed by the canonical MCP schemas before entering tool handlers. */
+/** Fields narrowed by the tool schemas before entering tool handlers. */
 export interface ToolArguments extends ExecutionRequest {
   action?: string;
   workspace_path?: string;

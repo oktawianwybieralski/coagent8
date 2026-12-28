@@ -350,10 +350,13 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   rate limit or execution error), it reports `NOT_RUN (reason)` instead of
   `BLOCKED`.
 - A review of unchanged code with the same target, `task`, effective
-  `reviewer_checks`, backend, model and effective reasoning effort starts no
-  new turn and returns the earlier verdict.
-- Staged, commit and range scopes are reviewed only when their files match the
-  current workspace; otherwise review the uncommitted changes.
+  `reviewer_checks`, backend, model, effective reasoning effort and project
+  profile starts no new turn and returns the earlier verdict, if that review had
+  complete coverage, its session is still live, the call has no server `checks`
+  and no message asked for the round.
+- A staged review, and a commit, branch or range review with `checks`, runs only
+  when its files match the current workspace; otherwise review the uncommitted
+  changes.
 
 ### Sessions and history
 
@@ -503,8 +506,8 @@ A consultation can be as small as:
 Results are Markdown: the answer or a typed error, then the backend, model,
 duration and `session_handle=<handle> (<state>)`. Pass that handle for a
 follow-up on the same topic; a call without it starts a fresh agent that
-rereads everything. When a synchronous turn stops, such as at a rate limit, and its
-session can go on, the footer says how. `review` adds its verdict.
+rereads everything. When a synchronous turn stops, such as at a rate limit, with its
+session `ready`, the footer says how. `review` adds its verdict.
 
 The deprecated `analyze`, `debug` and `implement` aliases, the `run` gateway and,
 for one release (`0.9.0`), the `cancel` tool (now `session` with `action: cancel`) still work
@@ -804,12 +807,12 @@ save context budget; this section is the complete reference.
 
 `consult`, `review` and `delegate` take the request as `task` and share these parameters (with tool-specific defaults noted in each subsection):
 
-- `request_id` (string, optional): Caller-supplied idempotency key for `mode: "async"` per workspace, shared with the other tools that take one; `mode: "sync"` ignores it. While the task record is kept, a repeat with the same arguments returns that task without a second turn (`SESSION_BUSY` while it is still starting); reusing it with different arguments fails with `INPUT_LIMIT`. The work tree is not one of the arguments: after it changes, the same id still returns the earlier task, so use a new id to review the new state.
+- `request_id` (string, optional): Caller-supplied idempotency key for `mode: "async"` per workspace, shared with the other tools that take one; `mode: "sync"` ignores it. While the task record is kept, a repeat with the same arguments, compared as written, order included, returns that task without a second turn (`SESSION_BUSY` while it is still starting); reusing it with different arguments fails with `INPUT_LIMIT`. The work tree is not one of the arguments: after it changes, the same id still returns the earlier task, so use a new id to review the new state.
 - `root_handle` (string, optional): Handle of an existing root, whose limits (`rootLimits`) the task shares, whatever the roles of its tasks. Without it a task starts a new root, unless its `parent_task` or `session_handle` belongs to one; `session` with `action: cancel` and `root_handle` stops the running tasks of a root. Requires `mode: "async"`.
 - `parent_task` (string, optional): `task_handle` of a parent task in the root, recording task hierarchy against `rootLimits.maxChildren` and `rootLimits.maxDepth`. Requires `mode: "async"`. If multiple of `root_handle`, `parent_task` and `session_handle` are set, they must not belong to different roots. A continued session keeps its original parent; passing a different `parent_task` fails with `INPUT_LIMIT`.
 - `backend` (`"auto" | "codex" | "claude" | "agy" | "smart_quota"`, default `"auto"`): Backend CLI to run. `"auto"` uses `defaultBackend` or `routing.strategy` over `routing.allowedBackends`; when `model` is also set, `"auto"` picks a backend whose catalog lists that model (or one that accepts unlisted names). With `session_handle`, cannot switch to a different concrete provider (`SESSION_INVALID`).
 - `model` (string, optional): Model identifier or CLI alias (see `doctor`). Omit unless the user names a model; unknown names fail where the backend's catalog is checked, while `auto` routing may pick a backend whose CLI accepts unlisted names (such as Claude Code) and let the CLI decide. Models tagged `ask` require user approval via MCP elicitation form; models tagged `deny` never run. With `session_handle`, overrides the session's model for the turn; if omitted, reuses the session's model. With `output_price_below`, an explicit model over the limit is never replaced and fails with `PRICE_LIMIT`.
-- `reasoning_effort` (`"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`, optional): Reasoning effort for the turn. Omit to reuse the effort a continued session was given explicitly, as long as the call keeps that session's model (naming another model drops it); otherwise `backends.<id>.defaultEffort` applies, then the CLI's default. Accepted values per model are listed by `doctor`; required where listed (or pass as a `<model>-<effort>` suffix).
+- `reasoning_effort` (`"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`, optional): Reasoning effort for the turn. Omit to reuse the effort a continued session was given explicitly, as long as the call keeps that session's model (naming another model drops it); otherwise `backends.<id>.defaultEffort` applies, then the CLI's default. Accepted values per model are listed by `doctor`; required where `doctor` marks it required (or pass as a `<model>-<effort>` suffix).
 - `output_price_below` (number >= 0, optional): Strict user price limit in USD per million output tokens (`5` excludes `5`). Only exact prices from a list younger than 7 days qualify. When neither the call nor its session names a model, CoAgent8 picks the qualifying default or the most recently released qualifying model. A continued session called without `model` keeps the session's model: if that model is above the limit, the call fails with `PRICE_LIMIT` and no other model is chosen. A `model` in the call takes precedence over the session's.
 - `session_handle` (non-empty string, optional): Handle from a previous result footer to continue that conversation. Omit to start a fresh agent. Must belong to the same workspace and the same session group: `consult` and `review` sessions form one group and `delegate` sessions another, and continuing a session from the other group fails with `POLICY_DENIED`. The groups only keep the session kinds apart and do not change what an agent may do: every role runs on the host, with the tools each backend's CLI is started with.
 - `mode` (`"sync" | "async"`, optional): `"sync"` waits for completion and returns the formatted result; `"async"` starts a background task and returns `task_handle`, `session_handle`, `budget`, `wakeup` and `wait_argv` once the turn starts. Default is `"sync"` for `consult` and `review`, and `"async"` for `delegate`.
@@ -826,7 +829,7 @@ Second opinion on a question, design, bug or plan. The agent is told not to edit
 
 - `task` (string, required): Self-contained question, design or plan; name files and symbols instead of pasting them.
 - `task_type` (`"architecture" | "debug" | "implementation"`, optional): Analysis focus. Omit for a plain question.
-- `context_files` (string[], optional): Workspace paths the agent reads itself; only the paths are sent (not file contents). Empty entries are ignored.
+- `context_files` (string[], optional): Workspace paths the agent reads itself; only the paths are sent (not file contents). A blank entry is refused.
 - `specific_questions` (string, optional): Extra questions or criteria. Overrides the default focus questions of `task_type` when both are set.
 - Shared parameters: `request_id`, `root_handle`, `parent_task`, `backend`, `model`, `reasoning_effort`, `output_price_below`, `session_handle`, `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
 
@@ -849,7 +852,7 @@ Independent review of Git changes with a server-derived `Verdict: READY | BLOCKE
 - `task` (string, optional): Extra review focus (acceptance criteria or risky areas). Adds to the full review and never narrows it. Pass the text itself rather than a path to a local or Git-ignored note file: CoAgent8 warns without blocking when `task` references an existing file missing from the reviewer's copy. Default: `"Review correctness, security, edge cases and architecture."`.
 - `checks` (string[], optional): Commands the server runs on the reviewed state before the model turn (one command with arguments, not parsed by a shell). Requires user approval via MCP form unless listed verbatim in `allowedChecks`. If a check modifies reviewed files, the review fails with `POLICY_DENIED` before any turn starts.
 - `reviewer_checks` (`"none" | "run"`, default from `review.reviewerChecks`, which defaults to `"none"`): Whether the reviewer may run project checks in its snapshot. `"none"`: the reviewer is told to read Git, files and searches, may use the network, and is told to run no typecheck, tests, builds or other project commands (`CHECKS: not run by the reviewer`) and relies on server `checks`. `"run"`: reviewer may run project checks itself, though only server `checks` are gate evidence.
-- Shared parameters: `request_id`, `root_handle`, `parent_task`, `backend` (`"auto"` follows the effective routing: when it does not fix one backend, which a concrete `defaultBackend` does unless `routing.strategy` is `"smart_quota"`, it prefers a CLI other than the caller's among the eligible backends; a model or price constraint can also move it away from an ineligible default), `model`, `reasoning_effort`, `output_price_below`, `session_handle` (re-reviews in the same session; a repeat of a completed review with complete coverage and input, the same snapshot, `target`, `task`, effective `reviewer_checks`, backend, model and effective reasoning effort, and no server `checks` returns the earlier verdict without a model turn), `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
+- Shared parameters: `request_id`, `root_handle`, `parent_task`, `backend` (`"auto"` follows the effective routing: when it does not fix one backend, which a concrete `defaultBackend` does unless `routing.strategy` is `"smart_quota"`, it prefers a CLI other than the caller's among the eligible backends; a model or price constraint can also move it away from an ineligible default), `model`, `reasoning_effort`, `output_price_below`, `session_handle` (re-reviews in the same session; a repeat of a completed review with complete coverage and input, the same snapshot, `target`, `task`, effective `reviewer_checks`, backend, model, effective reasoning effort and project profile, while its session is live, with no server `checks` and no message asking for the round, returns the earlier verdict without a model turn), `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
 
 Example:
 
@@ -974,7 +977,7 @@ All keys of `~/.coagent8/config.json` (schema in `extensions/vscode/schemas/conf
 | `projects[].root` | string (`1..1024`, absolute or `~/...`) | required | Repository or worktree path matched by `git rev-parse --git-common-dir` (worktrees match, separate clones do not). |
 | `projects[].ref` | string (`1..256`, Git ref) | required | Git ref (for example `origin/develop`) whose commit supplies `.agents/coagent8.json`, `instructions`, optional `claude.settings` (`hooks` and `attribution` only) and optional `files`. |
 | `rootLimits` | object | defaults below | Shared budget for all asynchronous tasks under one `root_handle`; a calling agent cannot raise these. |
-| `rootLimits.maxCalls` | integer `1..1000` | `64` | Total backend turns (first turns, fix rounds and loop reviews) in one root; subagents of agy are not counted. |
+| `rootLimits.maxCalls` | integer `1..1000` | `64` | Total backend turns in one root: every turn of its tasks counts; subagents of agy are not counted. |
 | `rootLimits.maxConcurrent` | integer `1..64` | `8` | Tasks running simultaneously in one root. |
 | `rootLimits.maxChildren` | integer `1..256` | `16` | Tasks that may name one task as `parent_task`. |
 | `rootLimits.maxDepth` | integer `1..16` | `3` | Maximum parent-child chain depth in a root. |

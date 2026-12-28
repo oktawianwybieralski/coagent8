@@ -42,7 +42,7 @@ export const ROLE_POLICIES: Readonly<Record<TaskRole, RolePolicy>> = Object.free
   delegate: Object.freeze({}),
 });
 
-/** How a call runs: `sync` answers with the result, `async` with the handle of a task. */
+/** How a call runs: `sync` answers with the result, `async` with the handle of a task, or with the outcome when no turn started. */
 export type ExecutionMode = 'async' | 'sync';
 
 /** The mode of a call that names none, by role. */

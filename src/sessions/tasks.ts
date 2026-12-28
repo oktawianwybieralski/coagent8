@@ -1,5 +1,5 @@
 /**
- * Durable records of asynchronous delegations (`DELEGATE-001c`, `e`).
+ * Durable records of asynchronous tasks of every role (`DELEGATE-001c`, `e`).
  *
  * @remarks
  * A record is written before a waiter can see the worker finish, so a wake-up finds the

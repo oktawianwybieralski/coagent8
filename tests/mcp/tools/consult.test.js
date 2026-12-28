@@ -227,6 +227,7 @@ test('Issue #20: handleConsult includes read-only file tool guidance when task_t
 
   await handleConsult('consult', { task: 'Architecture check', task_type: 'architecture' }, tempDir);
   assert.ok(receivedPrompts[1].includes('[TASK: ARCHITECTURAL & CODE ANALYSIS]'));
+  assert.match(receivedPrompts[1], /\nTASK:\nArchitecture check\n/, 'the request of a typed consult is labelled');
   assert.ok(receivedPrompts[1].includes(HOST_TOOL_GUIDANCE), 'task_type consult includes the host tool guidance');
 
   const sampleFile = path.join(tempDir, 'sample.ts');

@@ -274,6 +274,15 @@ test('execution errors carry the code raised at their source; an unknown failure
     assert.equal(denied.code, 'POLICY_DENIED');
     assert.ok(!denied.message.startsWith('POLICY_DENIED'), 'the message carries no code prefix');
     assert.equal((await call({ task: 'x', session_handle: 'syn_sess_0000000000000000' })).code, 'SESSION_INVALID');
+    // Refused before its turn: a review has not run, whichever tool asked for it (#505).
+    for (const [name, args] of [
+      ['review', {}],
+      ['run', { action: 'review' }],
+    ]) {
+      const review = readResult(await client.callTool({ name, arguments: { ...args, workspace_path: tempDir } }));
+      assert.ok(review.error, review.text);
+      assert.equal(review.verdict, 'NOT_RUN', name);
+    }
     const invalid = await client.callTool({ name: 'consult', arguments: { task: '', workspace_path: tempDir } });
     assert.equal(readResult(invalid).error.code, 'INPUT_LIMIT', 'rejected input keeps INPUT_LIMIT');
     // Live, 2026-10-07: a call refused before launch showed "provider default" beside the model the caller named.

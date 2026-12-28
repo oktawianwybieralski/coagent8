@@ -425,7 +425,7 @@ export function createServer(options?: { clock?: MonotonicClock; moveBounds?: Pa
     try {
       const definition = getAllCallableToolDefinitions().find(tool => tool.name === name);
       if (!definition) throw new ToolError('INPUT_LIMIT', `Unknown tool: ${name}`);
-      // The canonical schemas validate each declared primitive/array field here;
+      // The tool schemas validate each declared primitive/array field here;
       // handlers receive the corresponding narrowed contributor type.
       // A removed argument is refused with its replacement, not as an unknown one (#212).
       if (

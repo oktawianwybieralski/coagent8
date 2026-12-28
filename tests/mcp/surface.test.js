@@ -413,7 +413,7 @@ test('CONTEXT-001 budgets: server instructions and model-visible tool definition
   );
   assert.match(
     consultProperties.reasoning_effort.description,
-    /Required where listed, or as a model name suffix/,
+    /Required where doctor marks it, or as a model name suffix/,
     'the effort requirement is stated before a call fails',
   );
   // AX-002: unit, direction and strict boundary are part of the contract the caller sees.

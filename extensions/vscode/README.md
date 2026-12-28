@@ -87,8 +87,10 @@ A review's verdict is derived by CoAgent8 from the other agent's findings: an
 incomplete review, a serious finding or a failed check makes it `BLOCKED`. It
 is still one agent's judgement, not a test run. Repeating a review of the same
 unchanged snapshot with the same target, task, effective
-`reviewer_checks`, backend, model and effective reasoning effort starts no new
-turn and returns the earlier verdict; a workspace change during a review is
+`reviewer_checks`, backend, model, effective reasoning effort and project
+profile starts no new turn and returns the earlier verdict, if that review had
+complete coverage, its session is still live, the call has no server `checks`
+and no message asked for the round; a workspace change during a review is
 reported only when the snapshot or its completeness changed.
 
 ## Tools

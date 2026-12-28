@@ -137,8 +137,8 @@ export async function executeConsult(
 /**
  * Runs a consult turn synchronously or asynchronously depending on `args.mode`.
  * @remarks Callers validate `task` once at their boundary: the `consult` schema
- * requires a non-empty string, and `run` and the deprecated aliases check their own
- * request argument (AUD-P2-4).
+ * requires a non-empty string, and `run`, the deprecated aliases and `session` action
+ * `send` check their own request argument (AUD-P2-4).
  */
 export async function handleConsult(
   toolName: string,

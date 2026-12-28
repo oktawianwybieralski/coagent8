@@ -141,7 +141,12 @@ for (const backend of ['claude', 'agy']) {
   test(`messages to a running consult on ${backend} run together as the next turn of its session`, async t => {
     const repo = newRepo();
     const held = heldBackend(t, backend, turn => `ANSWER ${turn}`);
-    const task = await start('consult', repo, { backend, task_type: 'architecture', specific_questions: 'At what cost?' });
+    const task = await start('consult', repo, {
+      backend,
+      task_type: 'architecture',
+      specific_questions: 'At what cost?',
+      context_files: ['a.ts'],
+    });
     await held.started();
     const sent = await send(task, repo, 'And option B?', { request_id: 'once' });
     assert.equal(sent.structuredContent.delivery, 'queued');
@@ -155,7 +160,8 @@ for (const backend of ['claude', 'agy']) {
     const [first, second] = held.turns;
     assert.equal(second.resumed, first.nativeSessionId);
     assert.match(second.prompt, /And option B\?\s+And option C\?/);
-    assert.doesNotMatch(second.prompt, /At what cost|ARCHITECTURAL|CODE CHANGE/, 'the first question is not asked again');
+    assert.match(first.prompt, /Target files:\na\.ts/);
+    assert.doesNotMatch(second.prompt, /At what cost|ARCHITECTURAL|CODE CHANGE|Target files/, 'the first question is not asked again');
     assert.match(done.result.text, /ANSWER 1[\s\S]*ANSWER 2/);
     assert.deepEqual(done.messages, ['And option B?', 'And option C?']);
     assert.equal(done.queuedMessages, undefined);

@@ -42,7 +42,7 @@ export const EXECUTION_PARAMETERS = {
   reasoning_effort: {
     type: 'string',
     enum: [...REASONING_EFFORTS],
-    description: 'Omit for the default; doctor lists per-model values. Required where listed, or as a model name suffix.',
+    description: 'Omit for the default; doctor lists per-model values. Required where doctor marks it, or as a model name suffix.',
   },
   output_price_below: {
     type: 'number',
