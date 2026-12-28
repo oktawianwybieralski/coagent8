@@ -130,7 +130,7 @@ and signed in:
 | --- | --- |
 | [Codex CLI](https://github.com/openai/codex) | Also found inside the OpenAI VS Code extension |
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | 2.1.289 or later; subscription login or API key |
-| Antigravity CLI (`agy`) | Also installed by the Google Antigravity VS Code extension (`~/.gemini/bin`) |
+| Antigravity CLI (`agy`) | Also installed by the Google Antigravity VS Code extension (`~/.gemini/bin`). Google can ask you to confirm the sign-in on your phone; until then `agy` is not signed in |
 
 Node.js older than 24.15.0, or one whose SQLite is older than 3.51.3, is refused:
 the server ends at start with an error that names both versions, and the server
