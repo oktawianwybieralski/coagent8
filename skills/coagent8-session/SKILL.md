@@ -11,10 +11,15 @@ description: List CoAgent8 sessions, read a session's history, close a session o
   with `cursor`, `limit` (`1..100`, default `50`) and `from` (`start` or `end`). Event `sequence` is the stored log position; public
   history combines or filters events, so sequence gaps do not mean lost events.
 - Task: call `session` with `action: task` and `task_handle` to read a background task's state and progress.
-- Send: call `session` with `action: send`, `task_handle` and `message` (optional `request_id`) to send a follow-up message to a `delegate` task without restating its task, scope, checks, loop or model. On a running task in this server, the message joins the running turn (`delivery: "steered"`, Codex only) or runs as the next worker turn in the same session (`delivery: "queued"`), while the same wait continues; on an ended task (`rate_limited`, `completed`, `failed`, `cancelled`, `timed_out`, `interrupted`), CoAgent8 starts a linked continuation (`delivery: "continued"`), seeding a fresh session on the same backend if the earlier one cannot be continued. The result names a message that was not delivered. Tasks running in another live server process and non-delegate tasks are refused.
+- Send: call `session` with `action: send`, `task_handle` and `message` (optional `request_id`) to send a follow-up message to an async task without restating it. On a running `delegate` task in this server, the message joins the running turn (`delivery: "steered"`, Codex only) or runs as the next worker turn in the same session (`delivery: "queued"`), while the same wait continues; on an ended task (`rate_limited`, `completed`, `failed`, `cancelled`, `timed_out`, `interrupted`), CoAgent8 starts a linked task (`delivery: "continued"`) on the same backend and model. The result names a message that was not delivered. A `delegate` task running in another live server process is refused.
+  - `delegate`: keeps its scope, checks and loop, and edits files again. A fresh session is seeded if the earlier one cannot be continued.
+  - `consult`: goes on in its session, or in a fresh one seeded with the question.
+  - `review`: a new round. The target is collected and the checks run again, the reviewer gets the instructions, your messages and the results with P1 or P2 findings from the last round that judged the whole change on, and only the new verdict counts.
+  - A running `consult` or `review` answers `SESSION_BUSY`: send again once it has ended. A synchronous call has no task; continue it with `session_handle`.
+  - A client's permission for `session` also covers these turns, including those that edit files.
 - Continue: call consult, review or delegate again with the same `session_handle`. That
   keeps the other agent's context; a call without it starts from nothing. A
-  review on Claude Code or agy is the exception: each review runs in a new
+  review on Claude Code or agy is the exception: a review normally runs in a new
   copy, where these CLIs start a fresh session.
 - Cancel: call `cancel` with `session_handle` to stop the running turn (the
   session is not closed), `task_handle` to stop one async task, or `root_handle` to

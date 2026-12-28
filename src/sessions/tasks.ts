@@ -22,13 +22,13 @@ import { isTaskHandle } from './identity.js';
 import { DamagedRecordError, type AgingRecordTable, type EntryFilter } from './record-store.js';
 import { sweepRecords } from './record-sweep.js';
 import { askNow, recordedProcessAlive, updateRecord, type ProcessAnswers, type RecordChange, type RecordPlace } from './record-update.js';
-import { rateLimitRetentionDeadlineMs } from './session.js';
+import { rateLimitRetentionDeadlineMs, roleProfile } from './session.js';
 import { openState, state } from './state.js';
 import { isTaskShaped, type DelegationTask, type TaskState } from './task-record.js';
 
 /** Bounds reading a damaged file. */
 const MAX_TASK_BYTES = 8 * 1024 * 1024;
-/** Longest stored original task text for a `delegate` task, refused rather than cut (#330). */
+/** Longest stored original text of a task, refused rather than cut (#330). */
 export const MAX_STORED_TASK_BYTES = 256 * 1024;
 /** Longest single follow-up message sent through `session` action `send`, refused rather than cut (#330). */
 export const MAX_TASK_MESSAGE_BYTES = 64 * 1024;
@@ -36,17 +36,51 @@ export const MAX_TASK_MESSAGE_BYTES = 64 * 1024;
 export const MAX_STORED_TASK_CHAIN_BYTES = 512 * 1024;
 /** Maximum number of follow-up messages in one task chain (#330). */
 export const MAX_TASK_MESSAGES = 100;
-/** Finished records older than this are removed when a new task starts. */
+/** Finished records older than this are removed when a new task starts, a `rate_limited` one not before its own deadline. */
 const TASK_RETENTION_MS = 7 * 24 * 3600 * 1000;
 
 /**
- * Ensures the original `delegate` task text fits the stored bound, refusing rather than cutting it.
+ * Ensures the original text of a task fits the stored bound, refusing rather than cutting it.
+ * @param name - What the caller knows the text as.
  * @throws `INPUT_LIMIT` when the UTF-8 byte length exceeds {@link MAX_STORED_TASK_BYTES}.
  */
-export function assertTaskTextFits(task: string): void {
-  if (Buffer.byteLength(task, 'utf8') > MAX_STORED_TASK_BYTES) {
-    throw new ToolError('INPUT_LIMIT', `task exceeds the ${MAX_STORED_TASK_BYTES} byte limit.`);
+export function assertTaskTextFits(text: string, name = 'task'): void {
+  if (Buffer.byteLength(text, 'utf8') > MAX_STORED_TASK_BYTES) {
+    throw new ToolError('INPUT_LIMIT', `${name} exceeds the ${MAX_STORED_TASK_BYTES} byte limit.`);
   }
+}
+
+/**
+ * The texts a new task stores. One in an earlier session keeps those of its latest finished task of the
+ * same role, so that a short follow-up is not taken for the original request (#330).
+ * @returns Nothing but `refusal` when the chain would not fit its bounds.
+ * @throws `INPUT_LIMIT` when the text of a new session is too long.
+ */
+export function storedTaskTexts(
+  role: TaskRole,
+  text: string,
+  workspace: string,
+  sessionHandle?: string,
+): Pick<DelegationTask, 'originalTask' | 'messages'> & { refusal?: string } {
+  if (!sessionHandle) {
+    assertTaskTextFits(text);
+    return { originalTask: text };
+  }
+  const earlier = findLatestFinishedTask(role, sessionHandle, workspace);
+  const earlierMessages = Array.isArray(earlier?.messages) ? earlier.messages : [];
+  const refusal = taskMessageRefusal(earlier?.originalTask, earlierMessages, text);
+  if (refusal) return { refusal };
+  return {
+    ...(earlier?.originalTask !== undefined ? { originalTask: earlier.originalTask } : {}),
+    messages: [...earlierMessages, text],
+  };
+}
+
+/** Whether the record holds what a message needs to continue the task; those of `consult` and `review` before #477 do not. */
+export function holdsTaskRequest(task: DelegationTask): boolean {
+  if (task.role === 'review') return task.originalTask !== undefined && task.reviewRequest !== undefined;
+  if (task.role === 'consult') return task.originalTask !== undefined || Boolean(task.messages?.length);
+  return true;
 }
 
 /**
@@ -60,11 +94,11 @@ export function taskMessageRefusal(
 ): string | undefined {
   if (Buffer.byteLength(message, 'utf8') > MAX_TASK_MESSAGE_BYTES) return `message exceeds the ${MAX_TASK_MESSAGE_BYTES} byte limit.`;
   if (earlierMessages.length >= MAX_TASK_MESSAGES) {
-    return `Task message chain reached the limit of ${MAX_TASK_MESSAGES} messages; start a new delegate task instead.`;
+    return `Task message chain reached the limit of ${MAX_TASK_MESSAGES} messages; start a new task instead.`;
   }
   const bytes = [originalTask ?? '', ...earlierMessages, message].reduce((total, text) => total + Buffer.byteLength(text, 'utf8'), 0);
   return bytes > MAX_STORED_TASK_CHAIN_BYTES
-    ? `Task text and follow-up messages exceed the ${MAX_STORED_TASK_CHAIN_BYTES} byte limit; start a new delegate task instead.`
+    ? `Task text and follow-up messages exceed the ${MAX_STORED_TASK_CHAIN_BYTES} byte limit; start a new task instead.`
     : undefined;
 }
 
@@ -272,13 +306,16 @@ function shownTasks(filter?: EntryFilter): ListedTask[] {
 }
 
 /**
- * The finished `delegate` task records of `workspace`, the one that ended last at the end. A record
- * of an interrupted task counts from its start.
+ * The finished task records of `workspace` whose sessions a task of `role` can share, the one that ended
+ * last at the end. A record of an interrupted task counts from its start.
  */
-function finishedDelegateTasks(workspace: string, filter?: EntryFilter): ListedTask[] {
+function finishedTasks(role: TaskRole, workspace: string, filter?: EntryFilter): ListedTask[] {
   const canonicalWorkspace = canonicalPath(workspace);
   const found = shownTasks(filter).filter(
-    task => (task.role ?? 'delegate') === 'delegate' && isTaskFinished(task.state) && canonicalPath(task.workspace) === canonicalWorkspace,
+    task =>
+      roleProfile(task.role ?? 'delegate') === roleProfile(role) &&
+      isTaskFinished(task.state) &&
+      canonicalPath(task.workspace) === canonicalWorkspace,
   );
   const started = (task: ListedTask) => Date.parse(task.startedAt) || 0;
   const ended = (task: ListedTask) => (task.finishedAt && Date.parse(task.finishedAt)) || started(task);
@@ -287,28 +324,25 @@ function finishedDelegateTasks(workspace: string, filter?: EntryFilter): ListedT
 }
 
 /**
- * Finds the most recently finished `delegate` task record belonging to `sessionHandle` in
- * `workspace`, so an async `delegate` continuing a session via `session_handle` can carry forward
- * its original task text and follow-up messages (#330).
+ * The most recently finished task record of `role` belonging to `sessionHandle` in `workspace` (#330).
  */
-export function findLatestFinishedDelegateTask(sessionHandle: string, workspace: string): ListedTask | null {
+function findLatestFinishedTask(role: TaskRole, sessionHandle: string, workspace: string): ListedTask | null {
   return (
-    finishedDelegateTasks(workspace, { sessionHandle })
-      .filter(task => task.sessionHandle === sessionHandle)
+    finishedTasks(role, workspace, { sessionHandle })
+      .filter(task => task.sessionHandle === sessionHandle && (task.role ?? 'delegate') === role)
       .at(-1) ?? null
   );
 }
 
 /**
- * The finished `delegate` task records of one CLI session, over all its session records, the one
- * that ended last at the end (#363). A record without a `nativeSessionId`, such as an interrupted
- * task's, belongs to it when an earlier one of these shares its session record or is the task it
- * continues.
+ * The finished task records of one CLI session, over all its session records, the one that ended last
+ * at the end (#363). A record without a `nativeSessionId`, such as an interrupted task's, belongs to it
+ * when an earlier one of these shares its session record or is the task it continues.
  */
-export function nativeSessionTasks(backend: string, workspace: string, nativeSessionId: string): ListedTask[] {
+export function nativeSessionTasks(role: TaskRole, backend: string, workspace: string, nativeSessionId: string): ListedTask[] {
   const sessions = new Set<string>();
   const handles = new Set<string>();
-  return finishedDelegateTasks(workspace).filter(task => {
+  return finishedTasks(role, workspace).filter(task => {
     if (task.backend !== backend) return false;
     const belongs = task.nativeSessionId
       ? task.nativeSessionId === nativeSessionId
@@ -322,7 +356,7 @@ export function nativeSessionTasks(backend: string, workspace: string, nativeSes
 }
 
 /**
- * Strips stored `originalTask` and `messages` from finished task records belonging to
+ * Strips the stored request and `messages` from finished task records belonging to
  * `sessionHandle` (and `workspace` when given), regardless of `coagent8_HISTORY` (#330).
  * Reports any matching task handles that were skipped because the task is still running (for
  * example a looped task between turns whose session is idle).
@@ -339,7 +373,10 @@ export async function stripSessionTaskTexts(
     task !== null &&
     task.sessionHandle === sessionHandle &&
     (!canonicalWorkspace || canonicalPath(task.workspace) === canonicalWorkspace) &&
-    (task.originalTask !== undefined || task.messages !== undefined || task.queuedMessages !== undefined);
+    (task.originalTask !== undefined ||
+      task.reviewRequest !== undefined ||
+      task.messages !== undefined ||
+      task.queuedMessages !== undefined);
   const strip = async (handle: string, read: () => unknown): Promise<'stripped' | 'running' | undefined> => {
     // Reads of the record itself: an end note can answer for a damaged one, which still has its texts.
     read();
@@ -350,7 +387,14 @@ export async function stripSessionTaskTexts(
     return updateTask<'stripped' | 'running' | undefined>(handle, current => {
       if (!current || !holdsTexts(current)) return { result: undefined };
       if (!isTaskFinished(current.state)) return { result: 'running' };
-      const { originalTask: _task, messages: _messages, queuedMessages: _queued, nativeSessionId: _native, ...rest } = current;
+      const {
+        originalTask: _task,
+        reviewRequest: _review,
+        messages: _messages,
+        queuedMessages: _queued,
+        nativeSessionId: _native,
+        ...rest
+      } = current;
       return { write: { ...rest, result: withoutNoticeTexts(rest.result) }, result: 'stripped' };
     });
   };
@@ -562,7 +606,14 @@ function writeEndNote(note: DelegationTask): boolean {
   const file = path.join(dir, endNoteName(note.taskHandle));
   const temporary = `${file}.${process.pid}.tmp`;
   // End notes only tell readers that a task ended: no task text, message or native session id goes into tmpdir (#330).
-  const { originalTask: _task, messages: _messages, queuedMessages: _queued, nativeSessionId: _native, ...compact } = note;
+  const {
+    originalTask: _task,
+    reviewRequest: _review,
+    messages: _messages,
+    queuedMessages: _queued,
+    nativeSessionId: _native,
+    ...compact
+  } = note;
   try {
     fs.writeFileSync(temporary, JSON.stringify(compact), { mode: 0o600, flag: 'wx' });
     fs.renameSync(temporary, file);
@@ -640,10 +691,11 @@ function storedTask(handle: string, read: () => unknown): DelegationTask | null 
   const ended = readEndNote(handle, task.startedAt);
   // A note holds no task text ({@link writeEndNote}): the record it answers for still does.
   if (ended) {
-    const { originalTask, messages, queuedMessages } = task;
+    const { originalTask, reviewRequest, messages, queuedMessages } = task;
     return {
       ...ended,
       ...(originalTask !== undefined ? { originalTask } : {}),
+      ...(reviewRequest !== undefined ? { reviewRequest } : {}),
       ...(messages !== undefined ? { messages } : {}),
       ...(queuedMessages !== undefined ? { queuedMessages } : {}),
     };
@@ -712,7 +764,7 @@ export function finishedTaskText(task: DelegationTask): string {
   const warning =
     kind === 'delegation'
       ? `The server ended before this delegation finished. On Linux and macOS its processes normally end within a minute, but one that started its own session may still be running: check them, then inspect the work tree with git status before you edit or continue with session (action "send", task_handle=${task.taskHandle}).${queuedNote}`
-      : `The server ended before this ${kind} finished. On Linux and macOS its processes normally end within a minute, but one that started its own session may still be running: check them before you retry.`;
+      : `The server ended before this ${kind} finished. On Linux and macOS its processes normally end within a minute, but one that started its own session may still be running: check them before you ${holdsTaskRequest(task) ? `continue with session (action "send", task_handle=${task.taskHandle})` : 'retry'}.`;
   return task.result ? `${warning}\n\nStored before the server ended, not final:\n\n${task.result.text}` : warning;
 }
 
@@ -740,7 +792,7 @@ export function presentedTaskRequest(task: Pick<DelegationTask, 'scope' | 'check
 
 /**
  * What a caller is told of a task that stopped at its provider's limit (#262, #330): when the
- * limit resets, and how to continue without restating a `delegate` task.
+ * limit resets, and how to continue without restating the task when its record holds it.
  * @param task - A `rate_limited` record.
  */
 export function rateLimitedNotice(task: DelegationTask): string {
@@ -754,8 +806,8 @@ export function rateLimitedNotice(task: DelegationTask): string {
     "The turn stopped at the provider's limit (RATE_LIMITED); it is not resumed automatically.",
     kept,
     `The limit resets at ${task.resumeAfter ?? 'unknown'}.`,
-    isDelegate
-      ? `To continue after it resets without restating the task, call session with action "send", task_handle=${task.taskHandle} and a short message such as "continue"; or choose another backend for a new delegate call.`
+    holdsTaskRequest(task)
+      ? `To continue after it resets without restating the task, call session with action "send", task_handle=${task.taskHandle} and a short message such as "continue"; or choose another backend for a new ${tool} call.`
       : `To continue after it resets, call ${tool} again with ${handle} and a short task such as "continue the task you started"; or choose another backend for a new session.`,
   ];
   if (isDelegate) {

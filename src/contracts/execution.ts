@@ -113,6 +113,8 @@ export interface TaskExecutionResult {
     reason?: string;
     /** Server-collected snapshot bound to this review, written into the formatted envelope (`#285`). */
     snapshot?: string;
+    /** The answer is a complete judgement of the whole change, which stayed the same meanwhile (#477). */
+    judgedWhole?: true;
   };
   /** What the server observed in the workspace around a `workspace-write` turn (`DELEGATE-001w`). */
   changes?: WorkspaceChanges;

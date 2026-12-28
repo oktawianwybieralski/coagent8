@@ -1155,7 +1155,8 @@ test('the records of one CLI session say what a replacing session record holds (
     await writeTask(task);
     return task;
   };
-  const state = () => carriedInstructionsHash(nativeSessionTasks('claude', workspace, 'native-1').map(t => t.projectInstructionsHash));
+  const state = () =>
+    carriedInstructionsHash(nativeSessionTasks('delegate', 'claude', workspace, 'native-1').map(t => t.projectInstructionsHash));
   const first = await record('s1', { nativeSessionId: 'native-1', projectInstructionsHash: a });
   await record('other', { nativeSessionId: 'native-2', projectInstructionsHash: b });
   await record('other', { state: 'interrupted' });

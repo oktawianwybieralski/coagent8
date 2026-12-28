@@ -26,7 +26,10 @@ the conversation.
    released qualifying model. `coagent8-doctor` lists models, prices and the day
    the price list added each model.
 4. For a follow-up on the same topic pass the `session_handle` from the result
-   footer. A call without it starts a fresh agent that rereads everything.
+   footer. A call without it starts a fresh agent that rereads everything. An ended
+   async consult, also one that stopped at a rate limit, goes on with `session`
+   (`action: "send"`, its `task_handle` and a short `message`) while its record holds
+   the question; otherwise the refusal says what to call.
 5. **Sync vs async and waiting.** By default `consult` runs synchronously
    (`mode: "sync"`, default 15 minutes / cap 30 minutes `timeout_ms`). For deep or
    long-running analysis, pass `mode: "async"` (default 60 minutes / cap 4 hours

@@ -1,5 +1,5 @@
 /**
- * The `delegate` tool (`DELEGATE-001w`): another backend makes a change in the workspace, and
+ * The `delegate` tool (`DELEGATE-001w`): another agent makes a change in the workspace, and
  * the result reports what the server observed changing, separate from the worker's report.
  *
  * @packageDocumentation
@@ -8,7 +8,7 @@ import type { ToolArguments, ToolProgress } from '../arguments.js';
 import { EXECUTION_PARAMETERS } from '../schema.js';
 import { CANONICAL_TOOL_NAMES } from '../constants.js';
 import { formatExecutionResult } from '../result.js';
-import { executeDelegation, startDelegation, type DelegationStart, type Supervise } from '../../execution/delegation.js';
+import { executeDelegation, startDelegation, type Supervise, type TaskContinuation } from '../../execution/delegation.js';
 import { approveChecks, parseCheckCommand, type CheckApprovalPrompt } from '../../execution/checks.js';
 import { reviewOnAnotherBackend, superviseChange } from '../../execution/loop.js';
 import { getCallerProvider, resolveBackend } from '../../execution/routing.js';
@@ -16,7 +16,7 @@ import { loadConfig, resolveExecutionLimits, resolveTurnTimeout } from '../../co
 import { executeReview } from './review.tool.js';
 import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode, waitCommand } from './async-task.js';
 import { findRootOfSession } from '../../sessions/roots.js';
-import { assertTaskTextFits, findLatestFinishedDelegateTask, taskMessageRefusal } from '../../sessions/tasks.js';
+import { storedTaskTexts } from '../../sessions/tasks.js';
 import type { ExecutionRequest, TaskOptions } from '../../execution/controller.js';
 import { stripAnsi } from '../../execution/cli-output.js';
 import type { TaskExecutionResult } from '../../contracts/execution.js';
@@ -241,14 +241,13 @@ function withResultSection(outcome: TaskExecutionResult, enabled: boolean): Task
 }
 
 /**
- * Builds the task description passed to the loop's independent reviewer, combining the original task
- * and every follow-up message sent since (#330). Without a stored original task, the messages alone
- * describe the change.
+ * Builds what a reviewer is told was asked for, combining the original task and every follow-up
+ * message sent since (#330). Without a stored original task, the messages alone describe it.
  */
 export function formatLoopReviewTask(originalTask: string | undefined, messages: readonly string[]): string {
   if (!messages.length) return originalTask ?? '';
   if (!originalTask && messages.length === 1) return messages[0];
-  const heading = originalTask ? `${originalTask}\n\nFollow-up messages sent since:` : 'Messages sent to the worker, oldest first:';
+  const heading = originalTask ? `${originalTask}\n\nFollow-up messages sent since:` : 'Messages sent, oldest first:';
   return [heading, ...messages.map((msg, i) => `${i + 1}. ${msg}`)].join('\n');
 }
 
@@ -338,7 +337,7 @@ export type DelegateHandlerOptions = Pick<TaskOptions, 'askConsent' | 'budget' |
 };
 
 /** Input for starting an asynchronous `delegate` turn, shared by `handleDelegate` and `session` action `send`. */
-export interface AsyncDelegateRequest {
+export interface AsyncDelegateRequest extends TaskContinuation {
   prompt: string;
   publicInput: string;
   /** Returns the current task summary passed to the loop reviewer, including messages accepted while running (#330). */
@@ -350,17 +349,8 @@ export interface AsyncDelegateRequest {
   workspaceCwd: string;
   abortSignal?: AbortSignal | null;
   requestId?: string;
-  customFingerprint?: string;
-  /** See {@link DelegationStart.root}. */
-  root?: Omit<NonNullable<DelegationStart['root']>, 'limits'>;
-  taskMetadata?: DelegationStart['taskMetadata'];
-  beforeLaunch?: DelegationStart['beforeLaunch'];
-  rollbackLaunch?: DelegationStart['rollbackLaunch'];
-  /** The model and effort are the ones an earlier task ran with (#330). */
-  recordedSelection?: boolean;
   /** Reported when `session` action `send` starts the task (#330). */
   delivery?: 'continued';
-  startWarnings?: readonly string[];
   options?: DelegateHandlerOptions;
 }
 
@@ -480,14 +470,14 @@ export async function handleDelegate(
       // Carry forward the original task and messages from the session's latest finished delegate
       // record instead of mistaking a short follow-up for the original task (#330). Never refuse
       // the delegate call when no earlier text exists or the combined chain exceeds stored bounds.
-      const earlier = findLatestFinishedDelegateTask(continuingSession, workspaceCwd);
-      const earlierMessages = Array.isArray(earlier?.messages) ? earlier.messages : [];
-      const refusal = taskMessageRefusal(earlier?.originalTask, earlierMessages, task);
+      const {
+        originalTask: baseOriginal,
+        messages: baseMessages = [],
+        refusal,
+      } = storedTaskTexts('delegate', task, workspaceCwd, continuingSession);
       if (!refusal) {
-        storedOriginalTask = earlier?.originalTask;
-        storedMessages = [...earlierMessages, task];
-        const baseOriginal = storedOriginalTask;
-        const baseMessages = storedMessages;
+        storedOriginalTask = baseOriginal;
+        storedMessages = baseMessages;
         reviewTask = accepted => formatLoopReviewTask(baseOriginal, [...baseMessages, ...accepted]);
       } else {
         startWarnings.push(
@@ -495,8 +485,7 @@ export async function handleDelegate(
         );
       }
     } else {
-      assertTaskTextFits(task);
-      storedOriginalTask = task;
+      storedOriginalTask = storedTaskTexts('delegate', task, workspaceCwd).originalTask;
     }
     const outputPriceBelow =
       typeof request.output_price_below === 'number' && Number.isFinite(request.output_price_below)

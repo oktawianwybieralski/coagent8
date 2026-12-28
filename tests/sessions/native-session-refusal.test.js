@@ -82,9 +82,9 @@ test('a record with damaged content does not keep a CLI session from being conti
     return handle;
   });
   const nativeSessionId = randomUUID();
-  const first = await continueNativeSession('codex', workspace, nativeSessionId);
+  const first = await continueNativeSession('delegate', 'codex', workspace, nativeSessionId);
   assert.equal(first.created, true);
-  const second = await continueNativeSession('codex', workspace, nativeSessionId);
+  const second = await continueNativeSession('delegate', 'codex', workspace, nativeSessionId);
   assert.equal(second.created, false);
   assert.equal(second.session.sessionHandle, first.session.sessionHandle);
   assert.deepEqual(storedHandles('sessions'), [...damaged, first.session.sessionHandle].sort());

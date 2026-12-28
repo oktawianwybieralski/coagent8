@@ -5,7 +5,8 @@ import { openCallScope, runTask, type CallScopeOptions } from '../../execution/t
 import { CANONICAL_TOOL_NAMES, HOST_TOOL_GUIDANCE, LEAVE_WORKSPACE_GUIDANCE } from '../constants.js';
 import { formatExecutionResult } from '../result.js';
 import { loadConfig, resolveExecutionLimits, resolveTurnTimeout } from '../../config.js';
-import { startBackgroundTask } from '../../execution/delegation.js';
+import { startBackgroundTask, type TaskContinuation } from '../../execution/delegation.js';
+import { storedTaskTexts } from '../../sessions/tasks.js';
 import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode } from './async-task.js';
 
 export function getCanonicalConsultToolDefinition() {
@@ -42,23 +43,15 @@ export type ConsultOptions = Pick<TaskOptions, 'warnings' | 'askConsent' | 'onTu
   CallScopeOptions & {
     /** Connected MCP client name for wake-up capability detection in async mode. */
     clientName?: string;
+    /** Set when the task continues an ended one (#477). */
+    continuation?: TaskContinuation;
   };
 
-/** Runs a consult turn and returns its unformatted outcome. */
-export async function executeConsult(
-  args: ToolArguments,
-  workspaceCwd: string,
-  abortSignal: AbortSignal | null = null,
-  onProgress: ToolProgress = null,
-  options: ConsultOptions = {},
-) {
-  const call = openCallScope(args.timeout_ms, abortSignal, options);
-  call.assertLive('Request cancelled before consult execution.');
-
+/** What a consult asks, without the guidance that every consult gets. */
+function consultRequest(args: ToolArguments) {
   const taskType = args.task_type;
   const rawFiles = Array.isArray(args.context_files) ? args.context_files : Array.isArray(args.file_paths) ? args.file_paths : [];
   const files = rawFiles.filter(f => typeof f === 'string' && f.trim().length > 0);
-  const filesBlock = files.length > 0 ? `\nTarget files:\n${files.join('\n')}` : '';
 
   // A task type is the caller's request for a specific kind of analysis. Without one the
   // question is passed on as asked: a default focus such as "trade-offs and technical
@@ -78,19 +71,40 @@ export async function executeConsult(
             }
           : null;
   const questions = args.specific_questions || focus?.questions;
-
-  const prompt = [
-    focus?.header,
-    // The answer is read in the caller's context and saved to a file by agy above about 4 KB.
-    'Answer what is asked, conclusion first, concisely, without preamble or sections nobody asked for.',
-    // A limit of the turn otherwise reads as the caller's wish (#130).
-    'If something you need is out of reach, say so: the server sets what this turn can reach.',
-    focus || files.length > 0 ? HOST_TOOL_GUIDANCE : LEAVE_WORKSPACE_GUIDANCE,
+  const header = focus?.header;
+  const body = [
     focus ? 'PROPOSAL / SPECIFICATION:' : '',
     args.proposal,
     questions ? 'QUESTIONS / FOCUS:' : '',
     questions,
-    filesBlock,
+    files.length > 0 ? `\nTarget files:\n${files.join('\n')}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  // Read from the text: the request of a new session for an ended consult has the header and files only there (#477).
+  return { header, body, usesTools: Boolean(focus) || /^(?:\[TASK: .+\]|Target files:)$/m.test(body) };
+}
+
+/** Runs a consult turn and returns its unformatted outcome. */
+export async function executeConsult(
+  args: ToolArguments,
+  workspaceCwd: string,
+  abortSignal: AbortSignal | null = null,
+  onProgress: ToolProgress = null,
+  options: ConsultOptions = {},
+) {
+  const call = openCallScope(args.timeout_ms, abortSignal, options);
+  call.assertLive('Request cancelled before consult execution.');
+
+  const { header, body, usesTools } = consultRequest(args);
+  const prompt = [
+    header,
+    // The answer is read in the caller's context and saved to a file by agy above about 4 KB.
+    'Answer what is asked, conclusion first, concisely, without preamble or sections nobody asked for.',
+    // A limit of the turn otherwise reads as the caller's wish (#130).
+    'If something you need is out of reach, say so: the server sets what this turn can reach.',
+    usesTools ? HOST_TOOL_GUIDANCE : LEAVE_WORKSPACE_GUIDANCE,
+    body,
   ]
     .filter(Boolean)
     .join('\n');
@@ -113,6 +127,7 @@ export async function executeConsult(
         tracker: call.tracker,
         clock: options.clock,
         onTiming: options.onTiming,
+        ...(options.continuation?.recordedSelection ? { recordedSelection: true } : {}),
       },
     });
   } finally {
@@ -141,7 +156,24 @@ export async function handleConsult(
     args.timeout_ms !== undefined || !options.budget ? resolveTurnTimeout(mode, args.timeout_ms, limits) : undefined;
   if (mode === 'async') {
     const publicInput = args.proposal + (args.specific_questions ? '\n' + args.specific_questions : '');
+    const { root, recordedSelection, startWarnings = [], ...continued } = options.continuation ?? {};
+    const warnings = [...startWarnings];
+    if (!options.continuation) {
+      const { header, body } = consultRequest(args);
+      const { refusal, ...texts } = storedTaskTexts(
+        'consult',
+        [header, body].filter(Boolean).join('\n'),
+        workspaceCwd,
+        args.session_handle?.trim(),
+      );
+      if (refusal) warnings.push(`The question is not kept with this task: ${refusal} Session action "send" cannot continue it.`);
+      continued.taskMetadata = {
+        ...texts,
+        ...(args.output_price_below !== undefined ? { outputPriceBelow: args.output_price_below } : {}),
+      };
+    }
     const started = await startBackgroundTask({
+      ...continued,
       role: 'consult',
       publicInput,
       args,
@@ -157,10 +189,16 @@ export async function handleConsult(
       requestId: typeof args.request_id === 'string' && args.request_id ? args.request_id : undefined,
       requestSignal: abortSignal,
       callerBudget: options.budget,
-      root: { limits: config.rootLimits },
+      root: { ...root, limits: config.rootLimits },
       limits,
       format: formatTaskOutcome,
-      options: { requireEnvelope: false, askConsent: options.askConsent, warnings: options.warnings, clock: options.clock },
+      options: {
+        requireEnvelope: false,
+        askConsent: options.askConsent,
+        warnings: options.warnings,
+        clock: options.clock,
+        recordedSelection,
+      },
       run: env =>
         executeConsult(args, workspaceCwd, env.signal, null, {
           warnings: options.warnings,
@@ -171,10 +209,16 @@ export async function handleConsult(
           context: env.context,
           onTurnStart: env.onTurnStart,
           beforeExtraTurn: env.beforeRound,
+          continuation: options.continuation,
         }),
     });
     if ('outcome' in started) return formatExecutionResult(started.outcome);
-    return formatTaskStarted(started.task, { role: 'consult', clientName: options.clientName });
+    return formatTaskStarted(started.task, {
+      role: 'consult',
+      clientName: options.clientName,
+      warnings,
+      ...(options.continuation ? { delivery: 'continued' as const } : {}),
+    });
   }
   const syncArgs = resolvedTimeoutMs !== undefined ? { ...args, timeout_ms: resolvedTimeoutMs } : args;
   return formatExecutionResult(await executeConsult(syncArgs, workspaceCwd, abortSignal, onProgress, options));

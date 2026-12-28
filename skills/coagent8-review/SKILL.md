@@ -13,7 +13,7 @@ Text the user typed with this command names the scope or the review focus.
    criteria and risky areas, naming files instead of pasting code; the reviewer
    reads the diff from Git. Pass the whole review instructions text inline in
    `instructions` rather than pointing at a local or Git-ignored note file,
-   because the reviewer runs in a snapshot of the reviewed state where that
+   because the reviewer normally runs in a snapshot of the reviewed state where that
    file may not exist. Do not paste earlier review transcripts and do not
    ask the reviewer to answer READY.
 3. Leave `backend` and `model` unset unless the user named one; `auto` follows the
@@ -54,15 +54,21 @@ Text the user typed with this command names the scope or the review focus.
    results, and a failure blocks. They run with the user's rights, outside any
    sandbox, so the user approves each on a form or lists it in `allowedChecks`;
    you cannot approve them. Without `checks`, run them yourself and report their
-   results separately. Repeating the same review does not change the verdict.
+   results separately. A repeated review with `checks` runs again; step 7 says when one
+   without them does not.
 7. Fix the findings you accept, then review again. Pass the `session_handle`
    from the footer: a Codex reviewer then compares with its previous round. A
-   Claude Code or agy reviewer starts a fresh session in each review's new copy
-   and does not remember earlier findings, so list the earlier findings and
-   your dispositions in a few lines of `instructions` (not the transcript). Any code
+   Claude Code or agy reviewer starts a fresh session when the review runs in a new
+   copy, as it normally does, and then does not remember earlier findings, so list the earlier findings and
+   your dispositions in a few lines of `instructions` (not the transcript). After an
+   async review, `session` with `action: "send"`, its `task_handle` and a short
+   `message` starts that round without restating anything: the server passes on the
+   instructions and the results with P1 or P2 findings from the last round that judged the
+   whole change on, and runs the `checks` again. It
+   also resumes a review that stopped, for example at a rate limit. Any code
    change invalidates the previous verdict; do not repeat a review of unchanged
-   code that completed with full coverage: the server then starts no turn and
-   returns the earlier verdict (an incomplete or failed review can be retried).
+   code that completed with full coverage: without `checks` the server then starts no
+   turn and returns the earlier verdict (an incomplete or failed review can be retried).
    After two further rounds without progress, stop and ask the user.
 
 The reviewer reads the whole change itself in one turn, however large, and always
@@ -71,7 +77,7 @@ finding to recheck) and never narrow the review. Only when
 the user set `review.maxDiffLines` does a larger change fail with `INPUT_LIMIT`
 before any turn; then narrow the scope, for example put a mechanical commit first,
 review the range after it and verify the mechanical part by rerunning its command,
-and say which part no reviewer saw. A reviewer that answers COVERAGE: PARTIAL is asked by
+and say which part no reviewer saw. A reviewer that answers COVERAGE: PARTIAL is normally asked by
 the server to finish in the same session; if the result is still PARTIAL, it stays BLOCKED,
 and you may continue it with its `session_handle`.
 

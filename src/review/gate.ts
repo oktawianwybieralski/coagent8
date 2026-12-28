@@ -2,8 +2,7 @@
  * State Envelope verdict gate for review responses.
  *
  * @remarks
- * AI-to-AI communication between Author (Antigravity) and Reviewer (Codex) uses structured envelopes.
- * The reviewer answers with:
+ * A reviewer, on any backend, answers with a structured envelope:
  *
  * ```text
  * REVIEW: <turn>
@@ -16,7 +15,7 @@
  * The server owns the turn counter (`REVIEW: <turn>`), the snapshot binding (`SNAPSHOT: <sha>`,
  * `#285`), and the terminator (`END_REVIEW`, `ENVELOPE-001`): the prompt does not ask the model
  * to copy the snapshot hash or write `END_REVIEW`, an envelope without `SNAPSHOT` is complete,
- * and any model-written `SNAPSHOT` value is ignored by the gate and replaced with the server's
+ * and a model-written `SNAPSHOT` value in the envelope header is ignored by the gate and replaced with the server's
  * collected snapshot in the formatted output. An envelope without `END_REVIEW` is complete only
  * when `CHECKS` is its last line and the turn's own completion evidence says the answer was not
  * cut off; the formatter then appends the terminator. A model-written `END_REVIEW` is still
@@ -26,8 +25,8 @@
  * truncation, changed snapshot or workspace, or an incomplete envelope makes the server verdict
  * `BLOCKED`. Errors, refusals before the turn, timeouts, cancellations and rate limits where no
  * turn was judged report `NOT_RUN` (`#284`). A required check reported `NOT_RUN` does not block
- * in either `reviewer_checks` mode: READY then says which checks did not run, and the author and
- * CI run them (rule 13). A reviewer with `reviewer_checks: "none"` is only told not to run
+ * in either `reviewer_checks` mode: READY then names it, or only says that the reviewer ran no
+ * checks when the server ran some, and the author and CI run it (rule 13). A reviewer with `reviewer_checks: "none"` is only told not to run
  * project checks.
  *
  * @packageDocumentation
@@ -53,6 +52,8 @@ export interface StateEnvelopeEvaluation {
   appendTerminator?: boolean;
   /** Server-collected snapshot bound to this review, written into the formatted envelope (`#285`). */
   snapshot?: string;
+  /** See `TaskExecutionResult.review`; set by the caller, who knows whether the change stayed the same. */
+  judgedWhole?: true;
 }
 
 /**
@@ -73,6 +74,17 @@ export interface TurnCompletion {
  * towards blocking: a line that opens with P1 or P2 and cites a location is a finding.
  */
 const UNBRACKETED_BLOCKER = /^(?:[-*+>]\s+|\d+[.)]\s+|#{1,6}\s+)?[*_`]*P[12](?![0-9])[*_`:]*\s.*?[^\s:]*[a-z.][^\s:]*:\d+/i;
+
+/** Whether a review answer has a P1 or P2 finding, with or without brackets. */
+export function reportsBlocker(answer: string): boolean {
+  return /\[P[12]\]/i.test(answer) || answer.split(/\r?\n/).some(line => UNBRACKETED_BLOCKER.test(line.trim()));
+}
+
+/**
+ * Bound for the earlier review answers one request passes on. With the longest stored request (512 KiB)
+ * and project instructions (256 KiB) it leaves 128 Ki of the 1 Mi characters Codex takes to the rest of the request.
+ */
+export const MAX_PASSED_ON_BYTES = 128 * 1024;
 
 /** Bound for the reviewer's own `Blocked:` reason quoted in the verdict line. */
 const MAX_BLOCKED_REASON_CHARS = 300;
@@ -109,7 +121,7 @@ export interface ReviewGateContext {
  * @param completion - The turn's completion evidence; without it only a model-written
  * `END_REVIEW` terminates the envelope.
  * @returns The server verdict and, when blocked, every cause; a reviewer READY it overrides is
- * named, and a READY names the required checks that did not run.
+ * named, and a READY says when required checks were reported as not run.
  * @remarks Literal P1/P2 markers, P1/P2 finding headers without brackets, partial coverage
  * and malformed/truncated output block.
  * With context, input must be complete and the verified workspace/snapshot unchanged
@@ -191,8 +203,8 @@ export function evaluateStateEnvelopeGate(
   }
 
   // A model may drop the brackets of a finding header (`P2 sum.js:4`); only a line shaped
-  // like a header counts then, so prose that mentions P1 or P2 does not block.
-  const hasBlockers = /\[P[12]\]/i.test(output) || rawLines.some(line => UNBRACKETED_BLOCKER.test(line.trim()));
+  // like a header counts then, so P1 or P2 in the middle of a sentence does not block.
+  const hasBlockers = reportsBlocker(output);
   const isEnveloped = reviewCount > 0 || hasSnapshot || coverageCount > 0 || verdictCount > 0 || checksCount > 0 || endReviewCount > 0;
   const isEndReviewLast = nonEmptyLines.length > 0 && /^END_REVIEW$/i.test(nonEmptyLines[nonEmptyLines.length - 1]);
   const isChecksLast = nonEmptyLines.length > 0 && /^CHECKS:/i.test(nonEmptyLines[nonEmptyLines.length - 1]);
