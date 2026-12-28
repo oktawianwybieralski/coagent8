@@ -23,6 +23,7 @@ const { state } = require('../../../src/sessions/state.ts');
 const { createRoot, readRoot } = require('../../../src/sessions/roots.ts');
 const { ToolError } = require('../../../src/contracts/error.ts');
 const { editRecord, rootRecord, storeRecord, storedRecord, taskRecord } = require('../../helpers/records.cjs');
+const { deadPid } = require('../../helpers/dead-pid.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
@@ -243,6 +244,50 @@ test('a root cancel speaks only of the tasks that had not ended before it (#495)
   assert.match(again.message, /is cancelled: 0 task\(s\) ended\.$/);
   assert.deepEqual(again.ended, []);
   assert.deepEqual(again.tasks, []);
+});
+
+test('a root cancel lists the first 30 tasks it reached, counts the rest and names all of them by outcome (#495)', async t => {
+  const dead = deadPid();
+  const stored = (serverPid, state) => {
+    const task = taskRecord({ state, serverPid, ...(state === 'running' ? { finishedAt: undefined } : {}) });
+    storeRecord(task.taskHandle, task);
+    const { taskHandle, sessionHandle, startedAt } = task;
+    return { taskHandle, sessionHandle, pid: serverPid, depth: 1, startedAt, ...(state === 'running' ? {} : { endedAt: startedAt }) };
+  };
+  const earlier = stored(process.pid, 'completed');
+  // Alternating, so that each outcome has more than 30 tasks, some listed and some omitted.
+  const reached = Array.from({ length: 62 }, (_, index) => stored(index % 2 ? dead : process.pid, 'running'));
+  const stopping = reached.filter(entry => entry.pid === process.pid).map(entry => entry.taskHandle);
+  const orphaned = reached.filter(entry => entry.pid === dead).map(entry => entry.taskHandle);
+  const root = rootRecord({
+    limits: { ...rootRecord().limits, maxConcurrent: 64 },
+    calls: 63,
+    tasks: [earlier, ...reached],
+  });
+  storeRecord(root.rootHandle, root);
+  const { roots } = state();
+  const { read } = roots;
+  let readsAfterMark = 0;
+  t.mock.method(roots, 'read', handle => {
+    const record = read(handle);
+    // The live tasks end at the second look, so the cancel has to wait for them.
+    if (record.state !== 'cancelled' || ++readsAfterMark !== 2) return record;
+    for (const taskHandle of stopping) editRecord(taskHandle, task => (task.state = 'cancelled'));
+    editRecord(handle, ended => {
+      for (const entry of ended.tasks) if (stopping.includes(entry.taskHandle)) entry.endedAt = entry.startedAt;
+    });
+    return read(handle);
+  });
+
+  const { structuredContent: cancelled, content } = await handleSession({ action: 'cancel', root_handle: root.rootHandle });
+  const { tasks, ended, running, interrupted, omittedTasks } = cancelled;
+  assert.deepEqual(
+    tasks,
+    reached.slice(0, 30).map(({ taskHandle, pid }) => ({ taskHandle, state: pid === dead ? 'interrupted' : 'cancelled' })),
+  );
+  assert.equal(omittedTasks, 32);
+  assert.ok(content[0].text.endsWith('\n- and 32 more; read them with action root.'), content[0].text);
+  assert.deepEqual({ ended, running, interrupted }, { ended: stopping, running: [], interrupted: orphaned });
 });
 
 test('a root cancel waits for the final state of a task that had left the root, and does not report it (#495)', async t => {
