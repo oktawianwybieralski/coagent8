@@ -201,7 +201,7 @@ test('cancelSession respects external live processes and protects replacement tu
   setExecutionCanceller(async () => {
     return 'timed_out';
   });
-  const timedOut = await cancelSession(handle3, tempDir);
+  const { structuredContent: timedOut } = await handleSession({ action: 'cancel', session_handle: handle3, workspace_path: tempDir });
   assert.equal(timedOut.cancelled, true);
   assert.equal(timedOut.state, 'running');
   assert.match(timedOut.message, /cancellation requested; no end was observed within the wait/);

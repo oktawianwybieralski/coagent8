@@ -1,5 +1,13 @@
 import type { ToolArguments, ToolProgress } from '../arguments.js';
-import { closeSession, assertSessionWorkspace, cancelSession, listSessions, getSession, sessionWorkspace } from '../../sessions/session.js';
+import {
+  closeSession,
+  assertSessionWorkspace,
+  cancelSession,
+  listSessions,
+  getSession,
+  sessionState,
+  sessionWorkspace,
+} from '../../sessions/session.js';
 import {
   cancelRootTasks,
   cancelTaskHandle,
@@ -604,17 +612,23 @@ export async function handleCancelSession(args: {
   // Also when no turn was running any more: the delegation may still be storing its final state.
   // A wait that ran out covered the delegation too: only look whether it has ended.
   const settled = await awaitDelegation(requested.timedOut ? 0 : undefined);
-  // The wait for a turn is shorter than the one for its delegation, which can have ended meanwhile.
-  if (requested.timedOut && (settled === 'stored' || settled === 'unstored')) {
-    requested.message = `Session '${sessionHandle}' execution cancelled.`;
-  }
+  // Every state is read here, once: what ran on through a wait can have ended in a later one.
+  const state = sessionState(sessionHandle);
   const tasks: CancelledTask[] = [...taskHandles].map(taskHandle => ({ taskHandle, state: readTaskState(taskHandle) ?? 'unreadable' }));
-  const result = observedCancel(requested, `Session '${sessionHandle}'`, tasks);
-  if (settled === 'pending') result.message += ' The delegation has not stored its final state yet; read its task again shortly.';
+  // The end can be stored just after the look at the delegation: the state read last decides.
+  const ownState = tasks.find(task => task.taskHandle === own)?.state;
+  const isPending = settled === 'pending' && (ownState === 'running' || ownState === 'unreadable');
+  // Without a readable session only the end of its delegation tells that of the turn.
+  const hasTurnEnded = !requested.timedOut || (state ? state !== 'running' : Boolean(own) && !isPending);
+  if (requested.timedOut && hasTurnEnded) {
+    requested.message = `Session '${sessionHandle}' ${isPending ? 'cancellation requested' : 'execution cancelled'}.`;
+  }
+  const result = hasTurnEnded ? observedCancel(requested, `Session '${sessionHandle}'`, tasks) : requested;
+  if (isPending) result.message += ' The delegation has not stored its final state yet; read its task again shortly.';
   if (settled === 'unstored')
     result.message += ' The delegation ended, but its final state could not be stored: check the work tree with git status.';
   const lines = [`> CoAgent8: ${result.message}`];
-  if (requested.state) lines.push(`Session state: ${requested.state}`);
+  if (state) lines.push(`Session state: ${state}`);
   lines.push(...tasks.map(task => `- ${task.taskHandle}: ${task.state}`));
   return {
     content: [{ type: 'text' as const, text: lines.join('\n') }],
@@ -622,7 +636,7 @@ export async function handleCancelSession(args: {
       schemaVersion: 1,
       sessionHandle,
       cancelled: result.cancelled,
-      ...(requested.state ? { state: requested.state } : {}),
+      ...(state ? { state } : {}),
       tasks,
       message: result.message,
     },

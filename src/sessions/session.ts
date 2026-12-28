@@ -577,6 +577,11 @@ export function sessionWorkspace(handle: string): string | null {
   return readRecord(handle)?.workspace ?? null;
 }
 
+/** State in a session's stored record; undefined when the handle is invalid or has no readable record. */
+export function sessionState(handle: string): SessionRecord['state'] | undefined {
+  return readRecord(handle)?.state;
+}
+
 /**
  * Refuses a session of another workspace, before anything acts on it.
  * @throws When the handle is invalid or the session belongs to another workspace; a missing session passes.
@@ -599,12 +604,9 @@ export function assertSessionWorkspace(handle: string, workspace: string): void 
  * signalling a foreign process.
  *
  * A cancellation whose end was not observed within the wait releases nothing: the turn may still run.
- * @returns What was cancelled and the state the record then has; `timedOut` when the wait ran out.
+ * @returns What was cancelled; `timedOut` when the wait ran out.
  */
-export async function cancelSession(
-  handle: string,
-  workspace?: string,
-): Promise<{ cancelled: boolean; message: string; state?: SessionRecord['state']; timedOut?: true }> {
+export async function cancelSession(handle: string, workspace?: string): Promise<{ cancelled: boolean; message: string; timedOut?: true }> {
   const sanitized = sanitizeHandle(handle);
   if (!sanitized) throw new ToolError('INPUT_LIMIT', `Invalid session handle: '${handle}'.`);
 
@@ -619,7 +621,7 @@ export async function cancelSession(
   }
   // Closing releases the turn, so a closed session never has one to cancel.
   if (stored.state === 'closed') {
-    return { cancelled: false, message: `Session '${sanitized}' is closed; nothing to cancel.`, state: stored.state };
+    return { cancelled: false, message: `Session '${sanitized}' is closed; nothing to cancel.` };
   }
 
   const targetToken = stored.turnToken;
@@ -627,17 +629,14 @@ export async function cancelSession(
   // 1. Cancel active execution in this process and wait for clean turn release
   const outcome = executionCanceller ? await executionCanceller(sanitized) : 'none';
   if (outcome === 'timed_out') {
-    const current = readRecord(sanitized);
     return {
       cancelled: true,
       message: `Session '${sanitized}' cancellation requested; no end was observed within the wait, so its processes may still be running.`,
-      ...(current ? { state: current.state } : {}),
       timedOut: true,
     };
   }
 
   // 2. Validate external process and reset running state under session lock
-  let left: SessionRecord['state'] | undefined;
   const locked = await changeSession<boolean>(sanitized, (s, answers) => {
     if (!s) return { result: false };
 
@@ -656,7 +655,6 @@ export async function cancelSession(
       s.activeTurnAt = null;
       s.lastUsedAt = new Date().toISOString();
     }
-    left = s.state;
     return {
       ...(release ? { write: s } : {}),
       result: release,
@@ -670,10 +668,9 @@ export async function cancelSession(
     throw locked.cause instanceof ToolError ? new ToolError(locked.cause.code, message, { cause: locked.cause }) : new Error(message);
   }
 
-  const state = left ? { state: left } : {};
   return outcome === 'settled' || locked.data
-    ? { cancelled: true, message: `Session '${sanitized}' execution cancelled and resources released.`, ...state }
-    : { cancelled: false, message: `Session '${sanitized}' has no running turn; nothing to cancel.`, ...state };
+    ? { cancelled: true, message: `Session '${sanitized}' execution cancelled and resources released.` }
+    : { cancelled: false, message: `Session '${sanitized}' has no running turn; nothing to cancel.` };
 }
 
 /**

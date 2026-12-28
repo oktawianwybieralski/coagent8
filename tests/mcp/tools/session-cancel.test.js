@@ -15,14 +15,20 @@ process.env.coagent8_DIR = tempDir;
 const { createServer } = require('../../../src/mcp/server.ts');
 const { handleSession } = require('../../../src/mcp/tools/session.tool.ts');
 const { composeExecutionCancellation } = require('../../../src/execution/controller.ts');
-const { acquireSessionTurn, createSession, closeSession, setExecutionCanceller } = require('../../../src/sessions/session.ts');
+const {
+  acquireSessionTurn,
+  createSession,
+  closeSession,
+  releaseSessionTurn,
+  setExecutionCanceller,
+} = require('../../../src/sessions/session.ts');
 const { createTaskHandle, readTask, writeTask } = require('../../../src/sessions/tasks.ts');
 const { ownProcessIdentity } = require('../../../src/sessions/activity.ts');
 const { captureDelegation, startBackgroundTask } = require('../../../src/execution/delegation.ts');
 const { state } = require('../../../src/sessions/state.ts');
 const { createRoot, readRoot } = require('../../../src/sessions/roots.ts');
 const { ToolError } = require('../../../src/contracts/error.ts');
-const { editRecord, rootRecord, storeRecord, storedRecord, taskRecord } = require('../../helpers/records.cjs');
+const { editRecord, interceptWrites, rootRecord, storeRecord, storedRecord, taskRecord } = require('../../helpers/records.cjs');
 const { deadPid } = require('../../helpers/dead-pid.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
@@ -412,4 +418,104 @@ test('a session cancel claims no missed end when its task ended after the wait f
   } finally {
     composeExecutionCancellation();
   }
+});
+
+/** Cancels a session whose turn is held and whose wait ran out; `during` runs before the canceller answers. */
+async function cancelTimedOut(sessionHandle, during = async () => {}) {
+  assert.ok((await acquireSessionTurn(sessionHandle)).ok);
+  setExecutionCanceller(async () => {
+    await during();
+    return 'timed_out';
+  });
+  try {
+    return (await handleSession({ action: 'cancel', session_handle: sessionHandle })).structuredContent;
+  } finally {
+    composeExecutionCancellation();
+  }
+}
+
+test('a session cancel reads the session after its last wait, in which the turn was released (#495)', async t => {
+  const { sessionHandle, taskHandle, end } = await startTask(workspaceDir('last-wait'), 'cancelled', { hangs: true });
+  const { setTimeout: realTimeout } = globalThis;
+  let isReleased = false;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    // The last look at the delegation: its turn and its task end before that look does.
+    if (ms !== 0 || isReleased) return realTimeout(fn, ms, ...args);
+    isReleased = true;
+    void releaseSessionTurn(sessionHandle)
+      .then(end)
+      .then(() => realTimeout(fn, 0, ...args));
+    return undefined;
+  });
+  const cancelled = await cancelTimedOut(sessionHandle);
+  assert.ok(isReleased, 'the turn was released during the last wait');
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(cancelled.state, 'idle');
+  assert.deepEqual(cancelled.tasks, [{ taskHandle, state: 'cancelled' }]);
+  assert.equal(cancelled.message, `Session '${sessionHandle}' execution cancelled.`);
+});
+
+test('a session cancel whose synchronous turn ended after its wait claims no running process (#495)', async () => {
+  const { sessionHandle } = await createSession('agy', workspaceDir('late-turn'));
+  const cancelled = await cancelTimedOut(sessionHandle, () => releaseSessionTurn(sessionHandle));
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(cancelled.state, 'idle');
+  assert.equal(cancelled.message, `Session '${sessionHandle}' execution cancelled.`);
+});
+
+test('a session cancel whose turn ended but whose task did not claims neither end nor running turn (#495)', async () => {
+  const { sessionHandle, taskHandle, end } = await startTask(workspaceDir('storing'), 'cancelled', { hangs: true });
+  try {
+    const cancelled = await cancelTimedOut(sessionHandle, () => releaseSessionTurn(sessionHandle));
+    assert.equal(cancelled.cancelled, true);
+    assert.equal(cancelled.state, 'idle');
+    assert.deepEqual(cancelled.tasks, [{ taskHandle, state: 'running' }]);
+    assert.match(cancelled.message, /cancellation requested\. The delegation has not stored its final state yet/);
+  } finally {
+    await end();
+  }
+});
+
+test('a session cancel whose turn is still held is no missed cancel when its task completed (#495)', async () => {
+  const { sessionHandle, taskHandle, end } = await startTask(workspaceDir('held'), 'completed', { hangs: true });
+  const cancelled = await cancelTimedOut(sessionHandle, end);
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(cancelled.state, 'running');
+  assert.deepEqual(cancelled.tasks, [{ taskHandle, state: 'completed' }]);
+  assert.match(cancelled.message, /cancellation requested; no end was observed within the wait.*may still be running\.$/);
+});
+
+test('a session cancel whose wait ran out reports a final state that could not be stored (#495)', async t => {
+  const { sessionHandle, taskHandle, end } = await startTask(workspaceDir('unstored'), 'cancelled', { hangs: true });
+  const notADirectory = path.join(tempDir, 'notes-file');
+  fs.writeFileSync(notADirectory, '');
+  const notes = process.env.coagent8_END_NOTES_DIR;
+  process.env.coagent8_END_NOTES_DIR = notADirectory;
+  t.after(() => {
+    if (notes === undefined) delete process.env.coagent8_END_NOTES_DIR;
+    else process.env.coagent8_END_NOTES_DIR = notes;
+  });
+  const cancelled = await cancelTimedOut(sessionHandle, async () => {
+    await releaseSessionTurn(sessionHandle);
+    const restore = interceptWrites(handle => {
+      if (handle === taskHandle) throw new Error('fixture EIO');
+    });
+    try {
+      assert.equal(await end(), 'unstored');
+    } finally {
+      restore();
+    }
+  });
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(cancelled.state, 'idle');
+  assert.deepEqual(cancelled.tasks, [{ taskHandle, state: 'running' }]);
+  assert.match(cancelled.message, /execution cancelled\. The delegation ended, but its final state could not be stored/);
+});
+
+test('a session cancel whose wait ran out gives no state for a session record it cannot read (#495)', async () => {
+  const { sessionHandle } = await createSession('agy', workspaceDir('unreadable'));
+  const cancelled = await cancelTimedOut(sessionHandle, async () => storeRecord(sessionHandle, 'damaged'));
+  assert.equal(cancelled.cancelled, true);
+  assert.equal('state' in cancelled, false);
+  assert.match(cancelled.message, /no end was observed within the wait.*may still be running/);
 });
