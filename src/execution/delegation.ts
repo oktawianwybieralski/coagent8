@@ -50,6 +50,7 @@ import {
   writeTask,
 } from '../sessions/tasks.js';
 import type { DelegationTask } from '../sessions/task-record.js';
+import type { RootTask } from '../sessions/root-record.js';
 import {
   bindRootTask,
   cancelRoot,
@@ -320,6 +321,7 @@ export async function executeDelegation(
 const activeDelegations = new Map<Promise<unknown>, { controller: AbortController; rootHandle: string }>();
 
 type ActiveDelegationEntry = {
+  taskHandle: string;
   controller: AbortController;
   settled: Promise<boolean>;
   workspace: string;
@@ -538,17 +540,22 @@ setTaskCanceller(async (sessionHandle: string) => {
   return outcome === 'pending' ? 'timed_out' : 'settled';
 });
 
+/** The delegation of a session when it was captured: a wait for its end, and its task when there was one. */
+export interface CapturedDelegation {
+  (waitMs?: number): Promise<DelegationSettlement>;
+  readonly taskHandle?: string;
+}
+
 /**
  * Finds the delegation of a session, to wait for after a cancel. Call it before cancelling: one
  * that ends during the cancel still reports its outcome.
  * @returns A wait that starts its bound when called, so a slow cancel does not shorten it.
  */
-export function captureDelegation(sessionHandle: string): (waitMs?: number) => Promise<DelegationSettlement> {
+export function captureDelegation(sessionHandle: string): CapturedDelegation {
   const entry = delegationBySession.get(sessionHandle);
-  return async (waitMs = CANCEL_SETTLE_MS) => {
-    if (!entry) return 'none';
-    return waitDelegationEntry(entry.settled, waitMs);
-  };
+  const wait = async (waitMs = CANCEL_SETTLE_MS): Promise<DelegationSettlement> =>
+    entry ? waitDelegationEntry(entry.settled, waitMs) : 'none';
+  return Object.assign(wait, { taskHandle: entry?.taskHandle });
 }
 
 /**
@@ -633,9 +640,11 @@ const ROOT_SETTLE_POLL_MS = 100;
 const ROOT_END_ATTEMPTS = 3;
 const ROOT_END_RETRY_MS = 200;
 
-/** What a root's cancellation reached. */
+/** What a root's cancellation reached: a task that had ended when the root was marked cancelled is in none of the lists. */
 export interface RootCancellation {
-  /** Ended tasks of the root. */
+  /** The reached tasks that the root still holds after the wait, in its order; the other lists are parts of this one. */
+  tasks: RootTask[];
+  /** Tasks that ended within the wait, in whatever state. */
   ended: string[];
   /** Tasks still running when the wait ended. */
   running: string[];
@@ -650,18 +659,20 @@ export interface RootCancellation {
  * @throws `SESSION_INVALID` when this data directory has no such root.
  */
 export async function cancelRootTasks(rootHandle: string, waitMs = CANCEL_SETTLE_MS): Promise<RootCancellation> {
-  await cancelRoot(rootHandle);
+  // A task leaves the root just before its final state is stored: a read after this cancel must find that state.
+  const hasEnded = (task: RootTask) => Boolean(task.endedAt) && readTaskState(task.taskHandle) !== 'running';
+  const marked = await cancelRoot(rootHandle);
+  const reached = new Set(marked.tasks.filter(task => !hasEnded(task)).map(task => task.taskHandle));
   for (const active of activeDelegations.values()) {
     if (active.rootHandle === rootHandle) active.controller.abort();
   }
   const deadline = Date.now() + waitMs;
   for (;;) {
-    const root = readRoot(rootHandle);
-    const tasks = root?.tasks ?? [];
-    // A task leaves the root just before its final state is stored: a read after this cancel must find that state.
-    const running = tasks.filter(task => isRootTaskServerAlive(task) && (!task.endedAt || readTaskState(task.taskHandle) === 'running'));
+    const tasks = (readRoot(rootHandle)?.tasks ?? []).filter(task => reached.has(task.taskHandle));
+    const running = tasks.filter(task => isRootTaskServerAlive(task) && !hasEnded(task));
     if (!running.length || Date.now() >= deadline) {
       return {
+        tasks,
         ended: tasks.filter(task => task.endedAt && !running.includes(task)).map(task => task.taskHandle),
         running: running.map(task => task.taskHandle),
         // Without a session the turn had not started, as the session is bound just before it.
@@ -1196,6 +1207,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
       resolveOutcomeStored = resolve;
     });
     const taskEntry: ActiveDelegationEntry = {
+      taskHandle,
       controller,
       settled: outcomeStored,
       workspace: start.cwd,

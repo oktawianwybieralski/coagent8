@@ -506,14 +506,11 @@ export interface CancelledTask {
 
 /** Cancels a root and reports what its tasks did within the wait. */
 async function cancelRootHandle(rootHandle: string) {
-  // Read first: a task that had ended before is not one this call cancelled.
-  const endedBefore = new Set(readRoot(rootHandle)?.tasks.flatMap(task => (task.endedAt ? [task.taskHandle] : [])));
-  const { ended, running, interrupted } = await cancelRootTasks(rootHandle);
-  const cancelledTasks = (readRoot(rootHandle)?.tasks ?? []).filter(task => !endedBefore.has(task.taskHandle));
-  const tasks: CancelledTask[] = cancelledTasks
+  const { tasks: reached, ended, running, interrupted } = await cancelRootTasks(rootHandle);
+  const tasks: CancelledTask[] = reached
     .slice(0, CANCEL_LISTED_TASKS)
     .map(task => ({ taskHandle: task.taskHandle, state: rootTaskState(task) }));
-  const omittedTasks = cancelledTasks.length - tasks.length;
+  const omittedTasks = reached.length - tasks.length;
   const parts = [`Root ${rootHandle} is cancelled: ${ended.length} task(s) ended.`];
   if (running.length) parts.push(`Still stopping: ${running.join(', ')}; read the root again shortly.`);
   if (interrupted.length)
@@ -592,13 +589,16 @@ export async function handleCancelSession(args: {
   const awaitDelegation = captureDelegation(sessionHandle);
   // Before anything acts on it: a wrong workspace must stop nothing.
   if (workspace) assertSessionWorkspace(sessionHandle, workspace);
-  const taskHandles = await runningSessionTasks(sessionHandle);
+  // The task of this server is known from the capture: its record can turn final before the list is read.
+  // The list adds a task of another server, which runs on while its session is idle between two turns.
+  const own = awaitDelegation.taskHandle;
+  const taskHandles = new Set([...(own ? [own] : []), ...(await runningSessionTasks(sessionHandle))]);
   const requested = await cancelSession(sessionHandle, workspace);
   // A delegation's task turns final after its evidence and release: wait, so a read that follows
   // does not report the worker as running (#136).
   // Also when no turn was running any more: the delegation may still be storing its final state.
   const settled = await awaitDelegation();
-  const tasks: CancelledTask[] = taskHandles.map(taskHandle => ({ taskHandle, state: readTaskState(taskHandle) ?? 'unreadable' }));
+  const tasks: CancelledTask[] = [...taskHandles].map(taskHandle => ({ taskHandle, state: readTaskState(taskHandle) ?? 'unreadable' }));
   const result = observedCancel(requested, `Session '${sessionHandle}'`, tasks);
   if (settled === 'pending') result.message += ' The delegation has not stored its final state yet; read its task again shortly.';
   if (settled === 'unstored')

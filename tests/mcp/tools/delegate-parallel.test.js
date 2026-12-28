@@ -160,6 +160,7 @@ test('two workers run at once on disjoint scopes; an overlapping start is refuse
   assert.ok(cancelled.content[0].text.includes(`- ${second.taskHandle}: cancelled`), cancelled.content[0].text);
   const again = await handleSession({ action: 'cancel', root_handle: first.rootHandle });
   assert.deepEqual(again.structuredContent.tasks, [], 'tasks that had ended are not listed as cancelled by this call');
+  assert.deepEqual(again.structuredContent.ended, [], 'nor counted as ended by it');
   assert.equal(readTask(first.taskHandle).state, 'cancelled');
   assert.equal(readTask(second.taskHandle).state, 'cancelled');
   assert.match(readTask(second.taskHandle).result.text, /b\/two\.ts/, 'each result keeps its observed changes');

@@ -18,6 +18,8 @@ const { composeExecutionCancellation } = require('../../../src/execution/control
 const { createSession, closeSession, setExecutionCanceller } = require('../../../src/sessions/session.ts');
 const { createTaskHandle, readTask, writeTask } = require('../../../src/sessions/tasks.ts');
 const { ownProcessIdentity } = require('../../../src/sessions/activity.ts');
+const { captureDelegation, startBackgroundTask } = require('../../../src/execution/delegation.ts');
+const { state } = require('../../../src/sessions/state.ts');
 const { editRecord } = require('../../helpers/records.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
@@ -41,6 +43,39 @@ async function writeTaskRecord(workspace, sessionHandle, overrides = {}) {
     ...overrides,
   });
   return taskHandle;
+}
+
+/** Starts a task that ends with `status` once the test ends it or a cancel aborts it. */
+async function startTask(workspace, status, root) {
+  const { sessionHandle } = await createSession('agy', workspace);
+  let end;
+  const ended = new Promise(resolve => (end = resolve));
+  const { task } = await startBackgroundTask({
+    role: 'consult',
+    publicInput: 'Answer',
+    args: {},
+    cwd: workspace,
+    scope: [],
+    ...(root ? { root: { handle: root } } : {}),
+    format: ({ isError }) => ({ text: 'the answer', isError }),
+    options: {},
+    run: async env => {
+      await env.onTurnStart({ sessionHandle, backend: 'agy', model: null });
+      env.signal.addEventListener('abort', () => end(), { once: true });
+      await ended;
+      return { isError: false, provider: 'agy', meta: {}, warnings: [], sessionHandle, result: { status, output: 'the answer' } };
+    },
+  });
+  const settled = captureDelegation(sessionHandle);
+  return {
+    sessionHandle,
+    taskHandle: task.taskHandle,
+    rootHandle: task.rootHandle,
+    end: () => {
+      end();
+      return settled();
+    },
+  };
 }
 
 /** A client of a server whose connection has these roots. */
@@ -172,4 +207,38 @@ test('a session cancel reports a task that is still running as running (#495)', 
   await closeSession(sessionHandle, workspace);
   const closed = await handleSession({ action: 'cancel', session_handle: sessionHandle });
   assert.equal(closed.structuredContent.state, 'closed');
+});
+
+test('a session cancel names its task also when that completes before the records are read (#495)', async t => {
+  composeExecutionCancellation();
+  const { sessionHandle, taskHandle } = await startTask(workspaceDir('window'), 'completed');
+  const { tasks } = state();
+  const { entries } = tasks;
+  const listed = t.mock.method(tasks, 'entries', filter => {
+    editRecord(taskHandle, record => Object.assign(record, { state: 'completed', finishedAt: new Date().toISOString() }));
+    return entries(filter);
+  });
+  const result = await handleSession({ action: 'cancel', session_handle: sessionHandle });
+  assert.equal(listed.mock.callCount(), 1, 'the task turned final just before the records were read');
+  assert.deepEqual(result.structuredContent.tasks, [{ taskHandle, state: 'completed' }]);
+  assert.equal(result.structuredContent.cancelled, false);
+  assert.match(result.content[0].text, new RegExp(`was not cancelled: ${taskHandle} ended as completed`));
+});
+
+test('a root cancel speaks only of the tasks that had not ended before it (#495)', async () => {
+  const workspace = workspaceDir('root');
+  const first = await startTask(workspace, 'completed');
+  assert.equal(await first.end(), 'stored');
+  const second = await startTask(workspace, 'cancelled', first.rootHandle);
+
+  const { structuredContent: cancelled } = await handleSession({ action: 'cancel', root_handle: first.rootHandle });
+  assert.match(cancelled.message, /is cancelled: 1 task\(s\) ended\.$/);
+  assert.deepEqual(cancelled.ended, [second.taskHandle]);
+  assert.deepEqual(cancelled.tasks, [{ taskHandle: second.taskHandle, state: 'cancelled' }]);
+  assert.equal(cancelled.omittedTasks, 0);
+
+  const { structuredContent: again } = await handleSession({ action: 'cancel', root_handle: first.rootHandle });
+  assert.match(again.message, /is cancelled: 0 task\(s\) ended\.$/);
+  assert.deepEqual(again.ended, []);
+  assert.deepEqual(again.tasks, []);
 });
