@@ -33,7 +33,6 @@ const {
   finishedTaskText,
   pruneTasks,
   endNotesPath,
-  MAX_STORED_TASK_BYTES,
   MAX_TASK_MESSAGE_BYTES,
   MAX_STORED_TASK_CHAIN_BYTES,
 } = require('../../../src/sessions/tasks.ts');
@@ -1428,17 +1427,6 @@ test('session close with delete_history strips stored task text and messages, in
     if (savedHistory === undefined) delete process.env.coagent8_HISTORY;
     else process.env.coagent8_HISTORY = savedHistory;
   }
-});
-
-test('the 256 KiB task text limit applies only to async delegate, not sync delegate', async () => {
-  const repo = fixtureRepo();
-  const oversized = 'x'.repeat(MAX_STORED_TASK_BYTES + 1);
-  await assert.rejects(
-    handleDelegate({ ...REQUEST, task: oversized, mode: 'async' }, repo, null, null, approve),
-    err => err.code === 'INPUT_LIMIT' && /byte limit/.test(err.message),
-  );
-  const syncResult = await handleDelegate({ ...REQUEST, task: oversized, mode: 'sync' }, repo, null, null, approve);
-  assert.equal(syncResult.isError, false, 'sync delegate does not enforce the async stored-task limit');
 });
 
 test('async delegate with session_handle carries over originalTask and messages, handles no earlier record and too-long chains, and does not set continues/continuedBy', async () => {

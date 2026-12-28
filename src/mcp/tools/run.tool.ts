@@ -86,8 +86,16 @@ export const runToolDefinition = {
   },
 };
 
+/** Arguments of `run`, which keeps the names it was published with. */
+export type RunArguments = ToolArguments & {
+  proposal?: string;
+  instructions?: string;
+  scope?: string;
+  file_paths?: string[];
+};
+
 export async function handleRun(
-  args: ToolArguments,
+  args: RunArguments,
   workspaceCwd: string,
   abortSignal: AbortSignal | null = null,
   onProgress: ToolProgress = null,
@@ -105,12 +113,21 @@ export async function handleRun(
       if (typeof args.proposal !== 'string' || !args.proposal.trim()) {
         throw new ToolError('INPUT_LIMIT', 'Validation Error: proposal must be a non-empty string for action "consult".');
       }
-      return await handleConsult(CANONICAL_TOOL_NAMES.CONSULT, args, workspaceCwd, abortSignal, onProgress, options);
+      const { proposal, file_paths: filePaths, ...shared } = args;
+      return await handleConsult(
+        CANONICAL_TOOL_NAMES.CONSULT,
+        { ...shared, task: proposal, context_files: args.context_files ?? filePaths },
+        workspaceCwd,
+        abortSignal,
+        onProgress,
+        options,
+      );
     }
     case 'review': {
+      const { instructions, scope, ...shared } = args;
       return await handleReview(
         CANONICAL_TOOL_NAMES.REVIEW,
-        { ...args, scope: args.scope || args.target },
+        { ...shared, task: instructions, target: scope || args.target },
         workspaceCwd,
         abortSignal,
         onProgress,

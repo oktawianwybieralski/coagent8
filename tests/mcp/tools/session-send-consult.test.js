@@ -42,7 +42,7 @@ test.beforeEach(() =>
 
 const approve = { askConsent: async () => ({ approved: true, remember: false }) };
 const QUESTION = {
-  proposal: 'Which cache fits here?',
+  task: 'Which cache fits here?',
   specific_questions: 'What does it cost?',
   context_files: ['a.ts'],
   task_type: 'architecture',
@@ -91,7 +91,7 @@ for (const [backend, endings] of Object.entries(ENDINGS)) {
       assert.doesNotMatch(prompt, /DELEGATED CODE CHANGE/);
       assert.equal(resumed, native);
       // What the CLI's session holds is not repeated; without one the question is.
-      assert.equal(prompt.includes(QUESTION.proposal), !native);
+      assert.equal(prompt.includes(QUESTION.task), !native);
       if (native) assert.equal(next.sessionHandle, first.sessionHandle);
     });
   }
@@ -123,11 +123,11 @@ test("an expired consult goes on in the CLI's own session, a closed one in a new
 test('a follow-up by session_handle keeps the first question for a later new session', async () => {
   const repo = newRepo();
   const first = await finishedTask(await ask(repo));
-  const second = await finishedTask(await ask(repo, { proposal: 'And option B?', session_handle: first.sessionHandle }));
+  const second = await finishedTask(await ask(repo, { task: 'And option B?', session_handle: first.sessionHandle }));
   await handleSession({ action: 'close', session_handle: first.sessionHandle }, repo);
   await sent(second, repo, 'Go on');
   const { prompt } = lastTurn('codex');
-  for (const text of [QUESTION.proposal, 'And option B?', 'Go on']) assert.ok(prompt.includes(text), text);
+  for (const text of [QUESTION.task, 'And option B?', 'Go on']) assert.ok(prompt.includes(text), text);
 });
 
 test('the model, effort, price limit and timeout of a consult stay, and a repeated request_id starts nothing', async () => {
@@ -168,7 +168,7 @@ test('the question is hidden from action task and removed by delete_history', as
   const repo = newRepo();
   const done = await finishedTask(await ask(repo));
   const shown = await handleSession({ action: 'task', task_handle: done.taskHandle }, repo);
-  assert.ok(!JSON.stringify(shown.structuredContent).includes(QUESTION.proposal));
+  assert.ok(!JSON.stringify(shown.structuredContent).includes(QUESTION.task));
   await handleSession({ action: 'close', session_handle: done.sessionHandle, delete_history: true }, repo);
   assert.equal(readTask(done.taskHandle).originalTask, undefined);
   await assert.rejects(send(done, repo), err => err.code === 'INPUT_LIMIT');

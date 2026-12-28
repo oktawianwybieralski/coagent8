@@ -86,9 +86,11 @@ backend when you want a specific agent.
 A review's verdict is derived by CoAgent8 from the other agent's findings: an
 incomplete review, a serious finding or a failed check makes it `BLOCKED`. It
 is still one agent's judgement, not a test run. Repeating a review of the same
-unchanged snapshot with the same scope, instructions, effective
-`reviewer_checks`, backend, model and effective reasoning effort starts no new
-turn and returns the earlier verdict; a workspace change during a review is
+unchanged snapshot with the same target, task, effective
+`reviewer_checks`, backend, model, effective reasoning effort and project
+profile starts no new turn and returns the earlier verdict, if that review had
+complete coverage, its session is still live, the call has no server `checks`
+and no message asked for the round; a workspace change during a review is
 reported only when the snapshot or its completeness changed.
 
 ## Tools
@@ -99,7 +101,7 @@ reported only when the snapshot or its completeness changed.
 | `review` | An independent review of Git changes with a verdict CoAgent8 derives; optional pre-turn `checks`, and `mode: "async"` for a task handle |
 | `delegate` | Hand a code change in a Git work tree to another agent, optionally with `scope` paths, `checks` and a review loop; returns a task handle by default (`mode: "sync"` waits instead) |
 | `doctor` | Models, efforts, prices and approval per backend; installation, sign-in and quota with `scope: "health"` |
-| `session` | List the workspace's sessions, page a session's history (`cursor` and `limit`), read a delegation's task (`action: "task"`) or close a session; a closed session reports that it is closed on a follow-up or a cancel, while its history stays readable; with `action: cancel` stop a session's running turn (interrupt where the CLI supports it, then end the CLI process), one async task, or every delegated worker of a `root_handle`. A permission for `session` covers these cancels, of work of any role, and `send`, which can start turns that edit files |
+| `session` | List the workspace's sessions, page a session's history (`cursor` and `limit`), read an async task (`action: "task"`) or close a session; a closed session reports that it is closed on a follow-up or a cancel, while its history stays readable; with `action: cancel` stop a session's running turn (interrupt where the CLI supports it, then end the CLI process), one async task, or every running task of a `root_handle`. A permission for `session` covers these cancels, of work of any role, and `send`, which can start turns that edit files |
 | `issue` | Prepare a sanitized bug report (attaching detected CLI versions when `include_doctor` is `true`, the default) and a GitHub bug report form link to paste it into; it never submits anything |
 
 Answers come back as Markdown with the backend, model, duration and session

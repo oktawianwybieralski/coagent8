@@ -78,7 +78,7 @@ test('warns for an ignored workspace file missing from snapshot, and never warns
   assert.ok(warning, 'expected warning for ignored file missing from snapshot');
   assert.match(warning, /\.task\/review\.md/);
   assert.doesNotMatch(warning, /src\/app\.ts/);
-  assert.match(warning, /if the reviewer needs its content, pass the text in instructions/i);
+  assert.match(warning, /if the reviewer needs its content, pass the text inline/i);
 });
 
 test('maps subdirectory workspace paths against repository root in snapshots and against workspace without a snapshot', async t => {

@@ -64,8 +64,8 @@ test.after(() => {
 });
 
 const forms = {
-  'model approval': { name: 'consult', arguments: { proposal: 'Question?', model: 'asked-model' } },
-  'host execution consent': { name: 'consult', arguments: { proposal: 'Question?' }, needsHostConsent: true },
+  'model approval': { name: 'consult', arguments: { task: 'Question?', model: 'asked-model' } },
+  'host execution consent': { name: 'consult', arguments: { task: 'Question?' }, needsHostConsent: true },
   'checks of a review': { name: 'review', arguments: { checks: ['node check.js'] } },
   'checks of a delegation': {
     name: 'delegate',

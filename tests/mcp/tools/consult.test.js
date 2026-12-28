@@ -60,14 +60,11 @@ test('handleConsult with expired budget stops before execution and throws TIMEOU
 
   try {
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
-    await assert.rejects(
-      handleConsult('consult', { proposal: 'Design question' }, tempDir, null, null, { budget, clock: () => now }),
-      err => {
-        assert.ok(err instanceof ToolError, `Expected ToolError, got ${err}`);
-        assert.equal(err.code, 'TIMEOUT');
-        return true;
-      },
-    );
+    await assert.rejects(handleConsult('consult', { task: 'Design question' }, tempDir, null, null, { budget, clock: () => now }), err => {
+      assert.ok(err instanceof ToolError, `Expected ToolError, got ${err}`);
+      assert.equal(err.code, 'TIMEOUT');
+      return true;
+    });
     assert.equal(executeCalled, false, 'No model turn should be started when budget expired');
   } finally {
     budget.dispose();
@@ -90,7 +87,7 @@ test('handleConsult with pre-aborted signal stops before turn and throws ABORTED
   };
 
   await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
-  await assert.rejects(handleConsult('consult', { proposal: 'Design question' }, tempDir, controller.signal), err => {
+  await assert.rejects(handleConsult('consult', { task: 'Design question' }, tempDir, controller.signal), err => {
     assert.ok(err instanceof ToolError, `Expected ToolError, got ${err}`);
     assert.equal(err.code, 'ABORTED');
     return true;
@@ -133,7 +130,7 @@ test('handleConsult passes remaining monotonic time to adapter', async () => {
   const budget = createExecutionBudget({ totalBudgetMs: 60000, teardownAllowanceMs: 2000, clock });
 
   try {
-    const result = await handleConsult('consult', { proposal: 'Refactoring check' }, tempDir, null, null, { budget, clock });
+    const result = await handleConsult('consult', { task: 'Refactoring check' }, tempDir, null, null, { budget, clock });
     assert.ok(receivedTimeoutMs !== null, 'Adapter execute should have been called');
     assert.ok(receivedTimeoutMs <= 57800, `Expected remaining timeoutMs <= 57800, got ${receivedTimeoutMs}`);
     assert.ok(receivedTimeoutMs > 0, `Expected positive timeoutMs, got ${receivedTimeoutMs}`);
@@ -178,7 +175,7 @@ test('MCP server callTool creates root budget and formats TIMEOUT on expired bud
       params: {
         name: 'consult',
         arguments: {
-          proposal: 'Explain architecture',
+          task: 'Explain architecture',
           workspace_path: tempDir,
           timeout_ms: 5000,
         },
@@ -218,7 +215,7 @@ test('Issue #20: handleConsult includes read-only file tool guidance when task_t
 
   await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
 
-  await handleConsult('consult', { proposal: 'Plain question' }, tempDir);
+  await handleConsult('consult', { task: 'Plain question' }, tempDir);
   assert.equal(
     receivedPrompts[0],
     withAnswerLanguage(
@@ -228,13 +225,14 @@ test('Issue #20: handleConsult includes read-only file tool guidance when task_t
   );
   assert.ok(!receivedPrompts[0].includes(HOST_TOOL_GUIDANCE));
 
-  await handleConsult('consult', { proposal: 'Architecture check', task_type: 'architecture' }, tempDir);
+  await handleConsult('consult', { task: 'Architecture check', task_type: 'architecture' }, tempDir);
   assert.ok(receivedPrompts[1].includes('[TASK: ARCHITECTURAL & CODE ANALYSIS]'));
+  assert.match(receivedPrompts[1], /\nTASK:\nArchitecture check\n/, 'the request of a typed consult is labelled');
   assert.ok(receivedPrompts[1].includes(HOST_TOOL_GUIDANCE), 'task_type consult includes the host tool guidance');
 
   const sampleFile = path.join(tempDir, 'sample.ts');
   fs.writeFileSync(sampleFile, 'export const sample = 1;\n');
-  await handleConsult('consult', { proposal: 'File check', context_files: ['sample.ts'] }, tempDir);
+  await handleConsult('consult', { task: 'File check', context_files: ['sample.ts'] }, tempDir);
   assert.ok(receivedPrompts[2].includes(HOST_TOOL_GUIDANCE), 'context_files consult includes the host tool guidance');
 });
 
@@ -265,12 +263,12 @@ test('AX-001g: the footer shows the turn usage with the list price of the exact-
   };
   try {
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
-    const result = readResult(await handleConsult('consult', { proposal: 'usage?' }, tempDir));
+    const result = readResult(await handleConsult('consult', { task: 'usage?' }, tempDir));
     // fixture/fixture-model: 0.75 USD per million input and 3.75 per million output tokens.
     assert.match(result.usage, /^200,000 input - 20,000 output tokens - list price ~0\.23 USD \(coagent8_PRICES_URL \d{4}-\d{2}-\d{2}\)$/u);
     // The backend ran a resolved model the price list did not match: counts only.
     ran = 'fixture-model-2026-10-01';
-    const resolved = readResult(await handleConsult('consult', { proposal: 'usage again?' }, tempDir));
+    const resolved = readResult(await handleConsult('consult', { task: 'usage again?' }, tempDir));
     assert.equal(resolved.usage, '200,000 input - 20,000 output tokens');
   } finally {
     adapterRegistry.agy = original;
@@ -335,21 +333,21 @@ test('consult mode: async returns a task handle, defaults to 60m up to 4h, and s
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
 
     // Sync keeps 15m default and 30m cap.
-    await handleConsult('consult', { proposal: 'Sync default' }, tempDir);
+    await handleConsult('consult', { task: 'Sync default' }, tempDir);
     assert.ok(recordedTimeouts.at(-1) > 850_000 && recordedTimeouts.at(-1) <= 900_000);
     await assert.rejects(
-      handleConsult('consult', { proposal: 'Too long sync', timeout_ms: 1_800_001 }, tempDir),
+      handleConsult('consult', { task: 'Too long sync', timeout_ms: 1_800_001 }, tempDir),
       err => err.code === 'INPUT_LIMIT' && err.message.includes('1800000'),
     );
 
     // Async defaults to 60m, accepts up to 4h, and refuses > 14,400,000 ms.
     await assert.rejects(
-      handleConsult('consult', { proposal: 'Too long async', mode: 'async', timeout_ms: 14_400_001 }, tempDir),
+      handleConsult('consult', { task: 'Too long async', mode: 'async', timeout_ms: 14_400_001 }, tempDir),
       err => err.code === 'INPUT_LIMIT' && err.message.includes('14400000'),
     );
 
     holdExecute = {};
-    const started = await handleConsult('consult', { proposal: 'Deep async analysis', mode: 'async' }, tempDir, null, null, {
+    const started = await handleConsult('consult', { task: 'Deep async analysis', mode: 'async' }, tempDir, null, null, {
       clientName: 'claude-code',
     });
     const { taskHandle, sessionHandle, wakeup, waitArgv, timeoutMs, timeoutBound } = started.structuredContent;
@@ -385,7 +383,7 @@ test('consult mode: async returns a task handle, defaults to 60m up to 4h, and s
         method: 'tools/call',
         params: {
           name: 'consult',
-          arguments: { proposal: 'MCP async', mode: 'async', timeout_ms: 14_400_000, workspace_path: tempDir },
+          arguments: { task: 'MCP async', mode: 'async', timeout_ms: 14_400_000, workspace_path: tempDir },
         },
       },
       { signal: new AbortController().signal },
@@ -402,7 +400,7 @@ test('consult mode: async returns a task handle, defaults to 60m up to 4h, and s
           method: 'tools/call',
           params: {
             name: 'consult',
-            arguments: { proposal: 'MCP async over cap', mode: 'async', timeout_ms: 14_400_001, workspace_path: tempDir },
+            arguments: { task: 'MCP async over cap', mode: 'async', timeout_ms: 14_400_001, workspace_path: tempDir },
           },
         },
         { signal: new AbortController().signal },
@@ -413,7 +411,7 @@ test('consult mode: async returns a task handle, defaults to 60m up to 4h, and s
 
     // Cancel async consult via session_handle.
     holdExecute = {};
-    const cancelledStart = await handleConsult('consult', { proposal: 'Cancel me', mode: 'async' }, tempDir);
+    const cancelledStart = await handleConsult('consult', { task: 'Cancel me', mode: 'async' }, tempDir);
     await handleCancelSession({ session_handle: cancelledStart.structuredContent.sessionHandle, workspace_path: tempDir });
     holdExecute = null;
     const cancelledDone = await waitTask(cancelledStart.structuredContent.taskHandle);

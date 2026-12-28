@@ -1,24 +1,24 @@
 import type { ToolArguments, ToolProgress } from '../arguments.js';
-import { EXECUTION_PARAMETERS } from '../schema.js';
+import { sharedParameters } from '../schema.js';
 import type { TaskOptions } from '../../execution/controller.js';
 import { openCallScope, runTask, type CallScopeOptions } from '../../execution/task.js';
 import { CANONICAL_TOOL_NAMES, HOST_TOOL_GUIDANCE, LEAVE_WORKSPACE_GUIDANCE } from '../constants.js';
-import { formatExecutionResult } from '../result.js';
+import { formatExecutionResult, formatSyncResult } from '../result.js';
 import { loadConfig, resolveExecutionLimits, resolveTurnTimeout } from '../../config.js';
 import { startBackgroundTask, type TaskContinuation } from '../../execution/delegation.js';
 import { afterFurtherTurn } from '../../execution/earlier-turns.js';
 import { runSteerable, runWithMessages } from '../../execution/message-turns.js';
 import { storedTaskTexts } from '../../sessions/tasks.js';
-import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode } from './async-task.js';
+import { describeMode, formatTaskOutcome, formatTaskStarted, requestedPlace, resolveExecutionMode } from './async-task.js';
 
 export function getCanonicalConsultToolDefinition() {
   return {
     name: CANONICAL_TOOL_NAMES.CONSULT,
-    description: 'Second opinion on a question, design, bug or plan. Sync by default; see mode for async.',
+    description: `Second opinion on a question, design, bug or plan. ${describeMode('consult')}`,
     inputSchema: {
       type: 'object',
       properties: {
-        proposal: { type: 'string', description: 'Self-contained question or plan; name files instead of pasting them. Bad: "thoughts?"' },
+        ...sharedParameters('consult', 'Self-contained question or plan; name files instead of pasting them. Bad: "thoughts?"'),
         task_type: {
           type: 'string',
           enum: ['architecture', 'debug', 'implementation'],
@@ -29,13 +29,9 @@ export function getCanonicalConsultToolDefinition() {
           items: { type: 'string' },
           description: 'Workspace paths the agent reads itself; only the paths are sent.',
         },
-        // Accepted alias of context_files.
-        file_paths: { type: 'array', items: { type: 'string' } },
         specific_questions: { type: 'string', description: 'Extra questions or criteria.' },
-        request_id: { type: 'string' },
-        ...EXECUTION_PARAMETERS,
       },
-      required: ['proposal'],
+      required: ['task'],
     },
   };
 }
@@ -52,7 +48,7 @@ export type ConsultOptions = Pick<TaskOptions, 'warnings' | 'askConsent' | 'onTu
 /** What a consult asks, without the guidance that every consult gets. */
 function consultRequest(args: ToolArguments) {
   const taskType = args.task_type;
-  const rawFiles = Array.isArray(args.context_files) ? args.context_files : Array.isArray(args.file_paths) ? args.file_paths : [];
+  const rawFiles = Array.isArray(args.context_files) ? args.context_files : [];
   const files = rawFiles.filter(f => typeof f === 'string' && f.trim().length > 0);
 
   // A task type is the caller's request for a specific kind of analysis. Without one the
@@ -75,8 +71,8 @@ function consultRequest(args: ToolArguments) {
   const questions = args.specific_questions || focus?.questions;
   const header = focus?.header;
   const body = [
-    focus ? 'PROPOSAL / SPECIFICATION:' : '',
-    args.proposal,
+    focus ? 'TASK:' : '',
+    args.task,
     questions ? 'QUESTIONS / FOCUS:' : '',
     questions,
     files.length > 0 ? `\nTarget files:\n${files.join('\n')}` : '',
@@ -114,7 +110,7 @@ export async function executeConsult(
   try {
     return await runTask('consult', {
       prompt,
-      publicInput: args.proposal + (args.specific_questions ? '\n' + args.specific_questions : ''),
+      publicInput: args.task + (args.specific_questions ? '\n' + args.specific_questions : ''),
       args: { ...args, backend: args.backend },
       cwd: workspaceCwd,
       abortSignal,
@@ -139,10 +135,10 @@ export async function executeConsult(
 }
 
 /**
- * Runs a consult turn synchronously or asynchronously depending on `args.mode` (default `'sync'`).
- * @remarks Callers validate `proposal` once at their boundary: the `consult` schema
- * requires a non-empty string, and `run` and the deprecated aliases check their own
- * request argument (AUD-P2-4).
+ * Runs a consult turn synchronously or asynchronously depending on `args.mode`.
+ * @remarks Callers validate `task` once at their boundary: the `consult` schema
+ * requires a non-empty string, and `run`, the deprecated aliases and `session` action
+ * `send` check their own request argument (AUD-P2-4).
  */
 export async function handleConsult(
   toolName: string,
@@ -152,13 +148,14 @@ export async function handleConsult(
   onProgress: ToolProgress = null,
   options: ConsultOptions = {},
 ) {
-  const mode = resolveExecutionMode(args.mode, 'sync');
+  const mode = resolveExecutionMode(args.mode, 'consult');
+  const place = requestedPlace(mode, args);
   const config = loadConfig();
   const limits = resolveExecutionLimits(config);
   const resolvedTimeoutMs =
     args.timeout_ms !== undefined || !options.budget ? resolveTurnTimeout(mode, args.timeout_ms, limits) : undefined;
   if (mode === 'async') {
-    const publicInput = args.proposal + (args.specific_questions ? '\n' + args.specific_questions : '');
+    const publicInput = args.task + (args.specific_questions ? '\n' + args.specific_questions : '');
     const { root, recordedSelection, startWarnings = [], ...continued } = options.continuation ?? {};
     const warnings = [...startWarnings];
     if (!options.continuation) {
@@ -188,16 +185,15 @@ export async function handleConsult(
       cwd: workspaceCwd,
       scope: [],
       fingerprintInput: {
-        proposal: args.proposal,
+        task: args.task,
         task_type: args.task_type,
         context_files: args.context_files,
-        file_paths: args.file_paths,
         specific_questions: args.specific_questions,
       },
       requestId: typeof args.request_id === 'string' && args.request_id ? args.request_id : undefined,
       requestSignal: abortSignal,
       callerBudget: options.budget,
-      root: { ...root, limits: config.rootLimits },
+      root: { ...place, ...root, limits: config.rootLimits },
       limits,
       format: formatTaskOutcome,
       options: {
@@ -220,7 +216,7 @@ export async function handleConsult(
             }),
           );
         // A message is a question of its own in the same session: what the first one asked is not asked again.
-        const { task_type: _type, context_files: _files, file_paths: _paths, specific_questions: _questions, ...laterArgs } = args;
+        const { task_type: _type, context_files: _files, specific_questions: _questions, ...laterArgs } = args;
         return runWithMessages({
           messages: env.messages,
           bounds: { budget: env.budget, signal: env.signal, clock: options.clock, beforeRound: env.beforeRound },
@@ -233,7 +229,7 @@ export async function handleConsult(
               beforeExtraTurn: env.beforeRound,
             }),
           turn: (texts, round, last) =>
-            turn({ ...laterArgs, proposal: texts.join('\n\n'), session_handle: last.sessionHandle ?? undefined }, round),
+            turn({ ...laterArgs, task: texts.join('\n\n'), session_handle: last.sessionHandle ?? undefined }, round),
           join: afterFurtherTurn,
           onDelivered: env.onMessagesDelivered,
         });
@@ -248,5 +244,5 @@ export async function handleConsult(
     });
   }
   const syncArgs = resolvedTimeoutMs !== undefined ? { ...args, timeout_ms: resolvedTimeoutMs } : args;
-  return formatExecutionResult(await executeConsult(syncArgs, workspaceCwd, abortSignal, onProgress, options));
+  return formatSyncResult(await executeConsult(syncArgs, workspaceCwd, abortSignal, onProgress, options), 'consult');
 }

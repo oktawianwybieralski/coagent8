@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { createToolDefinitions } = require('../../src/mcp/server.ts');
-const { EXECUTION_PARAMETERS } = require('../../src/mcp/schema.ts');
+const { SHARED_PARAMETERS } = require('../../src/mcp/schema.ts');
 
 const rootDir = path.resolve(__dirname, '..', '..');
 const readmePath = path.join(rootDir, 'README.md');
@@ -157,10 +157,10 @@ function assertToolReference(readme, tools) {
   const referenceSection = extractSection(readme, '## Reference');
   const sharedSection = extractSection(referenceSection, '### Shared execution parameters');
 
-  for (const sharedParam of Object.keys(EXECUTION_PARAMETERS)) {
+  for (const sharedParam of Object.keys(SHARED_PARAMETERS)) {
     assert.ok(
       hasParameterBullet(sharedSection, sharedParam),
-      `Shared execution parameter \`${sharedParam}\` is missing its \`- \\\`${sharedParam}\\\`\` bullet in README.md "### Shared execution parameters"`,
+      `Shared parameter \`${sharedParam}\` is missing its \`- \\\`${sharedParam}\\\`\` bullet in README.md "### Shared execution parameters"`,
     );
   }
 
@@ -172,7 +172,7 @@ function assertToolReference(readme, tools) {
         hasInlineCode(toolSection, paramName),
         `Tool "${tool.name}" parameter \`${paramName}\` is missing from README.md "## Reference" -> "### ${tool.name}"`,
       );
-      const isShared = SHARED_PARAM_TOOLS.has(tool.name) && Object.hasOwn(EXECUTION_PARAMETERS, paramName);
+      const isShared = SHARED_PARAM_TOOLS.has(tool.name) && Object.hasOwn(SHARED_PARAMETERS, paramName);
       if (!isShared) {
         assert.ok(
           hasParameterBullet(toolSection, paramName),
@@ -195,7 +195,7 @@ test('removing a parameter bullet from README Reference fails validation', () =>
   const tools = createToolDefinitions();
 
   const withoutSharedBullet = readme.replace(/^- `model`(?=\s|$).*$/m, '');
-  assert.throws(() => assertToolReference(withoutSharedBullet, tools), /Shared execution parameter `model`/);
+  assert.throws(() => assertToolReference(withoutSharedBullet, tools), /Shared parameter `model`/);
 
   const withoutToolBullet = readme.replace(/^- `reviewer_checks`(?=\s|$).*$/m, '');
   assert.throws(() => assertToolReference(withoutToolBullet, tools), /Tool "review" parameter `reviewer_checks`/);

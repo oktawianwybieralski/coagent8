@@ -39,7 +39,7 @@ test('each role sets the options its path set before the runner', () => {
 test('the runner passes the request unchanged and lets the role win', async () => {
   const signal = new AbortController().signal;
   const onProgress = () => {};
-  const args = { proposal: 'q', backend: 'codex' };
+  const args = { task: 'q', backend: 'codex' };
   // Each value the opposite of some role's: a role that fixes an option replaces it, the others keep it.
   const forged = [
     { requireEnvelope: true, profile: 'read-only' },

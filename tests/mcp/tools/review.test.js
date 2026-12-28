@@ -116,7 +116,7 @@ test('review prompt asks for the change as in a chat: the Git command, the chang
     });
     await handleReview(
       'review',
-      { session_handle: readResult(result).sessionHandle, instructions: 'Check that the fix closes the finding.' },
+      { session_handle: readResult(result).sessionHandle, task: 'Check that the fix closes the finding.' },
       repo,
     );
     // The caller's focus adds to the full review and never replaces it.
@@ -208,11 +208,11 @@ test('CUR-001 reproductions cannot turn fake COMPLETE/READY into approval', asyn
     assert.match(wrongSnapshotResult.answer, /^SNAPSHOT: \S+#[0-9a-f]{64}$/m);
     wrongSnapshot = false;
     checks = 'typecheck=FAIL; tests=PASS';
-    assert.equal(readResult(await handleReview('review', { instructions: 'check fail' }, repo)).verdict, 'BLOCKED');
+    assert.equal(readResult(await handleReview('review', { task: 'check fail' }, repo)).verdict, 'BLOCKED');
     checks = 'typecheck=PASS; tests=PASS';
     mutate = true;
     assert.equal(
-      readResult(await handleReview('review', { instructions: 'mutate during turn' }, repo)).verdict,
+      readResult(await handleReview('review', { task: 'mutate during turn' }, repo)).verdict,
       'BLOCKED',
       'changes during the turn invalidate the snapshot',
     );
@@ -226,7 +226,7 @@ test('CUR-001 reproductions cannot turn fake COMPLETE/READY into approval', asyn
     const input = await collectReviewInput('staged', repo, null);
     assert.equal(input.context.inputComplete, false);
     // Working changes above the collection bound are reviewed in one turn, but their input stays incomplete.
-    const staged = readResult(await handleReview('review', { scope: 'staged' }, repo));
+    const staged = readResult(await handleReview('review', { target: 'staged' }, repo));
     assert.equal(staged.verdict, 'BLOCKED');
     assert.match(staged.reason ?? staged.text, /Review input is incomplete/);
     // Commits bind by their ids, so the same change committed has complete input, whatever its size (#282).
@@ -235,7 +235,7 @@ test('CUR-001 reproductions cannot turn fake COMPLETE/READY into approval', asyn
     // A limit exists only when the user sets one.
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review: { maxDiffLines: 1000 } });
     await assert.rejects(
-      handleReview('review', { scope: 'HEAD' }, repo),
+      handleReview('review', { target: 'HEAD' }, repo),
       err => err.code === 'INPUT_LIMIT' && /review\.maxDiffLines \(1000\)/.test(err.message) && /170001|17000\d/.test(err.message),
     );
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, review: undefined });
@@ -267,30 +267,30 @@ test('CUR-013 refuses another tree for server checks and staged overlays before 
     },
   };
   try {
-    for (const scope of [first, 'HEAD~1', `HEAD..${first}`]) {
+    for (const target of [first, 'HEAD~1', `HEAD..${first}`]) {
       // Checks run in the workspace, so it must hold the reviewed commit.
       await assert.rejects(
-        handleReview('review', { scope, backend: 'agy', checks: ['node -e 0'] }, repo),
+        handleReview('review', { target, backend: 'agy', checks: ['node -e 0'] }, repo),
         error => error.code === 'POLICY_DENIED' && /current workspace/.test(error.message),
       );
       // Without checks the reviewer reads the commits from their snapshot: the work tree does not matter.
-      await assert.rejects(handleReview('review', { scope, backend: 'agy' }, repo), error => /must not probe/.test(error.message));
+      await assert.rejects(handleReview('review', { target, backend: 'agy' }, repo), error => /must not probe/.test(error.message));
       probes--;
     }
     fs.writeFileSync(path.join(repo, 'README.md'), 'Staged version.\n');
     git('add', '.');
     fs.writeFileSync(path.join(repo, 'README.md'), 'Another working version.\n');
-    await assert.rejects(handleReview('review', { scope: 'staged', backend: 'agy' }, repo), error => error.code === 'POLICY_DENIED');
+    await assert.rejects(handleReview('review', { target: 'staged', backend: 'agy' }, repo), error => error.code === 'POLICY_DENIED');
     git('reset', '--hard', 'HEAD');
     for (const flag of ['assume-unchanged', 'skip-worktree']) {
       git('update-index', `--${flag}`, 'README.md');
       fs.writeFileSync(path.join(repo, 'README.md'), 'Hidden working change.\n');
       await assert.rejects(
-        handleReview('review', { scope: 'uncommitted', backend: 'agy' }, repo),
+        handleReview('review', { target: 'uncommitted', backend: 'agy' }, repo),
         error => error.code === 'POLICY_DENIED' && /Index flags/.test(error.message),
       );
       await assert.rejects(
-        handleReview('review', { scope: 'HEAD', backend: 'agy', checks: ['node -e 0'] }, repo),
+        handleReview('review', { target: 'HEAD', backend: 'agy', checks: ['node -e 0'] }, repo),
         error => error.code === 'POLICY_DENIED' && /Index flags/.test(error.message),
       );
       git('update-index', `--no-${flag}`, 'README.md');
@@ -1030,7 +1030,7 @@ test('review mode: async fails closed on failed server check and invalid State E
     // 1. A failing server check prevents READY in async mode even when the model claims READY and PASS.
     const failedCheckStart = await handleReview(
       'review',
-      { mode: 'async', checks: ['node -e "process.exit(1)"'], instructions: 'Check gate failure' },
+      { mode: 'async', checks: ['node -e "process.exit(1)"'], task: 'Check gate failure' },
       repo,
     );
     const failedCheckDone = await waitTask(failedCheckStart.structuredContent.taskHandle);
@@ -1040,7 +1040,7 @@ test('review mode: async fails closed on failed server check and invalid State E
 
     // 2. An invalid State Envelope prevents READY in async mode.
     invalidEnvelope = true;
-    const invalidEnvStart = await handleReview('review', { mode: 'async', instructions: 'Envelope gate failure' }, repo);
+    const invalidEnvStart = await handleReview('review', { mode: 'async', task: 'Envelope gate failure' }, repo);
     const invalidEnvDone = await waitTask(invalidEnvStart.structuredContent.taskHandle);
     assert.equal(invalidEnvDone.state, 'completed');
     assert.equal(invalidEnvDone.review?.verdict, 'BLOCKED');
@@ -1141,7 +1141,7 @@ test('a large async review runs in one turn, is charged once, continues in its s
     });
 
     // 1. A change of more than 200,000 diff characters is one turn in one session, charged once.
-    const started = await handleReview('review', { mode: 'async', instructions: 'Full review' }, repo);
+    const started = await handleReview('review', { mode: 'async', task: 'Full review' }, repo);
     const finished = await waitTask(started.structuredContent.taskHandle);
     assert.equal(finished.state, 'completed');
     assert.equal(finished.review?.verdict, 'READY', finished.result.text);
@@ -1161,7 +1161,7 @@ test('a large async review runs in one turn, is charged once, continues in its s
 
     const continued = await handleReview(
       'review',
-      { mode: 'async', session_handle: finished.sessionHandle, instructions: 'Follow-up after fix' },
+      { mode: 'async', session_handle: finished.sessionHandle, task: 'Follow-up after fix' },
       repo,
     );
     assert.equal(continued.structuredContent.rootHandle, finished.rootHandle, 'must stay on original root');
@@ -1186,7 +1186,7 @@ test('a large async review runs in one turn, is charged once, continues in its s
     const turnEnteredA = new Promise(resolve => {
       heldEnteredResolve = resolve;
     });
-    const cancelBySessionStart = await handleReview('review', { mode: 'async', instructions: 'Cancel via session_handle' }, repo);
+    const cancelBySessionStart = await handleReview('review', { mode: 'async', task: 'Cancel via session_handle' }, repo);
     const watchA = new AbortController();
     try {
       await awaitBeforeCallSettles(
@@ -1214,7 +1214,7 @@ test('a large async review runs in one turn, is charged once, continues in its s
     const turnEnteredB = new Promise(resolve => {
       heldEnteredResolve = resolve;
     });
-    const cancelByTaskStart = await handleReview('review', { mode: 'async', instructions: 'Cancel via task_handle' }, repo);
+    const cancelByTaskStart = await handleReview('review', { mode: 'async', task: 'Cancel via task_handle' }, repo);
     const watchB = new AbortController();
     try {
       await awaitBeforeCallSettles(turnEnteredB, waitTask(cancelByTaskStart.structuredContent.taskHandle, watchB.signal), 'review execute');
@@ -1352,7 +1352,7 @@ test('MCP server deducts pre-launch setup and consent time from async deadline a
     const started = await client.callTool(
       {
         name: 'review',
-        arguments: { mode: 'async', timeout_ms: 30_000, instructions: 'Pre-launch deduction check' },
+        arguments: { mode: 'async', timeout_ms: 30_000, task: 'Pre-launch deduction check' },
       },
       undefined,
       { signal: requestAbort.signal },
@@ -1384,7 +1384,7 @@ test('MCP server deducts pre-launch setup and consent time from async deadline a
       .callTool(
         {
           name: 'review',
-          arguments: { mode: 'async', timeout_ms: 30_000, instructions: 'Early abort check' },
+          arguments: { mode: 'async', timeout_ms: 30_000, task: 'Early abort check' },
         },
         undefined,
         { signal: earlyAbort.signal },
@@ -1402,7 +1402,7 @@ test('MCP server deducts pre-launch setup and consent time from async deadline a
     };
     const timedOutRes = await client.callTool({
       name: 'review',
-      arguments: { mode: 'async', timeout_ms: 30_000, instructions: 'Pre-launch timeout check' },
+      arguments: { mode: 'async', timeout_ms: 30_000, task: 'Pre-launch timeout check' },
     });
     assert.equal(timedOutRes.isError, true);
     assert.equal(readResult(timedOutRes).error?.code, 'TIMEOUT');
@@ -1419,7 +1419,7 @@ test('MCP server deducts pre-launch setup and consent time from async deadline a
     try {
       const directStarted = await handleReview(
         'review',
-        { mode: 'async', timeout_ms: 20_000, instructions: 'Direct pre-launch budget deduction' },
+        { mode: 'async', timeout_ms: 20_000, task: 'Direct pre-launch budget deduction' },
         repo,
         directAbort.signal,
         null,
@@ -1515,7 +1515,7 @@ test('#284: refusal before the turn, failed turn, timeout, cancellation and rate
     for (const mode of ['sync', 'async']) {
       const refused = await client.callTool({
         name: 'review',
-        arguments: { scope: 'HEAD~1', checks: ['node -e 0'], mode, workspace_path: repo },
+        arguments: { target: 'HEAD~1', checks: ['node -e 0'], mode, workspace_path: repo },
       });
       assert.equal(refused.isError, true, mode);
       const parsed = readResult(refused);
@@ -1582,11 +1582,11 @@ test('#284: refusal before the turn, failed turn, timeout, cancellation and rate
 
     for (const [idx, [label, res, expectedState, expectedReason]] of cases.entries()) {
       turnOutcome = res;
-      const sync = readResult(await handleReview('review', { scope: 'HEAD', instructions: `sync-${label}-${idx}` }, repo));
+      const sync = readResult(await handleReview('review', { target: 'HEAD', task: `sync-${label}-${idx}` }, repo));
       assert.equal(sync.verdict, 'NOT_RUN', `sync ${label}`);
       assert.equal(sync.reason, expectedReason, `sync ${label}`);
 
-      const started = await handleReview('review', { mode: 'async', scope: 'HEAD', instructions: `async-${label}-${idx}` }, repo);
+      const started = await handleReview('review', { mode: 'async', target: 'HEAD', task: `async-${label}-${idx}` }, repo);
       const taskHandle = started.structuredContent.taskHandle;
       const finished = await waitTask(taskHandle);
       assert.equal(finished.state, expectedState, `async ${label}`);
@@ -1655,7 +1655,7 @@ test('reviewer_checks parameter and review.reviewerChecks config control reviewe
       review: undefined,
     });
     checksReply = 'not run by the reviewer';
-    const defaultResult = readResult(await handleReview('review', { instructions: 'case-default' }, repo));
+    const defaultResult = readResult(await handleReview('review', { task: 'case-default' }, repo));
     assert.equal(defaultResult.verdict, 'READY');
     assert.equal(defaultResult.reason, 'typecheck and tests not run');
     assert.match(lastPrompt, /Read the change with Git, files and searches only/);
@@ -1668,7 +1668,7 @@ test('reviewer_checks parameter and review.reviewerChecks config control reviewe
 
     // 2. Explicit reviewer_checks: 'run' overrides default 'none'
     checksReply = 'typecheck=PASS; tests=PASS';
-    const runResult = readResult(await handleReview('review', { reviewer_checks: 'run', instructions: 'case-explicit-run' }, repo));
+    const runResult = readResult(await handleReview('review', { reviewer_checks: 'run', task: 'case-explicit-run' }, repo));
     assert.equal(runResult.verdict, 'READY');
     assert.doesNotMatch(lastPrompt, /Do not run typecheck, tests, builds or other project commands/);
     assert.ok(lastPrompt.includes('run commands (git, tests, builds)'), 'run prompt keeps HOST_TOOL_GUIDANCE');
@@ -1681,7 +1681,7 @@ test('reviewer_checks parameter and review.reviewerChecks config control reviewe
       allowedChecks: ['node -e "process.exit(0)"'],
       review: { reviewerChecks: 'run' },
     });
-    const configRunResult = readResult(await handleReview('review', { instructions: 'case-config-run' }, repo));
+    const configRunResult = readResult(await handleReview('review', { task: 'case-config-run' }, repo));
     assert.equal(configRunResult.verdict, 'READY');
     assert.doesNotMatch(lastPrompt, /Do not run typecheck, tests, builds or other project commands/);
     assert.ok(lastPrompt.includes('run commands (git, tests, builds)'), 'configured run prompt keeps HOST_TOOL_GUIDANCE');
@@ -1689,9 +1689,7 @@ test('reviewer_checks parameter and review.reviewerChecks config control reviewe
 
     // 4. Explicit reviewer_checks: 'none' overrides configured review.reviewerChecks: 'run'
     checksReply = 'not run by the reviewer';
-    const overrideNoneResult = readResult(
-      await handleReview('review', { reviewer_checks: 'none', instructions: 'case-override-none' }, repo),
-    );
+    const overrideNoneResult = readResult(await handleReview('review', { reviewer_checks: 'none', task: 'case-override-none' }, repo));
     assert.equal(overrideNoneResult.verdict, 'READY');
     assert.equal(overrideNoneResult.reason, 'typecheck and tests not run');
     assert.match(lastPrompt, /Read the change with Git, files and searches only/);
@@ -1703,7 +1701,7 @@ test('reviewer_checks parameter and review.reviewerChecks config control reviewe
     const withServerChecks = readResult(
       await handleReview(
         'review',
-        { reviewer_checks: 'none', checks: ['node -e "process.exit(0)"'], instructions: 'case-none-with-server-checks' },
+        { reviewer_checks: 'none', checks: ['node -e "process.exit(0)"'], task: 'case-none-with-server-checks' },
         repo,
       ),
     );
@@ -1723,7 +1721,7 @@ test('reviewer_checks parameter and review.reviewerChecks config control reviewe
 
     // 6. Invalid reviewer_checks value is rejected with INPUT_LIMIT
     await assert.rejects(
-      handleReview('review', { reviewer_checks: 'always', instructions: 'case-invalid' }, repo),
+      handleReview('review', { reviewer_checks: 'always', task: 'case-invalid' }, repo),
       err => err instanceof ToolError && err.code === 'INPUT_LIMIT' && /reviewer_checks must be none or run/.test(err.message),
     );
   } finally {
@@ -1781,39 +1779,34 @@ test('review warns without blocking when instructions reference files absent fro
     });
 
     // 1. Uncommitted scope referencing an ignored note file warns while the review still runs and finishes READY.
-    const ignoredRes = readResult(
-      await handleReview('review', { instructions: 'Read `.task/review-instructions.md:12` before judging.' }, repo),
-    );
+    const ignoredRes = readResult(await handleReview('review', { task: 'Read `.task/review-instructions.md:12` before judging.' }, repo));
     assert.equal(runs, 1, 'review still runs when instructions reference a missing file');
     assert.equal(ignoredRes.verdict, 'READY');
     assert.ok(
       ignoredRes.warnings.some(
-        w => w.includes('.task/review-instructions.md') && /if the reviewer needs its content, pass the text in instructions/i.test(w),
+        w => w.includes('.task/review-instructions.md') && /if the reviewer needs its content, pass the text inline/i.test(w),
       ),
       `expected instruction-path warning in: ${JSON.stringify(ignoredRes.warnings)}`,
     );
 
     // 2. Commit scope referencing an untracked file warns while still running.
-    const commitRes = readResult(await handleReview('review', { scope: 'HEAD', instructions: 'Check untracked-spec.md and a.ts.' }, repo));
+    const commitRes = readResult(await handleReview('review', { target: 'HEAD', task: 'Check untracked-spec.md and a.ts.' }, repo));
     assert.equal(runs, 2);
     assert.equal(commitRes.verdict, 'READY');
     assert.ok(
       commitRes.warnings.some(
-        w =>
-          w.includes('untracked-spec.md') &&
-          !w.includes('a.ts') &&
-          /if the reviewer needs its content, pass the text in instructions/i.test(w),
+        w => w.includes('untracked-spec.md') && !w.includes('a.ts') && /if the reviewer needs its content, pass the text inline/i.test(w),
       ),
       `expected untracked-file warning under commit scope: ${JSON.stringify(commitRes.warnings)}`,
     );
 
     // 3. Instructions referencing only tracked files or .env files produce no instruction-path warning.
     fs.writeFileSync(path.join(repo, '.env.local'), 'TOKEN=dummy\n');
-    const cleanRes = readResult(await handleReview('review', { instructions: 'Check error handling in a.ts and .env.local.' }, repo));
+    const cleanRes = readResult(await handleReview('review', { task: 'Check error handling in a.ts and .env.local.' }, repo));
     assert.equal(runs, 3);
     assert.equal(cleanRes.verdict, 'READY');
     assert.ok(
-      !cleanRes.warnings.some(w => /pass the text in instructions/i.test(w)),
+      !cleanRes.warnings.some(w => /pass the text inline/i.test(w)),
       `unexpected instruction-path warning: ${JSON.stringify(cleanRes.warnings)}`,
     );
   } finally {

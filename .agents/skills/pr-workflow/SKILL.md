@@ -47,7 +47,7 @@ The rules decide; this skill gives the order. The short form is the
 8. **Review.** Run [comment-check](../comment-check/SKILL.md), then CoAgent8
    `review` on `origin/develop...HEAD` with every required backend, each in its own
    session. Pass [`task-specs/review.md`](../../task-specs/review.md), filled,
-   inline in `instructions`: a reviewer sees a snapshot without ignored files.
+   inline in `task`: a reviewer sees a snapshot without ignored files.
    Handle findings as
    [rule 13](../../rules/13-review.md#review-and-fix-decisions) says: a confirmed
    one goes back to the implementer's task, quoted with its severity and location.

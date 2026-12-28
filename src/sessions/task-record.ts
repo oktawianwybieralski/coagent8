@@ -44,8 +44,8 @@ export interface DelegationTask {
   /** Whether a `delegate` task runs the server-owned loop; absent on records written before #330. */
   loop?: boolean;
   /**
-   * What the caller asked: the task of a `delegate`, the question of a `consult`, the instructions of a
-   * `review`, empty for none (#330, #477).
+   * What the caller first asked, kept by follow-ups: the `task` of that call, for a `consult` with its files
+   * and questions, and empty for a `review` without one (#330, #477).
    */
   originalTask?: string;
   /** What a `review` reviews and whether its reviewer may run checks, to collect and ask the same again (#477). */

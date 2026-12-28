@@ -57,8 +57,8 @@ async function finished(handle) {
 }
 
 for (const [name, request, other] of [
-  ['consult', { proposal: 'Is this safe?' }, { proposal: 'Something else' }],
-  ['review', { instructions: 'Check the constant.' }, { instructions: 'Something else' }],
+  ['consult', { task: 'Is this safe?' }, { task: 'Something else' }],
+  ['review', { task: 'Check the constant.' }, { task: 'Something else' }],
 ]) {
   test(`an asynchronous ${name} with a repeated request_id returns its task and starts no second turn`, async () => {
     const repo = fixtureRepo(name);

@@ -751,7 +751,7 @@ test('a Codex review turn runs with full access and the host tool guidance (#211
   );
 
   // Default (reviewer_checks: 'none') carries READ_ONLY_REVIEW_TOOL_GUIDANCE with the same full access (#296).
-  await handleReview('review', { backend: 'codex', model: options.model, instructions: 'default read-only check' }, repo);
+  await handleReview('review', { backend: 'codex', model: options.model, task: 'default read-only check' }, repo);
   const defaultCapture = JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8'));
   assert.ok(!defaultCapture.args.includes('features.shell_tool=false'), 'the shell stays on for read-only review');
   assert.ok(defaultCapture.prompt.includes(READ_ONLY_REVIEW_TOOL_GUIDANCE));

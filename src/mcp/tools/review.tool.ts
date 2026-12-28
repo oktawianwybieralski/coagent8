@@ -1,5 +1,5 @@
 import type { ToolArguments, ToolProgress } from '../arguments.js';
-import { EXECUTION_PARAMETERS } from '../schema.js';
+import { sharedParameters } from '../schema.js';
 import type { TaskOptions } from '../../execution/controller.js';
 import { openCallScope, runTask, type CallScopeOptions } from '../../execution/task.js';
 import { afterReviewRound, withEarlierWarnings } from '../../execution/earlier-turns.js';
@@ -7,7 +7,7 @@ import { runWithMessages, type StoppedBeforeTurn } from '../../execution/message
 import { collectReviewInput, notRunReason } from '../../review/index.js';
 import { assertReviewWorkspace, countChangedLines, countSnapshotLines, countStagedDrift, type GitScopeInfo } from '../../workspace/git.js';
 import { CANONICAL_TOOL_NAMES, HOST_TOOL_GUIDANCE, READ_ONLY_REVIEW_TOOL_GUIDANCE } from '../constants.js';
-import { formatExecutionResult } from '../result.js';
+import { formatExecutionResult, formatSyncResult } from '../result.js';
 import { MAX_SNAPSHOT_CHECK_MS, type BackendReadContext } from '../../contracts/execution.js';
 import { createExecutionBudget } from '../../execution/runtime/budget.js';
 import { combineSignals } from '../../storage/lock.js';
@@ -27,7 +27,7 @@ import {
 import { getDataDir } from '../../paths.js';
 import { resolveProjectProfile } from '../../workspace/project-profile.js';
 import { startBackgroundTask, type TaskContinuation } from '../../execution/delegation.js';
-import { formatTaskOutcome, formatTaskStarted, resolveExecutionMode } from './async-task.js';
+import { describeMode, formatTaskOutcome, formatTaskStarted, requestedPlace, resolveExecutionMode } from './async-task.js';
 import { formatLoopReviewTask, passOnResults, type FinishedRound } from './review-rounds.js';
 import { snapshotChanged, withReviewSnapshot, type ReviewSnapshot } from '../../review/snapshot.js';
 import { isRecordedProcessAlive, ownProcessIdentity } from '../../sessions/activity.js';
@@ -42,28 +42,18 @@ import { adapterRegistry } from '../../backends/registry.js';
 export function getCanonicalReviewToolDefinition() {
   return {
     name: CANONICAL_TOOL_NAMES.REVIEW,
-    description:
-      'Independent review of Git changes; server Verdict: READY, BLOCKED or NOT_RUN. Sync by default; mode async returns task_handle (wait_argv or session task).',
+    description: `Independent review of Git changes; server Verdict: READY, BLOCKED or NOT_RUN. ${describeMode('review')}`,
     inputSchema: {
       type: 'object',
       properties: {
-        scope: { type: 'string', description: 'uncommitted (default), staged, a commit, a branch or a range a...b.' },
-        // Accepted alias of scope.
-        target: { type: 'string' },
-        instructions: { type: 'string', description: 'Extra focus.' },
+        ...sharedParameters('review', 'Extra focus.'),
+        target: { type: 'string', description: 'uncommitted (default), staged, a commit, a branch or a range a...b.' },
         checks: { type: 'array', items: { type: 'string' }, description: 'Server runs first.' },
         reviewer_checks: {
           type: 'string',
           enum: ['none', 'run'],
           description: 'none (default): told not to run checks; run: may run.',
         },
-        request_id: { type: 'string' },
-        ...EXECUTION_PARAMETERS,
-        // Said in full on consult; the budget of the tool definitions counts every copy.
-        backend: { ...EXECUTION_PARAMETERS.backend, description: 'As in consult.' },
-        reasoning_effort: { ...EXECUTION_PARAMETERS.reasoning_effort, description: 'As in consult.' },
-        mode: { ...EXECUTION_PARAMETERS.mode, description: 'sync (default) or async; see consult.' },
-        timeout_ms: { ...EXECUTION_PARAMETERS.timeout_ms, description: 'As in consult.' },
       },
     },
   };
@@ -73,9 +63,11 @@ export function getCanonicalReviewToolDefinition() {
  * Collects the Git review input, executes or reuses a review verdict, and formats the result.
  *
  * @remarks
- * When the collected snapshot, scope, instructions, reviewer checks, backend, model and effective
- * reasoning effort match a completed review in a live session of the same workspace, no model turn is started and the refusal footer retains the
- * workspace's valid `session_handle` so the caller can read history or continue after editing.
+ * When the collected snapshot, target, task, reviewer checks, backend, model, effective
+ * reasoning effort and project profile match a completed review with complete coverage in a live
+ * session of the same workspace, and the call has no server checks and is no message round, no model
+ * turn is started and the footer retains the workspace's valid `session_handle` so the caller can
+ * read history or continue after editing.
  * When `mode` is `'async'`, returns a task handle immediately once the turn starts and stores the
  * formatted review (including the server verdict) on the task record.
  */
@@ -87,39 +79,40 @@ export async function handleReview(
   onProgress: ToolProgress = null,
   options: ReviewOptions = {},
 ) {
-  const mode = resolveExecutionMode(args.mode, 'sync');
+  const mode = resolveExecutionMode(args.mode, 'review');
+  const place = requestedPlace(mode, args);
   const config = loadConfig();
   const reviewerChecks = resolveReviewerChecks(args.reviewer_checks, config.review?.reviewerChecks);
   const limits = resolveExecutionLimits(config);
   const resolvedTimeoutMs =
     args.timeout_ms !== undefined || !options.budget ? resolveTurnTimeout(mode, args.timeout_ms, limits) : undefined;
   if (mode === 'async') {
-    const scopeLabel = args.scope || args.target || 'uncommitted';
-    const normalizedInstructions = typeof args.instructions === 'string' ? args.instructions.trim() : '';
+    const target = args.target || 'uncommitted';
+    const normalizedInstructions = typeof args.task === 'string' ? args.task.trim() : '';
     const instructions = normalizedInstructions || 'Review correctness, security, edge cases and architecture.';
     const checks = checkCommandsOf(args);
     const { root, recordedSelection, startWarnings, ...continued } = options.continuation ?? {};
     if (!options.continuation) {
-      assertTaskTextFits(normalizedInstructions, 'instructions');
+      assertTaskTextFits(normalizedInstructions);
       continued.taskMetadata = {
         originalTask: normalizedInstructions,
-        reviewRequest: { target: scopeLabel, reviewerChecks },
+        reviewRequest: { target, reviewerChecks },
         ...(args.output_price_below !== undefined ? { outputPriceBelow: args.output_price_below } : {}),
       };
     }
     const started = await startBackgroundTask({
       ...continued,
       role: 'review',
-      publicInput: `Review ${scopeLabel}\n${instructions}`,
+      publicInput: `Review ${target}\n${instructions}`,
       args,
       cwd: workspaceCwd,
       scope: [],
       checks,
-      fingerprintInput: { scope: scopeLabel, instructions, checks: args.checks, reviewerChecks },
+      fingerprintInput: { target, task: instructions, checks: args.checks, reviewerChecks },
       requestId: typeof args.request_id === 'string' && args.request_id ? args.request_id : undefined,
       requestSignal: abortSignal,
       callerBudget: options.budget,
-      root: { ...root, limits: config.rootLimits },
+      root: { ...place, ...root, limits: config.rootLimits },
       limits,
       format: formatTaskOutcome,
       options: { requireEnvelope: true, askConsent: options.askConsent, clock: options.clock, recordedSelection },
@@ -161,7 +154,7 @@ export async function handleReview(
             let started = false;
             try {
               const next = await executeReview(
-                { ...args, instructions: formatLoopReviewTask(originalTask, delivered), session_handle: last.sessionHandle ?? undefined },
+                { ...args, task: formatLoopReviewTask(originalTask, delivered), session_handle: last.sessionHandle ?? undefined },
                 workspaceCwd,
                 env.signal,
                 null,
@@ -196,7 +189,7 @@ export async function handleReview(
     });
   }
   const syncArgs = resolvedTimeoutMs !== undefined ? { ...args, timeout_ms: resolvedTimeoutMs } : args;
-  return formatExecutionResult(await executeReview(syncArgs, workspaceCwd, abortSignal, onProgress, options));
+  return formatSyncResult(await executeReview(syncArgs, workspaceCwd, abortSignal, onProgress, options), 'review');
 }
 
 /** A round after `last` that ended without a judgement: the verdict of the round before is not its own. */
@@ -248,7 +241,6 @@ export async function executeReview(
   call.assertLive('Request cancelled before review Git work.');
 
   const gitHandle = tracker.startPhase('git_collection');
-  const effectiveScope = args.scope || args.target;
   const configSnapshot = loadConfigSnapshot();
   const config = configSnapshot.config;
   const reviewerChecks = resolveReviewerChecks(args.reviewer_checks, config.review?.reviewerChecks);
@@ -260,7 +252,7 @@ export async function executeReview(
   let context: Awaited<ReturnType<typeof collectReviewInput>>['context'];
   try {
     resolvedProjectProfile = await resolveProjectProfile(workspaceCwd, config.projects, getDataDir(), { context: reviewReadContext });
-    const input = await collectReviewInput(effectiveScope, workspaceCwd, abortSignal, tracker, reviewReadContext);
+    const input = await collectReviewInput(args.target, workspaceCwd, abortSignal, tracker, reviewReadContext);
     scopeInfo = input.info;
     context = input.context;
     if (needsWorkspace(scopeInfo, checkCommands)) await assertReviewWorkspace(scopeInfo, workspaceCwd, abortSignal, reviewReadContext);
@@ -273,7 +265,7 @@ export async function executeReview(
   }
 
   call.assertLive('Request cancelled after review Git work.');
-  const normalizedInstructions = typeof args.instructions === 'string' ? args.instructions.trim() : '';
+  const normalizedInstructions = typeof args.task === 'string' ? args.task.trim() : '';
   const instructions = normalizedInstructions || 'Review correctness, security, edge cases and architecture.';
   const committed = isCommittedScope(scopeInfo);
   let serverChecks: CheckResult[] | undefined;
@@ -283,7 +275,7 @@ export async function executeReview(
    */
   const unchanged = async (readContext: BackendReadContext | undefined = reviewReadContext) => {
     if (!committed) {
-      const after = await collectReviewInput(effectiveScope, workspaceCwd, abortSignal, tracker, readContext);
+      const after = await collectReviewInput(args.target, workspaceCwd, abortSignal, tracker, readContext);
       if (after.context.expectedSnapshot !== context.expectedSnapshot) return false;
     }
     return assertReviewWorkspace(scopeInfo, workspaceCwd, abortSignal, readContext).then(
@@ -433,7 +425,7 @@ export async function executeReview(
     }
     const verifyHandle = tracker.startPhase('git_collection');
     try {
-      const after = await collectReviewInput(effectiveScope, workspaceCwd, abortSignal, tracker, readContext);
+      const after = await collectReviewInput(args.target, workspaceCwd, abortSignal, tracker, readContext);
       await assertReviewWorkspace(after.info, workspaceCwd, abortSignal, readContext);
       // Input that was incomplete before the turn already blocks READY with its own reason;
       // only a different snapshot or a change in completeness shows a change.
@@ -512,11 +504,11 @@ export async function executeReview(
       if (lines > maxDiffLines) {
         throw new ToolError(
           'INPUT_LIMIT',
-          `This change has ${lines} added and removed lines, above review.maxDiffLines (${maxDiffLines}) in the CoAgent8 config. No model turn started. Review a narrower scope, or raise or remove that setting.`,
+          `This change has ${lines} added and removed lines, above review.maxDiffLines (${maxDiffLines}) in the CoAgent8 config. No model turn started. Review a narrower target, or raise or remove that setting.`,
         );
       }
     }
-    // Warn without blocking when instructions point to an existing file absent from the reviewer's copy (#333).
+    // Warn without blocking when the task points to an existing file absent from the reviewer's copy (#333).
     const instructionPathWarning = await warnMissingInstructionPaths(normalizedInstructions, workspaceCwd, {
       snapshotRoot: workTree?.path,
       repoRoot: workTree?.sourceRoot,

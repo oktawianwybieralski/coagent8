@@ -139,7 +139,7 @@ export interface TaskOptions {
   /** Rechecks the workspace after the turn; a change or failed read blocks readiness. */
   verifyReviewSnapshot?: () => Promise<string | undefined>;
   /**
-   * Collected review snapshot, scope and normalized instructions hash. With the resolved backend,
+   * Collected review snapshot, label of its target and hash of the normalized `task`. With the resolved backend,
    * model and effective reasoning effort they identify the request: an equal completed review in
    * this workspace answers without a model turn (`AX-007c`, `#268`, `#307`).
    */
@@ -459,7 +459,7 @@ async function executeTaskInternal(
           result: {
             status: 'completed',
             isError: false,
-            output: `No model turn: this request matches a completed review with complete coverage and input (same snapshot, scope, instructions, reviewer checks, backend, model and reasoning effort) in session ${previous.sessionHandle}, completed ${previous.review.completedAt}. Its server verdict below still applies. Change the code, the scope, the instructions or the reasoning effort, or choose another backend or model, to review again (incomplete or failed reviews can be retried).`,
+            output: `No model turn: this request matches a completed review with complete coverage and input (same snapshot, target, task, reviewer checks, backend, model and reasoning effort) in session ${previous.sessionHandle}, completed ${previous.review.completedAt}. Its server verdict below still applies. Change the code, the target, the task or the reasoning effort, or choose another backend or model, to review again (incomplete or failed reviews can be retried).`,
             ...(prepared.model ? { model: prepared.model } : {}),
             truncated: false,
             continuationAvailable,

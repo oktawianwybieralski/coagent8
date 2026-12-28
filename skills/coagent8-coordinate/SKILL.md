@@ -50,8 +50,8 @@ the user's authority.
    implementer's summary is an index, not proof. Run the proof checks yourself
    when the server loop did not run them.
 5. **Review and fix rounds.** Run `review` in an independent session with the
-   acceptance criteria and observed check results in `instructions`. Pass the
-   full review instructions text inline in `instructions`, not a path to a
+   acceptance criteria and observed check results in `task`. Pass the
+   full text inline, not a path to a
    working note or file outside the workspace: the reviewer runs in a snapshot
    where ignored or uncommitted files may be missing. Send confirmed findings
    back to the implementer's `task_handle` with `session` (`action: "send"`,

@@ -80,7 +80,7 @@ async function startServer(t, backend, env = {}) {
     c,
     beats,
     delegate: (args = {}) => call('delegate', { task: 'HEARTBEAT: change a file', ...model, ...args }),
-    review: () => call('review', { instructions: 'HEARTBEAT', ...model }),
+    review: () => call('review', { task: 'HEARTBEAT', ...model }),
     turns: count =>
       until(
         () => turns().length >= count && turns(),

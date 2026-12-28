@@ -52,7 +52,7 @@ for (const [backend, endings] of Object.entries(ENDINGS)) {
       const repo = changedRepo(path.join(tempDir, `repo-${++repos}`));
       const first = await withEnvironment(variables, async () => {
         const args = {
-          instructions: 'Check the constant.',
+          task: 'Check the constant.',
           backend,
           mode: 'async',
         };

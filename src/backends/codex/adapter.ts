@@ -186,7 +186,7 @@ async function runCodexTurn(prompt: string, options: ExecutionOptions, launch: L
   if (promptChars > CODEX_MAX_INPUT_CHARS) {
     return rejected(
       'INPUT_LIMIT',
-      `The prompt is too large for Codex (${promptChars} > ${CODEX_MAX_INPUT_CHARS} characters). No model turn started. Send less; for a review, choose a smaller scope.`,
+      `The prompt is too large for Codex (${promptChars} > ${CODEX_MAX_INPUT_CHARS} characters). No model turn started. Send less; for a review, choose a narrower target.`,
     );
   }
   // The app-server session requests full access per thread and verifies the server's answer; the

@@ -403,7 +403,7 @@ test('second client cancels a confirmed running Claude turn, releases lease and 
       .callTool({
         name: 'consult',
         arguments: {
-          proposal: 'Long-running architecture check',
+          task: 'Long-running architecture check',
           backend: 'claude',
           model: 'claude-sonnet-4-6',
           workspace_path: workspace,
@@ -484,6 +484,7 @@ test('second client cancels a confirmed running Claude turn, releases lease and 
     assert.equal(turn1Res.isError, true);
     const parsedTurn1 = readResult(turn1Res);
     assert.equal(parsedTurn1.status, 'cancelled');
+    assert.equal(parsedTurn1.continueWith, 'consult');
     assert.equal(parsedTurn1.error?.code, 'ABORTED');
     assert.equal(parsedTurn1.sessionHandle, handle);
     assert.equal(parsedTurn1.continuationAvailable, true, 'cancelled turn after init and partial output stays resumable');
@@ -504,7 +505,7 @@ test('second client cancels a confirmed running Claude turn, releases lease and 
     const turn2Res = await client1.callTool({
       name: 'consult',
       arguments: {
-        proposal: 'Follow-up question after cancellation',
+        task: 'Follow-up question after cancellation',
         backend: 'claude',
         model: 'claude-sonnet-4-6',
         session_handle: handle,

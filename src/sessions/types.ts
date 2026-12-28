@@ -73,7 +73,7 @@ export interface ReviewIdentity {
   /** Resolved model; null when the provider default runs. */
   model: string | null;
   /**
-   * SHA-256 hex digest of normalized (trimmed) instructions; absent in records written before #268,
+   * SHA-256 hex digest of the normalized (trimmed) `task`; absent in records written before #268,
    * which never match so a new review runs once after the upgrade.
    */
   instructionsHash?: string;

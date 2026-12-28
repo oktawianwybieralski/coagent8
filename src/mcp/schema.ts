@@ -19,6 +19,7 @@
  * @packageDocumentation
  */
 
+import type { TaskRole } from '../contracts/execution.js';
 import { REASONING_EFFORTS } from '../contracts/models.js';
 
 export { REASONING_EFFORTS };
@@ -41,7 +42,7 @@ export const EXECUTION_PARAMETERS = {
   reasoning_effort: {
     type: 'string',
     enum: [...REASONING_EFFORTS],
-    description: 'Omit for the default; doctor lists per-model values. Required where listed, or as a model name suffix.',
+    description: 'Omit for the default; doctor lists per-model values. Required where doctor marks it, or as a model name suffix.',
   },
   output_price_below: {
     type: 'number',
@@ -53,7 +54,7 @@ export const EXECUTION_PARAMETERS = {
   mode: {
     type: 'string',
     enum: ['async', 'sync'],
-    description: 'sync (default): wait; async: return task_handle, wait via wait_argv or session task.',
+    description: 'sync: wait; async: return task_handle, wait via wait_argv or session task.',
   },
   timeout_ms: {
     type: 'integer',
@@ -62,3 +63,34 @@ export const EXECUTION_PARAMETERS = {
   },
   ...WORKSPACE_PARAMETER,
 };
+
+/** Parameters with one meaning in `consult`, `review` and `delegate`, besides the request itself (#505). */
+export const SHARED_PARAMETERS = {
+  request_id: { type: 'string', description: 'Async: a retry with the same id returns the same task.' },
+  root_handle: { type: 'string', description: 'Async: join this root and its limits.' },
+  parent_task: { type: 'string', description: 'Async: task_handle this one follows from.' },
+  ...EXECUTION_PARAMETERS,
+};
+
+/** Stands for a text that `consult` has in full: the budget of the tool definitions counts every copy. */
+export const SEE_CONSULT = 'As in consult.';
+
+/**
+ * Bytes a pointer has to save. A client that loads tools on demand can have a tool without `consult`, where
+ * the pointer says nothing, so a shorter text is repeated (owner decision 2026-12-28, #505).
+ */
+export const POINTER_MIN_SAVING = 30;
+
+const isPointerWorth = (text: string) => Buffer.byteLength(text) - Buffer.byteLength(SEE_CONSULT) >= POINTER_MIN_SAVING;
+
+/**
+ * The shared parameters as the tool of a role declares them.
+ * @param request - What to put into `task`, the request, for this role.
+ */
+export function sharedParameters(role: TaskRole, request: string): Record<string, object> {
+  const shared = Object.entries(SHARED_PARAMETERS).map(([name, parameter]) => [
+    name,
+    role !== 'consult' && isPointerWorth(parameter.description) ? { ...parameter, description: SEE_CONSULT } : parameter,
+  ]);
+  return { task: { type: 'string', description: request }, ...Object.fromEntries(shared) };
+}

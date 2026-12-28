@@ -39,7 +39,7 @@ async function startStateServer(t, root, dataDir, { command = [], ...env } = {})
     request: client.request,
     call,
     list: () => call('session', { action: 'list', workspace_path: root }),
-    consult: args => call('consult', { proposal: 'a question', backend: 'agy', workspace_path: root, ...args }),
+    consult: args => call('consult', { task: 'a question', backend: 'agy', workspace_path: root, ...args }),
     turnStarted: () => fs.existsSync(capture),
     /** Cancels the latest request, to which the server then sends no answer. */
     cancelLatest() {

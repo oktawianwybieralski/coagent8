@@ -74,9 +74,9 @@ function handleOf(started) {
 }
 const START = {
   consult: (repo, args, options) =>
-    handleConsult('consult', { proposal: 'Which cache fits?', backend: 'codex', mode: 'async', ...args }, repo, null, null, options),
+    handleConsult('consult', { task: 'Which cache fits?', backend: 'codex', mode: 'async', ...args }, repo, null, null, options),
   review: (repo, args, options) =>
-    handleReview('review', { instructions: 'Check the constant.', backend: 'codex', mode: 'async', ...args }, repo, null, null, options),
+    handleReview('review', { task: 'Check the constant.', backend: 'codex', mode: 'async', ...args }, repo, null, null, options),
 };
 const start = async (role, repo, args = {}, options = approve) => handleOf(await START[role](repo, args, options));
 const send = (task_handle, repo, message, more = {}) => handleSession({ action: 'send', task_handle, message, ...more }, repo, approve);
@@ -141,7 +141,12 @@ for (const backend of ['claude', 'agy']) {
   test(`messages to a running consult on ${backend} run together as the next turn of its session`, async t => {
     const repo = newRepo();
     const held = heldBackend(t, backend, turn => `ANSWER ${turn}`);
-    const task = await start('consult', repo, { backend, task_type: 'architecture', specific_questions: 'At what cost?' });
+    const task = await start('consult', repo, {
+      backend,
+      task_type: 'architecture',
+      specific_questions: 'At what cost?',
+      context_files: ['a.ts'],
+    });
     await held.started();
     const sent = await send(task, repo, 'And option B?', { request_id: 'once' });
     assert.equal(sent.structuredContent.delivery, 'queued');
@@ -155,7 +160,8 @@ for (const backend of ['claude', 'agy']) {
     const [first, second] = held.turns;
     assert.equal(second.resumed, first.nativeSessionId);
     assert.match(second.prompt, /And option B\?\s+And option C\?/);
-    assert.doesNotMatch(second.prompt, /At what cost|ARCHITECTURAL|CODE CHANGE/, 'the first question is not asked again');
+    assert.match(first.prompt, /Target files:\na\.ts/);
+    assert.doesNotMatch(second.prompt, /At what cost|ARCHITECTURAL|CODE CHANGE|Target files/, 'the first question is not asked again');
     assert.match(done.result.text, /ANSWER 1[\s\S]*ANSWER 2/);
     assert.deepEqual(done.messages, ['And option B?', 'And option C?']);
     assert.equal(done.queuedMessages, undefined);
@@ -292,7 +298,7 @@ test('a round refused before its CLI starts keeps the earlier verdict and names 
 test('a consult whose question is too long to keep goes on after its end only when it got a message while it ran', async () => {
   const repo = newRepo();
   const first = await finishedTask(await start('consult', repo));
-  const long = { proposal: 'x'.repeat(65 * 1024), session_handle: first.sessionHandle };
+  const long = { task: 'x'.repeat(65 * 1024), session_handle: first.sessionHandle };
   for (const messaged of [false, true]) {
     const held = heldTurn({ reply: 'ANSWER' });
     await withTurns([held.turn, { reply: 'NEXT' }, { reply: 'LAST' }], async () => {

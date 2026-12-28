@@ -278,6 +278,39 @@ test('withWorkspace adds a line only for the server-directory fallback', () => {
   assert.ok(fallback.content[0].text.startsWith('```plaintext\nanswer\n```\n\n'), 'the answer frame is unchanged');
 });
 
+test('a stopped synchronous call names its continuation and the fallback workspace in one footer, in both styles (#505)', () => {
+  const { formatSyncResult, setResultStyle, withWorkspace } = require('../../src/mcp/result.ts');
+  const outcome = {
+    isError: true,
+    provider: 'agy',
+    result: {
+      status: 'failed',
+      isError: true,
+      output: '',
+      truncated: false,
+      continuationAvailable: true,
+      error: { code: 'RATE_LIMITED', message: 'stopped', retryable: true },
+    },
+    sessionHandle: 'syn_sess_0000000000000000',
+    meta: { turn: 1, toolCount: 0, durationMs: 1, historyAvailable: true },
+    warnings: [],
+  };
+  try {
+    for (const [client, style] of [
+      ['claude-code', 'framed'],
+      ['codex-mcp-client', 'raw'],
+    ]) {
+      setResultStyle(client);
+      const read = readResult(withWorkspace(formatSyncResult(outcome, 'review'), { path: tempDir, source: 'server_directory' }));
+      assert.equal(read.style, style);
+      assert.equal(read.continueWith, 'review');
+      assert.ok(read.workspace, style);
+    }
+  } finally {
+    setResultStyle(undefined);
+  }
+});
+
 test('CONTEXT-001: an execution result is text only and its footer carries every field a caller acts on', async () => {
   const meta = { turn: 2, toolCount: 1, durationMs: 1200, historyAvailable: false };
   const review = await formatExecutionResult(

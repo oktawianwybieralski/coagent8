@@ -1,5 +1,5 @@
 /**
- * Durable records of asynchronous delegations (`DELEGATE-001c`, `e`).
+ * Durable records of asynchronous tasks of every role (`DELEGATE-001c`, `e`).
  *
  * @remarks
  * A record is written before a waiter can see the worker finish, so a wake-up finds the
@@ -18,6 +18,7 @@ import { redactDiagnostic } from '../security/redaction.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { canonicalPath } from '../workspace/identity.js';
 import { ownProcessIdentity } from './activity.js';
+import { continueArguments } from './continue-arguments.js';
 import { isTaskHandle } from './identity.js';
 import { DamagedRecordError, type AgingRecordTable, type EntryFilter } from './record-store.js';
 import { sweepRecords } from './record-sweep.js';
@@ -41,12 +42,11 @@ const TASK_RETENTION_MS = 7 * 24 * 3600 * 1000;
 
 /**
  * Ensures the original text of a task fits the stored bound, refusing rather than cutting it.
- * @param name - What the caller knows the text as.
  * @throws `INPUT_LIMIT` when the UTF-8 byte length exceeds {@link MAX_STORED_TASK_BYTES}.
  */
-export function assertTaskTextFits(text: string, name = 'task'): void {
+export function assertTaskTextFits(text: string): void {
   if (Buffer.byteLength(text, 'utf8') > MAX_STORED_TASK_BYTES) {
-    throw new ToolError('INPUT_LIMIT', `${name} exceeds the ${MAX_STORED_TASK_BYTES} byte limit.`);
+    throw new ToolError('INPUT_LIMIT', `task exceeds the ${MAX_STORED_TASK_BYTES} byte limit.`);
   }
 }
 
@@ -823,7 +823,7 @@ export function rateLimitedNotice(task: DelegationTask): string {
     `The limit resets at ${task.resumeAfter ?? 'unknown'}.`,
     holdsTaskRequest(task)
       ? `To continue after it resets without restating the task, call session with action "send", task_handle=${task.taskHandle} and a short message such as "continue"; or choose another backend for a new ${tool} call.`
-      : `To continue after it resets, call ${tool} again with ${handle} and a short task such as "continue the task you started"; or choose another backend for a new session.`,
+      : `To continue after it resets, call ${tool} again with ${continueArguments(task.role ?? 'delegate', handle)}; or choose another backend for a new session.`,
   ];
   if (isDelegate) {
     const { scope, checksCount } = presentedTaskRequest(task);
