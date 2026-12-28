@@ -193,11 +193,20 @@ test('cancelSession respects external live processes and protects replacement tu
   assert.equal(updatedRecord3.turnToken, turn3Token, 'Initially idle cancellation must not clear newly acquired turn');
   assert.equal(updatedRecord3.state, 'running', 'Initially idle cancellation must not force new running turn to idle');
 
-  // 4. Cancellation timeout must fail cleanly without releasing ownership
+  // 4. A cancellation whose wait ran out answers with the state it observed and releases nothing
+  editRecord(handle3, record => {
+    record.activePid = process.pid;
+  });
+  const held = storedRecord(handle3);
   setExecutionCanceller(async () => {
     return 'timed_out';
   });
-  await assert.rejects(async () => cancelSession(handle3, tempDir), /cancellation timed out/);
+  const timedOut = await cancelSession(handle3, tempDir);
+  assert.equal(timedOut.cancelled, true);
+  assert.equal(timedOut.state, 'running');
+  assert.match(timedOut.message, /cancellation requested; no end was observed within the wait/);
+  assert.equal(held.turnToken, turn3Token);
+  assert.deepEqual(storedRecord(handle3), held, 'the turn stays held');
 });
 
 test('formatExecutionResult produces clean Markdown with answer at top, and handleSessionHistory preserves global turn numbers across pagination', async () => {

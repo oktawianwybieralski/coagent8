@@ -21,10 +21,10 @@ description: List CoAgent8 sessions, read a session's history, close a session o
   review on Claude Code or agy is the exception: a review normally runs in a new
   copy, where these CLIs start a fresh session.
 - Cancel: call `session` with `action: cancel` and exactly one of `session_handle`
-  to stop the running turn (the session is not closed), `task_handle` to stop one
+  to stop the running turn with its async task (the session is not closed), `task_handle` to stop one
   async task, or `root_handle` to stop every delegated agent of that root and block
   new starts in it. Read the `state` in the answer: `running` means the end was not
-  observed yet.
+  observed yet, also with `cancelled: true`: processes may still be running.
 - Permission: a client's permission for `session` also covers cancel, of work of
   any role, and the turns `send` starts, including those that edit files.
 - Root: call `session` with `action: root` and the `root_handle` to see the limits,

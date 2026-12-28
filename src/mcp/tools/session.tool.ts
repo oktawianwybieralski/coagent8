@@ -557,6 +557,8 @@ function observedCancel(result: { cancelled: boolean; message: string }, subject
  * Cancels the active turn of a session or running background task owned by this CoAgent8 server
  * process (`activePid`), cancels a root, or reclaims a stale turn lease from a dead server process.
  * The answer gives the state each cancelled record has afterwards, so it can still be `running`.
+ * @throws Only for a cancel that was refused, or whose state cannot be read or written; an end that
+ * was not observed within the wait is an answer.
  */
 export async function handleCancelSession(args: {
   session_handle?: string;
@@ -600,7 +602,12 @@ export async function handleCancelSession(args: {
   // A delegation's task turns final after its evidence and release: wait, so a read that follows
   // does not report the worker as running (#136).
   // Also when no turn was running any more: the delegation may still be storing its final state.
-  const settled = await awaitDelegation();
+  // A wait that ran out covered the delegation too: only look whether it has ended.
+  const settled = await awaitDelegation(requested.timedOut ? 0 : undefined);
+  // The wait for a turn is shorter than the one for its delegation, which can have ended meanwhile.
+  if (requested.timedOut && (settled === 'stored' || settled === 'unstored')) {
+    requested.message = `Session '${sessionHandle}' execution cancelled.`;
+  }
   const tasks: CancelledTask[] = [...taskHandles].map(taskHandle => ({ taskHandle, state: readTaskState(taskHandle) ?? 'unreadable' }));
   const result = observedCancel(requested, `Session '${sessionHandle}'`, tasks);
   if (settled === 'pending') result.message += ' The delegation has not stored its final state yet; read its task again shortly.';

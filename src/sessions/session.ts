@@ -597,11 +597,14 @@ export function assertSessionWorkspace(handle: string, workspace: string): void 
  * owns the turn lease, not the backend CLI child process. If `activePid` belongs
  * to another live CoAgent8 server process, cancellation is refused rather than
  * signalling a foreign process.
+ *
+ * A cancellation whose end was not observed within the wait releases nothing: the turn may still run.
+ * @returns What was cancelled and the state the record then has; `timedOut` when the wait ran out.
  */
 export async function cancelSession(
   handle: string,
   workspace?: string,
-): Promise<{ cancelled: boolean; message: string; state?: SessionRecord['state'] }> {
+): Promise<{ cancelled: boolean; message: string; state?: SessionRecord['state']; timedOut?: true }> {
   const sanitized = sanitizeHandle(handle);
   if (!sanitized) throw new ToolError('INPUT_LIMIT', `Invalid session handle: '${handle}'.`);
 
@@ -624,7 +627,13 @@ export async function cancelSession(
   // 1. Cancel active execution in this process and wait for clean turn release
   const outcome = executionCanceller ? await executionCanceller(sanitized) : 'none';
   if (outcome === 'timed_out') {
-    throw new ToolError('TIMEOUT', `Session '${sanitized}' execution cancellation timed out; active processes may still be running.`);
+    const current = readRecord(sanitized);
+    return {
+      cancelled: true,
+      message: `Session '${sanitized}' cancellation requested; no end was observed within the wait, so its processes may still be running.`,
+      ...(current ? { state: current.state } : {}),
+      timedOut: true,
+    };
   }
 
   // 2. Validate external process and reset running state under session lock

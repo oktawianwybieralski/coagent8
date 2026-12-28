@@ -15,14 +15,14 @@ process.env.coagent8_DIR = tempDir;
 const { createServer } = require('../../../src/mcp/server.ts');
 const { handleSession } = require('../../../src/mcp/tools/session.tool.ts');
 const { composeExecutionCancellation } = require('../../../src/execution/controller.ts');
-const { createSession, closeSession, setExecutionCanceller } = require('../../../src/sessions/session.ts');
+const { acquireSessionTurn, createSession, closeSession, setExecutionCanceller } = require('../../../src/sessions/session.ts');
 const { createTaskHandle, readTask, writeTask } = require('../../../src/sessions/tasks.ts');
 const { ownProcessIdentity } = require('../../../src/sessions/activity.ts');
 const { captureDelegation, startBackgroundTask } = require('../../../src/execution/delegation.ts');
 const { state } = require('../../../src/sessions/state.ts');
 const { createRoot, readRoot } = require('../../../src/sessions/roots.ts');
 const { ToolError } = require('../../../src/contracts/error.ts');
-const { editRecord, rootRecord, storeRecord, taskRecord } = require('../../helpers/records.cjs');
+const { editRecord, rootRecord, storeRecord, storedRecord, taskRecord } = require('../../helpers/records.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
@@ -47,8 +47,8 @@ async function writeTaskRecord(workspace, sessionHandle, overrides = {}) {
   return taskHandle;
 }
 
-/** Starts a task that ends with `status` once the test ends it or a cancel aborts it. */
-async function startTask(workspace, status, root) {
+/** Starts a task that ends with `status` once the test ends it or, unless its cleanup hangs, a cancel aborts it. */
+async function startTask(workspace, status, { root, hangs = false } = {}) {
   const { sessionHandle } = await createSession('agy', workspace);
   let end;
   const ended = new Promise(resolve => (end = resolve));
@@ -63,7 +63,7 @@ async function startTask(workspace, status, root) {
     options: {},
     run: async env => {
       await env.onTurnStart({ sessionHandle, backend: 'agy', model: null });
-      env.signal.addEventListener('abort', () => end(), { once: true });
+      if (!hangs) env.signal.addEventListener('abort', () => end(), { once: true });
       await ended;
       return { isError: false, provider: 'agy', meta: {}, warnings: [], sessionHandle, result: { status, output: 'the answer' } };
     },
@@ -231,7 +231,7 @@ test('a root cancel speaks only of the tasks that had not ended before it (#495)
   const workspace = workspaceDir('root');
   const first = await startTask(workspace, 'completed');
   assert.equal(await first.end(), 'stored');
-  const second = await startTask(workspace, 'cancelled', first.rootHandle);
+  const second = await startTask(workspace, 'cancelled', { root: first.rootHandle });
 
   const { structuredContent: cancelled } = await handleSession({ action: 'cancel', root_handle: first.rootHandle });
   assert.match(cancelled.message, /is cancelled: 1 task\(s\) ended\.$/);
@@ -307,4 +307,64 @@ test('a root cancel reports a reservation that it stopped before its turn as not
     { tasks: [{ taskHandle, state: 'not_started' }], ended: [], running: [], interrupted: [], omittedTasks: 0 },
   );
   assert.match(content[0].text, new RegExp(`- ${taskHandle}: not_started`));
+});
+
+test('a session cancel whose wait ran out reports its running task after one wait and keeps the turn (#495)', async t => {
+  composeExecutionCancellation();
+  const { sessionHandle, taskHandle, end } = await startTask(workspaceDir('slow'), 'cancelled', { hangs: true });
+  assert.ok((await acquireSessionTurn(sessionHandle)).ok);
+  const held = storedRecord(sessionHandle);
+  const { setTimeout: realTimeout } = globalThis;
+  let fullWaits = 0;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms !== 15_000) return realTimeout(fn, ms, ...args);
+    fullWaits++;
+    return realTimeout(fn, 0, ...args);
+  });
+  try {
+    const { structuredContent: cancelled, content } = await handleSession({ action: 'cancel', session_handle: sessionHandle });
+    assert.equal(cancelled.cancelled, true);
+    assert.equal(cancelled.state, 'running');
+    assert.deepEqual(cancelled.tasks, [{ taskHandle, state: 'running' }]);
+    assert.match(cancelled.message, /cancellation requested; no end was observed within the wait.*may still be running/);
+    assert.match(content[0].text, new RegExp(`Session state: running\\n- ${taskHandle}: running`));
+    assert.equal(fullWaits, 1, 'the delegation is waited for once');
+    assert.deepEqual(storedRecord(sessionHandle), held, 'the turn stays held');
+  } finally {
+    await end();
+  }
+});
+
+test('a session cancel whose wait ran out on a synchronous turn answers and keeps the turn (#495)', async () => {
+  const { sessionHandle } = await createSession('agy', workspaceDir('slow-turn'));
+  assert.ok((await acquireSessionTurn(sessionHandle)).ok);
+  const held = storedRecord(sessionHandle);
+  setExecutionCanceller(() => 'timed_out');
+  try {
+    const { structuredContent: cancelled } = await handleSession({ action: 'cancel', session_handle: sessionHandle });
+    assert.equal(cancelled.cancelled, true);
+    assert.equal(cancelled.state, 'running');
+    assert.deepEqual(cancelled.tasks, []);
+    assert.match(cancelled.message, /cancellation requested; no end was observed within the wait.*may still be running/);
+    assert.ok(held.turnToken);
+    assert.deepEqual(storedRecord(sessionHandle), held, 'the turn stays held');
+  } finally {
+    composeExecutionCancellation();
+  }
+});
+
+test('a session cancel claims no missed end when its task ended after the wait for the turn (#495)', async () => {
+  const { sessionHandle, taskHandle, end } = await startTask(workspaceDir('late'), 'cancelled', { hangs: true });
+  setExecutionCanceller(async () => {
+    await end();
+    return 'timed_out';
+  });
+  try {
+    const { structuredContent: cancelled } = await handleSession({ action: 'cancel', session_handle: sessionHandle });
+    assert.equal(cancelled.cancelled, true);
+    assert.deepEqual(cancelled.tasks, [{ taskHandle, state: 'cancelled' }]);
+    assert.equal(cancelled.message, `Session '${sessionHandle}' execution cancelled.`);
+  } finally {
+    composeExecutionCancellation();
+  }
 });
