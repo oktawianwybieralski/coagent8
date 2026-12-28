@@ -23,7 +23,11 @@ authority.
    `architecture`, the plan as `proposal` and the relevant paths in
    `context_files`. Continue the same `session_handle` for revisions. Give every
    finding a disposition: accepted, rejected with the reason, or deferred. After
-   three rounds without agreement, show the open points to the user.
+   three rounds without agreement, show the open points to the user. When the
+   user asks for a brainstorm or every backend's opinion on the plan, load and
+   follow `coagent8-brainstorm` instead of this consult, and go on at step 6 once
+   the user approved its result. Without such a request the single consult stays
+   the default.
 6. **Implement** once the user agrees with the plan, yourself or, for a
    well-defined part, through `coagent8-delegate` with the plan's scope and
    proof commands. A delegated change is still yours to verify and review.
@@ -40,4 +44,4 @@ authority.
 
 BLOCKED is not approval, and exhausted rounds are reported as they are, never as
 success. Leave `backend` and `model` unset unless the user named one or a price
-limit. See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#reference) for the full tool and configuration reference.
+limit; `coagent8-brainstorm` sets `backend` itself. See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#reference) for the full tool and configuration reference.

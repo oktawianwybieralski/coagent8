@@ -617,6 +617,7 @@ where CoAgent8 is registered. Codex lists them in `/skills` and runs them as
 | Skill | Use it to |
 | --- | --- |
 | `coagent8-consult` | Ask another agent for a second opinion on a question, design, plan or bug |
+| `coagent8-brainstorm` (0.9.0) | Ask every available backend about a plan independently and get one plan or decision back |
 | `coagent8-review` | Have another agent review Git changes and read the verdict |
 | `coagent8-doctor` | See models, efforts and prices, apply a price limit, check backend health |
 | `coagent8-session` | List, read, continue, cancel (`session` with `action: cancel`) or close sessions |
