@@ -81,7 +81,7 @@ before any turn; then narrow the target, for example put a mechanical commit fir
 review the range after it and verify the mechanical part by rerunning its command,
 and say which part no reviewer saw. A reviewer that answers COVERAGE: PARTIAL is normally asked by
 the server to finish in the same session; if the result is still PARTIAL, it stays BLOCKED,
-and you may continue it with its `session_handle`.
+and you may continue it with its `session_handle` and the same `target` and `checks`.
 
 Report the server verdict, each finding with its location and your disposition
 (fixed, rejected with the reason, or deferred), and the checks you ran.

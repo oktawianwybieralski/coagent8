@@ -18,6 +18,7 @@ import { redactDiagnostic } from '../security/redaction.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { canonicalPath } from '../workspace/identity.js';
 import { ownProcessIdentity } from './activity.js';
+import { continueArguments } from './continue-arguments.js';
 import { isTaskHandle } from './identity.js';
 import { DamagedRecordError, type AgingRecordTable, type EntryFilter } from './record-store.js';
 import { sweepRecords } from './record-sweep.js';
@@ -822,7 +823,7 @@ export function rateLimitedNotice(task: DelegationTask): string {
     `The limit resets at ${task.resumeAfter ?? 'unknown'}.`,
     holdsTaskRequest(task)
       ? `To continue after it resets without restating the task, call session with action "send", task_handle=${task.taskHandle} and a short message such as "continue"; or choose another backend for a new ${tool} call.`
-      : `To continue after it resets, call ${tool} again with ${handle} and a short task such as "continue the task you started"; or choose another backend for a new session.`,
+      : `To continue after it resets, call ${tool} again with ${continueArguments(task.role ?? 'delegate', handle)}; or choose another backend for a new session.`,
   ];
   if (isDelegate) {
     const { scope, checksCount } = presentedTaskRequest(task);

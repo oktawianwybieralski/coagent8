@@ -28,6 +28,12 @@ test.after(async () => {
 });
 
 const SESSION = 'syn_sess_0123456789abcdef01234567';
+const unchanged = role => `The ${role} turn was told to leave the workspace unchanged, but nothing enforces that: check git status.`;
+const KEPT = {
+  delegate: 'The work done so far is kept in the workspace: inspect it with git status and git diff.',
+  consult: unchanged('consult'),
+  review: unchanged('review'),
+};
 
 function outcomeWith(error) {
   return {
@@ -216,3 +222,34 @@ test('parseResumeAfter reads ISO, relative and structured forms, and nothing els
   assert.equal(parseResumeAfter({ message: 'HTTP 429 Too Many Requests' }, at), undefined);
   assert.equal(parseResumeAfter(undefined, at), undefined);
 });
+
+const NOTICE = {
+  delegate: task => [
+    KEPT.delegate,
+    'The limit resets at 2026-11-29T21:00:00.000Z.',
+    `To continue after it resets without restating the task, call session with action "send", task_handle=${task.taskHandle} and a short message such as "continue"; or choose another backend for a new delegate call.`,
+    'Original scope: src/a.ts.',
+    'Original checks: 1 (kept by session send).',
+  ],
+  consult: () => [
+    KEPT.consult,
+    'The limit resets at 2026-11-29T21:00:00.000Z.',
+    `To continue after it resets, call consult again with session_handle=${SESSION} and a task that says how to go on; or choose another backend for a new session.`,
+  ],
+  review: () => [
+    KEPT.review,
+    'The limit resets at 2026-11-29T21:00:00.000Z.',
+    `To continue after it resets, call review again with session_handle=${SESSION} and whichever of target, task, checks and reviewer_checks you passed; or choose another backend for a new session.`,
+  ],
+};
+
+// These records hold no request: a delegate is continued through session send even then.
+for (const [role, lines] of Object.entries(NOTICE)) {
+  test(`the notice of a ${role} task at the limit says how to continue it (#505)`, async () => {
+    const error = { code: 'RATE_LIMITED', retryable: true, message: 'Limit resets at 2026-11-29T21:00:00Z.' };
+    const task = await runTask(outcomeWith(error), role === 'delegate' ? {} : { role, scope: [], checks: undefined });
+    const notice = ["The turn stopped at the provider's limit (RATE_LIMITED); it is not resumed automatically.", ...lines(task)];
+    const text = finishedTaskText(task);
+    assert.ok(text.startsWith(`${notice.join('\n')}\n\n`), text);
+  });
+}

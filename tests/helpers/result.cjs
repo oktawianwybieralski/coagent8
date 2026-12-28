@@ -9,6 +9,13 @@
  */
 const STATUS =
   /^(?<provider>\S+) - (?<model>.+?) - (?<duration>\d+\.\d)s(?: - (?<ops>\d+) ops?)?(?: - (?:session_handle=)?(?<handle>\S+) \((?:turn (?<turn>\d+), )?(?<state>ready|finished)(?<noHistory>, no history)?\))?$/;
+/** The line of a stopped synchronous call, whole, by the role it tells to call again. */
+const CONTINUE_LINES = {
+  consult: 'To continue: call consult again with this session_handle and a task that says how to go on.',
+  review: 'To continue: call review again with this session_handle and whichever of target, task, checks and reviewer_checks you passed.',
+  delegate:
+    'To continue: call delegate again with this session_handle, a task that says how to go on, and whichever of scope, checks and loop you passed.',
+};
 const ERROR = /^Error \[(?<code>[A-Z_]+)(?<retryable>, retryable)?\]: (?<message>[\s\S]*)$/;
 /** A plaintext block: a fence longer than any backtick run inside it. */
 const FRAME = /^(?<fence>`{3,})plaintext\n(?<content>[\s\S]*)\n\k<fence>$/;
@@ -97,8 +104,7 @@ function readResult(result) {
     else if ((match = /^Workspace: (.+) \(server directory\)$/.exec(line))) parsed.workspace = match[1];
     else if ((match = /^The answer as far as it was written: session tool, action messages, session_handle=(\S+)\.$/.exec(line)))
       parsed.messagesHandle = match[1];
-    else if ((match = /^To continue: call (consult|review|delegate) again with this session_handle\.$/.exec(line)))
-      parsed.continueWith = match[1];
+    else if ((match = Object.keys(CONTINUE_LINES).find(role => CONTINUE_LINES[role] === line))) parsed.continueWith = match;
     else if ((match = /^Denied \(observed from tool events\): (.*)$/.exec(line))) parsed.denials.push(match[1]);
     else throw new Error(`unexpected footer line: ${line}`);
   }

@@ -484,6 +484,7 @@ test('second client cancels a confirmed running Claude turn, releases lease and 
     assert.equal(turn1Res.isError, true);
     const parsedTurn1 = readResult(turn1Res);
     assert.equal(parsedTurn1.status, 'cancelled');
+    assert.equal(parsedTurn1.continueWith, 'consult');
     assert.equal(parsedTurn1.error?.code, 'ABORTED');
     assert.equal(parsedTurn1.sessionHandle, handle);
     assert.equal(parsedTurn1.continuationAvailable, true, 'cancelled turn after init and partial output stays resumable');

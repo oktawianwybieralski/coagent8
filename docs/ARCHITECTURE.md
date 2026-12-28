@@ -137,7 +137,7 @@ Synchronous execution results are one Markdown block plus isError, without outpu
 structuredContent: answer or typed error/secured partial answer; backend, resolved
 model, duration, operation count and session state; review verdict when applicable;
 price evidence when the call set a price limit; warnings and fallback workspace. One that stopped with its
-session `ready` says to call the tool again with its `session_handle`. An asynchronous start returns structured data with the handles. Full doctor, session list/history and cancel, and
+session `ready` says to call the tool again with its `session_handle` and the arguments that call needs. An asynchronous start returns structured data with the handles. Full doctor, session list/history and cancel, and
 issue return structured data; session close is text-only.
 
 The footer duration (`durationMs` / `totalMs` in `ExecutionMeta`) reflects total elapsed

@@ -6,16 +6,17 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const {
   ASK_FIRST,
   ENDINGS,
   callOutOfTime,
   changedRepo,
   finishedTask,
+  lastTurn,
   useTaskDirectory,
   withEnvironment,
 } = require('../../helpers/task-case.cjs');
-const { readResult } = require('../../helpers/result.cjs');
 const { awaitBeforeCallSettles, until } = require('../../helpers/wait.cjs');
 
 // #505: how a stopped synchronous call says to go on, and the limit of a stored request, in every role.
@@ -28,6 +29,7 @@ const { handleConsult } = require('../../../src/mcp/tools/consult.tool.ts');
 const { handleReview } = require('../../../src/mcp/tools/review.tool.ts');
 const { handleDelegate } = require('../../../src/mcp/tools/delegate.tool.ts');
 const { formatSyncResult } = require('../../../src/mcp/result.ts');
+const { createServer } = require('../../../src/mcp/server.ts');
 const { saveConfig } = require('../../../src/config.ts');
 const { stopActiveDelegations } = require('../../../src/execution/delegation.ts');
 require('../../../src/execution/controller.ts').composeExecutionCancellation();
@@ -53,6 +55,13 @@ const CALLS = {
 };
 const ROLES = Object.keys(CALLS);
 
+const ADVICE = {
+  consult: 'To continue: call consult again with this session_handle and a task that says how to go on.',
+  review: 'To continue: call review again with this session_handle and whichever of target, task, checks and reviewer_checks you passed.',
+  delegate:
+    'To continue: call delegate again with this session_handle, a task that says how to go on, and whichever of scope, checks and loop you passed.',
+};
+
 let repos = 0;
 const fixtureRepo = () => changedRepo(path.join(tempDir, `repo-${++repos}`));
 
@@ -71,7 +80,7 @@ function readEnding(result) {
     error: /^Error \[([A-Z_]+)/.exec(text)?.[1] ?? null,
     sessionHandle,
     continuationAvailable: state === 'ready',
-    continueWith: /^To continue: call (\w+) again with this session_handle\.$/m.exec(text)?.[1] ?? null,
+    advice: /^To continue: .*$/m.exec(text)?.[0] ?? null,
   };
 }
 
@@ -95,10 +104,10 @@ for (const role of ROLES) {
         return readEnding(await call);
       });
       assert.equal(result.error === null, state === 'completed', result.text);
-      assert.equal(result.continueWith, state !== 'completed' && result.continuationAvailable ? role : null, result.text);
+      assert.equal(result.advice, state !== 'completed' && result.continuationAvailable ? ADVICE[role] : null, result.text);
       // A sign-in error can come before there is a thread; the other endings leave one.
       if (state !== 'failed') assert.equal(result.continuationAvailable, true, result.text);
-      if (state === 'completed' || !result.continueWith) return;
+      if (state === 'completed' || !result.advice) return;
       const next = readEnding(await CALLS[role]({ mode: 'sync', session_handle: result.sessionHandle }, repo));
       assert.equal(next.error, null, next.text);
       assert.equal(next.sessionHandle, result.sessionHandle);
@@ -144,8 +153,44 @@ test('a stopped call whose session cannot go on names no way to continue it', ()
     meta: { turn: 1, toolCount: 0, durationMs: 1, historyAvailable: true },
     warnings: [],
   };
-  const continueWith = changed => readResult(formatSyncResult({ ...outcome, ...changed }, 'consult')).continueWith;
-  assert.equal(continueWith({}), 'consult');
-  assert.equal(continueWith({ sessionHandle: null }), null);
-  assert.equal(continueWith({ result: { ...outcome.result, continuationAvailable: false } }), null);
+  const advice = changed => readEnding(formatSyncResult({ ...outcome, ...changed }, 'consult')).advice;
+  assert.equal(advice({}), ADVICE.consult);
+  assert.equal(advice({ sessionHandle: null }), null);
+  assert.equal(advice({ result: { ...outcome.result, continuationAvailable: false } }), null);
+});
+
+test('the call a stopped review of a range describes resumes the review of that range', async t => {
+  const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
+  // This client shows no approval form, so no model may need one.
+  await saveConfig({ governance: { models: { allow: [], deny: [], ask: [] } } });
+  const repo = fixtureRepo();
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: 'pipe', windowsHide: true }).trim();
+  git('commit', '-qam', 'change');
+  // The default target would review this instead of the range.
+  fs.writeFileSync(path.join(repo, 'b.ts'), 'export const b = 1;\n');
+  const [base, head] = [git('rev-parse', 'HEAD~1'), git('rev-parse', 'HEAD')];
+
+  const server = createServer();
+  const client = new Client({ name: 'resume-client', version: '1' });
+  t.after(async () => {
+    await client.close();
+    await server.close();
+  });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const passed = { target: `${base}..${head}`, task: 'Check the constant.', workspace_path: repo };
+  const review = args => client.callTool({ name: 'review', arguments: args });
+  const reviewed = () => lastTurn('codex').prompt.match(/^Review this change: .*$|^ {2}git .*$/gm);
+
+  const stopped = await withEnvironment(ENDINGS.codex.rate_limited, async () => readEnding(await review(passed)));
+  assert.equal(stopped.advice, ADVICE.review, stopped.text);
+  const first = reviewed();
+  assert.ok(first.join('\n').includes(base), first.join('\n'));
+
+  const resumed = readEnding(await review({ ...passed, session_handle: stopped.sessionHandle }));
+  assert.equal(resumed.error, null, resumed.text);
+  assert.equal(resumed.sessionHandle, stopped.sessionHandle);
+  assert.deepEqual(reviewed(), first);
 });

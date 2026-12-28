@@ -41,6 +41,7 @@ import {
 } from '../review/index.js';
 import type { ResolvedWorkspace } from '../workspace/workspace.js';
 import { providerForClient } from '../execution/routing.js';
+import { continueArguments } from '../sessions/continue-arguments.js';
 
 /**
  * Execution tool result: markdown text only.
@@ -452,7 +453,7 @@ export function formatSyncResult(outcome: TaskExecutionResult, role: TaskRole): 
   const result = formatExecutionResult(outcome);
   const { status, continuationAvailable } = outcome.result;
   if (status === 'completed' || !continuationAvailable || !outcome.sessionHandle) return result;
-  return withFooterNote(result, `To continue: call ${role} again with this session_handle.`);
+  return withFooterNote(result, `To continue: call ${role} again with ${continueArguments(role, 'this session_handle')}.`);
 }
 
 /**
