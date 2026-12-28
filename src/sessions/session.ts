@@ -443,6 +443,7 @@ export async function updateSession(
       'snapshotName',
       'projectInstructionsHash',
       'resumeAfter',
+      'turnRun',
     ] as const;
     for (const key of Object.keys(updates))
       if (!allowed.includes(key as (typeof allowed)[number])) throw new Error(`Immutable session field: ${key}`);

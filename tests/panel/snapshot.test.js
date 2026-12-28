@@ -1,0 +1,378 @@
+/** The snapshot of the live panel, from databases written as servers write them (#243). */
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
+
+const { panelDataDirs } = require('../../src/panel/data-dirs.ts');
+const { createPanelReader } = require('../../src/panel/reader.ts');
+const { DATABASE_FILE } = require('../../src/storage/database.ts');
+const { BRAND } = require('../../src/brand.ts');
+const { deadPid } = require('../helpers/dead-pid.cjs');
+const {
+  ago,
+  inRoot,
+  liveIdentity,
+  openWriter,
+  rootRecord,
+  runningTask,
+  sessionHandle,
+  sessionRecord,
+  taskRecord,
+  writeActivity,
+} = require('../helpers/panel-data.cjs');
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-panel-'));
+test.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+
+const MINUTE = 60_000;
+
+/** An empty data directory and a workspace, with a writer and a reader that are closed after the test. */
+async function setup(t, options = {}) {
+  const dir = fs.mkdtempSync(path.join(root, 'case-'));
+  const dataDir = path.join(dir, 'data');
+  const workspace = path.join(dir, 'work');
+  fs.mkdirSync(workspace);
+  const writer = await openWriter(dataDir);
+  const reader = createPanelReader({ dataDirs: [dataDir], ...options });
+  t.after(() => {
+    reader.close();
+    writer.close();
+  });
+  return { dir, dataDir, workspace, writer, reader };
+}
+
+const all = entries => entries.flatMap(entry => [entry, ...all(entry.children)]);
+const entriesOf = snapshot => all([...snapshot.roots.flatMap(r => r.tasks), ...snapshot.tasks, ...snapshot.turns]);
+
+test('running and finished tasks form the tree of their root, with what their records say', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  writeActivity(dataDir);
+  const parent = runningTask({ workspace, sessionHandle: sessionHandle(), startedAt: ago(5 * MINUTE), turnEffort: 'high' });
+  const child = taskRecord({
+    workspace,
+    role: 'review',
+    parentTask: parent.taskHandle,
+    startedAt: ago(4 * MINUTE),
+    finishedAt: ago(1 * MINUTE),
+    usage: { source: 'provider', inputTokens: 100, outputTokens: 20 },
+    cost: { usd: 0.0123, source: 'openrouter 2026-10-19' },
+  });
+  const record = rootRecord({ calls: 2 });
+  parent.rootHandle = child.rootHandle = record.rootHandle;
+  record.tasks = [inRoot(parent), inRoot(child, { depth: 2, parentTask: parent.taskHandle })];
+  await writer.task(parent);
+  await writer.task(child);
+  await writer.root(record);
+  await writer.history(parent.sessionHandle, workspace, [{ type: 'tool_started', toolId: 't1', name: 'shell' }]);
+
+  const snapshot = await reader.snapshot();
+  assert.equal(snapshot.version, 1);
+  assert.deepEqual(snapshot.sources, [{ dataDir: snapshot.sources[0].dataDir, warnings: [] }]);
+  const [shown] = snapshot.roots;
+  assert.equal(shown.rootHandle, record.rootHandle);
+  assert.equal(shown.running, true);
+  assert.equal(shown.calls, 2);
+  assert.equal(shown.maxCalls, 64);
+  assert.equal(shown.limitMs, 240 * MINUTE);
+  assert.equal(shown.graceMs, 60 * MINUTE);
+  const [entry] = shown.tasks;
+  assert.equal(entry.state, 'running');
+  assert.equal(entry.model, parent.model);
+  assert.equal(entry.effort, 'high');
+  assert.equal(entry.progress, 'tool started: shell');
+  assert.equal(entry.usage, null);
+  assert.equal(entry.cost, null);
+  assert.ok(entry.elapsedMs >= 5 * MINUTE && entry.elapsedMs < 6 * MINUTE);
+  const [below] = entry.children;
+  assert.equal(below.state, 'completed');
+  assert.equal(below.role, 'review');
+  assert.equal(below.effort, null, 'a record without the field');
+  assert.equal(below.elapsedMs, 3 * MINUTE);
+  assert.equal(below.usage.inputTokens, 100);
+  assert.deepEqual(below.cost, { usd: 0.0123, source: 'openrouter 2026-10-19' });
+});
+
+test('a finished task stays for 10 minutes, or for good with all; its running parent keeps a finished tree', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  writeActivity(dataDir);
+  const old = taskRecord({ workspace, startedAt: ago(20 * MINUTE), finishedAt: ago(11 * MINUTE) });
+  const recent = taskRecord({ workspace, startedAt: ago(20 * MINUTE), finishedAt: ago(9 * MINUTE) });
+  const parent = taskRecord({ workspace, startedAt: ago(30 * MINUTE), finishedAt: ago(25 * MINUTE) });
+  const child = runningTask({ workspace, parentTask: parent.taskHandle });
+  const record = rootRecord();
+  parent.rootHandle = child.rootHandle = record.rootHandle;
+  record.tasks = [inRoot(parent), inRoot(child, { depth: 2, parentTask: parent.taskHandle })];
+  for (const task of [old, recent, parent, child]) await writer.task(task);
+  await writer.root(record);
+
+  const snapshot = await reader.snapshot();
+  assert.deepEqual(
+    entriesOf(snapshot).map(entry => entry.id),
+    [parent.taskHandle, child.taskHandle, recent.taskHandle],
+  );
+
+  const everything = createPanelReader({ dataDirs: [dataDir], all: true });
+  t.after(() => everything.close());
+  assert.equal(entriesOf(await everything.snapshot()).length, 4);
+});
+
+test('the workspace of the start directory limits the entries, and --root limits them to one root', async t => {
+  const { dir, dataDir, workspace, writer } = await setup(t);
+  writeActivity(dataDir);
+  const other = path.join(dir, 'other');
+  fs.mkdirSync(path.join(other, '.git'), { recursive: true });
+  const nested = path.join(other, 'sub');
+  fs.mkdirSync(nested);
+  const here = runningTask({ workspace: other });
+  const there = runningTask({ workspace });
+  const record = rootRecord();
+  there.rootHandle = record.rootHandle;
+  record.tasks = [inRoot(there)];
+  await writer.task(here);
+  await writer.task(there);
+  await writer.root(record);
+  const read = async options => {
+    const reader = createPanelReader({ dataDirs: [dataDir], ...options });
+    try {
+      return entriesOf(await reader.snapshot()).map(entry => entry.id);
+    } finally {
+      reader.close();
+    }
+  };
+
+  assert.deepEqual(await read({ cwd: nested }), [here.taskHandle], 'the repository around the directory');
+  assert.deepEqual(await read({ cwd: workspace }), [there.taskHandle], 'a recorded workspace without Git');
+  assert.equal((await read({ cwd: dir })).length, 2, 'outside any workspace');
+  assert.deepEqual(await read({ cwd: other, root: record.rootHandle }), [there.taskHandle]);
+});
+
+test('a task of a server that is gone is interrupted, also when another process has its PID', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t, { all: true });
+  writeActivity(dataDir);
+  const dead = runningTask({ workspace, serverPid: deadPid(), startedAt: ago(30 * MINUTE) });
+  // This process has the recorded PID, and the activity file of that PID is that of another server.
+  const reused = runningTask({ workspace, serverIdentity: 'an-earlier-server', startedAt: ago(30 * MINUTE) });
+  // A file that was left from before the start of the host.
+  const old = runningTask({ workspace, serverIdentity: 'before-the-boot', startedAt: ago(30 * MINUTE) });
+  const file = writeActivity(dataDir, process.pid, 'before-the-boot');
+  const before = new Date(Date.now() - os.uptime() * 1000 - 3600_000);
+  fs.utimesSync(file, before, before);
+  const record = rootRecord();
+  dead.rootHandle = record.rootHandle;
+  record.tasks = [inRoot(dead, { seenAt: ago(20 * MINUTE) })];
+  await writer.root(record);
+  for (const task of [dead, reused, old]) await writer.task(task);
+
+  const snapshot = await reader.snapshot();
+  assert.deepEqual(
+    entriesOf(snapshot).map(entry => entry.state),
+    ['interrupted', 'interrupted', 'interrupted'],
+  );
+  const [shown] = snapshot.roots;
+  assert.equal(shown.running, false);
+  assert.ok(Math.abs(shown.runningMs - 10 * MINUTE) < 2000, 'counted to the last time the task was seen');
+  assert.ok(Math.abs(shown.tasks[0].elapsedMs - 10 * MINUTE) < 2000);
+});
+
+test('a root near its limits shows the running time and calls it has left', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  writeActivity(dataDir);
+  const task = runningTask({ workspace, startedAt: ago(239 * MINUTE) });
+  const record = rootRecord({ calls: 63 });
+  task.rootHandle = record.rootHandle;
+  record.tasks = [inRoot(task)];
+  await writer.task(task);
+  await writer.root(record);
+  const [shown] = (await reader.snapshot()).roots;
+  assert.ok(shown.runningMs >= 239 * MINUTE && shown.runningMs < shown.limitMs);
+  assert.equal(shown.calls, 63);
+});
+
+test('a synchronous turn shows while its server works, with what this turn stored', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  writeActivity(dataDir);
+  const turn = overrides => {
+    const turnToken = randomUUID();
+    return sessionRecord({
+      workspace,
+      sessionHandle: sessionHandle(),
+      state: 'running',
+      role: 'consult',
+      activePid: process.pid,
+      activePidIdentity: liveIdentity(),
+      activeTurnAt: Date.now() - MINUTE,
+      turnToken,
+      // Of the earlier turn of the session.
+      model: 'earlier-model',
+      turnRun: { turnToken, model: 'gpt-6.1-sol', effort: 'low' },
+      ...overrides,
+    });
+  };
+  const current = await writer.session(turn());
+  const stale = await writer.session(turn({ turnRun: { turnToken: randomUUID(), model: 'x' } }));
+  await writer.session(turn({ activePid: deadPid() }));
+  await writer.session(turn({ state: 'idle' }));
+  // The session of a running task is that task, not a turn of its own.
+  const taken = await writer.session(turn());
+  await writer.task(runningTask({ workspace, sessionHandle: taken.sessionHandle }));
+  await writer.history(current.sessionHandle, workspace, [{ type: 'status', message: 'Reading' }]);
+
+  const { turns } = await reader.snapshot();
+  assert.deepEqual(turns.map(entry => entry.id).sort(), [current.sessionHandle, stale.sessionHandle].sort());
+  const shown = turns.find(entry => entry.id === current.sessionHandle);
+  assert.equal(shown.model, 'gpt-6.1-sol');
+  assert.equal(shown.effort, 'low');
+  assert.equal(shown.progress, 'status: Reading');
+  assert.ok(shown.elapsedMs >= MINUTE);
+  assert.equal(turns.find(entry => entry.id === stale.sessionHandle).model, null);
+});
+
+test('stored texts are redacted and lose terminal sequences', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  writeActivity(dataDir);
+  const secret = 'sk-abcdefghijklmnopqrstuvwxyz0123';
+  await writer.task(
+    runningTask({
+      workspace,
+      backend: 'codex\x1b]52;c;aGk=\x07',
+      model: `\x1b[31mred\n${secret}\x1b[0m\x9b2J`,
+    }),
+  );
+  const [entry] = (await reader.snapshot()).tasks;
+  assert.equal(entry.backend, 'codex');
+  assert.equal(entry.model, 'red sk-***[REDACTED]***');
+  assert.doesNotMatch(JSON.stringify(entry), /\\u001b|\\u009b|abcdefghij/);
+});
+
+test('damaged records are left out and counted', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  writeActivity(dataDir);
+  const good = await writer.task(runningTask({ workspace }));
+  const connection = new DatabaseSync(path.join(dataDir, DATABASE_FILE));
+  const insert = connection.prepare('INSERT INTO tasks (handle, record, updated_at) VALUES (?, ?, 1)');
+  insert.run(`task_${'0'.repeat(32)}`, 'null');
+  insert.run(`task_${'1'.repeat(32)}`, '{"state":1}');
+  connection.prepare("INSERT INTO roots (handle, record, updated_at) VALUES (?, '[]', 1)").run(`root_${'2'.repeat(32)}`);
+  connection.close();
+  const snapshot = await reader.snapshot();
+  assert.deepEqual(
+    entriesOf(snapshot).map(entry => entry.id),
+    [good.taskHandle],
+  );
+  assert.deepEqual(snapshot.sources[0].warnings, [
+    { kind: 'damaged', message: '3 stored record(s) cannot be read and are left out.' },
+  ]);
+});
+
+test('a missing, older, newer or damaged database gives a warning and no entries', async t => {
+  const kinds = async (dataDir, prepare) => {
+    prepare?.();
+    const reader = createPanelReader({ dataDirs: [dataDir] });
+    try {
+      const snapshot = await reader.snapshot();
+      assert.deepEqual(entriesOf(snapshot), []);
+      return snapshot.sources[0].warnings.map(warning => warning.kind);
+    } finally {
+      reader.close();
+    }
+  };
+  const missing = path.join(fs.mkdtempSync(path.join(root, 'none-')), 'data');
+  assert.deepEqual(await kinds(missing), ['missing']);
+  assert.equal(fs.existsSync(missing), false, 'the directory is not created');
+
+  for (const [version, kind] of [
+    [999, 'older'],
+    [2000, 'newer'],
+  ]) {
+    const { dataDir, writer } = await setup(t);
+    writer.close();
+    const connection = new DatabaseSync(path.join(dataDir, DATABASE_FILE));
+    connection.exec(`PRAGMA user_version = ${version}`);
+    connection.close();
+    assert.deepEqual(await kinds(dataDir), [kind]);
+  }
+
+  const damaged = fs.mkdtempSync(path.join(root, 'damaged-'));
+  fs.writeFileSync(path.join(damaged, DATABASE_FILE), 'not a database'.repeat(100));
+  assert.deepEqual(await kinds(damaged), ['damaged']);
+});
+
+test('a database is read again only after it changed, and a server that stops is told without a change', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  const activity = writeActivity(dataDir);
+  const task = await writer.task(runningTask({ workspace }));
+  assert.equal((await reader.snapshot()).tasks[0].state, 'running');
+
+  const { StatementSync } = require('node:sqlite');
+  const { all: readAll } = StatementSync.prototype;
+  let lists = 0;
+  StatementSync.prototype.all = function (...values) {
+    if (/FROM tasks/.test(this.sourceSQL)) lists++;
+    return readAll.apply(this, values);
+  };
+  t.after(() => (StatementSync.prototype.all = readAll));
+  await reader.snapshot();
+  assert.equal(lists, 0);
+  fs.rmSync(activity);
+  assert.equal((await reader.snapshot()).tasks[0].state, 'interrupted');
+  await writer.task({ ...task, state: 'completed', finishedAt: new Date().toISOString() });
+  assert.equal((await reader.snapshot()).tasks[0].state, 'completed');
+  assert.equal(lists, 1);
+});
+
+test('a database that no process has open is read again after a server wrote and left', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  writeActivity(dataDir);
+  await writer.task(runningTask({ workspace }));
+  writer.close();
+  assert.equal(fs.existsSync(path.join(dataDir, `${DATABASE_FILE}-wal`)), false);
+  assert.equal((await reader.snapshot()).tasks.length, 1);
+  const next = await openWriter(dataDir);
+  await next.task(runningTask({ workspace }));
+  assert.equal((await reader.snapshot()).tasks.length, 2, 'while the server has it open');
+  next.close();
+  assert.equal((await reader.snapshot()).tasks.length, 2);
+});
+
+test('the history of an entry comes from the data directory it is in, and pages toward older events', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  writeActivity(dataDir);
+  const task = await writer.task(runningTask({ workspace, sessionHandle: sessionHandle() }));
+  const events = Array.from({ length: 70 }, (_, i) => ({ type: 'assistant_message', messageId: `m${i}`, text: `line ${i}\x1b[2J` }));
+  await writer.history(task.sessionHandle, workspace, events);
+  const [entry] = (await reader.snapshot()).tasks;
+  const latest = await reader.history(entry);
+  assert.ok(latest.lines.includes('line 69'));
+  assert.ok(!latest.lines.includes('line 0'));
+  const older = await reader.history(entry, latest.olderCursor);
+  assert.ok(older.lines.includes('line 0'));
+  assert.equal(older.olderCursor, null);
+  assert.deepEqual((await reader.history({ ...entry, id: 'task_unknown' })).lines, ['No history of this entry can be read.']);
+});
+
+test('the data directories: the current one, and each other one with a database, or the named one', t => {
+  const home = fs.mkdtempSync(path.join(root, 'home-'));
+  const env = { APPDATA: path.join(home, 'appdata'), XDG_CONFIG_HOME: path.join(home, 'config') };
+  const userData =
+    process.platform === 'win32'
+      ? env.APPDATA
+      : process.platform === 'darwin'
+        ? path.join(home, 'Library', 'Application Support')
+        : env.XDG_CONFIG_HOME;
+  const extension = path.join(userData, 'Code', 'User', 'globalStorage', BRAND.EXTENSION_STORAGE_NAME);
+  const current = path.join(home, 'current');
+  const previous = process.env.coagent8_DIR;
+  t.after(() => (process.env.coagent8_DIR = previous));
+  process.env.coagent8_DIR = current;
+  assert.deepEqual(panelDataDirs(undefined, home, env), [current]);
+  for (const dir of [path.join(home, '.coagent8'), extension]) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, DATABASE_FILE), '');
+  }
+  assert.deepEqual(panelDataDirs(undefined, home, env), [current, path.join(home, '.coagent8'), extension]);
+  assert.deepEqual(panelDataDirs(extension, home, env), [extension]);
+});

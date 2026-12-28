@@ -1,0 +1,176 @@
+/**
+ * The panel on a terminal: the alternate screen, keys, resizing, and the terminal given back on every way out.
+ *
+ * @packageDocumentation
+ */
+import { emitKeypressEvents } from 'node:readline';
+import type { PanelSnapshot } from '../contracts/panel.js';
+import { redactDiagnostic } from '../security/redaction.js';
+import { pressKey, type Key } from './keys.js';
+import type { PanelReader } from './reader.js';
+import { initialState, render } from './view.js';
+
+/** Alternate screen on, cursor off, autowrap off: a wide character is clipped instead of moving the lines. */
+const ENTER = '\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J';
+const LEAVE = '\x1b[?7h\x1b[?25h\x1b[?1049l';
+
+export const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143, SIGBREAK: 149 } as const;
+
+export interface PanelInput extends NodeJS.ReadableStream {
+  setRawMode?(raw: boolean): unknown;
+}
+
+export interface PanelOutput extends NodeJS.EventEmitter {
+  columns?: number;
+  rows?: number;
+  write(text: string): unknown;
+}
+
+export interface PanelTerminal {
+  input: PanelInput;
+  output: PanelOutput;
+  errors: { write(text: string): unknown };
+  reader: PanelReader;
+  /** Where signals and uncaught errors arrive. */
+  host?: NodeJS.EventEmitter;
+  /** Milliseconds between two looks at the data. */
+  interval?: number;
+}
+
+/** Shows the panel until it is left. Resolves to the exit code, with the terminal as it was. */
+export function runPanel({ input, output, errors, reader, host = process, interval = 1000 }: PanelTerminal): Promise<number> {
+  return new Promise(resolve => {
+    let snapshot: PanelSnapshot | undefined;
+    let takenAt = 0;
+    let state = initialState();
+    let painted = '';
+    let entered = false;
+    let done = false;
+    let isReading = false;
+    let timer: NodeJS.Timeout | undefined;
+    const listeners: [NodeJS.EventEmitter, string, (...args: any[]) => void][] = [];
+    const listen = (source: NodeJS.EventEmitter, event: string, listener: (...args: any[]) => void) => {
+      source.on(event, listener);
+      listeners.push([source, event, listener]);
+    };
+
+    const size = () => ({ columns: output.columns || 80, rows: output.rows || 24 });
+
+    function restore(): void {
+      if (!entered) return;
+      entered = false;
+      // Each step on its own: a closed output must not leave the input raw.
+      for (const step of [() => output.write(LEAVE), () => input.setRawMode?.(false), () => input.pause()]) {
+        try {
+          step();
+        } catch {
+          // Nothing is left to give back through this stream.
+        }
+      }
+    }
+
+    function finish(code: number, error?: unknown): void {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+      restore();
+      for (const [source, event, listener] of listeners) source.removeListener(event, listener);
+      reader.close();
+      if (error !== undefined) errors.write(`coagent8 top: ${redactDiagnostic((error as Error)?.message ?? error)}\n`);
+      resolve(code);
+    }
+    const fail = (error: unknown) => finish(1, error);
+
+    /** One write for each frame that differs from the last; the screen is never cleared in between. */
+    function paint(): void {
+      if (done || !snapshot) return;
+      try {
+        const { columns, rows } = size();
+        // The last column stays free, where erasing the rest of a line would take the character with it.
+        const lines = render(snapshot, { columns: columns - 1, rows }, state, performance.now() - takenAt);
+        const frame = `\x1b[H${lines.map(line => `${line}\x1b[K`).join('\r\n')}\x1b[J`;
+        if (frame === painted) return;
+        painted = frame;
+        output.write(frame);
+      } catch (err) {
+        fail(err);
+      }
+    }
+
+    function look(): void {
+      if (done || isReading) return;
+      isReading = true;
+      reader
+        .snapshot()
+        .then(next => {
+          isReading = false;
+          snapshot = next;
+          takenAt = performance.now();
+          if (done) return;
+          if (!entered) enter();
+          paint();
+        })
+        .catch(fail);
+    }
+
+    function read(wanted: NonNullable<ReturnType<typeof pressKey>['read']>): void {
+      const asked = state.history;
+      reader
+        .history(wanted.entry, wanted.cursor)
+        .catch((err: Error) => ({ lines: [redactDiagnostic(err.message)], olderCursor: null }))
+        .then(page => {
+          // Left or replaced meanwhile.
+          if (done || !asked || state.history?.key !== asked.key) return;
+          const earlier = wanted.cursor ? (state.history.lines ?? []) : [];
+          state = {
+            ...state,
+            history: {
+              ...state.history,
+              lines: [...page.lines, ...earlier],
+              olderCursor: page.olderCursor,
+              loading: false,
+            },
+          };
+          paint();
+        })
+        .catch(fail);
+    }
+
+    function enter(): void {
+      entered = true;
+      input.setRawMode?.(true);
+      output.write(ENTER);
+      emitKeypressEvents(input);
+      listen(input, 'keypress', (text: string | undefined, key: Key = {}) => {
+        if (!snapshot) return;
+        try {
+          const outcome = pressKey(snapshot, state, text, key, size());
+          state = outcome.state;
+          if (outcome.quit) return finish(0);
+          if (outcome.read) read(outcome.read);
+          paint();
+        } catch (err) {
+          fail(err);
+        }
+      });
+      listen(input, 'end', () => finish(0));
+      listen(output, 'resize', () => {
+        painted = '';
+        paint();
+      });
+      input.resume();
+    }
+
+    listen(output, 'error', fail);
+    listen(input, 'error', fail);
+    for (const [signal, code] of Object.entries(SIGNAL_EXIT_CODES)) listen(host, signal, () => finish(code));
+    listen(host, 'uncaughtException', fail);
+    listen(host, 'unhandledRejection', fail);
+    listen(host, 'exit', restore);
+    timer = setInterval(() => {
+      look();
+      paint();
+    }, interval);
+    look();
+  });
+}

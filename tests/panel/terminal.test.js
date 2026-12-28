@@ -1,0 +1,194 @@
+/** The live panel on fake terminal streams: frames, resize, and the terminal given back on every way out (#243). */
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
+const { setTimeout: delay } = require('node:timers/promises');
+
+const { runPanel } = require('../../src/panel/terminal.ts');
+const { streamSnapshots } = require('../../src/panel/stream.ts');
+const { entry, snapshot } = require('../helpers/panel-snapshot.cjs');
+const { until } = require('../helpers/wait.cjs');
+
+const ENTER = '\x1b[?1049h';
+const LEAVE = '\x1b[?7h\x1b[?25h\x1b[?1049l';
+
+function harness(t, readerOverrides = {}) {
+  const input = new PassThrough();
+  input.raw = [];
+  input.setRawMode = raw => input.raw.push(raw);
+  const output = new EventEmitter();
+  Object.assign(output, { columns: 80, rows: 20, writes: [], write: text => output.writes.push(text) });
+  const errors = [];
+  const host = new EventEmitter();
+  const reader = {
+    closed: 0,
+    view: snapshot({ tasks: [entry('task_one'), entry('task_two', { model: 'second' })] }),
+    snapshot: async () => reader.view,
+    history: async () => ({ lines: ['the history line'], olderCursor: null }),
+    close: () => reader.closed++,
+    ...readerOverrides,
+  };
+  const start = (options = {}) =>
+    runPanel({ input, output, errors: { write: text => errors.push(text) }, reader, host, interval: 10, ...options });
+  const all = () => output.writes.join('');
+  const shows = text => until(() => all().includes(text), 5000, () => `${text} in ${all()}`);
+  return { input, output, errors, host, reader, start, all, shows };
+}
+
+/** The terminal is as before, and nothing listens any more. */
+function restored({ input, output, host, reader }) {
+  assert.equal(output.writes.filter(write => write === LEAVE).length, 1);
+  assert.equal(output.writes.at(-1), LEAVE);
+  assert.deepEqual(input.raw, [true, false]);
+  assert.equal(input.isPaused(), true);
+  assert.equal(reader.closed, 1);
+  assert.deepEqual(host.eventNames(), []);
+  assert.deepEqual(output.eventNames(), []);
+  assert.equal(input.listenerCount('keypress'), 0);
+}
+
+test('the panel takes the alternate screen and writes one frame per change, without clearing in between', async t => {
+  const h = harness(t);
+  const run = h.start();
+  await h.shows('task_one');
+  await delay(60);
+  assert.equal(h.output.writes.length, 2, 'one write to enter and one frame; an unchanged screen is not written again');
+  assert.ok(h.output.writes[0].startsWith(ENTER));
+  h.input.write('\x1b[B');
+  await h.shows('task task_two');
+  assert.equal(h.output.writes.length, 3);
+  for (const frame of h.output.writes.slice(1)) {
+    assert.ok(frame.startsWith('\x1b[H'));
+    assert.ok(!frame.includes('\x1b[2J'));
+  }
+  h.reader.view = snapshot({ tasks: [entry('task_three')] });
+  await h.shows('task_three');
+  h.input.write('\r');
+  await h.shows('the history line');
+  h.input.write('q');
+  assert.equal(await run, 0);
+  restored(h);
+});
+
+test('a resize draws the frame anew at the new size', async t => {
+  const h = harness(t);
+  const run = h.start({ interval: 60_000 });
+  await h.shows('task_one');
+  Object.assign(h.output, { columns: 30, rows: 6 });
+  h.output.emit('resize');
+  const frame = h.output.writes.at(-1);
+  const lines = frame.replaceAll(/\x1b\[[HJK]/g, '').split('\r\n');
+  assert.equal(h.output.writes.length, 3);
+  assert.ok(lines.length <= 6);
+  for (const line of lines) assert.ok(line.length <= 29, line);
+  h.input.write('\x03');
+  assert.equal(await run, 0);
+  restored(h);
+});
+
+for (const [name, code, leave] of [
+  ['SIGINT', 130, h => h.host.emit('SIGINT')],
+  ['SIGTERM', 143, h => h.host.emit('SIGTERM')],
+  ['SIGHUP', 129, h => h.host.emit('SIGHUP')],
+  ['SIGBREAK', 149, h => h.host.emit('SIGBREAK')],
+  ['an uncaught error', 1, h => h.host.emit('uncaughtException', new Error('boom token=hidden-value'))],
+  ['an unhandled rejection', 1, h => h.host.emit('unhandledRejection', new Error('boom'))],
+  ['the end of the input', 0, h => h.input.end()],
+  ['a failing input', 1, h => h.input.emit('error', new Error('boom'))],
+  ['a failing output', 1, h => h.output.emit('error', new Error('boom'))],
+  [
+    'a failing read',
+    1,
+    h => (h.reader.snapshot = async () => Promise.reject(new Error('boom'))),
+  ],
+  [
+    'a failing frame',
+    1,
+    h => (h.reader.view = { ...h.reader.view, sources: null }),
+  ],
+]) {
+  test(`${name} ends the panel with exit code ${code} and the terminal restored`, async t => {
+    const h = harness(t);
+    const run = h.start();
+    await h.shows('task_one');
+    leave(h);
+    assert.equal(await run, code);
+    restored(h);
+    if (code === 1) assert.match(h.errors.join(''), /coagent8 top: /);
+    assert.doesNotMatch(h.errors.join(''), /hidden-value/);
+  });
+}
+
+test('the exit of the process restores the terminal, and a panel left before its first read never takes it', async t => {
+  const h = harness(t);
+  h.start();
+  await h.shows('task_one');
+  h.host.emit('exit');
+  assert.equal(h.output.writes.at(-1), LEAVE);
+  assert.deepEqual(h.input.raw, [true, false]);
+  h.input.write('q');
+
+  const early = harness(t, { snapshot: () => delay(30).then(() => snapshot()) });
+  const run = early.start();
+  early.host.emit('SIGTERM');
+  assert.equal(await run, 143);
+  await delay(60);
+  assert.deepEqual(early.output.writes, []);
+  assert.deepEqual(early.input.raw, []);
+});
+
+test('a history that cannot be read is told in its place', async t => {
+  const h = harness(t, { history: async () => Promise.reject(new Error('History not found in this workspace.')) });
+  const run = h.start();
+  await h.shows('task_one');
+  h.input.write('\r');
+  await h.shows('History not found in this workspace.');
+  h.input.write('q');
+  assert.equal(await run, 0);
+});
+
+function jsonHarness(views) {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const lines = [];
+  output.on('data', chunk => lines.push(...String(chunk).split('\n').filter(Boolean)));
+  const reader = { closed: 0, snapshot: async () => views.current, close: () => reader.closed++ };
+  const start = options =>
+    streamSnapshots({ input, output, errors: { write: () => {} }, reader, host: new EventEmitter(), interval: 5, ...options });
+  return { input, output, lines, reader, start };
+}
+
+test('the stream writes a line for a change but not for passing time, and ends with its input', async () => {
+  const views = { current: snapshot({ tasks: [entry('task_one')] }) };
+  const h = jsonHarness(views);
+  const run = h.start({ heartbeat: 60_000 });
+  await until(() => h.lines.length === 1, 5000, () => 'the first line');
+  views.current = snapshot({ generatedAt: new Date().toISOString(), tasks: [entry('task_one', { elapsedMs: 70_000 })] });
+  await delay(50);
+  assert.equal(h.lines.length, 1);
+  views.current = snapshot({ tasks: [entry('task_one', { state: 'completed' })] });
+  await until(() => h.lines.length === 2, 5000, () => 'the change');
+  assert.equal(JSON.parse(h.lines[1]).tasks[0].state, 'completed');
+  h.input.end();
+  assert.equal(await run, 0);
+  assert.equal(h.reader.closed, 1);
+});
+
+test('the stream writes a heartbeat, and no queue for a reader that does not keep up', async () => {
+  const views = { current: snapshot() };
+  const h = jsonHarness(views);
+  const run = h.start({ heartbeat: 1 });
+  await until(() => h.lines.length >= 3, 5000, () => 'heartbeats');
+  let writes = 0;
+  h.output.write = () => {
+    writes++;
+    return false;
+  };
+  await delay(60);
+  assert.equal(writes, 1);
+  h.output.emit('drain');
+  await until(() => writes === 2, 5000, () => 'a line after drain');
+  h.input.end();
+  assert.equal(await run, 0);
+});

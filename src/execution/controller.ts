@@ -120,6 +120,8 @@ export interface TurnStart {
   model: string | null;
   /** Explicit reasoning effort passed by the caller or kept by the session (#330). */
   reasoningEffort?: string;
+  /** The configured effort used without an explicit one. */
+  defaultReasoningEffort?: string;
 }
 
 export interface TaskOptions {
@@ -637,6 +639,7 @@ async function executeTaskInternal(
 
       let result: TerminalExecutionResult;
       let backendRan = false;
+      const doUpdateSession = options.updateSession ?? updateSession;
       const effectiveThreadId = options.freshNativeSession ? null : session.threadId;
       const isFreshNativeTurn = !effectiveThreadId;
       const instructionPlan = planProjectInstructions({
@@ -728,7 +731,20 @@ async function executeTaskInternal(
           backend: backend.id,
           model: model ?? null,
           ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
         });
+        // Model and effort are known before the answer, and a turn of a sync call has no other record.
+        try {
+          const effort = reasoningEffort ?? defaultReasoningEffort;
+          await doUpdateSession(
+            handle,
+            { turnRun: { turnToken: token, ...(model ? { model } : {}), ...(effort ? { effort } : {}) } },
+            token,
+          );
+        } catch (err) {
+          // A record for display only: the turn runs without it.
+          process.stderr.write(`Warning: the model of the running turn was not recorded: ${redactDiagnostic((err as Error).message, 512)}\n`);
+        }
         backendRan = true;
         const runAdapter = () =>
           backend.adapter.execute(withAnswerLanguage(effectivePrompt, configSnapshot.config.answerLanguage), executionOptions);
@@ -816,7 +832,6 @@ async function executeTaskInternal(
       const rawExecutionError = result.error;
 
       // Post-execution bookkeeping: session metadata (AUD-P1-3)
-      const doUpdateSession = options.updateSession ?? updateSession;
       try {
         const raw = result as ExecutionResult;
         const protocolTrusted = !result.error || result.error.code !== 'PROTOCOL_ERROR';
