@@ -16,9 +16,8 @@ Text the user typed with this command names the scope or the review focus.
    because the reviewer normally runs in a snapshot of the reviewed state where that
    file may not exist. Do not paste earlier review transcripts and do not
    ask the reviewer to answer READY.
-3. Leave `backend` and `model` unset unless the user named one; `auto` follows the
-   user's routing: a configured default backend is used as is (unless quota
-   routing is on), and otherwise a CLI other than yours is preferred. For a user's price limit or range (e.g. "X-Y" means
+3. Pass `backend` and `model` only when the user named one. For a user's price
+   limit or range (e.g. "X-Y" means
    `output_price_below: Y`), pass `output_price_below` and leave `model` unset;
    the server picks the qualifying default or the most recently released
    qualifying model. The author of a change cannot supply its own
@@ -57,10 +56,9 @@ Text the user typed with this command names the scope or the review focus.
    results separately. A repeated review with `checks` runs again; step 7 says when one
    without them does not.
 7. Fix the findings you accept, then review again. Pass the `session_handle`
-   from the footer: a Codex reviewer then compares with its previous round. A
-   Claude Code or agy reviewer starts a fresh session when the review runs in a new
-   copy, as it normally does, and then does not remember earlier findings, so list the earlier findings and
-   your dispositions in a few lines of `instructions` (not the transcript). After an
+   from the footer and list the earlier findings and your dispositions in a few
+   lines of `instructions` (not the transcript), because a reviewer may not
+   remember its earlier round. After an
    async review, `session` with `action: "send"`, its `task_handle` and a short
    `message` starts that round without restating anything: the server passes on the
    instructions and the results with P1 or P2 findings from the last round that judged the
