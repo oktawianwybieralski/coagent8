@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
@@ -152,6 +153,7 @@ test('session errors have a typed code (#495)', async () => {
       ['INPUT_LIMIT', { action: 'cancel', task_handle: taskHandle, session_handle: sessionHandle }],
       ['INPUT_LIMIT', { action: 'cancel', task_handle: 'task_x' }],
       ['INPUT_LIMIT', { action: 'cancel', session_handle: 'x' }],
+      ['INPUT_LIMIT', { action: 'cancel', root_handle: 'root_x' }],
       ['SESSION_INVALID', { action: 'cancel', root_handle: `root_${'0'.repeat(32)}` }],
       ['SESSION_INVALID', { action: 'cancel', session_handle: sessionHandle, workspace_path: other }],
       ['SESSION_INVALID', { action: 'cancel', task_handle: taskHandle, workspace_path: other }],
@@ -518,4 +520,284 @@ test('a session cancel whose wait ran out gives no state for a session record it
   assert.equal(cancelled.cancelled, true);
   assert.equal('state' in cancelled, false);
   assert.match(cancelled.message, /no end was observed within the wait.*may still be running/);
+});
+
+/** Makes the 15 second wait for a delegation run out at once. */
+function skipDelegationWait(t) {
+  const { setTimeout: realTimeout } = globalThis;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => realTimeout(fn, ms === 15_000 ? 0 : ms, ...args));
+}
+
+/** Makes every write of a task record fail, and leaves no place for the note on its end. */
+function failFinalState(t, taskHandle) {
+  const notADirectory = path.join(tempDir, 'notes-blocked');
+  fs.writeFileSync(notADirectory, '');
+  const notes = process.env.coagent8_END_NOTES_DIR;
+  process.env.coagent8_END_NOTES_DIR = notADirectory;
+  const restore = interceptWrites(handle => {
+    if (handle === taskHandle) throw new Error('fixture EIO');
+  });
+  t.after(() => {
+    restore();
+    if (notes === undefined) delete process.env.coagent8_END_NOTES_DIR;
+    else process.env.coagent8_END_NOTES_DIR = notes;
+  });
+}
+
+for (const { name, status = 'cancelled', hangs, arrange, cancelled, taskState, message } of [
+  {
+    name: 'ends as cancelled',
+    cancelled: true,
+    taskState: 'cancelled',
+    message: task => `Task '${task}' execution cancelled and final state stored.`,
+  },
+  {
+    name: 'completes all the same',
+    status: 'completed',
+    cancelled: false,
+    taskState: 'completed',
+    message: task => `Task '${task}' was not cancelled: ${task} ended as completed.`,
+  },
+  {
+    name: 'is still running after the wait',
+    hangs: true,
+    arrange: skipDelegationWait,
+    cancelled: true,
+    taskState: 'running',
+    message: task => `Task '${task}' cancellation requested; final state is not stored yet.`,
+  },
+  {
+    name: 'cannot store its final state',
+    arrange: failFinalState,
+    cancelled: true,
+    taskState: 'running',
+    message: task => `Task '${task}' ended, but its final state could not be stored: check the work tree with git status.`,
+  },
+]) {
+  test(`a cancel by task_handle answers what its running task did: it ${name} (#495)`, async t => {
+    composeExecutionCancellation();
+    const { taskHandle, end } = await startTask(workspaceDir('by-task'), status, { hangs });
+    arrange?.(t, taskHandle);
+    try {
+      const { structuredContent, content } = await handleSession({ action: 'cancel', task_handle: taskHandle });
+      assert.deepEqual(structuredContent, { schemaVersion: 1, taskHandle, cancelled, state: taskState, message: message(taskHandle) });
+      assert.equal(content[0].text, `> CoAgent8: ${message(taskHandle)}\nState: ${taskState}`);
+    } finally {
+      await end();
+    }
+  });
+}
+
+test('a cancel by task_handle with another workspace leaves the running task alone (#495)', async () => {
+  const { taskHandle, end } = await startTask(workspaceDir('keep'), 'completed');
+  try {
+    await assert.rejects(handleSession({ action: 'cancel', task_handle: taskHandle, workspace_path: workspaceDir('keep-other') }), {
+      code: 'SESSION_INVALID',
+    });
+  } finally {
+    // An aborted task would have ended before this.
+    assert.equal(readTask(taskHandle).state, 'running');
+    await end();
+  }
+});
+
+for (const { name, withSession = true, overrides = {}, taskState, message } of [
+  {
+    name: 'this server, on a session without a turn',
+    taskState: 'running',
+    message: (task, session) => `Session '${session}' has no running turn; nothing to cancel.`,
+  },
+  {
+    name: 'this server, without a session',
+    withSession: false,
+    taskState: 'running',
+    message: task => `Task '${task}' has no active local controller; nothing to cancel.`,
+  },
+  {
+    name: 'a dead server',
+    overrides: { serverPid: deadPid(), serverIdentity: undefined },
+    taskState: 'interrupted',
+    message: task => `Task '${task}' already ended (interrupted); nothing to cancel.`,
+  },
+]) {
+  test(`a cancel by task_handle claims nothing for a task without a controller, recorded by ${name} (#495)`, async () => {
+    const workspace = workspaceDir('no-controller');
+    const session = withSession ? (await createSession('agy', workspace)).sessionHandle : undefined;
+    const taskHandle = await writeTaskRecord(workspace, session, overrides);
+    const { structuredContent, content } = await handleSession({ action: 'cancel', task_handle: taskHandle });
+    const expected = message(taskHandle, session);
+    assert.deepEqual(structuredContent, { schemaVersion: 1, taskHandle, cancelled: false, state: taskState, message: expected });
+    assert.equal(content[0].text, `> CoAgent8: ${expected}\nState: ${taskState}`);
+  });
+}
+
+/** A session whose turn a server that died still holds. */
+async function deadOwnerSession(workspace, turnToken = randomUUID()) {
+  const { sessionHandle } = await createSession('agy', workspace);
+  editRecord(sessionHandle, record => Object.assign(record, { state: 'running', activePid: deadPid(), turnToken }));
+  return sessionHandle;
+}
+
+for (const [name, turnToken] of [
+  ['with a turn token', randomUUID()],
+  ['without a turn token', null],
+]) {
+  test(`a session cancel reclaims the turn of a dead server ${name} (#495)`, async () => {
+    composeExecutionCancellation();
+    const workspace = workspaceDir('dead-owner');
+    const sessionHandle = await deadOwnerSession(workspace, turnToken);
+    await writeTaskRecord(workspace, sessionHandle, { serverPid: deadPid(), serverIdentity: undefined });
+    const { structuredContent, content } = await handleSession({ action: 'cancel', session_handle: sessionHandle });
+    assert.equal(structuredContent.cancelled, true);
+    assert.equal(structuredContent.state, 'idle');
+    assert.deepEqual(structuredContent.tasks, [], 'an interrupted task is not one that the cancel reached');
+    assert.equal(structuredContent.message, `Session '${sessionHandle}' execution cancelled and resources released.`);
+    assert.equal(content[0].text, `> CoAgent8: ${structuredContent.message}\nSession state: idle`);
+    assert.equal(storedRecord(sessionHandle).activePid, null);
+  });
+}
+
+test('a session cancel that cannot store the release of a turn is an error (#495)', async t => {
+  composeExecutionCancellation();
+  const sessionHandle = await deadOwnerSession(workspaceDir('no-release'));
+  t.after(
+    interceptWrites(handle => {
+      if (handle === sessionHandle) throw new Error('fixture EIO');
+    }),
+  );
+  await assert.rejects(handleSession({ action: 'cancel', session_handle: sessionHandle }), {
+    message: 'Failed to lock session during cancellation: fixture EIO',
+  });
+});
+
+test('a session cancel claims the cancel while one of its tasks has not ended otherwise (#495)', async () => {
+  const workspace = workspaceDir('mixed');
+  const { sessionHandle } = await createSession('agy', workspace);
+  const completed = await writeTaskRecord(workspace, sessionHandle);
+  const running = await writeTaskRecord(workspace, sessionHandle);
+  setExecutionCanceller(async () => {
+    await writeTask({ ...readTask(completed), state: 'completed', finishedAt: new Date().toISOString() });
+    return 'settled';
+  });
+  try {
+    const { structuredContent } = await handleSession({ action: 'cancel', session_handle: sessionHandle });
+    assert.equal(structuredContent.cancelled, true);
+    assert.deepEqual(Object.fromEntries(structuredContent.tasks.map(task => [task.taskHandle, task.state])), {
+      [completed]: 'completed',
+      [running]: 'running',
+    });
+  } finally {
+    composeExecutionCancellation();
+  }
+});
+
+test('a session cancel counts a task record it cannot read as neither ended nor stored (#495)', async () => {
+  const { sessionHandle, taskHandle, end } = await startTask(workspaceDir('damaged-task'), 'cancelled', { hangs: true });
+  try {
+    const cancelled = await cancelTimedOut(sessionHandle, async () => {
+      await releaseSessionTurn(sessionHandle);
+      storeRecord(taskHandle, 'damaged');
+    });
+    assert.equal(cancelled.cancelled, true);
+    assert.deepEqual(cancelled.tasks, [{ taskHandle, state: 'unreadable' }]);
+    assert.match(cancelled.message, /cancellation requested\. The delegation has not stored its final state yet/);
+  } finally {
+    await end();
+  }
+});
+
+test('a session cancel takes the end of its own task for that of a turn whose record it cannot read (#495)', async () => {
+  const { sessionHandle, end } = await startTask(workspaceDir('damaged-session'), 'cancelled', { hangs: true });
+  const cancelled = await cancelTimedOut(sessionHandle, async () => {
+    await end();
+    storeRecord(sessionHandle, 'damaged');
+  });
+  assert.equal('state' in cancelled, false);
+  assert.equal(cancelled.message, `Session '${sessionHandle}' execution cancelled.`);
+});
+
+/**
+ * A root with one task of each outcome that a cancel can leave open: of a live server with a turn and
+ * before it, and of a dead server with a turn and before it.
+ */
+function openRoot() {
+  const at = new Date().toISOString();
+  const member = (pid, turn) => {
+    const { taskHandle, sessionHandle } = taskRecord();
+    if (turn) storeRecord(taskHandle, taskRecord({ taskHandle, state: 'running', finishedAt: undefined, serverPid: pid }));
+    return { taskHandle, ...(turn ? { sessionHandle } : {}), pid, depth: 1, startedAt: at };
+  };
+  const live = member(process.pid, true);
+  const starting = member(process.pid, false);
+  const orphaned = member(deadPid(), true);
+  const unstarted = member(deadPid(), false);
+  // An earlier entry of a handle that the root holds again.
+  const earlier = { ...orphaned, startedAt: new Date(0).toISOString(), endedAt: at };
+  const tasks = [earlier, live, starting, orphaned, unstarted];
+  const root = rootRecord({ calls: tasks.length, tasks });
+  storeRecord(root.rootHandle, root);
+  return { rootHandle: root.rootHandle, live, starting, orphaned, unstarted };
+}
+
+test('a root cancel names the tasks still stopping and those whose server ended (#495)', async t => {
+  const { rootHandle, live, starting, orphaned, unstarted } = openRoot();
+  const { now } = Date;
+  const { setTimeout: realTimeout } = globalThis;
+  let skipped = 0;
+  t.mock.method(Date, 'now', () => now() + skipped);
+  // The first poll of the root moves the clock past the end of the wait.
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms !== 100) return realTimeout(fn, ms, ...args);
+    skipped = 15_000;
+    return realTimeout(fn, 0, ...args);
+  });
+
+  const { structuredContent: cancelled, content } = await handleSession({ action: 'cancel', root_handle: rootHandle });
+  const { ended, running, interrupted, tasks } = cancelled;
+  assert.deepEqual(
+    { ended, running, interrupted },
+    { ended: [], running: [live.taskHandle, starting.taskHandle], interrupted: [orphaned.taskHandle] },
+  );
+  assert.deepEqual(
+    tasks.map(task => task.state),
+    ['running', 'starting', 'interrupted', 'not_started'],
+  );
+  assert.deepEqual(
+    tasks.map(task => task.taskHandle),
+    [live, starting, orphaned, unstarted].map(task => task.taskHandle),
+  );
+  assert.equal(
+    cancelled.message,
+    `Root ${rootHandle} is cancelled: 0 task(s) ended. Still stopping: ${live.taskHandle}, ${starting.taskHandle}; read the root again shortly. ` +
+      `Their server ended: on Linux and macOS their processes normally end within a minute, but one that started its own session may still run: ${orphaned.taskHandle}.`,
+  );
+  assert.ok(content[0].text.startsWith(`> CoAgent8: ${cancelled.message}\n- ${live.taskHandle}: running\n`), content[0].text);
+});
+
+test('the cancel tool answers for a running task and for a root as session action cancel does (#495)', async () => {
+  const workspace = workspaceDir('alias');
+  const connection = await connect([workspace]);
+  const tasks = [await startTask(workspace, 'cancelled'), await startTask(workspace, 'cancelled')];
+  try {
+    const [viaSession, viaCancel] = [
+      await connection.call('session', { action: 'cancel', task_handle: tasks[0].taskHandle }),
+      await connection.call('cancel', { task_handle: tasks[1].taskHandle }),
+    ];
+    assert.equal(viaSession.structuredContent.state, 'cancelled');
+    assert.equal(
+      JSON.stringify(viaCancel).replaceAll(tasks[1].taskHandle, 'TASK'),
+      JSON.stringify(viaSession).replaceAll(tasks[0].taskHandle, 'TASK'),
+    );
+
+    // Tasks of a dead server stay open, so a second cancel of the root finds what the first one did.
+    const { taskHandle, sessionHandle, startedAt } = taskRecord();
+    const root = rootRecord({ calls: 1, tasks: [{ taskHandle, sessionHandle, pid: deadPid(), depth: 1, startedAt }] });
+    storeRecord(root.rootHandle, root);
+    const rootViaSession = await connection.call('session', { action: 'cancel', root_handle: root.rootHandle });
+    assert.deepEqual(rootViaSession.structuredContent.interrupted, [taskHandle]);
+    assert.deepEqual(await connection.call('cancel', { root_handle: root.rootHandle }), rootViaSession);
+  } finally {
+    await Promise.all(tasks.map(task => task.end()));
+    await connection.close();
+  }
 });
