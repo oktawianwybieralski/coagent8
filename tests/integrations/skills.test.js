@@ -70,6 +70,12 @@ test('the packaged catalog names one SKILL.md per CoAgent8 function', () => {
   }
 });
 
+// The choice of reviewer belongs to the user's routing, so the text must not steer it (#508).
+test('the review skill names no backend', () => {
+  const review = readSkillCatalog(catalogDir).find(item => item.name === 'coagent8-review');
+  assert.doesNotMatch(review.content, /\b(codex|claude|agy|antigravity)\b/i);
+});
+
 test('an invalid catalog is refused as a package defect', t => {
   assert.throws(() => readSkillCatalog(catalogOf(t, {})), /empty/);
   assert.throws(() => readSkillCatalog(catalogOf(t, { 'other-skill': skill('other-skill') })), /not a CoAgent8 skill/);
