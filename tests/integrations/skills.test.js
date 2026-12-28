@@ -54,6 +54,7 @@ test('the packaged catalog names one SKILL.md per CoAgent8 function', () => {
   assert.deepEqual(
     catalog.map(item => item.name),
     [
+      'coagent8-brainstorm',
       'coagent8-consult',
       'coagent8-coordinate',
       'coagent8-delegate',
@@ -223,10 +224,10 @@ test('setup installs the catalog with each registration and cleanup removes both
     installed.every(result => result.action === 'installed' && result.skills.every(skill => skill.action === 'installed')),
     JSON.stringify(installed),
   );
-  assert.match(installed.find(result => result.client === 'claude').message, /Skills: 8 installed; type \/coagent8-review/);
+  assert.match(installed.find(result => result.client === 'claude').message, /Skills: 9 installed; type \/coagent8-review/);
   const cli = await setupClients({ ...p, env, cwd: p.home, runtimeSource, skillsSource: catalogDir, clients: ['agy'] });
-  assert.equal(cli[0].skills.length, 8);
-  for (const client of ['codex', 'claude', 'agy']) assert.equal(fs.readdirSync(skillRoot(client, p.home)).length, 8, client);
+  assert.equal(cli[0].skills.length, 9);
+  for (const client of ['codex', 'claude', 'agy']) assert.equal(fs.readdirSync(skillRoot(client, p.home)).length, 9, client);
   const state = JSON.parse(fs.readFileSync(p.state, 'utf8'));
   assert.deepEqual(Object.keys(state.skills).sort(), ['agy', 'claude', 'codex']);
   assert.deepEqual(state.skillOrigin, { codex: 'vscode-extension', claude: 'vscode-extension' });
@@ -266,7 +267,7 @@ test('setup installs the catalog with each registration and cleanup removes both
     );
     assert.deepEqual(fs.readdirSync(skillRoot(client, p.home)), []);
   }
-  assert.equal(fs.readdirSync(skillRoot('agy', p.home)).length, 8);
+  assert.equal(fs.readdirSync(skillRoot('agy', p.home)).length, 9);
 
   // The CLI cleanup (before npm uninstall) removes the rest and the empty setup state.
   const cliOptions = { home: p.home, env: options.env, uninstall: true };
