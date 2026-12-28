@@ -1,6 +1,6 @@
 ---
 name: coagent8-session
-description: List CoAgent8 sessions, read a session's history, close a session or cancel its running turn through the CoAgent8 session and cancel tools. Use when the user wants to continue an earlier consult or review, see what another agent answered, stop a long-running call, or clean up sessions.
+description: List CoAgent8 sessions, read a session's history, close a session or cancel its running turn through the CoAgent8 session tool. Use when the user wants to continue an earlier consult or review, see what another agent answered, stop a long-running call, or clean up sessions.
 ---
 
 # CoAgent8 sessions
@@ -16,14 +16,17 @@ description: List CoAgent8 sessions, read a session's history, close a session o
   - `consult`: goes on in its session, or in a fresh one seeded with the question.
   - `review`: a new round. The target is collected and the checks run again, the reviewer gets the instructions, your messages and the results with P1 or P2 findings from the last round that judged the whole change on, and only the new verdict counts. In a running task the result keeps the earlier rounds, and checks approved at its start are not asked about again.
   - A synchronous call has no task; continue it with `session_handle`.
-  - A client's permission for `session` also covers these turns, including those that edit files.
 - Continue: call consult, review or delegate again with the same `session_handle`. That
   keeps the other agent's context; a call without it starts from nothing. A
   review on Claude Code or agy is the exception: a review normally runs in a new
   copy, where these CLIs start a fresh session.
-- Cancel: call `cancel` with `session_handle` to stop the running turn (the
-  session is not closed), `task_handle` to stop one async task, or `root_handle` to
-  stop every delegated agent of that root and block new starts in it.
+- Cancel: call `session` with `action: cancel` and exactly one of `session_handle`
+  to stop the running turn with its async task (the session is not closed), `task_handle` to stop one
+  async task, or `root_handle` to stop every delegated agent of that root and block
+  new starts in it. Read the `state` in the answer: `running` means that no end is
+  stored yet, also with `cancelled: true`: processes may still be running.
+- Permission: a client's permission for `session` also covers cancel, of work of
+  any role, and the turns `send` starts, including those that edit files.
 - Root: call `session` with `action: root` and the `root_handle` to see the limits,
   what they used and the state of each delegated task.
 - Close: call `session` with `action: close` when the conversation is finished.
@@ -31,4 +34,4 @@ description: List CoAgent8 sessions, read a session's history, close a session o
 
 The handle is in the footer of every consult, review or delegate result. Pass
 `workspace_path` only when the session belongs to a different repository than
-the current workspace. See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#session) and [cancel](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#cancel) for the full parameter reference.
+the current workspace, or when none of the client's several roots contains the server's directory (`cancel` needs none). See [README.md](https://github.com/oktawianwybieralski/coagent8/blob/develop/README.md#session) for the full parameter reference.

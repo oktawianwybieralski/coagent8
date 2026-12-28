@@ -4,8 +4,8 @@
  *
  * @remarks
  * The order is: Git work tree check, writer slot, snapshot, turns, snapshot, release. The slot
- * is taken before consent and session acquisition, so a second writer is refused before it
- * asks the user anything. The second snapshot runs after failed, cancelled and timed-out turns
+ * is taken before the approval of checks or a model and before session acquisition, so an overlapping
+ * writer is refused before it asks for either approval. The second snapshot runs after failed, cancelled and timed-out turns
  * too, with its own Git deadlines instead of the call's spent budget; a failed snapshot is
  * reported in the result instead of replacing it, and so is a failed release.
  *
@@ -50,6 +50,7 @@ import {
   writeTask,
 } from '../sessions/tasks.js';
 import type { DelegationTask } from '../sessions/task-record.js';
+import type { RootTask } from '../sessions/root-record.js';
 import {
   bindRootTask,
   cancelRoot,
@@ -101,7 +102,7 @@ export const UNCONFIRMED_WORKER_TREE =
  * Runs one delegated write turn.
  * @param scope - Normalized workspace-relative scope entries; empty means the whole workspace.
  * @returns The turn's result with the observed changes.
- * @throws `INPUT_LIMIT` outside a Git work tree, `SESSION_BUSY` while another writer holds the
+ * @throws `INPUT_LIMIT` outside a Git work tree, `SESSION_BUSY` while an overlapping writer holds the
  * workspace, and every refusal `executeTask` raises before a turn starts.
  */
 export async function executeDelegation(
@@ -320,6 +321,7 @@ export async function executeDelegation(
 const activeDelegations = new Map<Promise<unknown>, { controller: AbortController; rootHandle: string }>();
 
 type ActiveDelegationEntry = {
+  taskHandle: string;
   controller: AbortController;
   settled: Promise<boolean>;
   workspace: string;
@@ -538,17 +540,22 @@ setTaskCanceller(async (sessionHandle: string) => {
   return outcome === 'pending' ? 'timed_out' : 'settled';
 });
 
+/** The delegation of a session when it was captured: a wait for its end, and its task when there was one. */
+export interface CapturedDelegation {
+  (waitMs?: number): Promise<DelegationSettlement>;
+  readonly taskHandle?: string;
+}
+
 /**
  * Finds the delegation of a session, to wait for after a cancel. Call it before cancelling: one
  * that ends during the cancel still reports its outcome.
  * @returns A wait that starts its bound when called, so a slow cancel does not shorten it.
  */
-export function captureDelegation(sessionHandle: string): (waitMs?: number) => Promise<DelegationSettlement> {
+export function captureDelegation(sessionHandle: string): CapturedDelegation {
   const entry = delegationBySession.get(sessionHandle);
-  return async (waitMs = CANCEL_SETTLE_MS) => {
-    if (!entry) return 'none';
-    return waitDelegationEntry(entry.settled, waitMs);
-  };
+  const wait = async (waitMs = CANCEL_SETTLE_MS): Promise<DelegationSettlement> =>
+    entry ? waitDelegationEntry(entry.settled, waitMs) : 'none';
+  return Object.assign(wait, { taskHandle: entry?.taskHandle });
 }
 
 /**
@@ -557,7 +564,8 @@ export function captureDelegation(sessionHandle: string): (waitMs?: number) => P
  * @param taskHandle - Task handle to cancel.
  * @param workspace - Optional workspace path; rejects mismatches against the recorded task workspace.
  * @returns Cancellation status and human-readable summary.
- * @throws `INPUT_LIMIT` for a malformed handle, or an error when the workspace mismatches or another live server owns the task.
+ * @throws `INPUT_LIMIT` for a malformed handle, `SESSION_INVALID` when the workspace mismatches, `SESSION_BUSY` when
+ * another live server owns the task.
  */
 export async function cancelTaskHandle(taskHandle: string, workspace?: string): Promise<{ cancelled: boolean; message: string }> {
   if (!/^task_[a-f0-9]{32}$/.test(taskHandle)) {
@@ -568,7 +576,7 @@ export async function cancelTaskHandle(taskHandle: string, workspace?: string): 
   const recorded = active ? null : readTask(taskHandle);
   const taskWorkspace = active?.workspace ?? recorded?.workspace;
   if (workspace && taskWorkspace && canonicalPath(taskWorkspace) !== canonicalPath(workspace)) {
-    throw new Error('Task workspace mismatch.');
+    throw new ToolError('SESSION_INVALID', 'Task workspace mismatch.');
   }
   if (active) {
     active.controller.abort();
@@ -589,7 +597,10 @@ export async function cancelTaskHandle(taskHandle: string, workspace?: string): 
     return { cancelled: false, message: `Task '${taskHandle}' already ended (${recorded.state}); nothing to cancel.` };
   }
   if (recorded.serverPid !== process.pid && isRecordedProcessAlive(recorded.serverPid, recorded.serverIdentity)) {
-    throw new Error(`Cannot cancel task '${taskHandle}': actively running in another CoAgent8 server process (PID ${recorded.serverPid}).`);
+    throw new ToolError(
+      'SESSION_BUSY',
+      `Cannot cancel task '${taskHandle}': actively running in another CoAgent8 server process (PID ${recorded.serverPid}).`,
+    );
   }
   if (recorded.sessionHandle) return cancelSession(recorded.sessionHandle, workspace);
   return { cancelled: false, message: `Task '${taskHandle}' has no active local controller; nothing to cancel.` };
@@ -629,13 +640,15 @@ const ROOT_SETTLE_POLL_MS = 100;
 const ROOT_END_ATTEMPTS = 3;
 const ROOT_END_RETRY_MS = 200;
 
-/** What a root's cancellation reached. */
+/** What a root's cancellation reached: the tasks that had not ended in the root when it was marked cancelled. */
 export interface RootCancellation {
-  /** Ended tasks of the root. */
+  /** Every reached task, in the order of the root; `entry` is its place there after the wait, none when its start was refunded. */
+  tasks: { taskHandle: string; entry?: RootTask }[];
+  /** Reached tasks that ended within the wait, in whatever state; a refunded start is no task that ended. */
   ended: string[];
-  /** Tasks still running when the wait ended. */
+  /** Reached tasks of a live server that the root still held open, or whose record was `running`, when the wait ended. */
   running: string[];
-  /** Tasks whose server process died while their turn may have run: on POSIX a guard normally ends them some seconds after it. */
+  /** Reached tasks whose server process died while their turn may have run: on POSIX a guard normally ends them some seconds after it. */
   interrupted: string[];
 }
 
@@ -646,22 +659,32 @@ export interface RootCancellation {
  * @throws `SESSION_INVALID` when this data directory has no such root.
  */
 export async function cancelRootTasks(rootHandle: string, waitMs = CANCEL_SETTLE_MS): Promise<RootCancellation> {
-  await cancelRoot(rootHandle);
+  const marked = (await cancelRoot(rootHandle)).tasks;
   for (const active of activeDelegations.values()) {
     if (active.rootHandle === rootHandle) active.controller.abort();
   }
+  // A task leaves the root just before its final state is stored: a read after this cancel must find that state.
+  const isStopping = (entry: RootTask) => isRootTaskServerAlive(entry) && (!entry.endedAt || readTaskState(entry.taskHandle) === 'running');
   const deadline = Date.now() + waitMs;
   for (;;) {
-    const root = readRoot(rootHandle);
-    const tasks = root?.tasks ?? [];
-    // A task leaves the root just before its final state is stored: a read after this cancel must find that state.
-    const running = tasks.filter(task => isRootTaskServerAlive(task) && (!task.endedAt || readTaskState(task.taskHandle) === 'running'));
-    if (!running.length || Date.now() >= deadline) {
+    const entries = readRoot(rootHandle)?.tasks ?? [];
+    const stopping = new Set(entries.filter(isStopping));
+    if (!stopping.size || Date.now() >= deadline) {
+      const tasks = marked
+        .filter(task => !task.endedAt)
+        .map(({ taskHandle, startedAt }) => ({
+          taskHandle,
+          // A root can hold an earlier entry of the same handle.
+          entry: entries.find(entry => entry.taskHandle === taskHandle && entry.startedAt === startedAt),
+        }));
+      const handlesOf = (holds: (entry: RootTask) => boolean) =>
+        tasks.filter(({ entry }) => entry && holds(entry)).map(task => task.taskHandle);
       return {
-        ended: tasks.filter(task => task.endedAt && !running.includes(task)).map(task => task.taskHandle),
-        running: running.map(task => task.taskHandle),
+        tasks,
+        ended: handlesOf(entry => Boolean(entry.endedAt) && !stopping.has(entry)),
+        running: handlesOf(entry => stopping.has(entry)),
         // Without a session the turn had not started, as the session is bound just before it.
-        interrupted: tasks.filter(task => !task.endedAt && !isRootTaskServerAlive(task) && task.sessionHandle).map(task => task.taskHandle),
+        interrupted: handlesOf(entry => !entry.endedAt && !isRootTaskServerAlive(entry) && Boolean(entry.sessionHandle)),
       };
     }
     await new Promise(resolve => setTimeout(resolve, ROOT_SETTLE_POLL_MS));
@@ -1192,6 +1215,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
       resolveOutcomeStored = resolve;
     });
     const taskEntry: ActiveDelegationEntry = {
+      taskHandle,
       controller,
       settled: outcomeStored,
       workspace: start.cwd,

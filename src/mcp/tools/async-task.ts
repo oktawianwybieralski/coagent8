@@ -119,7 +119,7 @@ export function formatTaskStarted(
     ...(finished || accepted || !task.rootHandle || options.role !== 'delegate'
       ? []
       : [
-          'For more workers under the same limits pass root_handle; cancel with root_handle stops them all. A worker finishing does not accept the work: that stays yours.',
+          'For more workers under the same limits pass root_handle; session with action cancel and root_handle stops them all. A worker finishing does not accept the work: that stays yours.',
         ]),
   ];
   return {

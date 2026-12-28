@@ -2,13 +2,13 @@
  * Live acceptance scenarios N2-N4 through the installed runtime (ACCEPT-001a2, row 2.17).
  *
  * @remarks
- * Every scenario talks MCP to `node <installed entry> mcp`, so it exercises the packaged
+ * Every scenario but `n2_quiet`, which only reports NOT_RUN, talks MCP to `node <installed entry> mcp`, so it exercises the packaged
  * runtime and the real backend CLIs the way a client does. Assertions check structure and
  * server behavior, never the wording of a model's answer beyond a nonce it is asked to
  * repeat. A review's verdict is recorded, not asserted: transport smoke does not prove
  * detection of the seeded defect, and the gate semantics have their own fixture tests.
- * A scenario whose precondition was not observed (a turn that finished before it could be
- * cancelled, a deadline the turn beat) is NOT_RUN, never PASS.
+ * A scenario whose precondition was not observed (a turn that ended before the backend reported
+ * work, a deadline the turn beat) is NOT_RUN, never PASS. A later end before the cancel fails.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -385,10 +385,10 @@ async function runScenarios(options) {
                 if (!running) throw new Error('no running session is listed while the backend works.');
                 const handle = running.sessionHandle;
                 // Another server process may not end this process's turn (cancelSession owner check).
-                const foreign = resultText(await call(main, 'cancel', { session_handle: handle }));
+                const foreign = resultText(await call(main, 'session', { action: 'cancel', session_handle: handle }));
                 if (!/another CoAgent8 server process/.test(foreign))
                   throw new Error(`another server's cancel was not refused: ${foreign.slice(0, 300)}`);
-                const cancelled = await call(runner, 'cancel', { session_handle: handle });
+                const cancelled = await call(runner, 'session', { action: 'cancel', session_handle: handle });
                 const result = await turn;
                 if (!cancelled.structuredContent?.cancelled)
                   throw new Error(`cancel did not report a cancelled turn: ${resultText(cancelled).slice(0, 300)}`);

@@ -114,7 +114,7 @@ export async function storeWrittenHistory(database: Database, history: History, 
  */
 function storeEvents(prepare: Prepare, turn: HistoryTurn, owner: string, events: AdapterEvent[]): number {
   const session = sessionRow(prepare, turn.handle);
-  if (session && session.workspace !== owner) throw new Error('History workspace mismatch.');
+  if (session && session.workspace !== owner) throw new ToolError('SESSION_INVALID', 'History workspace mismatch.');
   let sequence = session?.next_sequence ?? 1;
   const stored = events.map(event => toConversationEvent(event, turn, sequence++));
   const added = stored.reduce((sum, event) => sum + accountedBytes(event), 0);
@@ -303,7 +303,7 @@ export function openDatabaseHistory(database: Database, sessions: RecordTable): 
             const left = prepare('SELECT 1 FROM history_sessions WHERE removed_handle = ? AND workspace = ?').get(handle, caller);
             return left !== undefined;
           }
-          if (isRecordedElsewhere || session.workspace !== caller) throw new Error('History workspace mismatch.');
+          if (isRecordedElsewhere || session.workspace !== caller) throw new ToolError('SESSION_INVALID', 'History workspace mismatch.');
           hide(prepare, handle);
           return true;
         });

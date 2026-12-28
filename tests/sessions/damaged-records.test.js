@@ -17,6 +17,7 @@ const { handleSession } = require('../../src/mcp/tools/session.tool.ts');
 const sessions = require('../../src/sessions/session.ts');
 const tasks = require('../../src/sessions/tasks.ts');
 const roots = require('../../src/sessions/roots.ts');
+const { deadPid } = require('../helpers/dead-pid.cjs');
 const {
   sessionRecord,
   taskRecord,
@@ -251,17 +252,17 @@ test('a root whose list of tasks holds something else is damaged', () => {
 
 test('a root with a damaged task is reported and cancelled with its other tasks', async () => {
   const damaged = first('task_', 32, 0);
-  const healthy = taskRecord();
+  // Their server died while both ran, so neither has ended when the root is cancelled.
+  const pid = deadPid();
+  const healthy = taskRecord({ state: 'running', serverPid: pid, finishedAt: undefined });
   storeRecord(damaged, 'damaged');
   storeRecord(healthy.taskHandle, healthy);
-  const at = new Date().toISOString();
   const member = taskHandle => ({
     taskHandle,
     sessionHandle: healthy.sessionHandle,
-    pid: process.pid,
+    pid,
     depth: 1,
-    startedAt: at,
-    endedAt: at,
+    startedAt: healthy.startedAt,
   });
   const root = rootRecord({ calls: 2, tasks: [member(damaged), member(healthy.taskHandle)] });
   storeRecord(root.rootHandle, root);
@@ -269,7 +270,12 @@ test('a root with a damaged task is reported and cancelled with its other tasks'
   const report = await handleSession({ action: 'root', root_handle: root.rootHandle }, tempDir);
   assert.deepEqual(
     report.structuredContent.tasks.map(task => task.state),
-    ['unreadable', 'completed'],
+    ['unreadable', 'interrupted'],
   );
-  assert.deepEqual(await cancelRootTasks(root.rootHandle), { ended: [damaged, healthy.taskHandle], running: [], interrupted: [] });
+  const cancelled = await cancelRootTasks(root.rootHandle);
+  const both = [damaged, healthy.taskHandle];
+  assert.deepEqual(
+    { ...cancelled, tasks: cancelled.tasks.map(task => task.taskHandle) },
+    { tasks: both, ended: [], running: [], interrupted: both },
+  );
 });

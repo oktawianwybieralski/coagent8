@@ -38,7 +38,7 @@ export type DelegateArguments = Omit<ToolArguments, 'scope'> & {
 
 /** The refusal of the removed delegated coordinator, naming what replaces it (#212). */
 export const COORDINATE_REMOVED =
-  'coordinate was removed: start the workers yourself with delegate and root_handle, follow them with session, and stop one with cancel.';
+  'coordinate was removed: start the workers yourself with delegate and root_handle, follow them with session, and stop one with session action cancel.';
 
 /** Scope entries and checks accepted at most. */
 const MAX_LIST_ENTRIES = 50;

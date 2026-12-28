@@ -1,5 +1,13 @@
 import type { ToolArguments, ToolProgress } from '../arguments.js';
-import { closeSession, assertSessionWorkspace, cancelSession, listSessions, getSession, sessionWorkspace } from '../../sessions/session.js';
+import {
+  closeSession,
+  assertSessionWorkspace,
+  cancelSession,
+  listSessions,
+  getSession,
+  sessionState,
+  sessionWorkspace,
+} from '../../sessions/session.js';
 import {
   cancelRootTasks,
   cancelTaskHandle,
@@ -31,11 +39,13 @@ import {
   presentedTaskRequest,
   readTask,
   readTaskState,
+  runningSessionTasks,
   forgetNativeSession,
   stripSessionTaskTexts,
 } from '../../sessions/tasks.js';
 import type { DelegationTask } from '../../sessions/task-record.js';
 import { isRootTaskActive, readRoot, rootGraceMinutes, rootNow, rootRunningMs, runningTasks } from '../../sessions/roots.js';
+import type { RootTask } from '../../sessions/root-record.js';
 import type { SessionRecord } from '../../sessions/types.js';
 import { handleSendTaskMessage, type SendTaskMessageOptions } from './task-message.js';
 
@@ -43,11 +53,11 @@ export type { SendTaskMessageOptions };
 
 export const sessionToolDefinition = {
   name: CANONICAL_TOOL_NAMES.SESSION,
-  description: 'List/history/close sessions; read task/root; send to task (may edit).',
+  description: 'List/history/close sessions; read task/root; send to task (may edit); cancel.',
   inputSchema: {
     type: 'object',
     properties: {
-      action: { type: 'string', enum: ['list', 'history', 'messages', 'close', 'task', 'root', 'send'] },
+      action: { type: 'string', enum: ['list', 'history', 'messages', 'close', 'task', 'root', 'send', 'cancel'] },
       task_handle: { type: 'string' },
       root_handle: { type: 'string' },
       mine: { type: 'boolean' },
@@ -66,7 +76,7 @@ export const sessionToolDefinition = {
 
 export const cancelToolDefinition = {
   name: CANONICAL_TOOL_NAMES.CANCEL,
-  description: 'Stop the running turn: interrupt if possible, then end the CLI.',
+  description: '[Deprecated: Use session with action="cancel" instead] Stop the running turn: interrupt if possible, then end the CLI.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -87,24 +97,23 @@ export function publicSessionRecord(record: SessionRecord): SessionRecord {
 }
 
 /**
- * Lists, pages history, closes sessions, reads tasks/roots, or sends a follow-up message to a
- * task.
+ * Lists, pages history, closes sessions, reads tasks/roots, sends a follow-up message to a
+ * task, or cancels.
  * @param args - Validated session-tool arguments.
- * @param workspace - Workspace resolved by the server; direct callers default from the argument/cwd.
+ * @param resolved - Workspace resolved by the server; direct callers default from the argument/cwd.
+ * Action `cancel` does not use it: a handle alone identifies what to stop.
  * @param sendOptions - Execution options (budget, consent prompts, client name) used by action `send`.
  */
-export async function handleSession(
-  args: ToolArguments,
-  workspace = resolveWorkspacePath(args?.workspace_path),
-  sendOptions: SendTaskMessageOptions = {},
-) {
+export async function handleSession(args: ToolArguments, resolved?: string, sendOptions: SendTaskMessageOptions = {}) {
   const action = args?.action;
-  if (!action || !['list', 'history', 'messages', 'close', 'task', 'root', 'send'].includes(action)) {
+  if (!action || !sessionToolDefinition.inputSchema.properties.action.enum.includes(action)) {
     throw new ToolError(
       'INPUT_LIMIT',
-      'Validation Error: action must be one of "list", "history", "messages", "close", "task", "root", "send".',
+      'Validation Error: action must be one of "list", "history", "messages", "close", "task", "root", "send", "cancel".',
     );
   }
+  if (action === 'cancel') return handleCancelSession(args);
+  const workspace = resolved ?? resolveWorkspacePath(args.workspace_path);
   if (action === 'send') {
     return handleSendTaskMessage(args as { task_handle?: unknown; message?: unknown; request_id?: unknown }, workspace, sendOptions);
   }
@@ -451,6 +460,14 @@ function formatTaskProgress(progress: TaskProgress): string {
   return lines.join('\n');
 }
 
+/**
+ * A task of a root as its record has it; a reservation has no record until its turn is about to start.
+ * @param entry - Its place in the root, none once the reservation was refunded.
+ */
+function rootTaskState(taskHandle: string, entry: RootTask | undefined) {
+  return readTaskState(taskHandle) ?? (entry && isRootTaskActive(entry) ? 'starting' : 'not_started');
+}
+
 /** What a root may use, what it used and how its tasks stand; a root has no state of acceptance. */
 function rootReport(handle: unknown) {
   if (typeof handle !== 'string' || !handle)
@@ -461,8 +478,7 @@ function rootReport(handle: unknown) {
     taskHandle: task.taskHandle,
     ...(task.parentTask ? { parentTask: task.parentTask } : {}),
     depth: task.depth,
-    // A reservation has no task record until its turn is about to start.
-    state: readTaskState(task.taskHandle) ?? (isRootTaskActive(task) ? 'starting' : 'not_started'),
+    state: rootTaskState(task.taskHandle, task),
   }));
   // On the root's timeline, so a clock set back does not shorten the report.
   const runningMinutes = rootRunningMs(root, rootNow(root)) / 60_000;
@@ -490,9 +506,22 @@ function rootReport(handle: unknown) {
   };
 }
 
+/** Tasks listed with their states in the answer of a root cancel. */
+const CANCEL_LISTED_TASKS = 30;
+
+/** A task that a cancel reached and its state afterwards. */
+export interface CancelledTask {
+  taskHandle: string;
+  state: ReturnType<typeof rootTaskState>;
+}
+
 /** Cancels a root and reports what its tasks did within the wait. */
 async function cancelRootHandle(rootHandle: string) {
-  const { ended, running, interrupted } = await cancelRootTasks(rootHandle);
+  const { tasks: reached, ended, running, interrupted } = await cancelRootTasks(rootHandle);
+  const tasks: CancelledTask[] = reached
+    .slice(0, CANCEL_LISTED_TASKS)
+    .map(({ taskHandle, entry }) => ({ taskHandle, state: rootTaskState(taskHandle, entry) }));
+  const omittedTasks = reached.length - tasks.length;
   const parts = [`Root ${rootHandle} is cancelled: ${ended.length} task(s) ended.`];
   if (running.length) parts.push(`Still stopping: ${running.join(', ')}; read the root again shortly.`);
   if (interrupted.length)
@@ -500,15 +529,44 @@ async function cancelRootHandle(rootHandle: string) {
       `Their server ended: on Linux and macOS their processes normally end within a minute, but one that started its own session may still run: ${interrupted.join(', ')}.`,
     );
   const message = parts.join(' ');
+  const lines = [`> CoAgent8: ${message}`, ...tasks.map(task => `- ${task.taskHandle}: ${task.state}`)];
+  if (omittedTasks) lines.push(`- and ${omittedTasks} more; read them with action root.`);
   return {
-    content: [{ type: 'text' as const, text: `> CoAgent8: ${message}` }],
-    structuredContent: { schemaVersion: 1, rootHandle, cancelled: true, ended, running, interrupted, message },
+    content: [{ type: 'text' as const, text: lines.join('\n') }],
+    structuredContent: {
+      schemaVersion: 1,
+      rootHandle,
+      cancelled: true,
+      ended,
+      running,
+      interrupted,
+      tasks,
+      omittedTasks,
+      message,
+    },
   };
+}
+
+/**
+ * What a cancel may claim: a task that ended in another state before the cancel took effect was not
+ * cancelled, whatever the request reached.
+ */
+function observedCancel(result: { cancelled: boolean; message: string }, subject: string, tasks: CancelledTask[]) {
+  const endedOtherwise =
+    result.cancelled &&
+    tasks.length > 0 &&
+    tasks.every(({ state }) => state !== 'running' && state !== 'cancelled' && state !== 'unreadable');
+  if (!endedOtherwise) return result;
+  const ends = tasks.map(({ taskHandle, state }) => `${taskHandle} ended as ${state}`).join(', ');
+  return { cancelled: false, message: `${subject} was not cancelled: ${ends}.` };
 }
 
 /**
  * Cancels the active turn of a session or running background task owned by this CoAgent8 server
  * process (`activePid`), cancels a root, or reclaims a stale turn lease from a dead server process.
+ * The answer gives states read afterwards, a root cancel for 30 tasks at most; one can still be `running`.
+ * @throws Only for a cancel that was refused, or whose state cannot be read or written; an end that
+ * was not observed within the wait is an answer.
  */
 export async function handleCancelSession(args: {
   session_handle?: string;
@@ -516,61 +574,70 @@ export async function handleCancelSession(args: {
   root_handle?: string;
   workspace_path?: string;
 }) {
+  // For a direct caller an empty string is a handle that was not passed; MCP refuses it before this.
   const handles = [args?.session_handle, args?.task_handle, args?.root_handle].filter(Boolean);
-  if (handles.length > 1) {
-    throw new ToolError(
-      'INPUT_LIMIT',
-      args?.root_handle && args?.session_handle && !args?.task_handle
-        ? 'Validation Error: pass session_handle or root_handle, not both.'
-        : 'Validation Error: pass session_handle, task_handle or root_handle, not more than one.',
-    );
+  if (handles.length !== 1 || typeof handles[0] !== 'string') {
+    throw new ToolError('INPUT_LIMIT', 'Validation Error: pass exactly one of task_handle, session_handle or root_handle.');
   }
-  if (args?.root_handle) {
-    return cancelRootHandle(args.root_handle);
-  }
-  if (args?.task_handle !== undefined) {
-    if (typeof args.task_handle !== 'string' || !args.task_handle) {
-      throw new ToolError('INPUT_LIMIT', 'Validation Error: task_handle must be a non-empty string.');
-    }
-    const workspace = args.workspace_path ? resolveWorkspacePath(args.workspace_path) : undefined;
-    const result = await cancelTaskHandle(args.task_handle, workspace);
+  if (args.root_handle) return cancelRootHandle(args.root_handle);
+  const workspace = args.workspace_path ? resolveWorkspacePath(args.workspace_path) : undefined;
+  if (args.task_handle) {
+    const taskHandle = args.task_handle;
+    const requested = await cancelTaskHandle(taskHandle, workspace);
+    const state = readTaskState(taskHandle);
+    const result = observedCancel(requested, `Task '${taskHandle}'`, state ? [{ taskHandle, state }] : []);
     return {
-      content: [{ type: 'text' as const, text: `> CoAgent8: ${result.message}` }],
+      content: [{ type: 'text' as const, text: `> CoAgent8: ${result.message}${state ? `\nState: ${state}` : ''}` }],
       structuredContent: {
         schemaVersion: 1,
-        taskHandle: args.task_handle,
+        taskHandle,
         cancelled: result.cancelled,
+        ...(state ? { state } : {}),
         message: result.message,
       },
     };
   }
-  if (!args?.session_handle || typeof args.session_handle !== 'string') {
-    throw new ToolError('INPUT_LIMIT', 'Validation Error: session_handle is required and must be a string.');
-  }
-  const workspace = args.workspace_path ? resolveWorkspacePath(args.workspace_path) : undefined;
+  const sessionHandle = args.session_handle!;
   // Looked up before the cancel, so a delegation that ends during it still reports its outcome.
-  const awaitDelegation = captureDelegation(args.session_handle);
+  const awaitDelegation = captureDelegation(sessionHandle);
   // Before anything acts on it: a wrong workspace must stop nothing.
-  if (workspace) assertSessionWorkspace(args.session_handle, workspace);
-  const result = await cancelSession(args.session_handle, workspace);
+  if (workspace) assertSessionWorkspace(sessionHandle, workspace);
+  // The task of this server is known from the capture: its record can turn final before the list is read.
+  // The list adds a task of another server, which runs on while its session is idle between two turns.
+  const own = awaitDelegation.taskHandle;
+  const taskHandles = new Set([...(own ? [own] : []), ...(await runningSessionTasks(sessionHandle))]);
+  const requested = await cancelSession(sessionHandle, workspace);
   // A delegation's task turns final after its evidence and release: wait, so a read that follows
   // does not report the worker as running (#136).
   // Also when no turn was running any more: the delegation may still be storing its final state.
-  const settled = await awaitDelegation();
-  if (settled === 'pending') result.message += ' The delegation has not stored its final state yet; read its task again shortly.';
+  // A wait that ran out covered the delegation too: only look whether it has ended.
+  const settled = await awaitDelegation(requested.timedOut ? 0 : undefined);
+  // Every state is read here, once: what ran on through a wait can have ended in a later one.
+  const state = sessionState(sessionHandle);
+  const tasks: CancelledTask[] = [...taskHandles].map(taskHandle => ({ taskHandle, state: readTaskState(taskHandle) ?? 'unreadable' }));
+  // The end can be stored just after the look at the delegation: the state read last decides.
+  const ownState = tasks.find(task => task.taskHandle === own)?.state;
+  const isPending = settled === 'pending' && (ownState === 'running' || ownState === 'unreadable');
+  // Without a readable session only the end of its delegation tells that of the turn.
+  const hasTurnEnded = !requested.timedOut || (state ? state !== 'running' : Boolean(own) && !isPending);
+  if (requested.timedOut && hasTurnEnded) {
+    requested.message = `Session '${sessionHandle}' ${isPending ? 'cancellation requested' : 'execution cancelled'}.`;
+  }
+  const result = hasTurnEnded ? observedCancel(requested, `Session '${sessionHandle}'`, tasks) : requested;
+  if (isPending) result.message += ' The delegation has not stored its final state yet; read its task again shortly.';
   if (settled === 'unstored')
     result.message += ' The delegation ended, but its final state could not be stored: check the work tree with git status.';
+  const lines = [`> CoAgent8: ${result.message}`];
+  if (state) lines.push(`Session state: ${state}`);
+  lines.push(...tasks.map(task => `- ${task.taskHandle}: ${task.state}`));
   return {
-    content: [
-      {
-        type: 'text' as const,
-        text: `> CoAgent8: ${result.message}`,
-      },
-    ],
+    content: [{ type: 'text' as const, text: lines.join('\n') }],
     structuredContent: {
       schemaVersion: 1,
-      sessionHandle: args.session_handle,
+      sessionHandle,
       cancelled: result.cancelled,
+      ...(state ? { state } : {}),
+      tasks,
       message: result.message,
     },
   };
@@ -646,7 +713,7 @@ export async function handleCloseSession(args: ToolArguments, workspace = resolv
     }
   }
   return {
-    content: [{ type: 'text', text }],
+    content: [{ type: 'text', text: failed ? `Error [HISTORY_ERROR]: ${text}` : text }],
     ...(failed ? { isError: true } : {}),
   };
 }

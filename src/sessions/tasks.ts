@@ -341,6 +341,14 @@ export function findReviewTask(sessionHandle: string, workspace: string, matches
     .at(-1);
 }
 
+/** The handles of the tasks that run in a session, so a cancel of the session can report how they ended. */
+export async function runningSessionTasks(sessionHandle: string): Promise<string[]> {
+  await openState();
+  return shownTasks({ sessionHandle })
+    .filter(task => task.sessionHandle === sessionHandle && task.state === 'running')
+    .map(task => task.taskHandle);
+}
+
 /**
  * The finished task records of one CLI session, over all its session records, the one that ended last
  * at the end (#363). A record without a `nativeSessionId`, such as an interrupted task's, belongs to it
