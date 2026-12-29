@@ -21,22 +21,22 @@ import type { ExecutionRequest } from '../../execution/controller.js';
 import { sendToRunningTask, type TaskContinuation } from '../../execution/delegation.js';
 import { carriedInstructionsHash } from '../../execution/project-instructions.js';
 import { isRecordedProcessAlive } from '../../sessions/activity.js';
-import { againArguments, messageSession } from '../../sessions/continue-arguments.js';
+import { messageSession } from '../../sessions/continue-arguments.js';
 import { readRoot } from '../../sessions/roots.js';
 import { closeSession, continueNativeSession, getSession, unavailableSessionState } from '../../sessions/session.js';
 import {
   activeContinuationOf,
   claimTaskContinuation,
-  continuedRefusal,
+  continuedError,
   createTaskHandle,
   holdsTaskRequest,
   isRepeatedMessage,
   messageRequestKey,
-  namedSession,
   nativeSessionTasks,
   readTask,
   releaseTaskContinuation,
   taskMessageRefusal,
+  wayOn,
 } from '../../sessions/tasks.js';
 import type { DelegationTask } from '../../sessions/task-record.js';
 import type { SessionRecord } from '../../sessions/types.js';
@@ -249,11 +249,11 @@ export async function handleSendTaskMessage(
   if (repeated) return accepted(prev, 'queued');
 
   if (!holdsTaskRequest(prev)) {
-    // Only a session the CLI can resume still knows the request.
-    const again = againArguments(role, namedSession(prev), prev.sessionHandle);
+    const way = wayOn(prev);
+    const next = 'send' in way ? `Send to ${way.send} instead.` : `Call ${role} again with ${way.again}.`;
     throw new ToolError(
       'INPUT_LIMIT',
-      `The record of this ${role} task does not hold its request: an earlier CoAgent8 version wrote it, the request was too long to keep, or delete_history removed it. Call ${role} again with ${again}.`,
+      `The record of this ${role} task does not hold its request: an earlier CoAgent8 version wrote it, the request was too long to keep, or delete_history removed it. ${next}`,
     );
   }
 
@@ -263,7 +263,7 @@ export async function handleSendTaskMessage(
 
   const activeSuccessor = activeContinuationOf(prev);
   if (activeSuccessor && activeSuccessor !== idempotentHandle) {
-    throw new ToolError('SESSION_BUSY', continuedRefusal(prev.taskHandle, activeSuccessor));
+    throw continuedError(prev, activeSuccessor);
   }
 
   const { session: existingSession, resumedId, seeds: shouldSeed, refused } = messageSession(prev, verifiedWorkspace);

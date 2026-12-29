@@ -175,11 +175,6 @@ export function activeContinuationOf(task: DelegationTask, answers: ProcessAnswe
   return isClaimHolderAlive(task.continuedByPid, task.continuedByIdentity, answers) ? successor : undefined;
 }
 
-/** What a caller of a task that a later one continues is told: in a refused `send` and in the task's notice. */
-export function continuedRefusal(taskHandle: string, successor: string): string {
-  return `Task ${taskHandle} was already continued by ${successor}; send to ${successor} instead.`;
-}
-
 /** Whether the root of a task was cancelled, so nothing starts in it any more. */
 function isInCancelledRoot(task: DelegationTask): boolean {
   if (!task.rootHandle) return false;
@@ -191,19 +186,45 @@ function isInCancelledRoot(task: DelegationTask): boolean {
   }
 }
 
+/** How a caller goes on from a task: a message to the task `send`, else a new call with `again`. */
+export type WayOn = { send: string } | { again: string };
+
 /**
- * Whether `send` takes a message for this task, as far as its records tell: the advice to send one is given
- * only then. Reads the root, the successor and the session of the task, each by its handle.
+ * Every advice about a task is written from this answer, so that no text names a call that is refused. It
+ * follows the continuations of the task to the last one, reading single records by their handles.
  */
-export function takesMessage(task: DelegationTask, workspace: string): boolean {
-  if (!holdsTaskRequest(task) || isInCancelledRoot(task) || activeContinuationOf(task)) return false;
-  return task.state === 'running' || !messageSession(task, workspace).refused;
+export function wayOn(task: DelegationTask): WayOn {
+  // Nothing of a broken chain can be named: a cycle, or a successor that is damaged or gone.
+  const broken = { again: 'the full request' };
+  const seen = new Set([task.taskHandle]);
+  let last = task;
+  for (let next = activeContinuationOf(last); next; next = activeContinuationOf(last)) {
+    if (seen.has(next) || seen.size > MAX_TASK_MESSAGES) return broken;
+    seen.add(next);
+    let successor: DelegationTask | null;
+    try {
+      successor = readTask(next);
+    } catch {
+      return broken;
+    }
+    // A claim that is still held has its record in a moment; a new call would do the same work twice.
+    if (!successor) return last.continuedByPid === undefined ? broken : { send: next };
+    last = successor;
+  }
+  const cancelled = isInCancelledRoot(last);
+  // A running task takes a message itself, whatever its session record says by now.
+  if (!cancelled && holdsTaskRequest(last) && (last.state === 'running' || !messageSession(last, last.workspace).refused)) {
+    return { send: last.taskHandle };
+  }
+  const session = cancelled || !last.sessionHandle ? null : getSession(last.sessionHandle, { workspace: last.workspace });
+  return { again: againArguments(last.role ?? 'delegate', session, last.sessionHandle) };
 }
 
-/** The session record a new call can name to go on with a task; none under a cancelled root. */
-export function namedSession(task: DelegationTask) {
-  if (!task.sessionHandle || isInCancelledRoot(task)) return null;
-  return getSession(task.sessionHandle, { workspace: task.workspace });
+/** The refusal of a message to a task that `successor` continues; its notices say the same words. */
+export function continuedError(task: DelegationTask, successor: string): ToolError {
+  const way = wayOn(task);
+  const next = 'send' in way ? `send to ${way.send}` : `call ${task.role ?? 'delegate'} again with ${way.again}`;
+  return new ToolError('SESSION_BUSY', `Task ${task.taskHandle} was already continued by ${successor}; ${next} instead.`);
 }
 
 /**
@@ -283,15 +304,15 @@ export async function writeTask(task: DelegationTask): Promise<void> {
  * or has an active or confirmed continuation.
  */
 export async function claimTaskContinuation(taskHandle: string, successorHandle: string): Promise<DelegationTask> {
-  const claim = (current: DelegationTask | null, answers: ProcessAnswers): RecordChange<DelegationTask, DelegationTask> => {
+  type Claim = { record: DelegationTask; continued?: string };
+  const claim = (current: DelegationTask | null, answers: ProcessAnswers): RecordChange<DelegationTask, Claim> => {
     if (!current) throw new ToolError('SESSION_INVALID', `No task ${taskHandle.slice(0, 80)}.`);
     if (current.state === 'running') {
       throw new ToolError('SESSION_BUSY', `Task ${taskHandle} is still running; wait for it to finish before continuing it.`);
     }
     const existing = activeContinuationOf(current, answers);
-    if (existing) {
-      throw new ToolError('SESSION_BUSY', continuedRefusal(taskHandle, existing));
-    }
+    // Refused after the change: the words of the refusal read other records.
+    if (existing) return { result: { record: current, continued: existing } };
     const identity = ownProcessIdentity();
     const { continuedByPid: _oldPid, continuedByIdentity: _oldIdentity, ...base } = current;
     const updated: DelegationTask = {
@@ -300,9 +321,11 @@ export async function claimTaskContinuation(taskHandle: string, successorHandle:
       continuedByPid: process.pid,
       ...(identity ? { continuedByIdentity: identity } : {}),
     };
-    return { write: updated, result: updated, stored: () => activeContinuationClaims.set(taskHandle, successorHandle) };
+    return { write: updated, result: { record: updated }, stored: () => activeContinuationClaims.set(taskHandle, successorHandle) };
   };
-  return updateTask(taskHandle, claim, activeContinuationOf);
+  const { record, continued } = await updateTask(taskHandle, claim, activeContinuationOf);
+  if (continued) throw continuedError(record, continued);
+  return record;
 }
 
 /**
@@ -366,12 +389,16 @@ function findLatestFinishedTask(role: TaskRole, sessionHandle: string, workspace
   );
 }
 
-/** The latest finished review task of a session that holds its request and matches. */
-export function findReviewTask(sessionHandle: string, workspace: string, matches: (task: ListedTask) => boolean): ListedTask | undefined {
-  // Only a task that takes a message is named.
-  return finishedTasks('review', workspace, { sessionHandle })
-    .filter(task => task.role === 'review' && task.sessionHandle === sessionHandle && holdsTaskRequest(task) && matches(task))
-    .findLast(task => takesMessage(task, workspace));
+/** The task that takes a message about the latest finished review of a session that matches, if one does. */
+export function findReviewTask(sessionHandle: string, workspace: string, matches: (task: ListedTask) => boolean): string | undefined {
+  const matching = finishedTasks('review', workspace, { sessionHandle }).filter(
+    task => task.role === 'review' && task.sessionHandle === sessionHandle && holdsTaskRequest(task) && matches(task),
+  );
+  for (const task of matching.reverse()) {
+    const way = wayOn(task);
+    if ('send' in way) return way.send;
+  }
+  return undefined;
 }
 
 /** The handles of the tasks that run in a session, so a cancel of the session can report how they ended. */
@@ -809,18 +836,16 @@ export function finishedTaskText(task: DelegationTask): string {
     queuedCount > 0
       ? ` ${queuedCount} accepted ${queuedCount === 1 ? 'message was' : 'messages were'} not delivered before the server ended.`
       : '';
-  const sends = takesMessage(task, task.workspace);
-  const send = `continue with session (action "send", task_handle=${task.taskHandle})`;
-  const successor = sends ? undefined : activeContinuationOf(task);
+  const way = wayOn(task);
+  const successor = activeContinuationOf(task);
+  const send = !successor && 'send' in way ? `continue with session (action "send", task_handle=${way.send})` : '';
   let instead = '';
-  if (successor) instead = ` ${continuedRefusal(task.taskHandle, successor)}`;
-  else if (!sends && holdsTaskRequest(task)) {
-    instead = ` To continue, call ${task.role ?? 'delegate'} again with ${againArguments(task.role ?? 'delegate', namedSession(task), task.sessionHandle)}.`;
-  }
+  if (successor) instead = ` ${continuedError(task, successor).message}`;
+  else if ('again' in way) instead = ` To continue, call ${task.role ?? 'delegate'} again with ${way.again}.`;
   const warning =
     kind === 'delegation'
-      ? `The server ended before this delegation finished. On Linux and macOS its processes normally end within a minute, but one that started its own session may still be running: check them, then inspect the work tree with git status before you edit${sends ? ` or ${send}` : ''}.${instead}${queuedNote}`
-      : `The server ended before this ${kind} finished. On Linux and macOS its processes normally end within a minute, but one that started its own session may still be running: check them before you ${sends ? send : 'retry'}.${instead}${queuedNote}`;
+      ? `The server ended before this delegation finished. On Linux and macOS its processes normally end within a minute, but one that started its own session may still be running: check them, then inspect the work tree with git status before you edit${send ? ` or ${send}` : ''}.${instead}${queuedNote}`
+      : `The server ended before this ${kind} finished. On Linux and macOS its processes normally end within a minute, but one that started its own session may still be running: check them before you ${send || 'retry'}.${instead}${queuedNote}`;
   return task.result ? `${warning}\n\nStored before the server ended, not final:\n\n${task.result.text}` : warning;
 }
 
@@ -848,8 +873,7 @@ export function presentedTaskRequest(task: Pick<DelegationTask, 'scope' | 'check
 
 /**
  * What a caller is told of a task that stopped at its provider's limit (#262, #330): when the
- * limit resets, and how to continue: by a message when the task takes one, to its successor when it was
- * continued, else by a call that names what the session still knows (#505). Reads single records by handle.
+ * limit resets, and how to continue ({@link wayOn}).
  * @param task - A `rate_limited` record.
  */
 export function rateLimitedNotice(task: DelegationTask): string {
@@ -858,16 +882,13 @@ export function rateLimitedNotice(task: DelegationTask): string {
   const kept = isDelegate
     ? 'The work done so far is kept in the workspace: inspect it with git status and git diff.'
     : `The ${tool} turn was told to leave the workspace unchanged, but nothing enforces that: check git status.`;
-  const sends = takesMessage(task, task.workspace);
-  const successor = !sends && holdsTaskRequest(task) && !isInCancelledRoot(task) ? activeContinuationOf(task) : undefined;
+  const way = wayOn(task);
+  const successor = activeContinuationOf(task);
   let next: string;
-  if (successor) next = continuedRefusal(task.taskHandle, successor);
-  else if (sends) {
-    next = `To continue after it resets without restating the task, call session with action "send", task_handle=${task.taskHandle} and a short message such as "continue"; or choose another backend for a new ${tool} call.`;
-  } else {
-    const again = againArguments(task.role ?? 'delegate', namedSession(task), task.sessionHandle);
-    next = `To continue after it resets, call ${tool} again with ${again}; or choose another backend for a new session.`;
-  }
+  if (successor) next = continuedError(task, successor).message;
+  else if ('send' in way) {
+    next = `To continue after it resets without restating the task, call session with action "send", task_handle=${way.send} and a short message such as "continue"; or choose another backend for a new ${tool} call.`;
+  } else next = `To continue after it resets, call ${tool} again with ${way.again}; or choose another backend for a new session.`;
   const lines = [
     "The turn stopped at the provider's limit (RATE_LIMITED); it is not resumed automatically.",
     kept,
@@ -878,7 +899,7 @@ export function rateLimitedNotice(task: DelegationTask): string {
     const { scope, checksCount } = presentedTaskRequest(task);
     lines.push(
       `Original scope: ${scope?.length ? scope.join(', ') : 'the whole workspace'}.`,
-      `Original checks: ${checksCount ? `${checksCount}${sends || successor ? ' (kept by session send)' : ''}` : 'none'}.`,
+      `Original checks: ${checksCount ? `${checksCount}${'send' in way ? ' (kept by session send)' : ''}` : 'none'}.`,
     );
   }
   return lines.join('\n');

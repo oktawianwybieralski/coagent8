@@ -307,3 +307,11 @@ test('the notice of a continued task names its successor in the words of the ref
   assert.ok(interrupted.includes(`before you edit. Task ${task.taskHandle} was already continued by ${successor}; send to`), interrupted);
   assert.doesNotMatch(interrupted, /action "send"/);
 });
+
+test('a successor whose record is not written yet is named while its claim is held', async () => {
+  const task = await runTask(limited(), { taskMetadata: { originalTask: 'Add a file' } });
+  const successor = createTaskHandle();
+  await claimTaskContinuation(task.taskHandle, successor);
+  const claimed = readTask(task.taskHandle);
+  assert.equal(wayOn(claimed), `Task ${task.taskHandle} was already continued by ${successor}; send to ${successor} instead.`);
+});

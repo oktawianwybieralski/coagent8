@@ -10,7 +10,7 @@ import { sessionContinuation } from '../../sessions/continue-arguments.js';
 import type { DelegationTask } from '../../sessions/task-record.js';
 import { findRootOfSession } from '../../sessions/roots.js';
 import { getSession, unavailableSessionState } from '../../sessions/session.js';
-import { endNotesPath, isTaskFinished, readTask, takesMessage } from '../../sessions/tasks.js';
+import { endNotesPath, isTaskFinished, readTask, wayOn } from '../../sessions/tasks.js';
 import { canonicalPath } from '../../workspace/identity.js';
 import { formatExecutionResult, TIMEOUT_BOUND_LABELS } from '../result.js';
 
@@ -71,8 +71,8 @@ export function assertSessionTakesMode(mode: ExecutionMode, role: TaskRole, sess
   const taskRole = task ? (task.role ?? 'delegate') : role;
   // Only delegate continues a session of delegate, and it continues no other.
   const tool = (taskRole === 'delegate') === (role === 'delegate') ? role : taskRole;
-  const send =
-    task && takesMessage(task, workspace) ? `, or call session with action "send", task_handle=${task.taskHandle} and a message` : '';
+  const way = task ? wayOn(task) : undefined;
+  const send = way && 'send' in way ? `, or call session with action "send", task_handle=${way.send} and a message` : '';
   if (root.state === 'cancelled') {
     throw new ToolError(
       'ABORTED',

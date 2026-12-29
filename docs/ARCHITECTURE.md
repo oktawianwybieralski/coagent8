@@ -2308,12 +2308,16 @@ when the provider's error gives the reset as a field, an absolute time or a rela
 form counted from the error, `resumeAfter`. A `rate_limited` task's session stays alive until
 `resumeAfter` (bounded to at most 8 days past `lastUsedAt`) plus the normal 2-hour idle lifetime,
 both on read and in the expiration sweep, and `resumeAfter` is preserved if a later start fails
-before the backend turn runs. The task text says when the limit resets and to continue the
-task with `session` (`action: "send"` and `task_handle`) when its record holds the request and a
-session can take it, to the successor when the task was continued (in the words of the refused `send`),
-otherwise to call the tool again with what that session still knows, or to choose another backend;
-nothing resumes it automatically. No notice and no refusal names a message or a session under a
-cancelled root (`takesMessage`, `namedSession`).
+before the backend turn runs. The task text says when the limit resets and how to continue, or to
+choose another backend; nothing resumes it automatically.
+
+Every advice about a task (the rate-limit and interrupted notices, the refused `send`, the refusal of a
+synchronous call and the answer of a repeated review) is written from one answer, `wayOn`
+(`src/sessions/tasks.ts`): a message to the task or to the last of its continuations, else a new call
+that names only what a session still knows. It follows the continuations by handle, at most
+`MAX_TASK_MESSAGES` of them; a cycle or a successor that is damaged or gone gives a call with the full
+request, and a successor whose claim is held but not yet recorded is named. Nothing under a cancelled
+root is named. A refused `send` still says by which task it was continued.
 
 `session` with `action: "send"` accepts running and ended tasks of every role. A
 `consult` or `review` record without its request (written before #477, too long to keep, or stripped by
@@ -2436,8 +2440,8 @@ form, check or turn, naming the calls that go on there (`assertSessionTakesMode`
 that a call of the role cannot go on in at all (closed, invalidated, expired, or without the CLI's
 own session, where only a `review` goes on) is refused there with `SESSION_INVALID`, naming a call
 without `session_handle` and, when the task still takes one, the message: the refusal of the turn
-itself would come after the consent form. `send`, this refusal and the rate-limit notice decide what a
-session can still do in one place (`sessions/continue-arguments.ts`).
+itself would come after the consent form. What a session can still do is decided in
+`sessions/continue-arguments.ts`.
 
 **Writer ownership.** A scope becomes a claim: repository-relative paths, following the
 symbolic links that exist at the start, refused when they leave the repository or enter

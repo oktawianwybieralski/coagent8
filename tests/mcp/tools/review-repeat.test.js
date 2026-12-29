@@ -1061,6 +1061,10 @@ test('pre-#307 lastReview without reasoningEffort never matches a new review req
 /** A finished review task, which an unchanged repeat names. */
 async function reviewTaskOf(repo) {
   const { taskHandle } = (await handleReview('review', { mode: 'async' }, repo, null, null, approve)).structuredContent;
+  return finished(taskHandle);
+}
+
+async function finished(taskHandle) {
   const deadline = Date.now() + 30_000;
   while (readTask(taskHandle).state === 'running') {
     assert.ok(Date.now() < deadline, 'the task finished in time');
@@ -1070,27 +1074,34 @@ async function reviewTaskOf(repo) {
 }
 
 const repeatedAnswer = async repo => readResult(await handleReview('review', { mode: 'sync' }, repo, null, null, approve)).answer;
+const namedIn = answer => /action "send", task_handle=(task_\w+)/.exec(answer)?.[1];
 
-for (const [state, change] of [
-  [
-    'was continued',
-    async task => {
-      const successor = createTaskHandle();
-      await writeTask({ ...task, taskHandle: successor, continues: task.taskHandle, review: undefined });
-      await claimTaskContinuation(task.taskHandle, successor);
-    },
-  ],
-  ['has a cancelled root', task => handleCancelSession({ root_handle: task.rootHandle })],
-]) {
-  test(`an unchanged repeat names no task for a message once that task ${state}`, async () => {
-    const { repo } = fixtureRepo(`named-${state.replaceAll(' ', '-')}`);
-    installReviewers();
-    await saveConfig({ defaultBackend: 'agy', rootLimits: {}, routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
-    const task = await reviewTaskOf(repo);
-    assert.ok((await repeatedAnswer(repo)).includes(`action "send", task_handle=${task.taskHandle}`));
-    await change(task);
-    const answer = await repeatedAnswer(repo);
-    assert.match(answer, /^No model turn/);
-    assert.doesNotMatch(answer, /action "send"/);
-  });
+/** A repo with one finished review task, which an unchanged repeat names. */
+async function namedReview(name) {
+  const { repo } = fixtureRepo(name);
+  installReviewers();
+  await saveConfig({ defaultBackend: 'agy', rootLimits: {}, routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+  const task = await reviewTaskOf(repo);
+  assert.equal(namedIn(await repeatedAnswer(repo)), task.taskHandle);
+  return { repo, task };
 }
+
+test('an unchanged repeat names the successor of a continued task, which takes the message', async () => {
+  const { repo, task } = await namedReview('named-continued');
+  // A successor that left the session's review as it was: a real round would be reviewed anew by the repeat.
+  const successor = createTaskHandle();
+  await writeTask({ ...task, taskHandle: successor, continues: task.taskHandle, review: undefined });
+  await claimTaskContinuation(task.taskHandle, successor);
+  const named = namedIn(await repeatedAnswer(repo));
+  assert.equal(named, successor);
+  const sent = await handleSession({ action: 'send', task_handle: named, message: 'Go on' }, repo, approve);
+  await finished(sent.structuredContent.taskHandle);
+});
+
+test('an unchanged repeat names no task for a message once its root was cancelled', async () => {
+  const { repo, task } = await namedReview('named-cancelled');
+  await handleCancelSession({ root_handle: task.rootHandle });
+  const answer = await repeatedAnswer(repo);
+  assert.match(answer, /^No model turn/);
+  assert.equal(namedIn(answer), undefined);
+});

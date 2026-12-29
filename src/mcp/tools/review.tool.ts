@@ -652,7 +652,7 @@ function withRepeatedTask(outcome: TaskExecutionResult, workspace: string, snaps
       Boolean(review?.judgedWhole) && review?.snapshot === snapshot && formatLoopReviewTask(originalTask, messages) === instructions,
   );
   if (!task) return outcome;
-  const output = `${outcome.result.output} To ask more about it, call session with action "send", task_handle=${task.taskHandle} and a message: that starts a new round, which gets its P1 and P2 findings.`;
+  const output = `${outcome.result.output} To ask more about it, call session with action "send", task_handle=${task} and a message: that starts a new round, which gets its P1 and P2 findings.`;
   return { ...outcome, result: { ...outcome.result, output } };
 }
 

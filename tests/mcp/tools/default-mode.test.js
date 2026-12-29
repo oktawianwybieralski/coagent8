@@ -28,8 +28,8 @@ const { stopActiveDelegations } = require('../../../src/execution/delegation.ts'
 const { continueArguments } = require('../../../src/sessions/continue-arguments.ts');
 const { findRootOfTask, readRoot, reserveRootCall } = require('../../../src/sessions/roots.ts');
 const { closeSession, createSession, updateSession } = require('../../../src/sessions/session.ts');
-const { storeRecord, storedRecord } = require('../../helpers/records.cjs');
-const { finishedTaskText, readTask, stripSessionTaskTexts } = require('../../../src/sessions/tasks.ts');
+const { removeRecord, storeRecord, storedRecord } = require('../../helpers/records.cjs');
+const { endNotesPath, finishedTaskText, readTask, stripSessionTaskTexts } = require('../../../src/sessions/tasks.ts');
 
 const BASE = {
   defaultBackend: 'codex',
@@ -339,9 +339,12 @@ for (const role of ROLES) {
       assert.equal(called.sessionHandle === sessionHandle, goesOn);
       assert.equal((await finishedTask(called.taskHandle)).state, 'completed');
 
-      // A message that started a new session leaves the old task continued, so it takes no other.
+      // A message that started a new session leaves the old task continued: its successor takes the next one.
       if (!goesOn && sent.sessionHandle !== sessionHandle && state !== 'expired') {
-        assert.doesNotMatch(await refusal(connected, role, sync, repo, refused), /send/);
+        const again = await refusal(connected, role, sync, repo, refused);
+        assert.ok(again.includes(`action "send", task_handle=${sent.taskHandle} and a message`), again);
+        const next = started(await call('session', { action: 'send', task_handle: sent.taskHandle, message: 'Go on' }, repo));
+        assert.equal((await finishedTask(next.taskHandle)).state, 'completed');
       }
     });
   }
@@ -461,6 +464,88 @@ for (const role of ROLES) {
     // The turn does not end by itself.
     await call('session', { action: 'cancel', task_handle: running.taskHandle }, repo);
     await finishedTask(running.taskHandle);
+  });
+}
+
+/** A rate-limited task and its continuations, `length` tasks in all, each started by a message to the one before. */
+async function chainOf(t, role, length) {
+  const connected = await connect(t);
+  const { call } = connected;
+  const repo = fixtureRepo();
+  const send = taskHandle => call('session', { action: 'send', task_handle: taskHandle, message: 'Go on' }, repo);
+  const first = await withEnvironment(ENDINGS.codex.rate_limited, async () =>
+    finishedTask(started(await call(role, REQUESTS[role], repo)).taskHandle),
+  );
+  const tasks = [first];
+  while (tasks.length < length) tasks.push(await finishedTask(started(await send(tasks.at(-1).taskHandle)).taskHandle));
+  return { ...connected, repo, send, tasks };
+}
+
+const continuedBy = (task, successor, next) => `Task ${task.taskHandle} was already continued by ${successor.taskHandle}; ${next} instead.`;
+
+/** The notice of a task and the refusal of a message to it, which have to name the same way on. */
+async function adviceOf(send, { taskHandle }) {
+  const refused = await send(taskHandle);
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /^Error \[SESSION_BUSY\]/);
+  return [finishedTaskText(readTask(taskHandle)), refused.content[0].text];
+}
+
+/** Takes the named call: a new one that brings the full request and no session. */
+async function assertNewCallNamed({ call, send, repo }, role, task, successor) {
+  for (const text of await adviceOf(send, task)) {
+    assert.ok(text.includes(continuedBy(task, successor, `call ${role} again with the full request`)), text);
+  }
+  const next = started(await call(role, REQUESTS[role], repo));
+  assert.equal((await finishedTask(next.taskHandle)).state, 'completed');
+}
+
+for (const role of ROLES) {
+  test(`every text about a ${role} continued twice names the last task, which takes the message`, async t => {
+    const { send, tasks } = await chainOf(t, role, 3);
+    const [a, b, c] = tasks;
+    for (const text of await adviceOf(send, a)) {
+      assert.ok(text.includes(continuedBy(a, b, `send to ${c.taskHandle}`)), text);
+    }
+    assert.equal((await finishedTask(started(await send(c.taskHandle)).taskHandle)).state, 'completed');
+  });
+}
+
+test('a chain whose last task has a closed session and no task text names a new call', async t => {
+  const chain = await chainOf(t, 'delegate', 2);
+  const [a, b] = chain.tasks;
+  const { originalTask: _text, ...record } = storedRecord(b.taskHandle);
+  storeRecord(b.taskHandle, record);
+  await closeSession(b.sessionHandle);
+  await assertNewCallNamed(chain, 'delegate', a, b);
+});
+
+test('an interrupted task under a cancelled root names a new call, not its successor', async t => {
+  const chain = await chainOf(t, 'consult', 2);
+  const [a, b] = chain.tasks;
+  await chain.call('session', { action: 'cancel', root_handle: a.rootHandle }, chain.repo);
+  const interrupted = finishedTaskText({ ...readTask(a.taskHandle), state: 'interrupted' });
+  assert.ok(interrupted.includes(continuedBy(a, b, 'call consult again with the full request')), interrupted);
+  await assertNewCallNamed(chain, 'consult', a, b);
+});
+
+test('continuations of damaged records that form a cycle end in a new call', async t => {
+  const chain = await chainOf(t, 'consult', 2);
+  const [a, b] = chain.tasks;
+  storeRecord(b.taskHandle, { ...storedRecord(b.taskHandle), continuedBy: a.taskHandle });
+  await assertNewCallNamed(chain, 'consult', a, b);
+});
+
+for (const [state, damage] of [
+  ['damaged', handle => storeRecord(handle, 'damaged')],
+  ['gone', handle => removeRecord(handle)],
+]) {
+  test(`a successor that is ${state} leaves a new call`, async t => {
+    const chain = await chainOf(t, 'consult', 2);
+    const [a, b] = chain.tasks;
+    damage(b.taskHandle);
+    fs.rmSync(path.join(endNotesPath(), `${b.taskHandle}.json`), { force: true });
+    await assertNewCallNamed(chain, 'consult', a, b);
   });
 }
 
