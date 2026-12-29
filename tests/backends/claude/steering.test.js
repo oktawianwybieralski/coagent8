@@ -2,6 +2,9 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createClaudeStreamCollector } = require('../../../src/backends/claude/collector.ts');
 const { createClaudeSteering } = require('../../../src/backends/claude/steering.ts');
 
 const CAPABILITIES = ['interrupt_cancel_queued_v1'];
@@ -19,7 +22,7 @@ function running({ capabilities = CAPABILITIES, startWaitMs, open = true } = {})
   return { ...steering, sent, seen, steer: steer && (text => steer(text, () => seen.delivered.push(text))) };
 }
 
-test('a message is delivered once, by its replay or by the result that lists it', async () => {
+test('a message is delivered once, by its replay and not by a result that lists it', async () => {
   const turn = running();
   assert.equal(await turn.steer('one'), true);
   assert.equal(await turn.steer('two'), true);
@@ -30,7 +33,7 @@ test('a message is delivered once, by its replay or by the result that lists it'
   turn.events.replayed('00000000-0000-4000-8000-000000000000');
   assert.deepEqual(turn.seen.delivered, ['one']);
   turn.events.turnEnded([turn.promptUuid, one, two]);
-  assert.deepEqual(turn.seen.delivered, ['one', 'two']);
+  assert.deepEqual(turn.seen.delivered, ['one'], 'the CLI lists a message it did not take, too');
   assert.equal(turn.isWaiting(), false);
   assert.equal(turn.events.hasUnanswered([turn.promptUuid, one, two]), false);
 });
@@ -62,4 +65,75 @@ test('nothing is accepted after an interrupt, on a closed input or without the c
   assert.deepEqual(turn.seen.delivered, []);
   assert.equal(await running({ open: false }).steer('closed'), false);
   assert.equal(running({ capabilities: [] }).steer, undefined);
+});
+
+test('a message heard in one turn may be listed by a later result, and nothing waits for that', async () => {
+  const events = fs
+    .readFileSync(path.join(__dirname, '../../fixtures/claude-cli/recordings/steered-late.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map(JSON.parse);
+  const delivered = [];
+  let steer;
+  const steering = createClaudeSteering({ onSteerable: given => (steer = given), onIdle() {} });
+  const sent = [];
+  steering.open({ send: value => sent.push(value) > 0, close() {} });
+  const collector = createClaudeStreamCollector({
+    expectedSessionId: events[0].session_id,
+    allowedTools: events.find(event => event.subtype === 'init').tools,
+    messages: steering.events,
+  });
+  const [prompt, added] = events.filter(event => event.isReplay).map(event => event.uuid);
+  const line = event =>
+    collector.line(
+      JSON.stringify(event)
+        .replaceAll(prompt, steering.promptUuid)
+        .replaceAll(added, sent[0]?.uuid ?? added),
+    );
+  const first = events.findIndex(event => event.type === 'result');
+  for (const event of events.slice(0, first)) {
+    line(event);
+    if (steer && !sent.length) await steer('added', () => delivered.push('added'));
+  }
+  line(events.find(event => event.uuid === added));
+  line(events[first]);
+  assert.deepEqual(delivered, ['added']);
+  assert.equal(steering.isWaiting(), false, 'the model has it, so stdin may close');
+  for (const event of events.slice(first + 1)) line(event);
+  assert.equal(collector.snapshot().output, 'FIRST ANSWER\n\nSECOND ANSWER');
+  assert.deepEqual(delivered, ['added']);
+  assert.throws(() => line(events.findLast(event => event.type === 'result')), { code: 'PROTOCOL_ERROR' });
+});
+
+test('a turn that starts at the end of the wait keeps the input open, one that starts later is still followed', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const late of [false, true]) {
+    const turn = running({ startWaitMs: 100 });
+    await turn.steer('late');
+    const { uuid } = turn.sent[0];
+    turn.events.turnEnded([turn.promptUuid]);
+    t.mock.timers.tick(late ? 100 : 99);
+    turn.events.turnStarted(CAPABILITIES);
+    t.mock.timers.tick(1000);
+    assert.equal(turn.seen.idle, late ? 1 : 0);
+    assert.equal(turn.isWaiting(), true, 'a turn runs');
+    assert.equal(turn.hasPendingTurn(), true);
+    turn.events.replayed(uuid);
+    assert.equal(turn.isWaiting(), true);
+    turn.events.turnEnded([uuid]);
+    assert.deepEqual(turn.seen.delivered, ['late']);
+    assert.equal(turn.isWaiting(), false);
+    assert.equal(turn.hasPendingTurn(), false);
+  }
+});
+
+test('a message sent between turns waits for its start like any other', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const turn = running({ startWaitMs: 100 });
+  turn.events.turnEnded([turn.promptUuid]);
+  await turn.steer('between');
+  assert.equal(turn.isWaiting(), true);
+  t.mock.timers.tick(100);
+  assert.equal(turn.isWaiting(), false);
+  assert.equal(turn.seen.idle, 1);
 });

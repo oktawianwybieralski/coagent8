@@ -2339,20 +2339,26 @@ message the turn ended without taking waits as well.
 Claude Code takes a further user message on the open stream-json input
 (`src/backends/claude/steering.ts`); `delivery: "steered"` says that it was written there. It counts
 as delivered when the CLI repeats it under the client's `uuid` (`--replay-user-messages`, passed
-only for a turn that takes messages) or a `result` lists it in `user_message_uuids`. A message
-during a tool call is taken with the next model request and the turn keeps one `result`; one that
-arrives while the answer streams, or as the turn ends, gets a second `result` in the same process,
-which joins the answer and the usage like a notification's. That further `result` is accepted only
-when its `user_message_uuids` lists an added message that no earlier `result` listed; any other,
-such as a repeated one while a message waits, is a `PROTOCOL_ERROR`. Both are one adapter run and
-one call in the root, so `maxCalls` does not count the second. When the first `result` failed, the
-turn stays failed and keeps the later answer; each `result` is classified when it arrives, from the
-events of its own turn alone. An interrupt carries `cancel_queued`, since the CLI otherwise goes on
-with a waiting message; a resumed session does not hold a message dropped that way or by the end of
-the process, and does hold a repeated one. The CLI sends no replay and lists no uuid for a message
-that a `UserPromptSubmit` hook drops during a running turn: when no turn starts within 5 seconds
-after the `result`, stdin closes and the message waits for a turn of its own. Messages are sent with
-`client_composed`, so a leading `/` is no command and an `@path` is not expanded. There is no
+only for a turn that takes messages) and only then: a `result` also lists in `user_message_uuids` a
+message whose turn a hook blocked or (2.1.358) an interrupt ended before it began, which the
+conversation does not hold. A message during a tool call is taken with the next model request and
+the turn keeps one `result`; one that arrives while the answer streams, or as the turn ends, gets a
+second `result` in the same process, which joins the answer and the usage like a notification's.
+That further `result` is accepted only when its `user_message_uuids` lists an added message that no
+earlier `result` listed; any other, such as a repeated one while a message waits, is a
+`PROTOCOL_ERROR`. Both are one adapter run and one call in the root, so `maxCalls` does not count
+the second. When the first `result` failed, the turn stays failed and keeps the later answer; each
+`result` is classified when it arrives, from the events of its own turn alone. An interrupt carries
+`cancel_queued`, since the CLI otherwise goes on with a waiting message; a resumed session does not
+hold a message dropped that way or by the end of the process before its turn began, and does hold a
+repeated one, or one whose first model request was sent. The CLI sends no replay and lists no uuid
+for a message that a `UserPromptSubmit` hook drops during a running turn, so the wait for the turn
+of an unheard message ends 5 seconds after the `result`: stdin closes, and what the CLI did not take
+waits for a turn of its own. A CLI that a slow hook held up still runs the message after that and
+its `result` counts; an interrupt at the end of the wait was measured to end that turn with a failed
+`result` instead. No interrupt reaches the CLI after stdin closed, so a cancel or time limit then
+stops the process at once while a message is not listed by a `result` or dropped. Messages are sent
+with `client_composed`, so a leading `/` is no command and an `@path` is not expanded. There is no
 version floor: messages are queued until the CLI has repeated the prompt and unless `system/init`
 names the capability `interrupt_cancel_queued_v1`. Measured on 2.1.289 and 2.1.358, 2026-12-29.
 

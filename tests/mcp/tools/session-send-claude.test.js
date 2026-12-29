@@ -21,6 +21,7 @@ const { handleSession, handleCancelSession } = require('../../../src/mcp/tools/s
 const { saveConfig } = require('../../../src/config.ts');
 const { stopActiveDelegations } = require('../../../src/execution/delegation.ts');
 require('../../../src/execution/controller.ts').composeExecutionCancellation();
+const { INTERRUPT_GRACE_MS } = require('../../../src/execution/process.ts');
 const { readRoot } = require('../../../src/sessions/roots.ts');
 const { readTask } = require('../../../src/sessions/tasks.ts');
 
@@ -56,6 +57,13 @@ function createHold() {
     reached: () => until(() => fs.existsSync(started), 'the held turn'),
     release: () => fs.rmSync(file, { force: true }),
   };
+}
+function isAlive(pid) {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
 }
 /** Starts a task whose first turn is held, and gives what a test does with it. */
 async function withHeldTask(mode, run, { role = 'delegate', args = {}, options = approve, more = {} } = {}) {
@@ -98,6 +106,7 @@ async function withHeldTask(mode, run, { role = 'delegate', args = {}, options =
     } finally {
       hold.release();
       await finishedTask(task);
+      await until(() => log().every(entry => !entry.start || !isAlive(entry.start)), 'the end of every CLI process');
     }
   });
 }
@@ -158,18 +167,38 @@ test('a message while the answer streams gets the second result of the same turn
     assert.doesNotMatch(history, /sk-fixtureSecret1234567890abcdef/);
   }));
 
-for (const mode of ['tool', 'stream'])
-  test(`a message sent at the moment the turn ends is heard once (${mode})`, () =>
-    withHeldTask(mode, async ({ repo, task, release, log, heard }) => {
+for (const [mode, moment] of [
+  ['tool', 'the last request'],
+  ['stream', 'the end of the answer'],
+  ['tool', 'the exit of the CLI'],
+])
+  test(`a message sent at the moment the turn ends is heard once (${mode}, ${moment})`, t =>
+    withHeldTask(mode, async ({ repo, task, release, log, starts, heard }) => {
+      const sendNow = () => handleSession({ action: 'send', task_handle: task, message: 'AT_THE_END' }, repo, approve);
       release();
-      if (mode === 'tool') await until(() => log().some(entry => entry.request === 2), 'the last request');
-      const sent = await handleSession({ action: 'send', task_handle: task, message: 'AT_THE_END' }, repo, approve);
+      if (moment === 'the last request') await until(() => log().some(entry => entry.request === 2), moment);
+      if (moment === 'the exit of the CLI') await until(() => !isAlive(starts()[0].start), moment);
+      // Refused is right only for a task that ended while the message was being sent.
+      const refusal = `Task ${task} ended (completed) while the message was being sent; nothing was started. Send it again to continue the task.`;
+      let sent = await sendNow().catch(err => {
+        if (err.code !== 'SESSION_BUSY' || err.message !== refusal) throw err;
+      });
+      t.diagnostic(`outcome: ${sent?.structuredContent.delivery ?? 'refused'}`);
       const done = await finishedTask(task);
       assert.equal(done.state, 'completed', done.result.text);
+      if (!sent) {
+        assert.equal(starts().length, 1, 'no second turn started');
+        assert.equal(heard('AT_THE_END'), 0);
+        assert.equal(done.continuedBy, undefined, 'no continuation started');
+        assert.equal(done.messages, undefined);
+        sent = await sendNow();
+        assert.equal(sent.structuredContent.delivery, 'continued');
+      }
       // Whatever the message met: the open turn, the end of the turn, or a task that had just ended.
       const { delivery, taskHandle } = sent.structuredContent;
       assert.ok(['steered', 'queued', 'continued'].includes(delivery), delivery);
       const ran = await finishedTask(taskHandle);
+      assert.equal(ran.state, 'completed', ran.result.text);
       assert.equal(heard('AT_THE_END'), 1);
       if (delivery !== 'continued') assert.deepEqual(ran.messages, ['AT_THE_END']);
     }));
@@ -237,6 +266,76 @@ test('an exit of the CLI after it accepted a message fails the task and names th
     assert.match(done.result.text, unheard('LOST_CLI'));
     assert.equal(starts().length, 1);
     assert.equal(heard('LOST_CLI'), 0);
+  }));
+
+/** Runs a turn whose message the CLI took, with its own turn held before it starts. */
+async function withHeldStart(run) {
+  const start = createHold();
+  try {
+    await withHeldTask(
+      'stream',
+      async test => {
+        assert.equal(await test.send('HELD'), 'steered');
+        test.release();
+        await start.reached();
+        await run({ ...test, start, closed: () => until(() => test.log().some(entry => entry.eof), 'the end of the wait') });
+      },
+      { more: { CLAUDE_FIXTURE_HOLD_START: start.file, CLAUDE_FIXTURE_STARTED_START: start.started } },
+    );
+  } finally {
+    start.release();
+  }
+}
+
+test('a cancel after the wait ended stops a CLI that still holds the message at once', t =>
+  withHeldStart(async ({ task, cancel, closed, starts, heard }) => {
+    await closed();
+    const cancelledAt = Date.now();
+    // Timed to the end of the CLI: what the task does after that takes longer on a busy machine.
+    const [stoppedAt] = await Promise.all([until(() => !isAlive(starts()[0].start) && Date.now(), 'the end of the CLI'), cancel()]);
+    t.diagnostic(`stopped after ${stoppedAt - cancelledAt} ms`);
+    assert.ok(stoppedAt - cancelledAt < INTERRUPT_GRACE_MS, 'the message did not run on for the grace period');
+    const done = await finishedTask(task);
+    assert.equal(done.state, 'cancelled');
+    assert.equal(done.messages, undefined);
+    assert.match(done.result.text, unheard('HELD'));
+    assert.equal(starts().length, 1);
+    assert.equal(heard('HELD'), 0);
+  }));
+
+test('a turn that starts after the wait ended still answers the message, once', () =>
+  withHeldStart(async ({ task, start, closed, starts, heard }) => {
+    await closed();
+    start.release();
+    const done = await finishedTask(task);
+    assert.equal(done.state, 'completed', done.result.text);
+    assert.match(done.result.text, /ANSWER HELD/);
+    assert.doesNotMatch(done.result.text, /not delivered/);
+    assert.deepEqual(done.messages, ['HELD']);
+    assert.equal(starts().length, 1);
+    assert.equal(heard('HELD'), 1);
+  }));
+
+test('a cancel while the CLI prepares the turn of a message leaves it undelivered, though the result lists it', () =>
+  withHeldStart(async ({ task, cancel, starts, heard }) => {
+    await cancel();
+    const done = await finishedTask(task);
+    assert.equal(done.state, 'cancelled');
+    assert.equal(done.messages, undefined);
+    assert.match(done.result.text, unheard('HELD'));
+    assert.equal(starts().length, 1);
+    assert.equal(heard('HELD'), 0);
+  }));
+
+test('a message a hook blocks at the start of its own turn is not delivered there and runs once, as the next turn', () =>
+  withHeldTask('blocked', async ({ task, send, release, starts, heard }) => {
+    assert.equal(await send('BLOCKED'), 'steered');
+    release();
+    const done = await finishedTask(task);
+    assert.equal(done.state, 'completed', done.result.text);
+    assert.deepEqual(done.messages, ['BLOCKED']);
+    assert.equal(starts().length, 2);
+    assert.equal(heard('BLOCKED'), 1);
   }));
 
 test('a result the CLI repeats while a message waits fails the turn', () =>

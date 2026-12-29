@@ -6,9 +6,10 @@
  * turn; one that no request took starts a turn of its own in the same process, with its own `result`
  * (Agent SDK reference "SDKUserMessage", `priority`). With `--replay-user-messages` it repeats each
  * message under the client's `uuid` when it enters the conversation, and a `result` lists those its turn
- * answered (`user_message_uuids`). A resumed session holds a replayed message even when an interrupt
- * followed at once, and does not hold one that an interrupt with `cancel_queued` or the end of the process
- * dropped (measured on 2.1.289 and 2.1.358, 2026-12-29).
+ * was for (`user_message_uuids`). These are two facts: only the first is a delivery. A message whose turn a
+ * hook blocks, or on 2.1.358 an interrupt ends before it began, is listed without a replay and is then not in
+ * the conversation; a resumed session holds a replayed one even when an interrupt followed at once
+ * (measured on 2.1.289 and 2.1.358, 2026-12-29).
  *
  * @packageDocumentation
  */
@@ -19,8 +20,9 @@ import type { StdinChannel } from '../../execution/process.js';
 /** Named in `system/init` by a CLI that can drop its waiting messages with an interrupt. */
 const CANCEL_QUEUED_CAPABILITY = 'interrupt_cancel_queued_v1';
 /**
- * Longest wait after a `result` for the turn of a message it did not answer; 2 to 5 ms measured. A hook of the
- * project can drop a message without a word. Closing stdin too early loses nothing: the CLI still runs what it holds.
+ * Longest wait for the turn of a message no turn took; 2 to 5 ms measured, plus the project's `UserPromptSubmit`
+ * hooks. Such a hook can also drop a message without a word, so the wait has to end. Closing stdin then loses
+ * nothing: the CLI still runs what it holds. An interrupt instead would end that turn with a failed `result`.
  */
 export const FURTHER_TURN_START_MS = 5_000;
 
@@ -30,12 +32,12 @@ export interface ClaudeMessageEvents {
   turnStarted(capabilities: readonly string[]): void;
   /** The CLI repeated a user message: it is in the conversation. */
   replayed(uuid: string): void;
-  /** A `result`, with the messages its turn answered. */
-  turnEnded(answered: readonly string[]): void;
+  /** A `result`, with the messages it lists. */
+  turnEnded(listed: readonly string[]): void;
   /** An interrupt dropped these waiting messages. */
   dropped(uuids: readonly string[]): void;
   /**
-   * Whether an added message without a `result` is among `uuids`. A `result` that lists one is the only evidence
+   * Whether an added message that no `result` listed yet is among `uuids`. A `result` that lists one is the only evidence
    * accepted for a further `result`: 2.1.289 and 2.1.358 list it also for an interrupted turn, while an `init`
    * can start a notification turn too.
    */
@@ -53,8 +55,8 @@ export interface ClaudeSteeringOptions {
 /** Creates the message side of one Claude Code process, whose prompt is sent with `promptUuid`. */
 export function createClaudeSteering(options: ClaudeSteeringOptions) {
   const promptUuid = randomUUID();
-  /** Messages without a `result`. */
-  const unanswered = new Map<string, { heard: boolean; onDelivered: () => void }>();
+  /** Messages that no `result` listed and no interrupt dropped, whether heard or not. */
+  const unlisted = new Map<string, { heard: boolean; onDelivered: () => void }>();
   let channel: StdinChannel | undefined;
   let canDropWaiting = false,
     offered = false,
@@ -68,11 +70,12 @@ export function createClaudeSteering(options: ClaudeSteeringOptions) {
     const uuid = randomUUID();
     // `client_composed`: the text is no command and no `@path` of it is expanded.
     const sent = channel.send({ type: 'user', uuid, client_composed: true, message: { role: 'user', content: text } });
-    if (sent) unanswered.set(uuid, { heard: false, onDelivered });
+    if (sent) unlisted.set(uuid, { heard: false, onDelivered });
+    if (!turnOpen) waitForTurn();
     return Promise.resolve(sent);
   };
   function hear(uuid: string) {
-    const message = unanswered.get(uuid);
+    const message = unlisted.get(uuid);
     if (!message || message.heard) return;
     message.heard = true;
     message.onDelivered();
@@ -80,6 +83,16 @@ export function createClaudeSteering(options: ClaudeSteeringOptions) {
   function stopWaiting() {
     clearTimeout(timer);
     timer = undefined;
+  }
+  /** Waits for the turn of a message that is not heard; nothing is lost when a heard one gets no further turn. */
+  function waitForTurn() {
+    stopWaiting();
+    if (interrupted || gaveUp || [...unlisted.values()].every(({ heard }) => heard)) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      gaveUp = true;
+      options.onIdle();
+    }, options.startWaitMs ?? FURTHER_TURN_START_MS);
   }
 
   const events: ClaudeMessageEvents = {
@@ -95,21 +108,15 @@ export function createClaudeSteering(options: ClaudeSteeringOptions) {
       offered = true;
       options.onSteerable(steer);
     },
-    turnEnded(answered) {
+    turnEnded(listed) {
       turnOpen = false;
-      answered.forEach(hear);
-      for (const [uuid, { heard }] of unanswered) if (heard) unanswered.delete(uuid);
-      stopWaiting();
-      if (!unanswered.size || interrupted) return;
-      timer = setTimeout(() => {
-        gaveUp = true;
-        options.onIdle();
-      }, options.startWaitMs ?? FURTHER_TURN_START_MS);
+      for (const uuid of listed) unlisted.delete(uuid);
+      waitForTurn();
     },
     dropped(uuids) {
-      for (const uuid of uuids) unanswered.delete(uuid);
+      for (const uuid of uuids) unlisted.delete(uuid);
     },
-    hasUnanswered: uuids => uuids.some(uuid => unanswered.has(uuid)),
+    hasUnanswered: uuids => uuids.some(uuid => unlisted.has(uuid)),
   };
 
   return {
@@ -123,8 +130,10 @@ export function createClaudeSteering(options: ClaudeSteeringOptions) {
       interrupted = true;
       stopWaiting();
     },
-    /** Whether stdin must stay open for a turn that runs, or is about to, for an added message. */
-    isWaiting: () => (interrupted ? turnOpen : unanswered.size > 0 && !gaveUp),
+    /** Whether stdin must stay open: a turn runs, or one is expected for an added message. */
+    isWaiting: () => turnOpen || timer !== undefined,
+    /** Whether the CLI may still run a turn for an added message, also after stdin closed. */
+    hasPendingTurn: () => unlisted.size > 0,
     /** To be called once the process ended. */
     end: stopWaiting,
   };

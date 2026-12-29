@@ -613,6 +613,7 @@ async function runClaudeTurn(prompt: string, options: ExecutionOptions, launch: 
       const request = { subtype: 'interrupt', ...(steering ? { cancel_queued: true } : {}) };
       opened.send({ type: 'control_request', request_id: randomUUID(), request });
     },
+    hasPendingTurn: () => Boolean(steering?.hasPendingTurn()),
   };
   // stdin is closed only once the prompt result and every pending task-notification turn have
   // completed with no tasks still running and no added message waiting for its turn: Claude 2.1.289

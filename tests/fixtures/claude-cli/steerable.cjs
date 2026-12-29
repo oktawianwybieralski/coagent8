@@ -4,17 +4,19 @@
 // `tool`: held in a tool call; a message is taken with the next model request.
 // `stream`: held while the answer streams; a message gets a turn of its own after the result.
 // `duplicate`: like `stream`, but the first result comes twice while the message waits.
+// `blocked`: like `stream`, but a hook blocks the message at the start of its own turn.
 // `fail`: like `tool`, but the next model request fails.
 // `drop`: like `tool`, but a hook drops the message without a word.
 // `exit`: like `tool`, but the process ends with code 1 on the first message.
 // `no-cancel`: like `tool` in a CLI that cannot drop waiting messages; `no-replay`: in one that repeats none.
+// CLAUDE_FIXTURE_HOLD_START holds the CLI between taking a message and the `init` of its turn, as a slow hook does.
 // CLAUDE_FIXTURE_HOLD_FURTHER holds the turn of a message in the same way. Each process logs its start and
 // each model request with the user texts that are new in it to CLAUDE_FIXTURE_LOG.
 const fs = require('node:fs');
 
 exports.run = ({ env, valueOf, sessionId }) => {
   const mode = env.CLAUDE_FIXTURE_STEER;
-  const streams = mode === 'stream' || mode === 'duplicate';
+  const streams = ['stream', 'duplicate', 'blocked'].includes(mode);
   const send = event => process.stdout.write(JSON.stringify({ ...event, session_id: sessionId }) + '\n');
   const log = entry => env.CLAUDE_FIXTURE_LOG && fs.appendFileSync(env.CLAUDE_FIXTURE_LOG, JSON.stringify(entry) + '\n');
   const lifecycle = (message, state) => message.uuid && send({ type: 'command_lifecycle', command_uuid: message.uuid, state });
@@ -59,6 +61,7 @@ exports.run = ({ env, valueOf, sessionId }) => {
       result({ subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_streaming', stop_reason: null, errors: [] });
       process.exitCode = 1;
     };
+    if (index > 0) await held(env.CLAUDE_FIXTURE_HOLD_START, env.CLAUDE_FIXTURE_STARTED_START);
     for (const message of messages) lifecycle(message, 'started');
     send({
       type: 'system',
@@ -69,6 +72,10 @@ exports.run = ({ env, valueOf, sessionId }) => {
       permissionMode: 'dontAsk',
       capabilities: ['interrupt_receipt_v1', ...(mode === 'no-cancel' ? [] : ['interrupt_cancel_queued_v1'])],
     });
+    // Neither case repeats the message, but the result lists it.
+    if (abort.requested) return interrupted();
+    if (mode === 'blocked' && index > 0)
+      return result({ subtype: 'success', is_error: false, result: 'UserPromptSubmit operation blocked by hook', stop_reason: null });
     send({ type: 'system', subtype: 'status', status: 'requesting' });
     let id = request(messages);
     calls++;
