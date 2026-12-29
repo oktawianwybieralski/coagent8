@@ -49,7 +49,8 @@ function restored({ input, output, host, reader }) {
   assert.equal(input.isPaused(), true);
   assert.equal(reader.closed, 1);
   assert.deepEqual(host.eventNames(), []);
-  assert.deepEqual(output.eventNames(), []);
+  // What stays only takes an error that a gone terminal reports late.
+  assert.deepEqual(output.eventNames(), ['error']);
   assert.equal(input.listenerCount('keypress'), 0);
 }
 
@@ -102,6 +103,16 @@ for (const [name, code, leave] of [
   ['an unhandled rejection', 1, h => h.host.emit('unhandledRejection', new Error('boom'))],
   ['the end of the input', 0, h => h.input.end()],
   ['a failing input', 1, h => h.input.emit('error', new Error('boom'))],
+  ['an input that closes without an end', 0, h => h.input.destroy()],
+  [
+    'an end of the input followed by its close',
+    0,
+    h => {
+      h.input.emit('end');
+      h.input.emit('close');
+    },
+  ],
+  ['an output that closes without an error', 0, h => h.output.emit('close')],
   ['a failing output', 1, h => h.output.emit('error', new Error('boom'))],
   ['a failing read', 1, h => (h.reader.snapshot = async () => Promise.reject(new Error('boom')))],
   ['a failing frame', 1, h => (h.reader.view = { ...h.reader.view, sources: null })],
@@ -171,6 +182,52 @@ test('a page asked for a history that was closed since is not shown in the next 
   assert.equal(await run, 0);
 });
 
+for (const [name, close] of [
+  ['input', h => h.input.destroy()],
+  ['output', h => h.output.emit('close')],
+]) {
+  test(`an ${name} that closes before the first read ends the panel, which never takes the terminal`, async t => {
+    const h = harness(t, { snapshot: () => delay(200).then(() => snapshot()) });
+    const run = h.start();
+    close(h);
+    assert.equal(await Promise.race([run, delay(2000, 'still running')]), 0);
+    await delay(250);
+    assert.deepEqual(h.output.writes, []);
+    assert.deepEqual(h.input.raw, []);
+  });
+}
+
+test('an error that a stream reports after the panel was left does not end the process', async t => {
+  const h = harness(t);
+  const run = h.start();
+  await h.shows('task_one');
+  h.input.write('q');
+  await run;
+  // A terminal that is gone fails the write that gives it back, after the fact.
+  assert.doesNotThrow(() => h.output.emit('error', new Error('EIO')));
+  assert.doesNotThrow(() => h.input.emit('error', new Error('EIO')));
+});
+
+test('a terminal that does not keep up gets the latest frame later, not a queue', async t => {
+  const h = harness(t);
+  const run = h.start();
+  await h.shows('task_one');
+  h.output.write = text => {
+    h.output.writes.push(text);
+    return false;
+  };
+  h.reader.view = snapshot({ tasks: [entry('task_two')] });
+  await h.shows('task_two');
+  const count = h.output.writes.length;
+  h.reader.view = snapshot({ tasks: [entry('task_three')] });
+  await delay(60);
+  assert.equal(h.output.writes.length, count);
+  h.output.emit('drain');
+  await h.shows('task_three');
+  h.input.write('q');
+  assert.equal(await run, 0);
+});
+
 function jsonHarness(views) {
   const input = new PassThrough();
   const output = new PassThrough();
@@ -230,4 +287,18 @@ test('the stream writes a heartbeat, and no queue for a reader that does not kee
   );
   h.input.end();
   assert.equal(await run, 0);
+});
+
+test('the stream ends when its output closes, and takes an error reported after that', async () => {
+  const h = jsonHarness({ current: snapshot() });
+  const run = h.start();
+  await until(
+    () => h.lines.length === 1,
+    5000,
+    () => 'the first line',
+  );
+  h.output.destroy();
+  assert.equal(await Promise.race([run, delay(2000, 'still running')]), 0);
+  assert.equal(h.reader.closed, 1);
+  assert.doesNotThrow(() => h.output.emit('error', new Error('EPIPE')));
 });

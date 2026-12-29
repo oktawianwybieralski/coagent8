@@ -1266,7 +1266,8 @@ redacted and lose terminal sequences before they enter the snapshot.
 **Reading.** The database is opened as an inspection (read-only, no writer lock, no schema step, no migration), and as
 immutable when it has no `-wal` file. With one, the reader takes a place in the `-shm` index like any reader. Records
 are read again only when `PRAGMA data_version` changed; running times advance from memory. A missing, older, newer or
-damaged database gives a warning and no entries; a damaged record is left out and counted.
+damaged database gives a warning and no entries; a damaged record is left out and counted, and so is one with a field
+that holds another kind of value than the panel reads there.
 
 **Which server lives** is told from the process id in the record and the activity file of the server, never from a
 process list: nothing starts a program, except the one `mount` with which macOS opens a database. On Linux the
@@ -1274,8 +1275,9 @@ process identity is compared too. Elsewhere a file from before the boot does not
 that a killed server left counts while another process has its PID. A running task of a server that is gone is shown
 as `interrupted`, without storing that.
 
-**Records for the panel.** When a turn starts, its model and effort go into the session record (`turnRun`, bound to
-the turn's token) and, for a task, into the task record (`turnEffort`). When a task ends, its record keeps the token
+**Records for the panel.** A turn's model and effort go into the session record with the write that takes the turn
+(`turnRun`, bound to the turn's token), so that keeping them adds no wait before the start, and for a task into the
+task record (`turnEffort`). When a task ends, its record keeps the token
 counts and the list-price estimate with its source (`usage`, `cost`), computed as the result text computes it. They
 are those of the result the record holds: a result without them removes those of an earlier one. Records without
 these fields show `unavailable`.
@@ -1295,7 +1297,8 @@ installation, another `--user-data-dir` or another editor needs `--data-dir`.
 shown entry is shown with it.
 
 **Views.** On a terminal the panel uses the alternate screen, writes each changed frame at once without clearing the
-screen in between, and restores the terminal on quit, end of input, `SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGTERM`,
+screen in between (a terminal that does not keep up gets the latest frame later), and restores the terminal on quit,
+end or close of input, close of output, `SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGTERM`,
 `SIGBREAK` and uncaught errors; a signal ends it with 128 plus its usual number (`SIGBREAK` with 149). `--json`
 writes one snapshot per line when something other than the passing of time changed, and at least every 10 s, and ends
 when stdin closes, so that a program that shows the panel runs one process. `--once` prints one state and ends.

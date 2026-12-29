@@ -532,6 +532,11 @@ async function executeTaskInternal(
         sessionContext,
         roleProfile(options.role ?? 'consult'),
         options.role,
+        // A turn of a sync call has no other record of these while it runs.
+        {
+          ...(model ? { model } : {}),
+          ...(prepared.effectiveReasoningEffort ? { effort: prepared.effectiveReasoningEffort } : {}),
+        },
       );
       if (!acquired.session) throw new ToolError('SESSION_BUSY', acquired.error ?? 'Session is busy executing another turn.');
     } catch (err) {
@@ -639,7 +644,6 @@ async function executeTaskInternal(
 
       let result: TerminalExecutionResult;
       let backendRan = false;
-      const doUpdateSession = options.updateSession ?? updateSession;
       const effectiveThreadId = options.freshNativeSession ? null : session.threadId;
       const isFreshNativeTurn = !effectiveThreadId;
       const instructionPlan = planProjectInstructions({
@@ -726,21 +730,6 @@ async function executeTaskInternal(
           ...(options.requireEnvelope ? { requireCompleteTurn: true } : {}),
           ...(prepared.projectProfile ? { projectProfile: prepared.projectProfile } : {}),
         };
-        // Model and effort are known before the answer, and a turn of a sync call has no other record.
-        // Written before the start hook: the adapter is launched right after that returns.
-        try {
-          const effort = prepared.effectiveReasoningEffort;
-          await doUpdateSession(
-            handle,
-            { turnRun: { turnToken: token, ...(model ? { model } : {}), ...(effort ? { effort } : {}) } },
-            token,
-          );
-        } catch (err) {
-          // A record for display only: the turn runs without it.
-          process.stderr.write(
-            `Warning: the model of the running turn was not recorded: ${redactDiagnostic((err as Error).message, 512)}\n`,
-          );
-        }
         await options.onTurnStart?.({
           sessionHandle: session.sessionHandle,
           backend: backend.id,
@@ -835,6 +824,7 @@ async function executeTaskInternal(
       const rawExecutionError = result.error;
 
       // Post-execution bookkeeping: session metadata (AUD-P1-3)
+      const doUpdateSession = options.updateSession ?? updateSession;
       try {
         const raw = result as ExecutionResult;
         const protocolTrusted = !result.error || result.error.code !== 'PROTOCOL_ERROR';

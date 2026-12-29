@@ -34,20 +34,17 @@ export interface SnapshotSource {
 }
 
 /** A stored text as a view may show it: redacted, without terminal sequences, on one line. */
-export function panelText(value: unknown, maxBytes = 256): string {
-  return redactDiagnostic(typeof value === 'string' ? value : '', maxBytes)
+export function panelText(value: string | null | undefined, maxBytes = 256): string {
+  return redactDiagnostic(value ?? '', maxBytes)
     .replace(/[\s\x7f-\x9f]+/g, ' ')
     .trim();
 }
 
-const optionalText = (value: unknown) => panelText(value) || null;
+const optionalText = (value: string | null | undefined) => panelText(value) || null;
 
-const timeOf = (iso: string | undefined): number | null => {
-  const time = iso ? Date.parse(iso) : NaN;
-  return Number.isFinite(time) ? time : null;
-};
+const timeOf = (iso: string | undefined): number | null => (iso ? Date.parse(iso) : null);
 
-const isoOf = (time: number | null) => (time === null || !Number.isFinite(time) ? null : new Date(time).toISOString());
+const isoOf = (time: number | null) => (time === null ? null : new Date(time).toISOString());
 
 const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined);
 
@@ -126,7 +123,7 @@ function taskEntry(
   const ended = state === 'running' ? null : (timeOf(task.finishedAt) ?? timeOf(inRoot?.endedAt ?? inRoot?.seenAt) ?? writtenAt ?? started);
   const present = state === 'running' ? presentTurn(task, inRoot, sessions) : undefined;
   const effort = present ? present.run.effort : (task.turnEffort ?? task.reasoningEffort);
-  const cost = typeof task.cost?.usd === 'number' ? { usd: task.cost.usd, source: panelText(task.cost.source) } : null;
+  const cost = task.cost ? { usd: task.cost.usd, source: panelText(task.cost.source) } : null;
   return {
     entry: {
       kind: 'task',
@@ -194,12 +191,12 @@ function panelRoot(root: RootRecord, source: SnapshotSource, tasks: PanelEntry[]
   return {
     rootHandle: root.rootHandle,
     dataDir: panelText(source.dataDir, 1024),
-    state: root.state === 'cancelled' ? 'cancelled' : 'open',
+    state: root.state,
     runningMs,
-    limitMs: (count(root.limits.maxMinutes) ?? 0) * 60_000,
-    graceMs: (count(rootGraceMinutes(root)) ?? 0) * 60_000,
-    calls: count(root.calls) ?? 0,
-    maxCalls: count(root.limits.maxCalls) ?? 0,
+    limitMs: root.limits.maxMinutes * 60_000,
+    graceMs: rootGraceMinutes(root) * 60_000,
+    calls: root.calls,
+    maxCalls: root.limits.maxCalls,
     running: tasksAsSeen.some(task => !task.endedAt),
     tasks,
   };
@@ -228,7 +225,7 @@ function turnEntries(source: SnapshotSource, scope: PanelScope, now: number): Pa
     )
     .map(session => {
       const run = turnRunOf(session);
-      const started = typeof session.activeTurnAt === 'number' ? session.activeTurnAt : null;
+      const started = session.activeTurnAt ?? null;
       return {
         kind: 'turn' as const,
         id: panelText(session.sessionHandle),

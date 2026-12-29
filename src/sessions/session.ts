@@ -346,6 +346,9 @@ async function rollBackTurn(handle: string, token: string): Promise<void> {
   }
 }
 
+/** The model and effort of a turn; absent ones are not known. */
+export type TurnRun = Omit<NonNullable<SessionRecord['turnRun']>, 'turnToken'>;
+
 /**
  * Atomically acquires turn ownership on an idle session record, recording this
  * CoAgent8 server process (`process.pid`, not a backend CLI child PID) as `activePid`.
@@ -358,12 +361,14 @@ async function rollBackTurn(handle: string, token: string): Promise<void> {
  *
  * @param handle - Valid session handle.
  * @param options - Optional timeout, cancellation signal, lock options, or read context (`EXEC-001-T09c`).
+ * @param run - What the turn runs, kept for display with the write that takes it.
  * @returns Object with `ok: true` and `{ token }` on success, or `{ ok: false, error }` if busy/expired.
  * @throws ToolError if the acquisition wait is aborted or execution budget expired.
  */
 export async function acquireSessionTurn(
   handle: string,
   options?: number | AbortSignal | FileLockOptions | BackendReadContext,
+  run?: TurnRun,
 ): Promise<SessionResult<{ token: string }>> {
   const { effectiveSignal, budget } = parseSessionOptions(options);
   assertSessionNotExpired(effectiveSignal, budget, 'Session turn acquisition');
@@ -383,6 +388,7 @@ export async function acquireSessionTurn(
       s.activeTurnAt = Date.now();
       s.state = 'running';
       s.turnCount = (s.turnCount || 0) + 1;
+      if (run) s.turnRun = { turnToken: token, ...run };
       s.lastUsedAt = new Date().toISOString();
 
       // `resumeAfter` stays on the record until the backend turn actually runs and finishes, so any
@@ -443,7 +449,6 @@ export async function updateSession(
       'snapshotName',
       'projectInstructionsHash',
       'resumeAfter',
-      'turnRun',
     ] as const;
     for (const key of Object.keys(updates))
       if (!allowed.includes(key as (typeof allowed)[number])) throw new Error(`Immutable session field: ${key}`);
@@ -510,6 +515,7 @@ export async function acquireAndResolveSession(
   options?: number | AbortSignal | FileLockOptions | BackendReadContext,
   profile: ExecutionProfile = 'read-only',
   role?: TaskRole,
+  run?: TurnRun,
 ): Promise<AcquireSessionResult> {
   const { effectiveSignal, budget } = parseSessionOptions(options);
   assertSessionNotExpired(effectiveSignal, budget, 'Session acquisition');
@@ -521,7 +527,7 @@ export async function acquireAndResolveSession(
 
   let acquired: SessionResult<{ token: string }>;
   try {
-    acquired = await acquireSessionTurn(s.sessionHandle, options);
+    acquired = await acquireSessionTurn(s.sessionHandle, options, run);
   } catch (err) {
     if (isNewSession) await discardNewSession(s.sessionHandle);
     throw err;

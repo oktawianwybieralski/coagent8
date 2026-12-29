@@ -16,15 +16,10 @@ const LEAVE = '\x1b[?7h\x1b[?25h\x1b[?1049l';
 
 export const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGQUIT: 131, SIGTERM: 143, SIGBREAK: 149 } as const;
 
-export interface PanelInput extends NodeJS.ReadableStream {
-  setRawMode?(raw: boolean): unknown;
-}
+/* Aliases, so that the API documentation does not take over the members of Node's streams. */
+export type PanelInput = NodeJS.ReadableStream & { setRawMode?(raw: boolean): unknown };
 
-export interface PanelOutput extends NodeJS.EventEmitter {
-  columns?: number;
-  rows?: number;
-  write(text: string): unknown;
-}
+export type PanelOutput = NodeJS.EventEmitter & { columns?: number; rows?: number; write(text: string): unknown };
 
 export interface PanelTerminal {
   input: PanelInput;
@@ -47,6 +42,7 @@ export function runPanel({ input, output, errors, reader, host = process, interv
     let entered = false;
     let done = false;
     let isReading = false;
+    let isBlocked = false;
     /** Which opening of a history is shown, so that a page asked for an earlier one is dropped. */
     let opening = 0;
     let timer: NodeJS.Timeout | undefined;
@@ -77,6 +73,8 @@ export function runPanel({ input, output, errors, reader, host = process, interv
       clearInterval(timer);
       restore();
       for (const [source, event, listener] of listeners) source.removeListener(event, listener);
+      // A terminal that is gone reports the failed restore later; unheard, that ends the process.
+      for (const stream of [input, output]) stream.on('error', () => {});
       reader.close();
       if (error !== undefined) errors.write(`coagent8 top: ${redactDiagnostic((error as Error)?.message ?? error)}\n`);
       resolve(code);
@@ -85,7 +83,8 @@ export function runPanel({ input, output, errors, reader, host = process, interv
 
     /** One write for each frame that differs from the last; the screen is never cleared in between. */
     function paint(): void {
-      if (done || !snapshot) return;
+      // A terminal that does not keep up gets the latest frame later, not a queue of older ones.
+      if (done || !snapshot || isBlocked) return;
       try {
         const { columns, rows } = size();
         // The last column stays free, where erasing the rest of a line would take the character with it.
@@ -93,7 +92,7 @@ export function runPanel({ input, output, errors, reader, host = process, interv
         const frame = `\x1b[H${lines.map(line => `${line}\x1b[K`).join('\r\n')}\x1b[J`;
         if (frame === painted) return;
         painted = frame;
-        output.write(frame);
+        isBlocked = output.write(frame) === false;
       } catch (err) {
         fail(err);
       }
@@ -156,7 +155,6 @@ export function runPanel({ input, output, errors, reader, host = process, interv
           fail(err);
         }
       });
-      listen(input, 'end', () => finish(0));
       listen(output, 'resize', () => {
         painted = '';
         paint();
@@ -166,6 +164,14 @@ export function runPanel({ input, output, errors, reader, host = process, interv
 
     listen(output, 'error', fail);
     listen(input, 'error', fail);
+    // A closed terminal can end a stream without an end or an error, also before the first read.
+    listen(input, 'end', () => finish(0));
+    listen(input, 'close', () => finish(0));
+    listen(output, 'close', () => finish(0));
+    listen(output, 'drain', () => {
+      isBlocked = false;
+      paint();
+    });
     for (const [signal, code] of Object.entries(SIGNAL_EXIT_CODES)) listen(host, signal, () => finish(code));
     listen(host, 'uncaughtException', fail);
     listen(host, 'unhandledRejection', fail);

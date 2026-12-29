@@ -11,6 +11,8 @@ const { panelDataDirs } = require('../../src/panel/data-dirs.ts');
 const { createPanelReader } = require('../../src/panel/reader.ts');
 const { DATABASE_FILE } = require('../../src/storage/database.ts');
 const { BRAND } = require('../../src/brand.ts');
+const { initialState, panelRows, render, renderPlain } = require('../../src/panel/view.ts');
+const { storeRecord } = require('../helpers/records.cjs');
 const { deadPid } = require('../helpers/dead-pid.cjs');
 const {
   ago,
@@ -546,4 +548,110 @@ test('a task without a root record shows the newer turn of its own session, but 
   const byId = new Map(tasks.map(entry => [entry.id, entry]));
   assert.deepEqual(presentOf(byId.get(own.taskHandle)), ['codex', 'later-model', 'low', null]);
   assert.deepEqual(presentOf(byId.get(other.taskHandle)), ['codex', 'first-model', 'high', null]);
+});
+
+/** What a stored field can be found to hold instead of what its writer puts there. */
+const WRONG_VALUES = [null, 7, 1e300, 'x', 'a\0b', ['x'], { toString: 1, valueOf: 1 }];
+
+/** The paths of every field of a record, the nested ones included. */
+function fieldsOf(value, prefix = []) {
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([key, inner]) => [[...prefix, key], ...fieldsOf(inner, [...prefix, key])]);
+}
+
+function withValue(record, field, value) {
+  const changed = structuredClone(record);
+  const parent = field.slice(0, -1).reduce((at, key) => at[key], changed);
+  parent[field.at(-1)] = value;
+  return changed;
+}
+
+test('a wrong value in any field of a task, root or session never ends the panel or hides the records beside it', async t => {
+  const { dataDir, workspace, writer } = await setup(t);
+  writeActivity(dataDir);
+  const previous = process.env.coagent8_DIR;
+  t.after(() => (process.env.coagent8_DIR = previous));
+  process.env.coagent8_DIR = dataDir;
+
+  const healthy = await writer.task(runningTask({ workspace, sessionHandle: sessionHandle() }));
+  const healthyRoot = rootRecord();
+  const inHealthy = runningTask({ workspace, sessionHandle: sessionHandle(), rootHandle: healthyRoot.rootHandle });
+  healthyRoot.tasks = [inRoot(inHealthy)];
+  await writer.task(inHealthy);
+  await writer.root(healthyRoot);
+  const healthyTurn = await writer.session(runningSession({ workspace }, { model: 'turn-model' }));
+
+  const second = runningSession({ workspace }, { model: 'm', effort: 'low' });
+  const root = rootRecord({
+    refundedMs: 1,
+    clockOffsetMs: 1,
+    hostClock: { bootId: 'b', monotonicMs: 1, timelineMs: 1, recordDigest: 'd' },
+  });
+  const task = runningTask({
+    workspace,
+    sessionHandle: sessionHandle(),
+    rootHandle: root.rootHandle,
+    parentTask: healthy.taskHandle,
+    role: 'delegate',
+    turnEffort: 'high',
+    reasoningEffort: 'high',
+    finishedAt: ago(MINUTE),
+    usage: { source: 'provider', inputTokens: 1, outputTokens: 1, incomplete: true },
+    cost: { usd: 1, source: 'list' },
+  });
+  root.tasks = [inRoot(task, { sessionHandles: [second.sessionHandle], seenAt: ago(MINUTE), endedAt: ago(MINUTE) })];
+  const records = [
+    ['task', task.taskHandle, task],
+    ['root', root.rootHandle, root],
+    ['session', second.sessionHandle, second],
+  ];
+  for (const [, handle, record] of records) storeRecord(handle, record);
+
+  const expected = [healthy.taskHandle, inHealthy.taskHandle, healthyTurn.sessionHandle];
+  const failures = [];
+  for (const [kind, handle, record] of records) {
+    // The root task of the first is open, so that its sessions and times are read.
+    const valid = kind === 'root' ? withValue(record, ['tasks', '0', 'endedAt'], undefined) : record;
+    for (const field of fieldsOf(valid)) {
+      for (const value of WRONG_VALUES) {
+        storeRecord(handle, withValue(valid, field, value));
+        const reader = createPanelReader({ dataDirs: [dataDir], cwd: workspace, all: true });
+        try {
+          const snapshot = await reader.snapshot();
+          const shown = new Set(entriesOf(snapshot).map(entry => entry.id));
+          assert.deepEqual(
+            expected.filter(id => !shown.has(id)),
+            [],
+          );
+          render(snapshot, { columns: 120, rows: 40 }, initialState());
+          renderPlain(snapshot, 80);
+          panelRows(snapshot, 'x');
+          JSON.parse(JSON.stringify(snapshot));
+        } catch (err) {
+          failures.push(`${kind}.${field.join('.')} = ${JSON.stringify(value)}: ${err.message.split('\n')[0]}`);
+        } finally {
+          reader.close();
+        }
+      }
+      storeRecord(handle, record);
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test('a recorded workspace that cannot be resolved does not stop the panel', async t => {
+  const { dir, dataDir, workspace, writer } = await setup(t);
+  writeActivity(dataDir);
+  const locked = path.join(dir, 'locked');
+  await writer.task(runningTask({ workspace: locked }));
+  await writer.task(runningTask({ workspace }));
+  const { native } = fs.realpathSync;
+  t.after(() => (fs.realpathSync.native = native));
+  fs.realpathSync.native = (target, ...rest) => {
+    if (String(target).includes('locked')) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    return native(target, ...rest);
+  };
+  const reader = createPanelReader({ dataDirs: [dataDir], cwd: workspace });
+  t.after(() => reader.close());
+  assert.equal((await reader.snapshot()).tasks.length, 1);
 });

@@ -46,6 +46,35 @@ export interface SourceRecords {
   progress: Map<string, string>;
 }
 
+/*
+ * What the panel reads of a record. A writer never stores another kind of value there, so one that does is
+ * damaged; with these checked, building a snapshot needs no checks of its own.
+ */
+type Check = (value: unknown) => boolean;
+
+/** A NUL ends a path for the system. */
+const text: Check = value => typeof value === 'string' && !value.includes('\0');
+const amount: Check = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+/** Milliseconds a `Date` can hold. */
+const epoch: Check = value => amount(value) && (value as number) <= 8.64e15;
+const instant: Check = value => text(value) && Number.isFinite(Date.parse(value as string));
+const pid: Check = value => Number.isSafeInteger(value) && (value as number) > 0;
+const optional =
+  (check: Check): Check =>
+  value =>
+    value === undefined || value === null || check(value);
+const list =
+  (check: Check): Check =>
+  value =>
+    Array.isArray(value) && value.every(check);
+const fields =
+  (shape: Record<string, Check>): Check =>
+  value =>
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.entries(shape).every(([key, check]) => check((value as Record<string, unknown>)[key]));
+
 /** A state a view can show; a record with another one is damaged. */
 const TASK_STATES: Record<TaskState, true> = {
   running: true,
@@ -56,6 +85,55 @@ const TASK_STATES: Record<TaskState, true> = {
   interrupted: true,
   rate_limited: true,
 };
+
+const isShownTask = fields({
+  state: value => typeof value === 'string' && Object.hasOwn(TASK_STATES, value),
+  role: optional(text),
+  workspace: text,
+  sessionHandle: text,
+  backend: text,
+  model: optional(text),
+  turnEffort: optional(text),
+  reasoningEffort: optional(text),
+  serverPid: pid,
+  serverIdentity: optional(text),
+  startedAt: instant,
+  finishedAt: optional(instant),
+  rootHandle: optional(text),
+  parentTask: optional(text),
+  // Its counts are taken one by one.
+  usage: optional(fields({})),
+  cost: optional(fields({ usd: amount, source: text })),
+});
+
+const isShownRoot = fields({
+  state: value => value === 'open' || value === 'cancelled',
+  createdAt: instant,
+  calls: amount,
+  refundedMs: optional(amount),
+  clockOffsetMs: optional(amount),
+  hostClock: optional(fields({ bootId: optional(text), monotonicMs: amount, timelineMs: amount, recordDigest: optional(text) })),
+  limits: fields({ maxMinutes: amount, maxCalls: amount, graceMinutes: optional(amount) }),
+  tasks: list(
+    fields({
+      taskHandle: text,
+      sessionHandle: optional(text),
+      sessionHandles: optional(list(text)),
+      pid,
+      pidIdentity: optional(text),
+      startedAt: instant,
+      seenAt: optional(instant),
+      endedAt: optional(instant),
+    }),
+  ),
+});
+
+/** Beyond what reading a session record checks. */
+const isShownSession = fields({
+  workspace: text,
+  activeTurnAt: optional(epoch),
+  turnRun: optional(fields({ turnToken: text, model: optional(text), effort: optional(text) })),
+});
 
 const noRecords = (): SourceRecords => ({ tasks: [], roots: [], sessions: [], progress: new Map() });
 
@@ -75,34 +153,43 @@ function readable<T>(entries: StoredEntry[], parse: (value: unknown, handle: str
   const found: T[] = [];
   let damaged = 0;
   for (const { handle, read } of entries) {
+    let value: unknown;
     try {
-      const value = read();
-      if (value === undefined) continue;
-      const parsed = parse(value, handle);
-      if (parsed) found.push(parsed);
-      else damaged++;
+      value = read();
     } catch (err) {
       if (!(err instanceof DamagedRecordError)) throw err;
       damaged++;
+      continue;
     }
+    if (value === undefined) continue;
+    let parsed: T | null;
+    try {
+      parsed = parse(value, handle);
+    } catch {
+      // A parser can throw on a value that no writer stores, such as an object where it converts to text.
+      parsed = null;
+    }
+    if (parsed) found.push(parsed);
+    else damaged++;
   }
   return { found, damaged };
 }
 
 function readRecords(store: StateStore): { records: SourceRecords; damaged: number } {
   const tasks = readable<StoredTask>(store.tasks.entries(), (value, handle) =>
-    isTaskHandle(handle) &&
-    isTaskShaped(value) &&
-    Object.hasOwn(TASK_STATES, value.state) &&
-    typeof value.backend === 'string' &&
-    typeof value.sessionHandle === 'string'
-      ? { handle, task: value, ...(value.state === 'running' ? { writtenAt: store.tasks.writtenAt(handle) } : {}) }
-      : null,
+    isTaskHandle(handle) && isTaskShaped(value) && isShownTask(value) ? { handle, task: value } : null,
   );
+  for (const stored of tasks.found) {
+    const writtenAt = stored.task.state === 'running' ? store.tasks.writtenAt(stored.handle) : undefined;
+    if (epoch(writtenAt)) stored.writtenAt = writtenAt;
+  }
   const roots = readable<RootRecord>(store.roots.entries(), (value, handle) =>
-    isRootHandle(handle) && isRootShaped(value, handle) ? value : null,
+    isRootHandle(handle) && isRootShaped(value, handle) && isShownRoot(value) ? value : null,
   );
-  const sessions = readable<SessionRecord>(store.sessions.entries(), parseSession);
+  const sessions = readable<SessionRecord>(store.sessions.entries(), (value, handle) => {
+    const session = parseSession(value, handle);
+    return session && isShownSession(session) ? session : null;
+  });
   return {
     records: { tasks: tasks.found, roots: roots.found, sessions: sessions.found, progress: new Map() },
     damaged: tasks.damaged + roots.damaged + sessions.damaged,

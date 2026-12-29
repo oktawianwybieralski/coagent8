@@ -52,6 +52,8 @@ export function streamSnapshots(options: SnapshotStream): Promise<number> {
       done = true;
       clearInterval(timer);
       for (const [source, event, listener] of listeners) source.removeListener(event, listener);
+      // A write that waits can still fail, when the reading program is gone; unheard, that ends the process.
+      output.on('error', () => {});
       input.pause();
       reader.close();
       if (error !== undefined) errors.write(`coagent8 top: ${redactDiagnostic((error as Error).message)}\n`);
@@ -80,6 +82,7 @@ export function streamSnapshots(options: SnapshotStream): Promise<number> {
     }
 
     listen(output, 'error', () => finish(0));
+    listen(output, 'close', () => finish(0));
     listen(input, 'end', () => finish(0));
     listen(input, 'close', () => finish(0));
     listen(input, 'error', () => finish(0));

@@ -40,6 +40,16 @@ export interface PanelReaderOptions {
   now?: () => number;
 }
 
+/** The canonical path of a recorded workspace; none when the system does not let it be told. */
+function recordedPath(workspace: string): string[] {
+  try {
+    return [canonicalPath(workspace)];
+  } catch {
+    // It can lie where this user may not look: such a record names no workspace.
+    return [];
+  }
+}
+
 /** The nearest directory from `cwd` up that holds a `.git`, told without starting Git. */
 function gitTop(cwd: string): string | undefined {
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
@@ -62,7 +72,7 @@ export function createPanelReader({ dataDirs, root, all, cwd, now = Date.now }: 
       const top = gitTop(cwd);
       const recorded = sources
         .flatMap(source => [...source.records().tasks.map(({ task }) => task), ...source.records().sessions])
-        .map(record => canonicalPath(record.workspace))
+        .flatMap(record => recordedPath(record.workspace))
         // A record of the home or a root directory would take in every project below it.
         .filter(candidate => isSameOrInside(here, candidate) && path.dirname(candidate) !== candidate && candidate !== home);
       workspace = top ? canonicalPath(top) : recorded.sort((a, b) => b.length - a.length)[0];
