@@ -72,6 +72,7 @@ import { toProjectProfileSummary } from '../workspace/project-profile.js';
 import { planProjectInstructions, sessionInstructionHashUpdate } from './project-instructions.js';
 import { recordQuotaCooldown, resetQuotaCooldown } from '../backends/availability.js';
 import { recordTurnSuccess } from '../backends/probe-cache.js';
+import { jobHelperDisappeared, jobHelperProblem } from './job-helper.js';
 import { createExecutionBudget } from './runtime/budget.js';
 import { parseResetTimestamp, resumeAfterLimit } from '../backends/rate-limit.js';
 import { stripAnsi } from './cli-output.js';
@@ -195,6 +196,8 @@ export interface TaskOptions {
    * Such a turn warns, cannot judge a review READY and is not remembered as a completed review (#211).
    */
   treeUnconfirmed?: () => boolean;
+  /** The job helper lookup that names why such a turn failed; replaceable by tests. */
+  locateJobHelper?: () => string | undefined;
   /**
    * Strips repository-routing Git variables (`GIT_DIR`, `GIT_INDEX_FILE`, etc.) and sets
    * `GIT_NO_REPLACE_OBJECTS=1` in the backend turn's environment when running inside a snapshot copy.
@@ -786,6 +789,19 @@ async function executeTaskInternal(
           abortSignal.removeEventListener('abort', onCallerAbort);
           callerAbortListenerAdded = false;
         }
+      }
+
+      // A helper ended and removed under a turn leaves only the CLI's exit: name the cause first.
+      // A cancelled or timed-out turn has its own.
+      if (
+        backendRan &&
+        result.status === 'failed' &&
+        result.error &&
+        options.treeUnconfirmed?.() &&
+        (await jobHelperDisappeared(budget.remainingTeardownMs(), { locate: options.locateJobHelper, clock: options.clock }))
+      ) {
+        const problem = jobHelperProblem('disappeared or was changed while this turn ran');
+        result = { ...result, error: { ...result.error, message: `${problem} The CLI reported: ${result.error.message}` } };
       }
 
       const finHandle = startControllerPhase('finalization');

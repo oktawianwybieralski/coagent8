@@ -22,7 +22,7 @@ import type {
 } from '../contracts/execution.js';
 import { executeTask, type ExecutionRequest, type TaskOptions } from './controller.js';
 import { ensureHostConsent, type HostConsentPrompt } from './host-consent.js';
-import { jobHelperPath } from './job-helper.js';
+import { assertJobHelper } from './job-helper.js';
 import { requiredJobHelperObserver, withRequiredJobHelper } from './process.js';
 import { createExecutionBudget } from './runtime/budget.js';
 import { createPhaseTracker, type PhaseTracker } from './runtime/timing.js';
@@ -91,12 +91,7 @@ export async function runTask(
   execute: typeof executeTask = executeTask,
 ): Promise<TaskExecutionResult> {
   // A turn's descendants must end with it: without a sandbox they could otherwise keep running.
-  if (process.platform === 'win32' && !jobHelperPath()) {
-    throw new ToolError(
-      'SANDBOX_UNAVAILABLE',
-      `${role} needs the Windows job helper, which is missing or failed its digest check. Reinstall CoAgent8; in a source checkout run cargo build --release in native/coagent8-job.`,
-    );
-  }
+  assertJobHelper(role);
   await ensureHostConsent(request.askHostConsent, request.abortSignal);
   // On Windows every process of the turn starts inside the helper's job. A tree the helper could
   // not confirm ended is told to this turn, which then cannot judge READY or be remembered, and to

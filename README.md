@@ -525,7 +525,9 @@ The deprecated `analyze`, `debug` and `implement` aliases, the `run` gateway and
 for one release (`0.9.0`), the `cancel` tool (now `session` with `action: cancel`) still work
 but are not listed. Every client receives the same six tools.
 
-From 0.8.0, `delegate` needs a Git work tree and, on Windows, the job helper the package carries. Every
+From 0.8.0, `delegate` needs a Git work tree. On Windows, `consult`, `review` and `delegate` need the
+job helper `coagent8-job.exe` that the package carries; when it is missing, an antivirus program may
+have removed it, and the error and `doctor` say how to get it back. Every
 backend runs on your computer without a sandbox or path limit (#211): the scope is
 an agreement the worker is told and the server checks afterwards, not a restriction.
 Antigravity can end its turn when it reads a file in another checkout, such as
