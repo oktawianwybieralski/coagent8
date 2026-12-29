@@ -126,11 +126,6 @@ export function withRequiredJobHelper<T>(
   return requiredJobHelper.run({ locate, onTreeUnconfirmed }, run);
 }
 
-/** The refusal of a launch, or of a read through one, that finds no helper. */
-function missingHelperMessage(): string {
-  return `The program was not started. ${jobHelperProblem()}`;
-}
-
 /**
  * Fails a caller that needs the helper and can no longer locate it. A read whose processes were
  * refused answers like a CLI that says nothing; this tells the two apart.
@@ -138,7 +133,10 @@ function missingHelperMessage(): string {
  */
 export function assertRequiredJobHelper(): void {
   const required = requiredJobHelper.getStore();
-  if (required && !required.locate()) throw new ToolError('SANDBOX_UNAVAILABLE', missingHelperMessage());
+  if (required && !required.locate()) {
+    // Its programs may all have started before the helper went.
+    throw new ToolError('SANDBOX_UNAVAILABLE', `The backend read was discarded. ${jobHelperProblem()}`);
+  }
 }
 
 /** Whether the caller already runs inside a required job helper, whose observer must stay in place. */
@@ -496,7 +494,7 @@ export function runCommand(command: string, args: string[], options: RunCommandO
   const requiredHelper = requiredJobHelper.getStore();
   const helper = requiredHelper ? requiredHelper.locate() : jobHelperPath();
   if (requiredHelper && !helper) {
-    return Promise.resolve(refusal('SANDBOX_UNAVAILABLE', missingHelperMessage()));
+    return Promise.resolve(refusal('SANDBOX_UNAVAILABLE', `The program was not started. ${jobHelperProblem()}`));
   }
   const startObserver = process.platform === 'win32' ? undefined : workerStartObserver.getStore();
   try {

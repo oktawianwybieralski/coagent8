@@ -95,7 +95,9 @@ export function jobHelperPath(): string | undefined {
  * helper beside a runtime copy from the package it runs from, and nothing when that has none.
  */
 function jobHelperReinstall(moduleDir: string): string {
-  if (checkoutRoot(moduleDir)) return 'Otherwise run `cargo build --release` in native/coagent8-job.';
+  // A changed packaged file hides the Cargo output, and `npm run build` empties `dist`.
+  if (checkoutRoot(moduleDir))
+    return 'Otherwise run `cargo build --release` in native/coagent8-job and `npm run build`, then restart the client.';
   const parent = path.dirname(moduleDir);
   // `<home>/.coagent8/runtime/<sha256>`: the copy that setup registers with the clients.
   if (path.basename(parent) === 'runtime' && path.basename(path.dirname(parent)) === '.coagent8') {
@@ -128,9 +130,8 @@ export function assertJobHelper(role: string): void {
 }
 
 /**
- * Longest wait for a file that goes shortly after its process. It stays within the 3 s teardown
- * allowance of a call and leaves a second of it for the rest of the turn; how long an antivirus
- * program takes is not measured.
+ * Longest wait for a file that goes shortly after its process; what the call has left for teardown
+ * can shorten it, also to none. How long an antivirus program takes is not measured.
  */
 const RECHECK_MS = 2000;
 const RECHECK_POLL_MS = 100;

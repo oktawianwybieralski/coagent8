@@ -91,7 +91,36 @@ test('the helper is found in the package or a source checkout, never outside the
   assert.equal(locateJobHelper(path.join(root, checkout, 'scripts'), 'x64'), undefined);
 });
 
-// #411: each way back was observed to write the file again, or names the step for when it does not.
+// The advice for a checkout ends in `npm run build`, which empties `dist` and writes a helper there
+// only from a staged one (tooling/scripts/build.cjs). The states it leaves are made by hand here.
+test('a changed packaged helper of a checkout hides the Cargo output until the build replaces dist', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-rebuild-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const write = (relative, text) => {
+    const file = path.join(root, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+    return file;
+  };
+  write('package.json', JSON.stringify({ name: 'coagent8' }));
+  write(path.join('native', 'coagent8-job', 'Cargo.toml'), '');
+  const built = write(path.join('native', 'coagent8-job', 'target', 'release', 'coagent8-job.exe'), 'built');
+  const packaged = path.join('dist', 'win32-x64', 'coagent8-job.exe');
+  write(packaged, 'changed');
+  const dist = path.join(root, 'dist');
+  const digests = { x64: createHash('sha256').update('staged').digest('hex') };
+  assert.equal(locateJobHelper(dist, 'x64', digests), undefined, 'cargo build alone does not help');
+
+  // Without a staged helper the build leaves none in dist and embeds no digest.
+  fs.rmSync(dist, { recursive: true });
+  assert.equal(locateJobHelper(dist, 'x64', {}), built);
+
+  // With a staged helper it writes that file and embeds its digest.
+  const restored = write(packaged, 'staged');
+  assert.equal(locateJobHelper(dist, 'x64', digests), restored);
+});
+
+// #411: the way back depends on where the server runs from.
 test('the message names the cause, the antivirus program and the way back for where the server runs', t => {
   const home = path.join(os.tmpdir(), 'synthetic home');
   const start =
@@ -120,7 +149,8 @@ test('the message names the cause, the antivirus program and the way back for wh
   fs.writeFileSync(path.join(checkout, 'native', 'coagent8-job', 'Cargo.toml'), '');
   assert.equal(
     jobHelperProblem(undefined, path.join(checkout, 'src', 'execution')),
-    `${start}Otherwise run \`cargo build --release\` in native/coagent8-job.`,
+    `${start}Otherwise run \`cargo build --release\` in native/coagent8-job and \`npm run build\`, then restart the client.`,
+    'a source checkout',
   );
   assert.match(jobHelperProblem('disappeared', home), /^The Windows job helper coagent8-job\.exe disappeared\. An antivirus program may/);
 });
@@ -172,7 +202,10 @@ test('a caller that requires the helper fails once it is gone, and no one else d
   );
   await withRequiredJobHelper(
     async () =>
-      assert.throws(() => assertRequiredJobHelper(), { code: 'SANDBOX_UNAVAILABLE', message: /antivirus program may have removed/ }),
+      assert.throws(() => assertRequiredJobHelper(), {
+        code: 'SANDBOX_UNAVAILABLE',
+        message: /^The backend read was discarded\. .*antivirus program may have removed/,
+      }),
     () => {},
     () => undefined,
   );
@@ -193,6 +226,7 @@ test('a launch inside a writer that finds no helper fails instead of starting un
   );
   assert.equal(result.status, 'failed');
   assert.equal(result.error.code, 'SANDBOX_UNAVAILABLE');
+  assert.match(result.error.message, /^The program was not started\. The Windows job helper/);
   assert.equal(fs.existsSync(marker), false, 'nothing ran');
 });
 

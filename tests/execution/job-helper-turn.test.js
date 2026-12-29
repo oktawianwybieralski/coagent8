@@ -15,6 +15,7 @@ const { adapterRegistry } = require('../../src/backends/registry.ts');
 const { probeBackend, readModelCatalog, readObservedModel } = require('../../src/backends/probe-cache.ts');
 const { executeTask } = require('../../src/execution/controller.ts');
 const { withRequiredJobHelper } = require('../../src/execution/process.ts');
+const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
 const { saveConfig } = require('../../src/config.ts');
 
 const original = adapterRegistry.agy;
@@ -79,6 +80,32 @@ for (const [name, terminal, how] of [
     if (!how.located) assert.equal(lookups, 0, 'no lookup, so no wait');
   });
 }
+
+test('the second look for the helper gets what the call has left for teardown', async t => {
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'agy-fixture',
+    probe: async () => PROBE,
+    listModels: async () => CATALOG,
+    execute: async () => ({ output: '', isError: true, ...failed('failed', 'PROCESS_ERROR') }),
+  };
+  const budget = createExecutionBudget({ totalBudgetMs: 60_000, teardownAllowanceMs: 250 });
+  t.after(() => budget.dispose());
+  // Each lookup takes 100 ms of this clock, so their number shows how long the controller looked.
+  let now = 0;
+  let lookups = 0;
+  await executeTask('prompt', 'public', { backend: 'agy' }, tempDir, null, null, {
+    budget,
+    clock: () => now,
+    treeUnconfirmed: () => true,
+    locateJobHelper: () => {
+      lookups++;
+      now += 100;
+      return 'helper';
+    },
+  });
+  assert.equal(lookups, 3, 'looks at 100, 200 and 300 ms; the whole 2 s would take 21');
+});
 
 test('a turn that ended well says nothing about the helper', async () => {
   const { result, lookups } = await turn({ status: 'completed', output: 'Done.' });
