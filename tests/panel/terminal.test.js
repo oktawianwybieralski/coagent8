@@ -46,7 +46,8 @@ function restored({ input, output, host, reader }) {
   assert.equal(output.writes.filter(write => write === LEAVE).length, 1);
   assert.equal(output.writes.at(-1), LEAVE);
   assert.deepEqual(input.raw, [true, false]);
-  assert.equal(input.isPaused(), true);
+  // A destroyed stream reads nothing more, and whether it can still be paused differs between Node versions.
+  if (!input.destroyed) assert.equal(input.isPaused(), true);
   assert.equal(reader.closed, 1);
   assert.deepEqual(host.eventNames(), []);
   // What stays only takes an error that a gone terminal reports late.
