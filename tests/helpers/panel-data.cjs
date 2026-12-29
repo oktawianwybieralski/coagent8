@@ -67,10 +67,20 @@ async function openWriter(dataDir) {
       await store.sessions.write(record.sessionHandle, record);
       return record;
     },
-    history: (handle, workspace, events) =>
-      store.history.appender({ handle, workspace, provider: 'codex', turnId: randomUUID() })(events),
+    history: (handle, workspace, events) => store.history.appender({ handle, workspace, provider: 'codex', turnId: randomUUID() })(events),
     close: () => store.close(),
   };
 }
 
-module.exports = { ago, inRoot, liveIdentity, openWriter, rootRecord, runningTask, sessionHandle, sessionRecord, taskRecord, writeActivity };
+module.exports = {
+  ago,
+  inRoot,
+  liveIdentity,
+  openWriter,
+  rootRecord,
+  runningTask,
+  sessionHandle,
+  sessionRecord,
+  taskRecord,
+  writeActivity,
+};

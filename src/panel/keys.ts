@@ -20,8 +20,7 @@ export interface KeyOutcome {
   read?: { entry: PanelEntry; cursor?: string };
 }
 
-const listed = (snapshot: PanelSnapshot, filter: string) =>
-  panelRows(snapshot, filter).flatMap(row => ('entry' in row ? [row.entry] : []));
+const listed = (snapshot: PanelSnapshot, filter: string) => panelRows(snapshot, filter).flatMap(row => ('entry' in row ? [row.entry] : []));
 
 const STEPS: Record<string, (page: number) => number> = {
   up: () => -1,
@@ -64,13 +63,7 @@ function inHistory(snapshot: PanelSnapshot, state: ScreenState, key: Key, size: 
  * @param text - The characters the key types, if any.
  * @returns The new state and what the caller has to do for it.
  */
-export function pressKey(
-  snapshot: PanelSnapshot,
-  state: ScreenState,
-  text: string | undefined,
-  key: Key,
-  size: ScreenSize,
-): KeyOutcome {
+export function pressKey(snapshot: PanelSnapshot, state: ScreenState, text: string | undefined, key: Key, size: ScreenSize): KeyOutcome {
   if (key.ctrl && key.name === 'c') return { state, quit: true };
   const page = Math.max(1, size.rows - 10);
   if (state.filtering) {

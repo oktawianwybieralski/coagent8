@@ -6,7 +6,12 @@ const { pressKey } = require('../../src/panel/keys.ts');
 const { entryKey, initialState, render, renderPlain } = require('../../src/panel/view.ts');
 const { entry, snapshot } = require('../helpers/panel-snapshot.cjs');
 
-const child = entry('task_child', { role: 'review', state: 'completed', elapsedMs: 3000, cost: { usd: 1.5, source: 'openrouter 2026-10-19' } });
+const child = entry('task_child', {
+  role: 'review',
+  state: 'completed',
+  elapsedMs: 3000,
+  cost: { usd: 1.5, source: 'openrouter 2026-10-19' },
+});
 const sample = snapshot({
   roots: [
     {
@@ -108,7 +113,13 @@ test('arrows move over the entries and stop at the ends', () => {
   assert.equal(keys([DOWN, DOWN, DOWN, UP]), entryKey(child));
   assert.equal(keys([UP]), parent);
   assert.equal(keys([[undefined, 'end']]), turn);
-  assert.equal(keys([[undefined, 'end'], [undefined, 'home']]), parent);
+  assert.equal(
+    keys([
+      [undefined, 'end'],
+      [undefined, 'home'],
+    ]),
+    parent,
+  );
   assert.equal(keys([[undefined, 'pagedown']]), turn);
 });
 

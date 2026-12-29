@@ -4,14 +4,8 @@
  *
  * @packageDocumentation
  */
-import type { TaskRole } from '../contracts/execution.js';
-import {
-  PANEL_SNAPSHOT_VERSION,
-  type PanelEntry,
-  type PanelRoot,
-  type PanelSnapshot,
-  type PanelWarning,
-} from '../contracts/panel.js';
+import { TASK_ROLES } from '../contracts/execution.js';
+import { PANEL_SNAPSHOT_VERSION, type PanelEntry, type PanelRoot, type PanelSnapshot, type PanelWarning } from '../contracts/panel.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { rootGraceMinutes, rootNow, rootRunningMs } from '../sessions/roots.js';
 import type { RootRecord, RootTask } from '../sessions/root-record.js';
@@ -56,10 +50,21 @@ const isoOf = (time: number | null) => (time === null || !Number.isFinite(time) 
 
 const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined);
 
+/** Named, so that no other key of a stored record reaches a view. */
+const USAGE_COUNTS = [
+  'inputTokens',
+  'cachedInputTokens',
+  'cacheWriteInputTokens',
+  'cacheWriteLongInputTokens',
+  'outputTokens',
+  'reasoningTokens',
+  'totalTokens',
+] as const;
+
 /** The stored counts that are numbers, or null without any. */
 function usageOf(usage: DelegationUsage): PanelEntry['usage'] {
   if (!usage) return null;
-  const counts = Object.entries(usage).filter(([, value]) => count(value) !== undefined);
+  const counts = USAGE_COUNTS.flatMap(key => (count(usage[key]) === undefined ? [] : [[key, usage[key]] as const]));
   if (!counts.length) return null;
   return { ...Object.fromEntries(counts), source: 'provider', ...(usage.incomplete ? { incomplete: true as const } : {}) };
 }
@@ -88,8 +93,7 @@ function taskEntry(stored: StoredTask, source: SnapshotSource, inRoot: RootTask 
   const state = task.state === 'running' && !source.isAlive(task.serverPid, task.serverIdentity) ? 'interrupted' : task.state;
   const started = timeOf(task.startedAt);
   // A server that died stored no end: the last time it was seen is the nearest to it.
-  const ended =
-    state === 'running' ? null : (timeOf(task.finishedAt) ?? timeOf(inRoot?.endedAt ?? inRoot?.seenAt) ?? writtenAt ?? started);
+  const ended = state === 'running' ? null : (timeOf(task.finishedAt) ?? timeOf(inRoot?.endedAt ?? inRoot?.seenAt) ?? writtenAt ?? started);
   const effort = task.turnEffort ?? task.reasoningEffort;
   const cost = typeof task.cost?.usd === 'number' ? { usd: task.cost.usd, source: panelText(task.cost.source) } : null;
   return {
@@ -98,7 +102,8 @@ function taskEntry(stored: StoredTask, source: SnapshotSource, inRoot: RootTask 
       id: handle,
       dataDir: panelText(source.dataDir, 1024),
       sessionHandle: panelText(task.sessionHandle),
-      role: (task.role ?? 'delegate') as TaskRole,
+      // A record from before roles were stored is a delegation.
+      role: task.role === undefined ? 'delegate' : (TASK_ROLES.find(role => role === task.role) ?? null),
       backend: panelText(task.backend),
       model: optionalText(task.model),
       effort: optionalText(effort),

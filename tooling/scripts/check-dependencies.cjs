@@ -226,9 +226,20 @@ const BOUNDARY_RULES = [
   },
   {
     from: 'panel',
-    forbidden: ['review', 'models', 'backends', 'execution', 'execution/runtime', 'diagnostics', 'mcp', 'integrations', 'root', 'extensions'],
-    reason:
-      'panel/ only reads what agents stored and shows it; it must not import execution, models, backends, transport or setup.',
+    forbidden: [
+      'review',
+      'models',
+      'backends',
+      'execution',
+      'execution/runtime',
+      'diagnostics',
+      'mcp',
+      'integrations',
+      'generated',
+      'root',
+      'extensions',
+    ],
+    reason: 'panel/ only reads what agents stored and shows it; it must not import execution, models, backends, transport or setup.',
   },
   {
     from: '*',

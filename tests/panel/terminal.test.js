@@ -32,7 +32,12 @@ function harness(t, readerOverrides = {}) {
   const start = (options = {}) =>
     runPanel({ input, output, errors: { write: text => errors.push(text) }, reader, host, interval: 10, ...options });
   const all = () => output.writes.join('');
-  const shows = text => until(() => all().includes(text), 5000, () => `${text} in ${all()}`);
+  const shows = text =>
+    until(
+      () => all().includes(text),
+      5000,
+      () => `${text} in ${all()}`,
+    );
   return { input, output, errors, host, reader, start, all, shows };
 }
 
@@ -89,6 +94,7 @@ test('a resize draws the frame anew at the new size', async t => {
 
 for (const [name, code, leave] of [
   ['SIGINT', 130, h => h.host.emit('SIGINT')],
+  ['SIGQUIT', 131, h => h.host.emit('SIGQUIT')],
   ['SIGTERM', 143, h => h.host.emit('SIGTERM')],
   ['SIGHUP', 129, h => h.host.emit('SIGHUP')],
   ['SIGBREAK', 149, h => h.host.emit('SIGBREAK')],
@@ -97,16 +103,8 @@ for (const [name, code, leave] of [
   ['the end of the input', 0, h => h.input.end()],
   ['a failing input', 1, h => h.input.emit('error', new Error('boom'))],
   ['a failing output', 1, h => h.output.emit('error', new Error('boom'))],
-  [
-    'a failing read',
-    1,
-    h => (h.reader.snapshot = async () => Promise.reject(new Error('boom'))),
-  ],
-  [
-    'a failing frame',
-    1,
-    h => (h.reader.view = { ...h.reader.view, sources: null }),
-  ],
+  ['a failing read', 1, h => (h.reader.snapshot = async () => Promise.reject(new Error('boom')))],
+  ['a failing frame', 1, h => (h.reader.view = { ...h.reader.view, sources: null })],
 ]) {
   test(`${name} ends the panel with exit code ${code} and the terminal restored`, async t => {
     const h = harness(t);
@@ -148,6 +146,31 @@ test('a history that cannot be read is told in its place', async t => {
   assert.equal(await run, 0);
 });
 
+test('a page asked for a history that was closed since is not shown in the next one', async t => {
+  const pages = [];
+  const h = harness(t, { history: () => new Promise(resolve => pages.push(resolve)) });
+  const run = h.start();
+  await h.shows('task_one');
+  h.input.write('\r');
+  await until(
+    () => pages.length === 1,
+    5000,
+    () => 'the first opening',
+  );
+  h.input.write('\x7f\r');
+  await until(
+    () => pages.length === 2,
+    5000,
+    () => 'the second opening',
+  );
+  pages[0]({ lines: ['the closed page'], olderCursor: null });
+  pages[1]({ lines: ['the open page'], olderCursor: null });
+  await h.shows('the open page');
+  assert.ok(!h.all().includes('the closed page'));
+  h.input.write('q');
+  assert.equal(await run, 0);
+});
+
 function jsonHarness(views) {
   const input = new PassThrough();
   const output = new PassThrough();
@@ -163,12 +186,20 @@ test('the stream writes a line for a change but not for passing time, and ends w
   const views = { current: snapshot({ tasks: [entry('task_one')] }) };
   const h = jsonHarness(views);
   const run = h.start({ heartbeat: 60_000 });
-  await until(() => h.lines.length === 1, 5000, () => 'the first line');
+  await until(
+    () => h.lines.length === 1,
+    5000,
+    () => 'the first line',
+  );
   views.current = snapshot({ generatedAt: new Date().toISOString(), tasks: [entry('task_one', { elapsedMs: 70_000 })] });
   await delay(50);
   assert.equal(h.lines.length, 1);
   views.current = snapshot({ tasks: [entry('task_one', { state: 'completed' })] });
-  await until(() => h.lines.length === 2, 5000, () => 'the change');
+  await until(
+    () => h.lines.length === 2,
+    5000,
+    () => 'the change',
+  );
   assert.equal(JSON.parse(h.lines[1]).tasks[0].state, 'completed');
   h.input.end();
   assert.equal(await run, 0);
@@ -179,7 +210,11 @@ test('the stream writes a heartbeat, and no queue for a reader that does not kee
   const views = { current: snapshot() };
   const h = jsonHarness(views);
   const run = h.start({ heartbeat: 1 });
-  await until(() => h.lines.length >= 3, 5000, () => 'heartbeats');
+  await until(
+    () => h.lines.length >= 3,
+    5000,
+    () => 'heartbeats',
+  );
   let writes = 0;
   h.output.write = () => {
     writes++;
@@ -188,7 +223,11 @@ test('the stream writes a heartbeat, and no queue for a reader that does not kee
   await delay(60);
   assert.equal(writes, 1);
   h.output.emit('drain');
-  await until(() => writes === 2, 5000, () => 'a line after drain');
+  await until(
+    () => writes === 2,
+    5000,
+    () => 'a line after drain',
+  );
   h.input.end();
   assert.equal(await run, 0);
 });

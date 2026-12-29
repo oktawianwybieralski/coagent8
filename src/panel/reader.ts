@@ -4,6 +4,7 @@
  * @packageDocumentation
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { PanelEntry, PanelSnapshot } from '../contracts/panel.js';
 import { redactPublicContent, stripTerminalSequences } from '../security/redaction.js';
@@ -57,12 +58,13 @@ export function createPanelReader({ dataDirs, root, all, cwd, now = Date.now }: 
     // A root names its tasks itself.
     if (cwd && !root) {
       const here = canonicalPath(cwd);
+      const home = canonicalPath(os.homedir());
       const top = gitTop(cwd);
       const recorded = sources
         .flatMap(source => [...source.records().tasks.map(({ task }) => task), ...source.records().sessions])
         .map(record => canonicalPath(record.workspace))
-        // A record of a home or a root directory would take in every project below it.
-        .filter(candidate => isSameOrInside(here, candidate) && path.dirname(candidate) !== candidate);
+        // A record of the home or a root directory would take in every project below it.
+        .filter(candidate => isSameOrInside(here, candidate) && path.dirname(candidate) !== candidate && candidate !== home);
       workspace = top ? canonicalPath(top) : recorded.sort((a, b) => b.length - a.length)[0];
     }
     return { workspace, root, all };

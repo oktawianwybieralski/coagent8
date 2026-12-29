@@ -150,6 +150,23 @@ test('the workspace of the start directory limits the entries, and --root limits
   assert.deepEqual(await read({ cwd: other, root: record.rootHandle }), [there.taskHandle]);
 });
 
+test('a record of the home directory does not make it the workspace of everything below', async t => {
+  const { dir, dataDir, workspace, writer } = await setup(t);
+  writeActivity(dataDir);
+  const home = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  t.after(() => Object.assign(process.env, home));
+  process.env.HOME = process.env.USERPROFILE = dir;
+  await writer.task(runningTask({ workspace: dir }));
+  await writer.task(runningTask({ workspace }));
+  const below = path.join(dir, 'below');
+  fs.mkdirSync(below);
+  const reader = createPanelReader({ dataDirs: [dataDir], cwd: below });
+  t.after(() => reader.close());
+  const snapshot = await reader.snapshot();
+  assert.equal(snapshot.workspace, null);
+  assert.equal(entriesOf(snapshot).length, 2);
+});
+
 test('a task of a server that is gone is interrupted, also when another process has its PID', async t => {
   const { dataDir, workspace, writer, reader } = await setup(t, { all: true });
   writeActivity(dataDir);
@@ -263,9 +280,75 @@ test('damaged records are left out and counted', async t => {
     entriesOf(snapshot).map(entry => entry.id),
     [good.taskHandle],
   );
-  assert.deepEqual(snapshot.sources[0].warnings, [
-    { kind: 'damaged', message: '3 stored record(s) cannot be read and are left out.' },
-  ]);
+  assert.deepEqual(snapshot.sources[0].warnings, [{ kind: 'damaged', message: '3 stored record(s) cannot be read and are left out.' }]);
+});
+
+test('only known states, roles and counts of a record reach a view', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  writeActivity(dataDir);
+  await writer.task(runningTask({ workspace, state: 'a\x1b[2J' }));
+  await writer.task(runningTask({ workspace, role: 'b\x1b]0;x\x07', usage: { inputTokens: 1, 'c\x1b[2J': 2, outputTokens: 'many' } }));
+  const snapshot = await reader.snapshot();
+  assert.equal(snapshot.tasks.length, 1);
+  assert.equal(snapshot.tasks[0].role, null);
+  assert.deepEqual(snapshot.tasks[0].usage, { inputTokens: 1, source: 'provider' });
+  assert.equal(snapshot.sources[0].warnings[0].kind, 'damaged');
+});
+
+/** Every file below a directory with its content and time of change, without the index SQLite keeps for readers. */
+function filesOf(dir) {
+  return fs
+    .readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter(entry => !entry.name.endsWith('-shm'))
+    .map(entry => {
+      const file = path.join(entry.parentPath, entry.name);
+      return entry.isFile() ? [file, fs.readFileSync(file).toString('base64'), fs.statSync(file).mtimeMs] : [file];
+    })
+    .sort(([a], [b]) => a.localeCompare(b));
+}
+
+test('a snapshot and a history start no process and change no file, with a server or without one', async t => {
+  const { dir, dataDir, workspace, writer } = await setup(t);
+  writeActivity(dataDir);
+  const task = await writer.task(runningTask({ workspace, sessionHandle: sessionHandle() }));
+  // Another process, so that telling whether it lives could take a program.
+  await writer.task(runningTask({ workspace, serverPid: process.ppid }));
+  await writer.history(task.sessionHandle, workspace, [{ type: 'assistant_message', messageId: 'm', text: 'Reading' }]);
+
+  const childProcess = require('node:child_process');
+  const started = [];
+  const original = {};
+  for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
+    original[name] = childProcess[name];
+    childProcess[name] = (...args) => {
+      // Opening a database asks macOS for its mounts.
+      if (process.platform === 'darwin' && /mount$/.test(String(args[0]))) return original[name](...args);
+      started.push([name, args[0]]);
+      throw new Error('A snapshot starts no process.');
+    };
+  }
+  t.after(() => Object.assign(childProcess, original));
+
+  const look = async () => {
+    const reader = createPanelReader({ dataDirs: [dataDir], cwd: workspace });
+    try {
+      const snapshot = await reader.snapshot();
+      const entry = entriesOf(snapshot).find(candidate => candidate.id === task.taskHandle);
+      assert.ok((await reader.history(entry)).lines.some(line => line.includes('Reading')));
+      assert.deepEqual(snapshot.sources[0].warnings, []);
+    } finally {
+      reader.close();
+    }
+  };
+
+  const served = filesOf(dir);
+  await look();
+  assert.deepEqual(filesOf(dir), served);
+  writer.close();
+  const alone = filesOf(dir);
+  await look();
+  assert.deepEqual(filesOf(dir), alone);
+  assert.deepEqual(started, []);
 });
 
 test('a missing, older, newer or damaged database gives a warning and no entries', async t => {
@@ -375,4 +458,24 @@ test('the data directories: the current one, and each other one with a database,
   }
   assert.deepEqual(panelDataDirs(undefined, home, env), [current, path.join(home, '.coagent8'), extension]);
   assert.deepEqual(panelDataDirs(extension, home, env), [extension]);
+});
+
+test('an activity folder that cannot be read is told, and the tasks are not called dead', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  fs.writeFileSync(path.join(dataDir, 'activity'), 'not a folder');
+  await writer.task(runningTask({ workspace }));
+  const snapshot = await reader.snapshot();
+  assert.equal(snapshot.tasks[0].state, 'running');
+  assert.equal(snapshot.sources[0].warnings[0].kind, 'unavailable');
+});
+
+test('records that name each other as parents are still listed', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  writeActivity(dataDir);
+  const first = runningTask({ workspace });
+  const second = runningTask({ workspace, parentTask: first.taskHandle });
+  first.parentTask = second.taskHandle;
+  await writer.task(first);
+  await writer.task(second);
+  assert.equal(entriesOf(await reader.snapshot()).length, 2);
 });

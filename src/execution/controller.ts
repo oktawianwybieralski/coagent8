@@ -120,8 +120,8 @@ export interface TurnStart {
   model: string | null;
   /** Explicit reasoning effort passed by the caller or kept by the session (#330). */
   reasoningEffort?: string;
-  /** The configured effort used without an explicit one. */
-  defaultReasoningEffort?: string;
+  /** The effort the turn runs with, an explicit or a default one, when it is known. */
+  effort?: string;
 }
 
 export interface TaskOptions {
@@ -726,16 +726,10 @@ async function executeTaskInternal(
           ...(options.requireEnvelope ? { requireCompleteTurn: true } : {}),
           ...(prepared.projectProfile ? { projectProfile: prepared.projectProfile } : {}),
         };
-        await options.onTurnStart?.({
-          sessionHandle: session.sessionHandle,
-          backend: backend.id,
-          model: model ?? null,
-          ...(reasoningEffort ? { reasoningEffort } : {}),
-          ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
-        });
         // Model and effort are known before the answer, and a turn of a sync call has no other record.
+        // Written before the start hook: the adapter is launched right after that returns.
         try {
-          const effort = reasoningEffort ?? defaultReasoningEffort;
+          const effort = prepared.effectiveReasoningEffort;
           await doUpdateSession(
             handle,
             { turnRun: { turnToken: token, ...(model ? { model } : {}), ...(effort ? { effort } : {}) } },
@@ -743,8 +737,17 @@ async function executeTaskInternal(
           );
         } catch (err) {
           // A record for display only: the turn runs without it.
-          process.stderr.write(`Warning: the model of the running turn was not recorded: ${redactDiagnostic((err as Error).message, 512)}\n`);
+          process.stderr.write(
+            `Warning: the model of the running turn was not recorded: ${redactDiagnostic((err as Error).message, 512)}\n`,
+          );
         }
+        await options.onTurnStart?.({
+          sessionHandle: session.sessionHandle,
+          backend: backend.id,
+          model: model ?? null,
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(prepared.effectiveReasoningEffort ? { effort: prepared.effectiveReasoningEffort } : {}),
+        });
         backendRan = true;
         const runAdapter = () =>
           backend.adapter.execute(withAnswerLanguage(effectivePrompt, configSnapshot.config.answerLanguage), executionOptions);

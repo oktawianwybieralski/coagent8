@@ -239,6 +239,8 @@ supports stdio MCP in Agent mode through the same definition, following
   other agent's context; history is paged and scoped to the workspace.
 - **Quiet, bounded processes.** No command text parsed by a shell, no console
   windows, only processes CoAgent8 started, bounded buffers and one deadline for the whole call.
+- **See what runs.** [`coagent8 top`](#live-panel) shows the agents that work,
+  live, in a terminal.
 - **Self-diagnosing.** `doctor` lists models, efforts and prices and checks
   installation, sign-in and quota; `issue` prepares a filled-in, sanitized bug report for you to review.
 - **Skills and editor integration.** One skill per function for each CLI's
@@ -392,6 +394,29 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   from that session's finished task records (also when `coagent8_HISTORY=off`); a
   later `send` can then no longer seed a fresh session from those records, and is
   refused for a `consult` or `review`.
+
+### Live panel
+
+`coagent8 top` shows the agents that run and those that ended in the last 10
+minutes: tasks as trees under their roots with the running time and calls used
+of each root, and synchronous calls while they run. Run it in a terminal; a bare
+`coagent8` there opens it too (with `TERM=dumb` it prints the help).
+
+- Arrows (also PageUp, PageDown, Home, End) select an entry, `/` filters, Enter
+  opens its history, Esc goes back, `q` or Ctrl+C leaves. The panel only reads;
+  it cannot cancel an agent.
+- Inside a Git work tree, or a workspace that has records, it shows that
+  workspace, elsewhere all. `--root <handle>` shows one root, `--all` also older
+  entries.
+- It reads `~/.coagent8` and the data of the VS Code extension where it finds
+  them, and names them; `--data-dir <dir>` reads one directory only, which a
+  portable VS Code, another `--user-data-dir` or another editor needs.
+- `--once` prints the state once. `--json` prints one snapshot per line on each
+  change and at least every 10 seconds, until its input closes.
+- Model, effort and the estimated list-price cost are stored by this version on;
+  older records show `unavailable`. The cost is an estimate, not a bill.
+- Synchronous calls are shown from the server that runs them; a server of an
+  older version stores no model for them.
 
 ### Updating from 0.8
 

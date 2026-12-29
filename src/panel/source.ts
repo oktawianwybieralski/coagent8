@@ -18,7 +18,7 @@ import { progressEvent } from '../sessions/history/progress-line.js';
 import { DamagedRecordError, type StateStore, type StoredEntry } from '../sessions/record-store.js';
 import { isRootShaped, type RootRecord } from '../sessions/root-record.js';
 import { parseSession } from '../sessions/session-record.js';
-import { isTaskShaped, type DelegationTask } from '../sessions/task-record.js';
+import { isTaskShaped, type DelegationTask, type TaskState } from '../sessions/task-record.js';
 import type { SessionRecord } from '../sessions/types.js';
 import { DATABASE_FILE, openDatabase, type Database } from '../storage/database.js';
 import { DatabaseError } from '../storage/database-error.js';
@@ -45,6 +45,17 @@ export interface SourceRecords {
   /** The latest event of the session of each entry recorded as running, by session handle. */
   progress: Map<string, string>;
 }
+
+/** A state a view can show; a record with another one is damaged. */
+const TASK_STATES: Record<TaskState, true> = {
+  running: true,
+  completed: true,
+  failed: true,
+  cancelled: true,
+  timed_out: true,
+  interrupted: true,
+  rate_limited: true,
+};
 
 const noRecords = (): SourceRecords => ({ tasks: [], roots: [], sessions: [], progress: new Map() });
 
@@ -80,7 +91,11 @@ function readable<T>(entries: StoredEntry[], parse: (value: unknown, handle: str
 
 function readRecords(store: StateStore): { records: SourceRecords; damaged: number } {
   const tasks = readable<StoredTask>(store.tasks.entries(), (value, handle) =>
-    isTaskHandle(handle) && isTaskShaped(value) && typeof value.backend === 'string' && typeof value.sessionHandle === 'string'
+    isTaskHandle(handle) &&
+    isTaskShaped(value) &&
+    Object.hasOwn(TASK_STATES, value.state) &&
+    typeof value.backend === 'string' &&
+    typeof value.sessionHandle === 'string'
       ? { handle, task: value, ...(value.state === 'running' ? { writtenAt: store.tasks.writtenAt(handle) } : {}) }
       : null,
   );

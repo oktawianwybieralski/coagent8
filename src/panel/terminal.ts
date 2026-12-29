@@ -14,7 +14,7 @@ import { initialState, render } from './view.js';
 const ENTER = '\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J';
 const LEAVE = '\x1b[?7h\x1b[?25h\x1b[?1049l';
 
-export const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143, SIGBREAK: 149 } as const;
+export const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGQUIT: 131, SIGTERM: 143, SIGBREAK: 149 } as const;
 
 export interface PanelInput extends NodeJS.ReadableStream {
   setRawMode?(raw: boolean): unknown;
@@ -47,6 +47,8 @@ export function runPanel({ input, output, errors, reader, host = process, interv
     let entered = false;
     let done = false;
     let isReading = false;
+    /** Which opening of a history is shown, so that a page asked for an earlier one is dropped. */
+    let opening = 0;
     let timer: NodeJS.Timeout | undefined;
     const listeners: [NodeJS.EventEmitter, string, (...args: any[]) => void][] = [];
     const listen = (source: NodeJS.EventEmitter, event: string, listener: (...args: any[]) => void) => {
@@ -114,13 +116,14 @@ export function runPanel({ input, output, errors, reader, host = process, interv
     }
 
     function read(wanted: NonNullable<ReturnType<typeof pressKey>['read']>): void {
-      const asked = state.history;
+      if (!wanted.cursor) opening++;
+      const asked = opening;
       reader
         .history(wanted.entry, wanted.cursor)
         .catch((err: Error) => ({ lines: [redactDiagnostic(err.message)], olderCursor: null }))
         .then(page => {
           // Left or replaced meanwhile.
-          if (done || !asked || state.history?.key !== asked.key) return;
+          if (done || asked !== opening || !state.history) return;
           const earlier = wanted.cursor ? (state.history.lines ?? []) : [];
           state = {
             ...state,
