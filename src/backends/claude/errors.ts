@@ -77,7 +77,7 @@ function lookup(evidence: ClaudeFailureEvidence): ClaudeErrorMapping {
 
 /**
  * Maps structured Claude Code failure fields to a typed error.
- * @param evidence - Fields read from the stream-json events of one run.
+ * @param evidence - Fields read from the stream-json events of one turn.
  * @returns A typed error whose message is a redacted diagnostic.
  * @remarks Classification never inspects stderr or free text, except the
  * anchored `result.errors` prefixes above. A rate limit includes the provider

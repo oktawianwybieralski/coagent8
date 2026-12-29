@@ -2346,15 +2346,15 @@ which joins the answer and the usage like a notification's. That further `result
 when its `user_message_uuids` lists an added message that no earlier `result` listed; any other,
 such as a repeated one while a message waits, is a `PROTOCOL_ERROR`. Both are one adapter run and
 one call in the root, so `maxCalls` does not count the second. When the first `result` failed, the
-turn stays failed and keeps the later answer. An interrupt carries `cancel_queued`, since the CLI
-otherwise goes on with a waiting message; a resumed session does not hold a message dropped that way
-or by the end of the process, and does hold a repeated one. The CLI sends no replay and lists no
-uuid for a message that a `UserPromptSubmit` hook drops during a running turn: when no turn starts
-within 5 seconds after the `result`, stdin closes and the message waits for a turn of its own.
-Messages are sent with `client_composed`, so a leading `/` is no command and an `@path` is not
-expanded. There is no version floor: messages are queued until the CLI has repeated the prompt and
-unless `system/init` names the capability `interrupt_cancel_queued_v1`. Measured on 2.1.289 and
-2.1.358, 2026-12-29.
+turn stays failed and keeps the later answer; each `result` is classified when it arrives, from the
+events of its own turn alone. An interrupt carries `cancel_queued`, since the CLI otherwise goes on
+with a waiting message; a resumed session does not hold a message dropped that way or by the end of
+the process, and does hold a repeated one. The CLI sends no replay and lists no uuid for a message
+that a `UserPromptSubmit` hook drops during a running turn: when no turn starts within 5 seconds
+after the `result`, stdin closes and the message waits for a turn of its own. Messages are sent with
+`client_composed`, so a leading `/` is no command and an `@path` is not expanded. There is no
+version floor: messages are queued until the CLI has repeated the prompt and unless `system/init`
+names the capability `interrupt_cancel_queued_v1`. Measured on 2.1.289 and 2.1.358, 2026-12-29.
 
 `src/execution/message-turns.ts` runs the messages of every role and closes the list; a role gives it
 the turn, how its result joins the one before, and for a loop the supervision. Waiting messages run

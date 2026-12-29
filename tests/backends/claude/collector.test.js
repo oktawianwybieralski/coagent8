@@ -702,3 +702,77 @@ test('#330: a notification turn between a result and the turn of a waiting messa
   assert.equal(snapshot.error, undefined);
   assert.equal(snapshot.output, 'FIRST ANSWER\n\nNOTIFIED\n\nSECOND ANSWER');
 });
+
+const LIMIT_RESET = 1791242400;
+const RESET_TEXT = new Date(LIMIT_RESET * 1000).toISOString();
+const rejectedLimit = { type: 'rate_limit_event', session_id: SESSION, rate_limit_info: { status: 'rejected', resetsAt: LIMIT_RESET } };
+const errorNotice = (id, error) => ({
+  type: 'assistant',
+  session_id: SESSION,
+  error,
+  is_api_error_message: true,
+  message: { id, role: 'assistant', content: [{ type: 'text', text: 'API error notice' }] },
+});
+/** The recorded two turns, with `evidence` just before each result and `change` applied to that result. */
+function twoTurns([first, second]) {
+  const events = recording('steered-late');
+  const { messages } = followed([messageUuid(events)]);
+  const turns = [first, second];
+  const changed = events.flatMap(event => {
+    if (event.type !== 'result') return [event];
+    const { evidence = [], change = {} } = turns.shift();
+    return [...evidence, { ...event, ...change }];
+  });
+  return collect(changed, { allowedTools: HOST_TOOLS, messages });
+}
+const LIMITED = { is_error: true, api_error_status: 429, result: 'Usage limit reached' };
+
+test('#330: a 429 result keeps its code and reset time when the next turn reports another category and succeeds', () => {
+  const { snapshot } = twoTurns([
+    { evidence: [rejectedLimit], change: LIMITED },
+    { evidence: [errorNotice('msg_second_error', 'invalid_request')] },
+  ]);
+  assert.equal(snapshot.error.code, 'RATE_LIMITED');
+  assert.equal(snapshot.error.retryable, true);
+  assert.equal(snapshot.error.resetsAt, RESET_TEXT);
+  assert.match(snapshot.error.message, /^Usage limit reached/);
+  assert.equal(snapshot.output, 'SECOND ANSWER');
+});
+
+test('#330: the first of two failed results is reported from its own evidence', () => {
+  const { snapshot } = twoTurns([
+    { evidence: [rejectedLimit], change: LIMITED },
+    {
+      evidence: [errorNotice('msg_second_error', 'invalid_request')],
+      change: { is_error: true, api_error_status: 400, result: 'Second failure' },
+    },
+  ]);
+  assert.equal(snapshot.error.code, 'RATE_LIMITED');
+  assert.equal(snapshot.error.resetsAt, RESET_TEXT);
+  assert.match(snapshot.error.message, /^Usage limit reached/);
+});
+
+test('#330: a limit event of a turn that succeeded gives no reset time to a later failure', () => {
+  const { snapshot } = twoTurns([{ evidence: [rejectedLimit] }, { change: LIMITED }]);
+  assert.equal(snapshot.error.code, 'RATE_LIMITED');
+  assert.equal(snapshot.error.resetsAt, undefined);
+  assert.equal(snapshot.error.message, 'Usage limit reached');
+});
+
+test('#330: a failed result and a failed notification after it are each classified from their own turn', () => {
+  const events = recording('success-partial');
+  const failedPrompt = [
+    ...events.slice(0, -1),
+    rejectedLimit,
+    errorNotice('msg_limited', 'rate_limit'),
+    { ...events.at(-1), is_error: true, result: 'Usage limit reached' },
+  ];
+  const turn = notificationTurn('run-1', 'Notification failed');
+  const failedTurn = [...turn.slice(0, -1), { ...turn.at(-1), is_error: true }];
+  const { snapshot, seen } = collect([...failedPrompt, ...failedTurn]);
+  const warnings = seen.filter(event => event.type === 'warning').map(event => event.message);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Notification failed$/, 'the reset time of the prompt result is not its evidence');
+  assert.equal(snapshot.error.code, 'RATE_LIMITED');
+  assert.equal(snapshot.error.resetsAt, RESET_TEXT);
+});
