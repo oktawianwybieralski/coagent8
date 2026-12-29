@@ -2309,9 +2309,9 @@ form counted from the error, `resumeAfter`. A `rate_limited` task's session stay
 `resumeAfter` (bounded to at most 8 days past `lastUsedAt`) plus the normal 2-hour idle lifetime,
 both on read and in the expiration sweep, and `resumeAfter` is preserved if a later start fails
 before the backend turn runs. The task text says when the limit resets and to continue the
-task with `session` (`action: "send"` and `task_handle`) when its record holds the request, otherwise to
-call the tool again with its `session_handle`, or to choose another backend; nothing
-resumes it automatically.
+task with `session` (`action: "send"` and `task_handle`) when its record holds the request and a
+session can take it, otherwise to call the tool again with what that session still knows, or to choose
+another backend; nothing resumes it automatically.
 
 `session` with `action: "send"` accepts running and ended tasks of every role. A
 `consult` or `review` record without its request (written before #477, too long to keep, or stripped by
@@ -2430,7 +2430,12 @@ root with a warning if the earlier root was pruned, and refusing a cancelled roo
 task text). Roles and profiles per task belong to group 3 of the
 [0.8.0 plan](ROADMAP.md#080-plan). `mode: "sync"` has no task, so it refuses `root_handle`
 and `parent_task`, and in every role also the continuation of a session in a root: before the first
-form, check or turn, naming the calls that go on there (`assertSessionTakesMode`, #505).
+form, check or turn, naming the calls that go on there (`assertSessionTakesMode`, #505). A session
+that a call of the role cannot go on in at all (closed, invalidated, expired, or without the CLI's
+own session, where only a `review` goes on) is refused there with `SESSION_INVALID`, naming a call
+without `session_handle` and, when the task still takes one, the message: the refusal of the turn
+itself would come after the consent form. `send`, this refusal and the rate-limit notice decide what a
+session can still do in one place (`sessions/continue-arguments.ts`).
 
 **Writer ownership.** A scope becomes a claim: repository-relative paths, following the
 symbolic links that exist at the start, refused when they leave the repository or enter

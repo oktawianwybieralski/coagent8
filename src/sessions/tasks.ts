@@ -18,12 +18,12 @@ import { redactDiagnostic } from '../security/redaction.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { canonicalPath } from '../workspace/identity.js';
 import { ownProcessIdentity } from './activity.js';
-import { continueArguments } from './continue-arguments.js';
+import { againArguments, messageSession } from './continue-arguments.js';
 import { isTaskHandle } from './identity.js';
 import { DamagedRecordError, type AgingRecordTable, type EntryFilter } from './record-store.js';
 import { sweepRecords } from './record-sweep.js';
 import { askNow, recordedProcessAlive, updateRecord, type ProcessAnswers, type RecordChange, type RecordPlace } from './record-update.js';
-import { rateLimitRetentionDeadlineMs, roleProfile } from './session.js';
+import { getSession, rateLimitRetentionDeadlineMs, roleProfile } from './session.js';
 import { openState, state } from './state.js';
 import { isTaskShaped, type DelegationTask, type TaskState } from './task-record.js';
 
@@ -807,7 +807,8 @@ export function presentedTaskRequest(task: Pick<DelegationTask, 'scope' | 'check
 
 /**
  * What a caller is told of a task that stopped at its provider's limit (#262, #330): when the
- * limit resets, and how to continue without restating the task when its record holds it.
+ * limit resets, and how to continue: by a message when the record holds its request and a session can take
+ * it, else by a call that names what the session still knows (#505). Reads one session record.
  * @param task - A `rate_limited` record.
  */
 export function rateLimitedNotice(task: DelegationTask): string {
@@ -816,14 +817,15 @@ export function rateLimitedNotice(task: DelegationTask): string {
   const kept = isDelegate
     ? 'The work done so far is kept in the workspace: inspect it with git status and git diff.'
     : `The ${tool} turn was told to leave the workspace unchanged, but nothing enforces that: check git status.`;
-  const handle = task.sessionHandle ? `session_handle=${task.sessionHandle}` : 'the same session_handle';
+  const sends = holdsTaskRequest(task) && !messageSession(task, task.workspace).refused;
+  const session = task.sessionHandle ? getSession(task.sessionHandle, { workspace: task.workspace }) : null;
   const lines = [
     "The turn stopped at the provider's limit (RATE_LIMITED); it is not resumed automatically.",
     kept,
     `The limit resets at ${task.resumeAfter ?? 'unknown'}.`,
-    holdsTaskRequest(task)
+    sends
       ? `To continue after it resets without restating the task, call session with action "send", task_handle=${task.taskHandle} and a short message such as "continue"; or choose another backend for a new ${tool} call.`
-      : `To continue after it resets, call ${tool} again with ${continueArguments(task.role ?? 'delegate', handle)}; or choose another backend for a new session.`,
+      : `To continue after it resets, call ${tool} again with ${againArguments(task.role ?? 'delegate', session, task.sessionHandle)}; or choose another backend for a new session.`,
   ];
   if (isDelegate) {
     const { scope, checksCount } = presentedTaskRequest(task);

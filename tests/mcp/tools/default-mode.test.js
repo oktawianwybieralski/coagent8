@@ -26,7 +26,8 @@ const { saveConfig } = require('../../../src/config.ts');
 const { stopActiveDelegations } = require('../../../src/execution/delegation.ts');
 const { continueArguments } = require('../../../src/sessions/continue-arguments.ts');
 const { findRootOfTask, readRoot, reserveRootCall } = require('../../../src/sessions/roots.ts');
-const { closeSession, updateSession } = require('../../../src/sessions/session.ts');
+const { closeSession, createSession, updateSession } = require('../../../src/sessions/session.ts');
+const { storeRecord, storedRecord } = require('../../helpers/records.cjs');
 const { finishedTaskText, readTask, stripSessionTaskTexts } = require('../../../src/sessions/tasks.ts');
 
 const BASE = {
@@ -142,20 +143,25 @@ test('a deprecated tool still takes an explicit mode async', async t => {
   await finishedTask(task.taskHandle);
 });
 
-/** Asserts that a call is refused before a form, a check or a turn, and returns the message. */
-async function refusal({ call, forms }, name, args, repo) {
-  const [turnsBefore, formsBefore] = [turnCount(), forms.length];
-  // Without the consent every call that goes on asks for it first.
+/** Calls while the user has not consented to host execution, so every call that goes on asks first. */
+async function withoutConsent(run) {
   const accepted = process.env.COAGENT8_HOST_EXECUTION;
   delete process.env.COAGENT8_HOST_EXECUTION;
-  let result;
   try {
-    result = await call(name, args, repo);
+    return await run();
   } finally {
     if (accepted !== undefined) process.env.COAGENT8_HOST_EXECUTION = accepted;
   }
+}
+
+const IN_ROOT = /^Error \[INPUT_LIMIT\]: This session belongs to a root/;
+
+/** Asserts that a call is refused before a form, a check or a turn, and returns the message. */
+async function refusal({ call, forms }, name, args, repo, expected = IN_ROOT) {
+  const [turnsBefore, formsBefore] = [turnCount(), forms.length];
+  const result = await withoutConsent(() => call(name, args, repo));
   assert.equal(result.isError, true);
-  assert.match(result.content[0].text, /^Error \[INPUT_LIMIT\]: This session belongs to a root/);
+  assert.match(result.content[0].text, expected);
   assert.deepEqual([turnCount(), forms.length], [turnsBefore, formsBefore], 'no turn and no form');
   return result.content[0].text;
 }
@@ -274,7 +280,8 @@ test('the refusal names only calls that are accepted', async t => {
   assert.match(await sync('delegate', asked.sessionHandle), /Call consult with mode: async/);
 
   // A message to the task of a loop reaches its worker, not the session of its reviewer.
-  const reviewer = 'syn_sess_0123456789abcdef01234567';
+  const thread = '33333333-aaaa-bbbb-cccc-123456789012';
+  const { sessionHandle: reviewer } = await createSession('codex', repo, thread, 'read-only', 'review');
   const { rootHandle } = findRootOfTask(worker.taskHandle);
   await reserveRootCall(rootHandle, worker.taskHandle, reviewer);
   const ofReviewer = await sync('review', reviewer);
@@ -282,9 +289,85 @@ test('the refusal names only calls that are accepted', async t => {
   assert.doesNotMatch(ofReviewer, /send/);
 
   // A record without its request takes no message, and a task of another workspace is not shown.
-  assert.doesNotMatch(await sync('consult', asked.sessionHandle, fixtureRepo()), /task_/);
+  const elsewhere = await refusal(
+    connected,
+    'consult',
+    { ...REQUESTS.consult, mode: 'sync', session_handle: asked.sessionHandle },
+    fixtureRepo(),
+    /^Error \[SESSION_INVALID\]: This session is not available in this workspace/,
+  );
+  assert.doesNotMatch(elsewhere, /task_/);
   await stripSessionTaskTexts(asked.sessionHandle);
   assert.doesNotMatch(await sync('consult', asked.sessionHandle), /send/);
+});
+
+/** Makes a stored session one that no turn of its CLI can resume. */
+const UNUSABLE = {
+  closed: { why: 'is closed', make: handle => closeSession(handle) },
+  expired: {
+    why: 'is expired',
+    make: handle => storeRecord(handle, { ...storedRecord(handle), lastUsedAt: new Date(0).toISOString() }),
+  },
+  'never started': { why: 'never reached its CLI', make: handle => updateSession(handle, { threadId: null }) },
+};
+
+for (const role of ROLES) {
+  for (const [state, { why, make }] of Object.entries(UNUSABLE)) {
+    // A review needs nothing of its CLI's session: it goes on in one that never started.
+    const goesOn = role === 'review' && state === 'never started';
+    test(`a synchronous ${role} in a session of a root that ${why} names a way out that works`, async t => {
+      const connected = await connect(t);
+      const { call } = connected;
+      const repo = fixtureRepo();
+      const first = started(await call(role, REQUESTS[role], repo));
+      const { sessionHandle } = await finishedTask(first.taskHandle);
+      await make(sessionHandle);
+      const sync = { ...REQUESTS[role], mode: 'sync', session_handle: sessionHandle };
+      const refused = new RegExp(`^Error \\[SESSION_INVALID\\]: This session ${why} and takes no further ${role} call\\.`);
+
+      const text = await refusal(connected, role, sync, repo, goesOn ? IN_ROOT : refused);
+      const send = `session with action "send", task_handle=${first.taskHandle} and a message`;
+      assert.ok(text.includes(send), text);
+      const advised = goesOn ? `Call ${role} with mode: async and this session_handle` : `Call ${role} without session_handle`;
+      assert.ok(text.includes(advised), text);
+
+      const sent = started(await call('session', { action: 'send', task_handle: first.taskHandle, message: 'Go on' }, repo));
+      assert.equal((await finishedTask(sent.taskHandle)).state, 'completed');
+
+      const called = started(await call(role, goesOn ? { ...sync, mode: 'async' } : REQUESTS[role], repo));
+      assert.equal(called.sessionHandle === sessionHandle, goesOn);
+      assert.equal((await finishedTask(called.taskHandle)).state, 'completed');
+
+      // A message that started a new session leaves the old task continued, so it takes no other.
+      if (!goesOn && sent.sessionHandle !== sessionHandle && state !== 'expired') {
+        assert.doesNotMatch(await refusal(connected, role, sync, repo, refused), /send/);
+      }
+    });
+  }
+
+  test(`a ${role} whose closed session and record leave nothing to send to is named no message`, async t => {
+    const connected = await connect(t);
+    const { call } = connected;
+    const repo = fixtureRepo();
+    const { sessionHandle } = await finishedTask(started(await call(role, REQUESTS[role], repo)).taskHandle);
+    await stripSessionTaskTexts(sessionHandle);
+    await closeSession(sessionHandle);
+    const sync = { ...REQUESTS[role], mode: 'sync', session_handle: sessionHandle };
+    const text = await refusal(connected, role, sync, repo, /^Error \[SESSION_INVALID\]: This session is closed/);
+    assert.doesNotMatch(text, /send/);
+    const next = started(await call(role, REQUESTS[role], repo));
+    assert.equal((await finishedTask(next.taskHandle)).state, 'completed');
+  });
+}
+
+test('the refusal of an unusable session by the turn itself comes only after the consent form', async t => {
+  const { call, forms } = await connect(t);
+  const repo = fixtureRepo();
+  const { sessionHandle } = await finishedTask(started(await call('consult', REQUESTS.consult, repo)).taskHandle);
+  await closeSession(sessionHandle);
+  const result = await withoutConsent(() => call('consult', { ...REQUESTS.consult, session_handle: sessionHandle }, repo));
+  assert.equal(result.isError, true);
+  assert.equal(forms.length, 1);
 });
 
 for (const role of ['consult', 'review']) {

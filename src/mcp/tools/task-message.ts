@@ -21,7 +21,7 @@ import type { ExecutionRequest } from '../../execution/controller.js';
 import { sendToRunningTask, type TaskContinuation } from '../../execution/delegation.js';
 import { carriedInstructionsHash } from '../../execution/project-instructions.js';
 import { isRecordedProcessAlive } from '../../sessions/activity.js';
-import { continueArguments } from '../../sessions/continue-arguments.js';
+import { againArguments, messageSession } from '../../sessions/continue-arguments.js';
 import { readRoot } from '../../sessions/roots.js';
 import { closeSession, continueNativeSession, getSession, unavailableSessionState } from '../../sessions/session.js';
 import {
@@ -248,11 +248,8 @@ export async function handleSendTaskMessage(
 
   if (!holdsTaskRequest(prev)) {
     const session = prev.sessionHandle ? getSession(prev.sessionHandle, { workspace: verifiedWorkspace }) : null;
-    const handle = `session_handle=${prev.sessionHandle}`;
-    // Only a session the CLI can resume still knows the request. Without that a review may go on in it, a consult not.
-    const again = session?.threadId
-      ? continueArguments(role, handle)
-      : `the full request${session && role === 'review' ? ` and ${handle}` : ''}`;
+    // Only a session the CLI can resume still knows the request.
+    const again = againArguments(role, session, prev.sessionHandle);
     throw new ToolError(
       'INPUT_LIMIT',
       `The record of this ${role} task does not hold its request: an earlier CoAgent8 version wrote it, the request was too long to keep, or delete_history removed it. Call ${role} again with ${again}.`,
@@ -271,15 +268,9 @@ export async function handleSendTaskMessage(
     );
   }
 
-  const recordState = prev.sessionHandle ? unavailableSessionState(prev.sessionHandle, verifiedWorkspace) : undefined;
-  const nativeSessionId = recordState === 'closed' || recordState === 'invalidated' ? undefined : prev.nativeSessionId;
-  const existingSession = prev.sessionHandle
-    ? getSession(prev.sessionHandle, { backend: prev.backend, workspace: verifiedWorkspace })
-    : null;
+  const { session: existingSession, resumedId, seeds: shouldSeed, refused } = messageSession(prev, verifiedWorkspace);
   if (existingSession) assertNoTurn(existingSession);
-  const resumedId = existingSession ? undefined : nativeSessionId;
-  const shouldSeed = !existingSession?.threadId && !resumedId;
-  if (shouldSeed && prev.originalTask === undefined) {
+  if (refused) {
     throw new ToolError(
       'SESSION_INVALID',
       `This task record has no stored task text and its session cannot be continued; start a new ${role} call with the full task instead.`,
