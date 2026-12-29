@@ -14,7 +14,8 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-review-repeat-')
 process.env.coagent8_DIR = path.join(tempDir, 'data');
 const { adapterRegistry } = require('../../../src/backends/registry.ts');
 const { handleReview } = require('../../../src/mcp/tools/review.tool.ts');
-const { handleSession } = require('../../../src/mcp/tools/session.tool.ts');
+const { handleSession, handleCancelSession } = require('../../../src/mcp/tools/session.tool.ts');
+const { claimTaskContinuation, createTaskHandle, readTask, writeTask } = require('../../../src/sessions/tasks.ts');
 const { saveConfig } = require('../../../src/config.ts');
 const { createSession, updateSession, getSession, acquireSessionTurn, releaseSessionTurn } = require('../../../src/sessions/session.ts');
 const { ToolError } = require('../../../src/contracts/index.ts');
@@ -1056,3 +1057,40 @@ test('pre-#307 lastReview without reasoningEffort never matches a new review req
   assert.equal(afterUpgrade.verdict, 'READY');
   assert.equal(getSession(afterUpgrade.sessionHandle, { workspace: repo })?.lastReview?.reasoningEffort, null);
 });
+
+/** A finished review task, which an unchanged repeat names. */
+async function reviewTaskOf(repo) {
+  const { taskHandle } = (await handleReview('review', { mode: 'async' }, repo, null, null, approve)).structuredContent;
+  const deadline = Date.now() + 30_000;
+  while (readTask(taskHandle).state === 'running') {
+    assert.ok(Date.now() < deadline, 'the task finished in time');
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  return readTask(taskHandle);
+}
+
+const repeatedAnswer = async repo => readResult(await handleReview('review', { mode: 'sync' }, repo, null, null, approve)).answer;
+
+for (const [state, change] of [
+  [
+    'was continued',
+    async task => {
+      const successor = createTaskHandle();
+      await writeTask({ ...task, taskHandle: successor, continues: task.taskHandle, review: undefined });
+      await claimTaskContinuation(task.taskHandle, successor);
+    },
+  ],
+  ['has a cancelled root', task => handleCancelSession({ root_handle: task.rootHandle })],
+]) {
+  test(`an unchanged repeat names no task for a message once that task ${state}`, async () => {
+    const { repo } = fixtureRepo(`named-${state.replaceAll(' ', '-')}`);
+    installReviewers();
+    await saveConfig({ defaultBackend: 'agy', rootLimits: {}, routing: { strategy: 'fixed', allowedBackends: ['agy'] } });
+    const task = await reviewTaskOf(repo);
+    assert.ok((await repeatedAnswer(repo)).includes(`action "send", task_handle=${task.taskHandle}`));
+    await change(task);
+    const answer = await repeatedAnswer(repo);
+    assert.match(answer, /^No model turn/);
+    assert.doesNotMatch(answer, /action "send"/);
+  });
+}

@@ -6,11 +6,11 @@
 import { ToolError, type TaskExecutionResult, type TaskRole } from '../../contracts/index.js';
 import { DEFAULT_MODES, type ExecutionMode } from '../../execution/task.js';
 import { getDataDir, getRuntimePath } from '../../paths.js';
-import { messageSession, sessionContinuation } from '../../sessions/continue-arguments.js';
+import { sessionContinuation } from '../../sessions/continue-arguments.js';
 import type { DelegationTask } from '../../sessions/task-record.js';
 import { findRootOfSession } from '../../sessions/roots.js';
 import { getSession, unavailableSessionState } from '../../sessions/session.js';
-import { activeContinuationOf, endNotesPath, holdsTaskRequest, isTaskFinished, readTask } from '../../sessions/tasks.js';
+import { endNotesPath, isTaskFinished, readTask, takesMessage } from '../../sessions/tasks.js';
 import { canonicalPath } from '../../workspace/identity.js';
 import { formatExecutionResult, TIMEOUT_BOUND_LABELS } from '../result.js';
 
@@ -55,9 +55,9 @@ export function requestedPlace(
  * count nor stop it.
  * @param role - Role whose turn the call starts.
  * @param workspace - Workspace of the call; a task of another one is not named.
- * @throws `INPUT_LIMIT` that names the calls which go on in the session, `SESSION_INVALID` that names the
- * ways out when a call of the role cannot go on in it in any mode, and `PROTOCOL_ERROR` when only a damaged
- * root could hold it.
+ * @throws `INPUT_LIMIT` that names the calls which go on in the session, `SESSION_INVALID` or, under a
+ * cancelled root, `ABORTED` that names the ways out when a call of the role cannot go on in it in any mode,
+ * and `PROTOCOL_ERROR` when only a damaged root could hold it.
  */
 export function assertSessionTakesMode(mode: ExecutionMode, role: TaskRole, sessionHandle: string | undefined, workspace: string): void {
   const handle = sessionHandle?.trim();
@@ -71,11 +71,18 @@ export function assertSessionTakesMode(mode: ExecutionMode, role: TaskRole, sess
   const taskRole = task ? (task.role ?? 'delegate') : role;
   // Only delegate continues a session of delegate, and it continues no other.
   const tool = (taskRole === 'delegate') === (role === 'delegate') ? role : taskRole;
-  // A message to a task that was already continued is refused.
-  const takesMessage = task && holdsTaskRequest(task) && !activeContinuationOf(task) && !messageSession(task, workspace).refused;
-  const send = takesMessage ? `, or call session with action "send", task_handle=${task.taskHandle} and a message` : '';
+  const send =
+    task && takesMessage(task, workspace) ? `, or call session with action "send", task_handle=${task.taskHandle} and a message` : '';
+  if (root.state === 'cancelled') {
+    throw new ToolError(
+      'ABORTED',
+      `The root of this session was cancelled, so it takes no further ${role} call. Call ${role} without session_handle. No turn started.`,
+    );
+  }
   const session = getSession(handle, { workspace });
-  if (sessionContinuation(tool, session) === 'none') {
+  // A first turn that still runs has no thread of the CLI yet.
+  const isRunning = task?.state === 'running';
+  if (!isRunning && sessionContinuation(tool, session) === 'none') {
     // Said here: the refusal of the turn itself comes after the form that asks for consent to run agents.
     const state = unavailableSessionState(handle, workspace);
     const why = session ? 'never reached its CLI' : state ? `is ${state}` : 'is not available in this workspace';
@@ -84,9 +91,11 @@ export function assertSessionTakesMode(mode: ExecutionMode, role: TaskRole, sess
       `This session ${why} and takes no further ${role} call. Call ${role} without session_handle${send}. No turn started.`,
     );
   }
+  // The session takes no second turn while this one runs.
+  const when = isRunning ? `Once task ${task.taskHandle} has ended, call` : 'Call';
   throw new ToolError(
     'INPUT_LIMIT',
-    `This session belongs to a root, which cannot count or stop a synchronous call. Call ${tool} with mode: async and this session_handle${send}. No turn started.`,
+    `This session belongs to a root, which cannot count or stop a synchronous call. ${when} ${tool} with mode: async and this session_handle${send}. No turn started.`,
   );
 }
 

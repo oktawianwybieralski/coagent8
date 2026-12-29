@@ -27,10 +27,12 @@ import { closeSession, continueNativeSession, getSession, unavailableSessionStat
 import {
   activeContinuationOf,
   claimTaskContinuation,
+  continuedRefusal,
   createTaskHandle,
   holdsTaskRequest,
   isRepeatedMessage,
   messageRequestKey,
+  namedSession,
   nativeSessionTasks,
   readTask,
   releaseTaskContinuation,
@@ -247,9 +249,8 @@ export async function handleSendTaskMessage(
   if (repeated) return accepted(prev, 'queued');
 
   if (!holdsTaskRequest(prev)) {
-    const session = prev.sessionHandle ? getSession(prev.sessionHandle, { workspace: verifiedWorkspace }) : null;
     // Only a session the CLI can resume still knows the request.
-    const again = againArguments(role, session, prev.sessionHandle);
+    const again = againArguments(role, namedSession(prev), prev.sessionHandle);
     throw new ToolError(
       'INPUT_LIMIT',
       `The record of this ${role} task does not hold its request: an earlier CoAgent8 version wrote it, the request was too long to keep, or delete_history removed it. Call ${role} again with ${again}.`,
@@ -262,10 +263,7 @@ export async function handleSendTaskMessage(
 
   const activeSuccessor = activeContinuationOf(prev);
   if (activeSuccessor && activeSuccessor !== idempotentHandle) {
-    throw new ToolError(
-      'SESSION_BUSY',
-      `Task ${prev.taskHandle} was already continued by ${activeSuccessor}; send to ${activeSuccessor} instead.`,
-    );
+    throw new ToolError('SESSION_BUSY', continuedRefusal(prev.taskHandle, activeSuccessor));
   }
 
   const { session: existingSession, resumedId, seeds: shouldSeed, refused } = messageSession(prev, verifiedWorkspace);

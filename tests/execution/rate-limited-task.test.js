@@ -14,7 +14,7 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-rate-limited-'))
 process.env.coagent8_DIR = path.join(tempDir, 'data');
 process.env.coagent8_END_NOTES_DIR = path.join(tempDir, 'notes');
 const { startBackgroundTask, stopActiveDelegations } = require('../../src/execution/delegation.ts');
-const { readTask, finishedTaskText } = require('../../src/sessions/tasks.ts');
+const { readTask, finishedTaskText, claimTaskContinuation, writeTask, createTaskHandle } = require('../../src/sessions/tasks.ts');
 const { ToolError } = require('../../src/contracts/index.ts');
 const { parseResumeAfter } = require('../../src/backends/rate-limit.ts');
 const { createSession, closeSession, updateSession } = require('../../src/sessions/session.ts');
@@ -292,4 +292,18 @@ test('the notice names a message only when a session can take it', async () => {
   const without = await runTask(outcomeWith({ code: 'RATE_LIMITED', retryable: true, message: 'Usage limit reached.' }));
   await closeSession(SESSION);
   assert.equal(wayOn(without), call('delegate', 'the full request'));
+});
+
+test('the notice of a continued task names its successor in the words of the refused send', async () => {
+  const task = await runTask(limited(), { taskMetadata: { originalTask: 'Add a file' } });
+  const successor = createTaskHandle();
+  await writeTask({ ...task, taskHandle: successor, continues: task.taskHandle });
+  await claimTaskContinuation(task.taskHandle, successor);
+  const continued = readTask(task.taskHandle);
+  assert.equal(wayOn(continued), `Task ${task.taskHandle} was already continued by ${successor}; send to ${successor} instead.`);
+  assert.match(finishedTaskText(continued), /Original checks: 1 \(kept by session send\)\./);
+  // The notice of an interrupted task says the same.
+  const interrupted = finishedTaskText({ ...continued, state: 'interrupted' });
+  assert.ok(interrupted.includes(`before you edit. Task ${task.taskHandle} was already continued by ${successor}; send to`), interrupted);
+  assert.doesNotMatch(interrupted, /action "send"/);
 });

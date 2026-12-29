@@ -21,6 +21,7 @@ import { ownProcessIdentity } from './activity.js';
 import { againArguments, messageSession } from './continue-arguments.js';
 import { isTaskHandle } from './identity.js';
 import { DamagedRecordError, type AgingRecordTable, type EntryFilter } from './record-store.js';
+import { readRoot } from './roots.js';
 import { sweepRecords } from './record-sweep.js';
 import { askNow, recordedProcessAlive, updateRecord, type ProcessAnswers, type RecordChange, type RecordPlace } from './record-update.js';
 import { getSession, rateLimitRetentionDeadlineMs, roleProfile } from './session.js';
@@ -174,6 +175,37 @@ export function activeContinuationOf(task: DelegationTask, answers: ProcessAnswe
   return isClaimHolderAlive(task.continuedByPid, task.continuedByIdentity, answers) ? successor : undefined;
 }
 
+/** What a caller of a task that a later one continues is told: in a refused `send` and in the task's notice. */
+export function continuedRefusal(taskHandle: string, successor: string): string {
+  return `Task ${taskHandle} was already continued by ${successor}; send to ${successor} instead.`;
+}
+
+/** Whether the root of a task was cancelled, so nothing starts in it any more. */
+function isInCancelledRoot(task: DelegationTask): boolean {
+  if (!task.rootHandle) return false;
+  try {
+    return readRoot(task.rootHandle)?.state === 'cancelled';
+  } catch {
+    // A damaged root: the refusal of the call itself names it.
+    return false;
+  }
+}
+
+/**
+ * Whether `send` takes a message for this task, as far as its records tell: the advice to send one is given
+ * only then. Reads the root, the successor and the session of the task, each by its handle.
+ */
+export function takesMessage(task: DelegationTask, workspace: string): boolean {
+  if (!holdsTaskRequest(task) || isInCancelledRoot(task) || activeContinuationOf(task)) return false;
+  return task.state === 'running' || !messageSession(task, workspace).refused;
+}
+
+/** The session record a new call can name to go on with a task; none under a cancelled root. */
+export function namedSession(task: DelegationTask) {
+  if (!task.sessionHandle || isInCancelledRoot(task)) return null;
+  return getSession(task.sessionHandle, { workspace: task.workspace });
+}
+
 /**
  * Changes a task record. `change` gets it as {@link readTask} shows it, or null when there is none.
  * @param processes - What else `change` asks about processes.
@@ -258,7 +290,7 @@ export async function claimTaskContinuation(taskHandle: string, successorHandle:
     }
     const existing = activeContinuationOf(current, answers);
     if (existing) {
-      throw new ToolError('SESSION_BUSY', `Task ${taskHandle} was already continued by ${existing}; send to ${existing} instead.`);
+      throw new ToolError('SESSION_BUSY', continuedRefusal(taskHandle, existing));
     }
     const identity = ownProcessIdentity();
     const { continuedByPid: _oldPid, continuedByIdentity: _oldIdentity, ...base } = current;
@@ -336,9 +368,10 @@ function findLatestFinishedTask(role: TaskRole, sessionHandle: string, workspace
 
 /** The latest finished review task of a session that holds its request and matches. */
 export function findReviewTask(sessionHandle: string, workspace: string, matches: (task: ListedTask) => boolean): ListedTask | undefined {
+  // Only a task that takes a message is named.
   return finishedTasks('review', workspace, { sessionHandle })
     .filter(task => task.role === 'review' && task.sessionHandle === sessionHandle && holdsTaskRequest(task) && matches(task))
-    .at(-1);
+    .findLast(task => takesMessage(task, workspace));
 }
 
 /** The handles of the tasks that run in a session, so a cancel of the session can report how they ended. */
@@ -776,10 +809,18 @@ export function finishedTaskText(task: DelegationTask): string {
     queuedCount > 0
       ? ` ${queuedCount} accepted ${queuedCount === 1 ? 'message was' : 'messages were'} not delivered before the server ended.`
       : '';
+  const sends = takesMessage(task, task.workspace);
+  const send = `continue with session (action "send", task_handle=${task.taskHandle})`;
+  const successor = sends ? undefined : activeContinuationOf(task);
+  let instead = '';
+  if (successor) instead = ` ${continuedRefusal(task.taskHandle, successor)}`;
+  else if (!sends && holdsTaskRequest(task)) {
+    instead = ` To continue, call ${task.role ?? 'delegate'} again with ${againArguments(task.role ?? 'delegate', namedSession(task), task.sessionHandle)}.`;
+  }
   const warning =
     kind === 'delegation'
-      ? `The server ended before this delegation finished. On Linux and macOS its processes normally end within a minute, but one that started its own session may still be running: check them, then inspect the work tree with git status before you edit or continue with session (action "send", task_handle=${task.taskHandle}).${queuedNote}`
-      : `The server ended before this ${kind} finished. On Linux and macOS its processes normally end within a minute, but one that started its own session may still be running: check them before you ${holdsTaskRequest(task) ? `continue with session (action "send", task_handle=${task.taskHandle})` : 'retry'}.${queuedNote}`;
+      ? `The server ended before this delegation finished. On Linux and macOS its processes normally end within a minute, but one that started its own session may still be running: check them, then inspect the work tree with git status before you edit${sends ? ` or ${send}` : ''}.${instead}${queuedNote}`
+      : `The server ended before this ${kind} finished. On Linux and macOS its processes normally end within a minute, but one that started its own session may still be running: check them before you ${sends ? send : 'retry'}.${instead}${queuedNote}`;
   return task.result ? `${warning}\n\nStored before the server ended, not final:\n\n${task.result.text}` : warning;
 }
 
@@ -807,8 +848,8 @@ export function presentedTaskRequest(task: Pick<DelegationTask, 'scope' | 'check
 
 /**
  * What a caller is told of a task that stopped at its provider's limit (#262, #330): when the
- * limit resets, and how to continue: by a message when the record holds its request and a session can take
- * it, else by a call that names what the session still knows (#505). Reads one session record.
+ * limit resets, and how to continue: by a message when the task takes one, to its successor when it was
+ * continued, else by a call that names what the session still knows (#505). Reads single records by handle.
  * @param task - A `rate_limited` record.
  */
 export function rateLimitedNotice(task: DelegationTask): string {
@@ -817,21 +858,27 @@ export function rateLimitedNotice(task: DelegationTask): string {
   const kept = isDelegate
     ? 'The work done so far is kept in the workspace: inspect it with git status and git diff.'
     : `The ${tool} turn was told to leave the workspace unchanged, but nothing enforces that: check git status.`;
-  const sends = holdsTaskRequest(task) && !messageSession(task, task.workspace).refused;
-  const session = task.sessionHandle ? getSession(task.sessionHandle, { workspace: task.workspace }) : null;
+  const sends = takesMessage(task, task.workspace);
+  const successor = !sends && holdsTaskRequest(task) && !isInCancelledRoot(task) ? activeContinuationOf(task) : undefined;
+  let next: string;
+  if (successor) next = continuedRefusal(task.taskHandle, successor);
+  else if (sends) {
+    next = `To continue after it resets without restating the task, call session with action "send", task_handle=${task.taskHandle} and a short message such as "continue"; or choose another backend for a new ${tool} call.`;
+  } else {
+    const again = againArguments(task.role ?? 'delegate', namedSession(task), task.sessionHandle);
+    next = `To continue after it resets, call ${tool} again with ${again}; or choose another backend for a new session.`;
+  }
   const lines = [
     "The turn stopped at the provider's limit (RATE_LIMITED); it is not resumed automatically.",
     kept,
     `The limit resets at ${task.resumeAfter ?? 'unknown'}.`,
-    sends
-      ? `To continue after it resets without restating the task, call session with action "send", task_handle=${task.taskHandle} and a short message such as "continue"; or choose another backend for a new ${tool} call.`
-      : `To continue after it resets, call ${tool} again with ${againArguments(task.role ?? 'delegate', session, task.sessionHandle)}; or choose another backend for a new session.`,
+    next,
   ];
   if (isDelegate) {
     const { scope, checksCount } = presentedTaskRequest(task);
     lines.push(
       `Original scope: ${scope?.length ? scope.join(', ') : 'the whole workspace'}.`,
-      `Original checks: ${checksCount ? `${checksCount} (kept by session send)` : 'none'}.`,
+      `Original checks: ${checksCount ? `${checksCount}${sends || successor ? ' (kept by session send)' : ''}` : 'none'}.`,
     );
   }
   return lines.join('\n');

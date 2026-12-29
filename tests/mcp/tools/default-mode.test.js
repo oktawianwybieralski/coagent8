@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { ENDINGS, changedRepo, finishedTask, useTaskDirectory, withEnvironment } = require('../../helpers/task-case.cjs');
 const { readResult } = require('../../helpers/result.cjs');
+const { until } = require('../../helpers/wait.cjs');
 
 // #505: what a call without `mode` does, and how its session goes on, called through the server.
 
@@ -400,6 +401,66 @@ for (const role of ['consult', 'review']) {
     assert.equal((await finishedTask(fresh.taskHandle)).state, 'completed');
     await closeSession(sessionHandle);
     assert.ok((await refusedText()).includes(`Call ${role} again with the full request.`));
+  });
+}
+
+for (const role of ROLES) {
+  test(`the notice of a continued ${role} names the task that takes the message, and it does`, async t => {
+    const { call } = await connect(t);
+    const repo = fixtureRepo();
+    const first = await withEnvironment(ENDINGS.codex.rate_limited, async () =>
+      finishedTask(started(await call(role, REQUESTS[role], repo)).taskHandle),
+    );
+    const send = async taskHandle => call('session', { action: 'send', task_handle: taskHandle, message: 'Go on' }, repo);
+    const second = started(await send(first.taskHandle));
+    await finishedTask(second.taskHandle);
+
+    const notice = finishedTaskText(readTask(first.taskHandle));
+    const named = /was already continued by (task_\w+); send to (task_\w+) instead\./.exec(notice);
+    assert.ok(named, notice);
+    assert.deepEqual([named[1], named[2]], [second.taskHandle, second.taskHandle]);
+    assert.doesNotMatch(notice, /call session with action "send"/);
+    const refused = await send(first.taskHandle);
+    assert.ok(refused.content[0].text.includes(named[0]), refused.content[0].text);
+    assert.equal((await finishedTask(started(await send(named[2])).taskHandle)).state, 'completed');
+  });
+
+  test(`a ${role} under a cancelled root is named no message and no session`, async t => {
+    const connected = await connect(t);
+    const { call } = connected;
+    const repo = fixtureRepo();
+    const first = await withEnvironment(ENDINGS.codex.rate_limited, async () =>
+      finishedTask(started(await call(role, REQUESTS[role], repo)).taskHandle),
+    );
+    await call('session', { action: 'cancel', root_handle: first.rootHandle }, repo);
+
+    const notice = finishedTaskText(readTask(first.taskHandle));
+    assert.ok(notice.includes(`call ${role} again with the full request;`), notice);
+    const sync = { ...REQUESTS[role], mode: 'sync', session_handle: first.sessionHandle };
+    const expected = /^Error \[ABORTED\]: The root of this session was cancelled/;
+    const text = await refusal(connected, role, sync, repo, expected);
+    assert.ok(text.includes(`Call ${role} without session_handle.`), text);
+    assert.doesNotMatch(text, /send/);
+    assert.equal((await finishedTask(started(await call(role, REQUESTS[role], repo)).taskHandle)).state, 'completed');
+  });
+
+  test(`a synchronous ${role} beside a running task of its session is told to wait, and the message is taken`, async t => {
+    const connected = await connect(t);
+    const { call } = connected;
+    const repo = fixtureRepo();
+    const running = await withEnvironment({ CODEX_FIXTURE_MODE: 'interruptible' }, async () => {
+      const task = started(await call(role, REQUESTS[role], repo));
+      await until(() => readRoot(task.rootHandle).tasks[0].sessionHandle, 30_000, 'the session');
+      return task;
+    });
+    const sync = { ...REQUESTS[role], mode: 'sync', session_handle: running.sessionHandle };
+    const text = await refusal(connected, role, sync, repo);
+    assert.ok(text.includes(`Once task ${running.taskHandle} has ended, call ${role} with mode: async`), text);
+    const sent = await call('session', { action: 'send', task_handle: running.taskHandle, message: 'Go on' }, repo);
+    assert.notEqual(sent.isError, true, sent.content[0].text);
+    // The turn does not end by itself.
+    await call('session', { action: 'cancel', task_handle: running.taskHandle }, repo);
+    await finishedTask(running.taskHandle);
   });
 }
 

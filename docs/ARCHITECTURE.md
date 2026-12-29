@@ -2310,8 +2310,10 @@ form counted from the error, `resumeAfter`. A `rate_limited` task's session stay
 both on read and in the expiration sweep, and `resumeAfter` is preserved if a later start fails
 before the backend turn runs. The task text says when the limit resets and to continue the
 task with `session` (`action: "send"` and `task_handle`) when its record holds the request and a
-session can take it, otherwise to call the tool again with what that session still knows, or to choose
-another backend; nothing resumes it automatically.
+session can take it, to the successor when the task was continued (in the words of the refused `send`),
+otherwise to call the tool again with what that session still knows, or to choose another backend;
+nothing resumes it automatically. No notice and no refusal names a message or a session under a
+cancelled root (`takesMessage`, `namedSession`).
 
 `session` with `action: "send"` accepts running and ended tasks of every role. A
 `consult` or `review` record without its request (written before #477, too long to keep, or stripped by
