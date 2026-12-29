@@ -1276,8 +1276,15 @@ as `interrupted`, without storing that.
 
 **Records for the panel.** When a turn starts, its model and effort go into the session record (`turnRun`, bound to
 the turn's token) and, for a task, into the task record (`turnEffort`). When a task ends, its record keeps the token
-counts and the list-price estimate with its source (`usage`, `cost`), computed as the result text computes it.
-Records without these fields show `unavailable`.
+counts and the list-price estimate with its source (`usage`, `cost`), computed as the result text computes it. They
+are those of the result the record holds: a result without them removes those of an earlier one. Records without
+these fields show `unavailable`.
+
+**A task's present turn.** A later turn can use another session (a loop review), which only the root records
+(`sessionHandles`). Of the task's session and those, the one that runs a turn of the task's server with a `turnRun`
+bound to its token, the latest started if several, gives a running task its progress, backend, model and effort.
+Without one they come from the task record. The entry keeps the task's role, id and session, so its history is that
+of the first turn's session.
 
 **Data directories.** `--data-dir` names one. Without it: the current one, and each of `~/.coagent8` and the default
 global storage of the extension in VS Code and VS Code Server (stable and Insiders) that has a database. A portable

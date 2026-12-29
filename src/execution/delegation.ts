@@ -1130,13 +1130,12 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
       task = record;
       return inOrder(() => write(record));
     };
+    /**
+     * The record keeps the numbers beside the result text, not inside it. Absent ones are set too, so that
+     * those of a result stored before do not stay beside this one.
+     */
+    const resultFields = ({ text, isError, usage, cost }: FormattedTaskOutcome) => ({ result: { text, isError }, usage, cost });
     /** The result, kept for a crash before the release; a failure only delays it to the final record. */
-    /** The record keeps the numbers beside the result text, not inside it. */
-    const resultFields = ({ text, isError, usage, cost }: FormattedTaskOutcome) => ({
-      result: { text, isError },
-      ...(usage ? { usage } : {}),
-      ...(cost ? { cost } : {}),
-    });
     const storeResult = async (formatted: FormattedTaskOutcome) => {
       await store(resultFields(formatted)).catch(logUnstored);
     };
@@ -1366,7 +1365,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
         await closeInRoot();
         await finish({
           ...ended,
-          result: { text: `The ${roleLabel} failed: ${message}${undelivered.join('')}`, isError: true },
+          ...resultFields({ text: `The ${roleLabel} failed: ${message}${undelivered.join('')}`, isError: true }),
           sessionHandle: task?.sessionHandle ?? '',
         });
         return { error: err };

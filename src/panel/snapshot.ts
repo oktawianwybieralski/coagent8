@@ -9,6 +9,7 @@ import { PANEL_SNAPSHOT_VERSION, type PanelEntry, type PanelRoot, type PanelSnap
 import { redactDiagnostic } from '../security/redaction.js';
 import { rootGraceMinutes, rootNow, rootRunningMs } from '../sessions/roots.js';
 import type { RootRecord, RootTask } from '../sessions/root-record.js';
+import type { SessionRecord } from '../sessions/types.js';
 import { canonicalPath, isSameOrInside } from '../workspace/identity.js';
 import type { SourceRecords, StoredTask } from './source.js';
 
@@ -61,6 +62,28 @@ const USAGE_COUNTS = [
   'totalTokens',
 ] as const;
 
+/** What the turn that runs stored of itself: the session's own model is that of an earlier one. */
+const turnRunOf = (session: SessionRecord) => (session.turnRun?.turnToken === session.turnToken ? session.turnRun : undefined);
+
+/**
+ * The session whose turn a running task is in. A later turn can use another session, which only the root
+ * records, and the task record keeps what its first turn ran.
+ */
+function presentTurn(task: StoredTask['task'], inRoot: RootTask | undefined, sessions: Map<string, SessionRecord>) {
+  return [task.sessionHandle, ...(inRoot?.sessionHandles ?? [])]
+    .flatMap(handle => {
+      const session = sessions.get(handle);
+      const isOfTask =
+        session?.state === 'running' &&
+        session.activePid === task.serverPid &&
+        (!session.activePidIdentity || !task.serverIdentity || session.activePidIdentity === task.serverIdentity);
+      const run = isOfTask ? turnRunOf(session) : undefined;
+      return run ? [{ session: session!, run }] : [];
+    })
+    .sort((a, b) => (b.session.activeTurnAt ?? 0) - (a.session.activeTurnAt ?? 0))
+    .at(0);
+}
+
 /** The stored counts that are numbers, or null without any. */
 function usageOf(usage: DelegationUsage): PanelEntry['usage'] {
   if (!usage) return null;
@@ -88,13 +111,21 @@ interface Built {
   started: number;
 }
 
-function taskEntry(stored: StoredTask, source: SnapshotSource, inRoot: RootTask | undefined, scope: PanelScope, now: number): Built {
+function taskEntry(
+  stored: StoredTask,
+  source: SnapshotSource,
+  inRoot: RootTask | undefined,
+  sessions: Map<string, SessionRecord>,
+  scope: PanelScope,
+  now: number,
+): Built {
   const { task, handle, writtenAt } = stored;
   const state = task.state === 'running' && !source.isAlive(task.serverPid, task.serverIdentity) ? 'interrupted' : task.state;
   const started = timeOf(task.startedAt);
   // A server that died stored no end: the last time it was seen is the nearest to it.
   const ended = state === 'running' ? null : (timeOf(task.finishedAt) ?? timeOf(inRoot?.endedAt ?? inRoot?.seenAt) ?? writtenAt ?? started);
-  const effort = task.turnEffort ?? task.reasoningEffort;
+  const present = state === 'running' ? presentTurn(task, inRoot, sessions) : undefined;
+  const effort = present ? present.run.effort : (task.turnEffort ?? task.reasoningEffort);
   const cost = typeof task.cost?.usd === 'number' ? { usd: task.cost.usd, source: panelText(task.cost.source) } : null;
   return {
     entry: {
@@ -104,15 +135,16 @@ function taskEntry(stored: StoredTask, source: SnapshotSource, inRoot: RootTask 
       sessionHandle: panelText(task.sessionHandle),
       // A record from before roles were stored is a delegation.
       role: task.role === undefined ? 'delegate' : (TASK_ROLES.find(role => role === task.role) ?? null),
-      backend: panelText(task.backend),
-      model: optionalText(task.model),
+      backend: panelText(present?.session.backend ?? task.backend),
+      model: optionalText(present ? present.run.model : task.model),
       effort: optionalText(effort),
       state,
       workspace: panelText(task.workspace, 1024),
       startedAt: isoOf(started),
       finishedAt: isoOf(ended),
       elapsedMs: started === null ? null : Math.max(0, (ended ?? now) - started),
-      progress: state === 'running' ? optionalText(source.records.progress.get(task.sessionHandle)) : null,
+      progress:
+        state === 'running' ? optionalText(source.records.progress.get(present?.session.sessionHandle ?? task.sessionHandle)) : null,
       usage: usageOf(task.usage),
       cost,
       children: [],
@@ -195,8 +227,7 @@ function turnEntries(source: SnapshotSource, scope: PanelScope, now: number): Pa
         source.isAlive(session.activePid, session.activePidIdentity ?? undefined),
     )
     .map(session => {
-      // Only what this very turn stored: the session's own model is that of an earlier one.
-      const run = session.turnRun && session.turnRun.turnToken === session.turnToken ? session.turnRun : undefined;
+      const run = turnRunOf(session);
       const started = typeof session.activeTurnAt === 'number' ? session.activeTurnAt : null;
       return {
         kind: 'turn' as const,
@@ -254,7 +285,8 @@ export function buildSnapshot(sources: SnapshotSource[], scope: PanelScope, now 
       },
     };
     const inRoots = new Map(source.records.roots.flatMap(root => root.tasks.map(task => [task.taskHandle, task] as const)));
-    const built = source.records.tasks.map(stored => taskEntry(stored, source, inRoots.get(stored.handle), scope, now));
+    const sessions = new Map(source.records.sessions.map(session => [session.sessionHandle, session]));
+    const built = source.records.tasks.map(stored => taskEntry(stored, source, inRoots.get(stored.handle), sessions, scope, now));
     const known = new Set(source.records.roots.map(root => root.rootHandle));
     for (const root of source.records.roots) {
       if (scope.root && root.rootHandle !== scope.root) continue;

@@ -67,10 +67,6 @@ export interface ExecutionMeta {
   totalMs?: number;
 }
 
-/**
- * Neutral execution outcome returned by the execution controller.
- * Contains all evidence required by transport adapters without MCP formatting.
- */
 /** What a turn's tokens would cost at list price, and which list says so. It is not a bill. */
 export interface EstimatedCost {
   usd: number;
@@ -111,6 +107,10 @@ export interface EarlierReviewRound {
   review?: TaskExecutionResult['review'];
 }
 
+/**
+ * Neutral execution outcome returned by the execution controller.
+ * Contains all evidence required by transport adapters without MCP formatting.
+ */
 export interface TaskExecutionResult {
   isError: boolean;
   provider: ProviderId | null;

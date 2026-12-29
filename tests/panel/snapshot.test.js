@@ -479,3 +479,71 @@ test('records that name each other as parents are still listed', async t => {
   await writer.task(second);
   assert.equal(entriesOf(await reader.snapshot()).length, 2);
 });
+
+/** A session whose turn this process runs, with what that turn stored. */
+function runningSession(overrides = {}, run = {}) {
+  const turnToken = randomUUID();
+  return sessionRecord({
+    sessionHandle: sessionHandle(),
+    state: 'running',
+    activePid: process.pid,
+    activePidIdentity: liveIdentity(),
+    activeTurnAt: Date.now() - MINUTE,
+    turnToken,
+    turnRun: { turnToken, ...run },
+    ...overrides,
+  });
+}
+
+/** What an entry says of the turn that runs, and whose entry it is. */
+const presentOf = entry => [entry.backend, entry.model, entry.effort, entry.progress];
+
+test('a task in a later turn of another session shows that turn, under its own id, role, session and history', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  writeActivity(dataDir);
+  const first = sessionRecord({ workspace, sessionHandle: sessionHandle() });
+  const task = runningTask({ workspace, sessionHandle: first.sessionHandle, model: 'first-model', turnEffort: 'high' });
+  const review = runningSession({ workspace, backend: 'claude', role: 'review' }, { model: 'review-model', effort: 'low' });
+  // Two further sessions that run: the one whose turn started last is the present one.
+  const earlier = runningSession({ workspace, role: 'review', activeTurnAt: Date.now() - 2 * MINUTE }, { model: 'earlier-model' });
+  const record = rootRecord();
+  task.rootHandle = record.rootHandle;
+  record.tasks = [inRoot(task, { sessionHandles: [review.sessionHandle, earlier.sessionHandle] })];
+  for (const session of [first, review, earlier]) await writer.session(session);
+  await writer.task(task);
+  await writer.root(record);
+  await writer.history(task.sessionHandle, workspace, [{ type: 'assistant_message', messageId: 'w', text: 'the work' }]);
+  await writer.history(review.sessionHandle, workspace, [{ type: 'status', message: 'Reviewing' }]);
+
+  const snapshot = await reader.snapshot();
+  const [entry] = snapshot.roots[0].tasks;
+  assert.deepEqual(presentOf(entry), ['claude', 'review-model', 'low', 'status: Reviewing']);
+  assert.deepEqual([entry.id, entry.role, entry.sessionHandle], [task.taskHandle, 'delegate', task.sessionHandle]);
+  assert.deepEqual(snapshot.turns, []);
+  assert.ok((await reader.history(entry)).lines.includes('the work'));
+
+  // The review turns ended: the task shows what its record says again.
+  for (const session of [review, earlier]) {
+    await writer.session({ ...session, state: 'idle', activePid: null, activeTurnAt: null, turnToken: null });
+  }
+  const [after] = (await reader.snapshot()).roots[0].tasks;
+  assert.deepEqual(presentOf(after), ['codex', 'first-model', 'high', 'assistant message (8 bytes)']);
+});
+
+test('a task without a root record shows the newer turn of its own session, but none of another server', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  writeActivity(dataDir);
+  const continued = runningSession({ workspace }, { model: 'later-model', effort: 'low' });
+  const foreign = runningSession({ workspace, activePid: process.ppid }, { model: 'foreign-model' });
+  const own = runningTask({ workspace, sessionHandle: continued.sessionHandle, model: 'first-model', turnEffort: 'high' });
+  const other = runningTask({ workspace, sessionHandle: foreign.sessionHandle, model: 'first-model', turnEffort: 'high' });
+  await writer.session(continued);
+  await writer.session(foreign);
+  await writer.task(own);
+  await writer.task(other);
+
+  const { tasks } = await reader.snapshot();
+  const byId = new Map(tasks.map(entry => [entry.id, entry]));
+  assert.deepEqual(presentOf(byId.get(own.taskHandle)), ['codex', 'later-model', 'low', null]);
+  assert.deepEqual(presentOf(byId.get(other.taskHandle)), ['codex', 'first-model', 'high', null]);
+});
