@@ -2,6 +2,7 @@ const { spawn } = require('node:child_process');
 const { createLineDecoder } = require('../../src/execution/runtime/stream.ts');
 const { terminateProcessTree } = require('../../src/execution/process.ts');
 const { redactDiagnostic } = require('../../src/security/redaction.ts');
+const { HANG_LIMIT_MS } = require('./wait.cjs');
 
 function connect(command, args, options = {}) {
   const proc = spawn(command, args, {
@@ -97,12 +98,12 @@ function connect(command, args, options = {}) {
     if (pending.size >= 32) return Promise.reject(new Error('MCP pending request limit.'));
     return new Promise((resolve, reject) => {
       const id = next++;
-      const timer = setTimeout(() => fail('MCP request timed out.'), options.timeoutMs ?? 15_000);
+      const timer = setTimeout(() => fail('MCP request timed out.'), options.timeoutMs ?? HANG_LIMIT_MS);
       pending.set(id, { resolve, reject, timer });
       proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
     });
   };
-  async function waitForExit(timeoutMs) {
+  async function waitForExit(timeoutMs = HANG_LIMIT_MS) {
     let timer;
     try {
       await Promise.race([

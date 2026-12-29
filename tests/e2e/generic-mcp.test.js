@@ -82,7 +82,7 @@ test('MCP-001 & STARTUP-001: arbitrary client initializes and lists tools withou
   assert.equal(finalConfigContent, initialConfigContent, 'Server initialization and routing must not mutate disk config');
 
   c.proc.stdin.end();
-  await c.waitForExit(5000);
+  await c.waitForExit();
 });
 
 test('CONSULT-001: consult returns plain advice and NOT_APPLICABLE verdict without synthetic State Envelope', async t => {
@@ -141,7 +141,7 @@ test('CONSULT-001: consult returns plain advice and NOT_APPLICABLE verdict witho
   assert.ok(!captured.prompt.includes('END_REVIEW'), 'Prompt must not contain END_REVIEW header');
 
   c.proc.stdin.end();
-  await c.waitForExit(5000);
+  await c.waitForExit();
 });
 
 test('CONSULT-001 & REVIEW: review evaluates State Envelope gate and states the verdict in the footer', async t => {
@@ -187,5 +187,5 @@ test('CONSULT-001 & REVIEW: review evaluates State Envelope gate and states the 
   assert.ok(reviewed.reason, 'Review BLOCKED must state its reason');
 
   c.proc.stdin.end();
-  await c.waitForExit(5000);
+  await c.waitForExit();
 });
