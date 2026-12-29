@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { adapterRegistry } from './registry.js';
 import { resolveCliCommand } from '../execution/cli-resolver.js';
+import { readWithRequiredJobHelper } from '../execution/process.js';
 import { currentBackendCommand } from './executable.js';
 import { ToolError, isValidModelIdentifier, type ProviderId } from '../contracts/index.js';
 import { readObservedModels, recordObservedModels } from '../models/store.js';
@@ -365,7 +366,8 @@ export async function probeBackend(id: ProviderId, options: ProbeBackendOptions 
     !options.fresh && startedConfigured.get(id) === configured,
     async readContext => {
       startedConfigured.set(id, configured);
-      const probe = await probeFn.call(adapter, readContext);
+      // A read refused for a missing job helper says nothing about the backend: it fails, unremembered.
+      const probe = await readWithRequiredJobHelper(() => probeFn.call(adapter, readContext));
       // Transient probe errors and uninstalled probes without a command (for example a configured
       // executable that does not exist yet) are never reused, so the next call probes again.
       if (!readContext?.abortSignal?.aborted && isCurrentInflight(inflightKey, readContext)) {
@@ -466,7 +468,7 @@ export async function readModelCatalog(id: ProviderId, options: ReadModelCatalog
     listFn,
     !options.fresh,
     async readContext => {
-      const catalog = await listFn.call(adapter, probe, readContext);
+      const catalog = await readWithRequiredJobHelper(() => listFn.call(adapter, probe, readContext));
       if (!readContext?.abortSignal?.aborted && isCurrentInflight(inflightKey, readContext)) {
         catalogs.set(id, { listFn, catalog, key, at: Date.now() });
         if (catalog) await recordObservedModels(id, key, { catalog });
@@ -550,7 +552,7 @@ export async function readObservedModel(
     observeFn,
     !options.fresh,
     async readContext => {
-      const model = await observeFn.call(adapter, requested, probe, readContext);
+      const model = await readWithRequiredJobHelper(() => observeFn.call(adapter, requested, probe, readContext));
       if (!readContext?.abortSignal?.aborted && isCurrentInflight(observeInflightKey, readContext)) {
         rememberObservation(memoryKey, { observeFn, model, key, at: Date.now() });
         if (model) await recordObservedModels(id, key, { resolved: { [name]: model } });

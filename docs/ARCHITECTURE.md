@@ -2628,12 +2628,17 @@ The check does not stop someone who can also change the bundle. The binaries are
 code-signed (owner decision 2026-10-13: no paid certificate; SignPath Foundation is the
 first choice). Files extracted by npm or VS Code normally carry no Mark-of-the-Web.
 
-**Missing or refused helper.** `delegate` fails with `SANDBOX_UNAVAILABLE` on Windows, also when
-the helper disappears after the call started, because every launch inside a writer repeats the
-check (`withRequiredJobHelper`), and
-`doctor` reports it (`windowsJobHelper`) with the way out.
-Since #211 every role runs without a sandbox, so every turn requires the helper and starts its
-processes inside its job, as a writer's always did.
+**Missing or refused helper.** Since #211 every role runs without a sandbox, so on Windows
+consult, review and delegate require the helper and start the processes of a turn inside its job.
+Without it they fail with `SANDBOX_UNAVAILABLE`, also when it disappears before a later launch or
+backend read of the call: every launch repeats the check (`withRequiredJobHelper`), and a backend read that had a launch
+refused, or ends without the helper, fails in place of being remembered. `doctor` reports it (`windowsJobHelper`).
+One function words every such message (`jobHelperProblem`): an antivirus program may have removed
+or blocked the file, and the way to get it back, which depends on where the server runs.
+A turn that was running fails with its CLI's error. When the helper did not confirm the end of
+the process tree and can no longer be located, after at most 2 s of looking again, the message
+names that first. It cannot know who removed the file, or whether that ended the turn. A file
+that goes later than that is reported by the next call.
 
 **Known limit.** A job does not contain work a descendant hands to a process outside it,
 such as a running service or an existing browser instance. A program that needs to leave
