@@ -2631,8 +2631,8 @@ first choice). Files extracted by npm or VS Code normally carry no Mark-of-the-W
 **Missing or refused helper.** Since #211 every role runs without a sandbox, so on Windows
 consult, review and delegate require the helper and start the processes of a turn inside its job.
 Without it they fail with `SANDBOX_UNAVAILABLE`, also when it disappears before a later launch or
-backend read of the call: every launch repeats the check (`withRequiredJobHelper`), and a probe of the backend that ran
-without it fails in place of being remembered. `doctor` reports it (`windowsJobHelper`).
+backend read of the call: every launch repeats the check (`withRequiredJobHelper`), and a backend read that had a launch
+refused, or ends without the helper, fails in place of being remembered. `doctor` reports it (`windowsJobHelper`).
 One function words every such message (`jobHelperProblem`): an antivirus program may have removed
 or blocked the file, and the way to get it back, which depends on where the server runs.
 A turn that was running fails with its CLI's error. When the helper did not confirm the end of

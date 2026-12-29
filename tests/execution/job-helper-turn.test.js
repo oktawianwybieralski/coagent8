@@ -14,7 +14,7 @@ process.env.coagent8_QUOTA_CACHE = path.join(tempDir, 'quota-cache.json');
 const { adapterRegistry } = require('../../src/backends/registry.ts');
 const { probeBackend, readModelCatalog, readObservedModel } = require('../../src/backends/probe-cache.ts');
 const { executeTask } = require('../../src/execution/controller.ts');
-const { withRequiredJobHelper } = require('../../src/execution/process.ts');
+const { runCommand, withRequiredJobHelper } = require('../../src/execution/process.ts');
 const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
 const { saveConfig } = require('../../src/config.ts');
 
@@ -113,20 +113,24 @@ test('a turn that ended well says nothing about the helper', async () => {
   assert.equal(lookups, 0);
 });
 
-for (const [name, method, read] of [
+// What a refused launch leaves an adapter to report: nothing.
+const NOTHING = { probe: { installed: false, probeError: 'failed' }, listModels: undefined, observeModel: undefined };
+const READS = [
   ['probe', 'probe', () => probeBackend('agy')],
   ['catalog', 'listModels', () => readModelCatalog('agy', { probe: PROBE })],
   ['observed model', 'observeModel', () => readObservedModel('agy', 'alias', { probe: PROBE })],
-]) {
-  test(`a ${name} read without the helper fails and is read again, not remembered`, async () => {
+];
+
+for (const [name, method, read] of READS) {
+  // As when the helper of a running program is ended and removed: no launch is refused, so only the
+  // look at the file after the read can tell.
+  test(`a ${name} read that ends without the helper fails and is read again, not remembered`, async () => {
     let reads = 0;
-    // What a refused launch leaves an adapter to report: nothing.
-    const answers = { probe: { installed: false, probeError: 'failed' }, listModels: undefined, observeModel: undefined };
     adapterRegistry.agy = {
       id: 'agy',
       [method]: async () => {
         reads++;
-        return answers[method];
+        return NOTHING[method];
       },
     };
     const without = () =>
@@ -140,6 +144,34 @@ for (const [name, method, read] of [
       read,
       () => {},
       () => 'helper',
+    );
+    assert.equal(reads, 2, 'the second read asked the adapter again');
+  });
+}
+
+for (const [name, method, read] of READS) {
+  test(`a ${name} read with a refused launch fails also when the helper is back, and the next one does not`, async () => {
+    let there = true;
+    let reads = 0;
+    adapterRegistry.agy = {
+      id: 'agy',
+      [method]: async () => {
+        if (++reads > 1) return NOTHING[method];
+        there = false;
+        const refused = await runCommand(process.execPath, ['-e', '0'], { timeoutMs: 10_000 });
+        assert.equal(refused.error.code, 'SANDBOX_UNAVAILABLE');
+        there = true;
+        return NOTHING[method];
+      },
+    };
+    // One turn for both reads: the refusal is the first read's alone.
+    await withRequiredJobHelper(
+      async () => {
+        await assert.rejects(read, { code: 'SANDBOX_UNAVAILABLE', message: /^The backend read was discarded\. / });
+        await read();
+      },
+      () => {},
+      () => (there ? 'helper' : undefined),
     );
     assert.equal(reads, 2, 'the second read asked the adapter again');
   });

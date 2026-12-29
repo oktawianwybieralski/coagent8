@@ -107,7 +107,11 @@ function callbackErrorCode(err: unknown): ExecutionError['code'] {
 }
 
 /** Set while a writer runs: every launch inside it must get a helper from this lookup. */
-const requiredJobHelper = new AsyncLocalStorage<{ locate: () => string | undefined; onTreeUnconfirmed: () => void }>();
+const requiredJobHelper = new AsyncLocalStorage<{
+  locate: () => string | undefined;
+  onTreeUnconfirmed: () => void;
+  launchRefused?: boolean;
+}>();
 
 /**
  * Runs a task whose every process must be contained by the job helper. A launch that finds no
@@ -127,16 +131,35 @@ export function withRequiredJobHelper<T>(
 }
 
 /**
- * Fails a caller that needs the helper and can no longer locate it. A read whose processes were
- * refused answers like a CLI that says nothing; this tells the two apart.
+ * Fails a caller that needs the helper when a launch of its was refused, also if the helper is back,
+ * or when it can no longer locate it: a helper ended and removed under a running program refuses no
+ * launch. Such processes answer like a CLI that says nothing; this tells the two apart.
  * @throws `SANDBOX_UNAVAILABLE`.
  */
 export function assertRequiredJobHelper(): void {
   const required = requiredJobHelper.getStore();
-  if (required && !required.locate()) {
-    // Its programs may all have started before the helper went.
-    throw new ToolError('SANDBOX_UNAVAILABLE', `The backend read was discarded. ${jobHelperProblem()}`);
+  if (required && (required.launchRefused || !required.locate())) {
+    // Its programs may all have started, and the helper may be back.
+    const problem = jobHelperProblem('was missing or changed during this read');
+    throw new ToolError('SANDBOX_UNAVAILABLE', `The backend read was discarded. ${problem}`);
   }
+}
+
+/**
+ * Runs a backend read and fails it as {@link assertRequiredJobHelper} does. The read has its own
+ * record of refused launches, so a refusal in it does not fail a later read of the same turn.
+ * @param read - The read.
+ * @returns What the read returned.
+ * @throws `SANDBOX_UNAVAILABLE`.
+ */
+export function readWithRequiredJobHelper<T>(read: () => Promise<T>): Promise<T> {
+  const required = requiredJobHelper.getStore();
+  if (!required) return read();
+  return requiredJobHelper.run({ ...required, launchRefused: false }, async () => {
+    const value = await read();
+    assertRequiredJobHelper();
+    return value;
+  });
 }
 
 /** Whether the caller already runs inside a required job helper, whose observer must stay in place. */
@@ -494,6 +517,7 @@ export function runCommand(command: string, args: string[], options: RunCommandO
   const requiredHelper = requiredJobHelper.getStore();
   const helper = requiredHelper ? requiredHelper.locate() : jobHelperPath();
   if (requiredHelper && !helper) {
+    requiredHelper.launchRefused = true;
     return Promise.resolve(refusal('SANDBOX_UNAVAILABLE', `The program was not started. ${jobHelperProblem()}`));
   }
   const startObserver = process.platform === 'win32' ? undefined : workerStartObserver.getStore();
