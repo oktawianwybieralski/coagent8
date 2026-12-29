@@ -239,6 +239,18 @@ test('an exit of the CLI after it accepted a message fails the task and names th
     assert.equal(heard('LOST_CLI'), 0);
   }));
 
+test('a result the CLI repeats while a message waits fails the turn', () =>
+  withHeldTask('duplicate', async ({ task, send, release, starts }) => {
+    assert.equal(await send('WAITING'), 'steered');
+    release();
+    const done = await finishedTask(task);
+    assert.equal(done.state, 'failed', done.result.text);
+    assert.match(done.result.text, /second result/);
+    assert.doesNotMatch(done.result.text, /ANSWER WAITING/);
+    assert.match(done.result.text, unheard('WAITING'));
+    assert.equal(starts().length, 1);
+  }));
+
 test('an accepted message the CLI drops without a word runs once, as the next turn', () =>
   withHeldTask('drop', async ({ task, send, release, starts, heard }) => {
     assert.equal(await send('DROPPED'), 'steered');

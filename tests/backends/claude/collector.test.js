@@ -562,7 +562,7 @@ function followed(expected) {
       calls.push(['dropped', uuids]);
       expected = expected.filter(uuid => !uuids.includes(uuid));
     },
-    expectsResult: () => expected.length > 0,
+    hasUnanswered: uuids => uuids.some(uuid => expected.includes(uuid)),
   };
   return { calls, messages };
 }
@@ -635,7 +635,7 @@ test('#330: a recorded interrupt with cancel_queued drops the waiting message', 
   assert.ok(snapshot.error);
   assert.ok(calls.some(([name, uuids]) => name === 'dropped' && uuids.includes(dropped)));
   assert.ok(!calls.some(([name, uuid]) => name === 'replayed' && uuid === dropped));
-  assert.equal(messages.expectsResult(), false);
+  assert.equal(messages.hasUnanswered([dropped]), false);
 });
 
 test('#330: the first failure stays, and the answer before an interrupted message is not marked partial', () => {
@@ -666,4 +666,39 @@ test('#330: the first failure stays, and the answer before an interrupted messag
     }),
   );
   assert.equal(collector.partialProgress(), `FIRST ANSWER\n\n${PARTIAL_PROGRESS_NOTICE}\n\nSEC`);
+});
+
+test('#330: a result that lists no waiting message is refused while one waits, and adds neither text nor usage', () => {
+  const events = recording('steered-late');
+  const added = messageUuid(events);
+  const first = events.findIndex(event => event.type === 'result');
+  const init = events.findIndex((event, at) => at > first && event.subtype === 'init');
+  const { user_message_uuids: _, ...unlisted } = events[first];
+  // At once, and after an `init`, which also starts a notification turn.
+  for (const end of [first, init])
+    for (const extra of [events[first], unlisted]) {
+      const { calls, messages } = followed([added]);
+      const collector = createClaudeStreamCollector({ expectedSessionId: SESSION, allowedTools: HOST_TOOLS, messages });
+      for (const event of events.slice(0, end + 1)) collector.line(JSON.stringify(event));
+      const before = collector.snapshot();
+      assert.throws(() => collector.line(JSON.stringify(extra)), { code: 'PROTOCOL_ERROR' });
+      assert.equal(collector.snapshot().output, 'FIRST ANSWER');
+      assert.deepEqual(collector.snapshot().usage, before.usage);
+      assert.equal(calls.filter(([name]) => name === 'ended').length, 1);
+    }
+});
+
+test('#330: a notification turn between a result and the turn of a waiting message changes neither', () => {
+  const events = recording('steered-late');
+  const added = messageUuid(events);
+  const first = events.findIndex(event => event.type === 'result');
+  const init = events.find(event => event.subtype === 'init');
+  const notification = { ...events[first], result: 'NOTIFIED', origin: { kind: 'task-notification' }, user_message_uuids: [] };
+  const { messages } = followed([added]);
+  const { snapshot } = collect([...events.slice(0, first + 1), init, notification, ...events.slice(first + 1)], {
+    allowedTools: HOST_TOOLS,
+    messages,
+  });
+  assert.equal(snapshot.error, undefined);
+  assert.equal(snapshot.output, 'FIRST ANSWER\n\nNOTIFIED\n\nSECOND ANSWER');
 });

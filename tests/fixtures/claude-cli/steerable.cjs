@@ -3,6 +3,7 @@
 // the first turn is held while the file CLAUDE_FIXTURE_HOLD exists, or how the CLI treats a message:
 // `tool`: held in a tool call; a message is taken with the next model request.
 // `stream`: held while the answer streams; a message gets a turn of its own after the result.
+// `duplicate`: like `stream`, but the first result comes twice while the message waits.
 // `fail`: like `tool`, but the next model request fails.
 // `drop`: like `tool`, but a hook drops the message without a word.
 // `exit`: like `tool`, but the process ends with code 1 on the first message.
@@ -13,6 +14,7 @@ const fs = require('node:fs');
 
 exports.run = ({ env, valueOf, sessionId }) => {
   const mode = env.CLAUDE_FIXTURE_STEER;
+  const streams = mode === 'stream' || mode === 'duplicate';
   const send = event => process.stdout.write(JSON.stringify({ ...event, session_id: sessionId }) + '\n');
   const log = entry => env.CLAUDE_FIXTURE_LOG && fs.appendFileSync(env.CLAUDE_FIXTURE_LOG, JSON.stringify(entry) + '\n');
   const lifecycle = (message, state) => message.uuid && send({ type: 'command_lifecycle', command_uuid: message.uuid, state });
@@ -73,7 +75,7 @@ exports.run = ({ env, valueOf, sessionId }) => {
     messages.forEach(replay);
     stream({ type: 'message_start', message: { id, usage: usage(1) } });
     let text = `ANSWER ${textOf(messages.at(-1)).split('\n').at(-1)}`;
-    if (index === 0 && mode !== 'stream') {
+    if (index === 0 && !streams) {
       const tool = { type: 'tool_use', id: `toolu_${process.pid}`, name: 'Bash', input: { command: 'sleep 5' } };
       send({ type: 'assistant', message: { id, role: 'assistant', content: [tool] } });
       await held(env.CLAUDE_FIXTURE_HOLD, env.CLAUDE_FIXTURE_STARTED);
@@ -106,12 +108,14 @@ exports.run = ({ env, valueOf, sessionId }) => {
       if (taken.length) text = `ANSWER with ${taken.map(textOf).join(' and ')}`;
     }
     stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: text.slice(0, 8) } });
-    if (index === 0 && mode === 'stream') await held(env.CLAUDE_FIXTURE_HOLD, env.CLAUDE_FIXTURE_STARTED);
+    if (index === 0 && streams) await held(env.CLAUDE_FIXTURE_HOLD, env.CLAUDE_FIXTURE_STARTED);
     if (index > 0) await held(env.CLAUDE_FIXTURE_HOLD_FURTHER, env.CLAUDE_FIXTURE_STARTED_FURTHER);
     if (abort.requested) return interrupted();
     stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: text.slice(8) } });
     send({ type: 'assistant', message: { id, role: 'assistant', content: [{ type: 'text', text }] } });
-    result({ subtype: 'success', is_error: false, result: text, stop_reason: 'end_turn', terminal_reason: 'completed' });
+    const success = { subtype: 'success', is_error: false, result: text, stop_reason: 'end_turn', terminal_reason: 'completed' };
+    result(success);
+    if (index === 0 && mode === 'duplicate') result(success);
     for (const message of answered) lifecycle(message, 'completed');
   }
   let running = false;

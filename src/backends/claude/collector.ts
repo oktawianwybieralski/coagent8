@@ -149,7 +149,7 @@ function parseCallUsage({ start, delta }: CallUsage): TokenUsage | undefined {
  * @returns A line collector whose snapshot is used directly by the production adapter.
  * @throws `SANDBOX_UNAVAILABLE` when `system/init` reports a tool, MCP server or
  * permission mode other than requested; `PROTOCOL_ERROR` on malformed
- * known events, a mismatched session ID or a second result without `origin` that no added message explains.
+ * known events, a mismatched session ID or a second result without `origin` that lists no unanswered added message.
  * @remarks
  * Thinking blocks, tool inputs and tool results are discarded. Unknown event
  * types and `system` subtypes are tolerated with one warning per type. Answer
@@ -167,8 +167,9 @@ function parseCallUsage({ start, delta }: CallUsage): TokenUsage | undefined {
  * and error; an unexpected `origin.kind` warns once and behaves like a notification. A
  * notification `result` that arrives before the prompt turn's own result belongs to an earlier
  * turn (#233), so it is skipped and named in a warning. A second `result` without `origin`
- * fails with `PROTOCOL_ERROR`, unless `messages` expects one: then its text joins the answer in the
- * same way, and the first failure among these results is the turn's.
+ * fails with `PROTOCOL_ERROR`, unless it lists an added message that had no `result`
+ * ({@link ClaudeMessageEvents.hasUnanswered}): then its text joins the answer in the same way, and
+ * the first failure among these results is the turn's.
  */
 export function createClaudeStreamCollector(options: ClaudeStreamCollectorOptions) {
   const reducer = new StreamReducer({
@@ -299,10 +300,6 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
     const subtype = typeof event.subtype === 'string' ? event.subtype : '';
     if (subtype === 'init') {
       acceptInit(event);
-      if (terminal && options.messages?.expectsResult()) {
-        furtherTurn = true;
-        latestMessageId = null;
-      }
       options.messages?.turnStarted(strings(event.capabilities));
     } else if (subtype === 'status') {
       if (event.status === 'requesting') emit({ type: 'status', message: 'Requesting model response...' });
@@ -421,7 +418,12 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
   function acceptUser(event: Record<string, unknown>) {
     ensureInitialized();
     if (event.isReplay === true) {
-      if (typeof event.uuid === 'string') options.messages?.replayed(event.uuid);
+      if (typeof event.uuid !== 'string') return;
+      if (terminal && options.messages?.hasUnanswered([event.uuid])) {
+        furtherTurn = true;
+        latestMessageId = null;
+      }
+      options.messages?.replayed(event.uuid);
       return;
     }
     const message = record(event.message);
@@ -542,7 +544,9 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
       emit({ type: 'warning', message: redactDiagnostic(`Skipped notification result from an earlier background task: ${summary}`, 512) });
       return;
     }
-    if (!origin && terminal && !options.messages?.expectsResult()) fail('PROTOCOL_ERROR', 'Claude Code emitted a second result event.');
+    const listed = strings(event.user_message_uuids);
+    if (!origin && terminal && !options.messages?.hasUnanswered(listed))
+      fail('PROTOCOL_ERROR', 'Claude Code emitted a second result event.');
     if (typeof event.session_id === 'string' && event.session_id.toLowerCase() !== options.expectedSessionId.toLowerCase()) {
       fail('PROTOCOL_ERROR', 'Claude Code result reported an unexpected session ID.');
     }
@@ -613,9 +617,9 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
       latestResultMessage = resultMessage;
       if (resultMessage !== null && !isError) appendAnswerPart(resultMessage);
       if (stopReason !== 'max_tokens') stopReason = typeof event.stop_reason === 'string' ? event.stop_reason : null;
-      if (!isError) furtherTurn = false;
     }
-    options.messages?.turnEnded(strings(event.user_message_uuids));
+    if (!isError) furtherTurn = false;
+    options.messages?.turnEnded(listed);
     const denials = Array.isArray(event.permission_denials)
       ? event.permission_denials.map(entry => record(entry)?.tool_name).filter(validEventIdentifier)
       : [];

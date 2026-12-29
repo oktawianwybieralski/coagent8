@@ -34,8 +34,12 @@ export interface ClaudeMessageEvents {
   turnEnded(answered: readonly string[]): void;
   /** An interrupt dropped these waiting messages. */
   dropped(uuids: readonly string[]): void;
-  /** Whether an added message still has no `result`, so that another one can follow. */
-  expectsResult(): boolean;
+  /**
+   * Whether an added message without a `result` is among `uuids`. A `result` that lists one is the only evidence
+   * accepted for a further `result`: 2.1.289 and 2.1.358 list it also for an interrupted turn, while an `init`
+   * can start a notification turn too.
+   */
+  hasUnanswered(uuids: readonly string[]): boolean;
 }
 
 export interface ClaudeSteeringOptions {
@@ -105,7 +109,7 @@ export function createClaudeSteering(options: ClaudeSteeringOptions) {
     dropped(uuids) {
       for (const uuid of uuids) unanswered.delete(uuid);
     },
-    expectsResult: () => unanswered.size > 0,
+    hasUnanswered: uuids => uuids.some(uuid => unanswered.has(uuid)),
   };
 
   return {

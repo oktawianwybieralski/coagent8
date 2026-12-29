@@ -32,7 +32,7 @@ test('a message is delivered once, by its replay or by the result that lists it'
   turn.events.turnEnded([turn.promptUuid, one, two]);
   assert.deepEqual(turn.seen.delivered, ['one', 'two']);
   assert.equal(turn.isWaiting(), false);
-  assert.equal(turn.events.expectsResult(), false);
+  assert.equal(turn.events.hasUnanswered([turn.promptUuid, one, two]), false);
 });
 
 test('an unanswered message keeps the input open until its turn starts, or for a limited time', async () => {
@@ -45,7 +45,8 @@ test('an unanswered message keeps the input open until its turn starts, or for a
   });
   assert.equal(turn.isWaiting(), false);
   assert.equal(await turn.steer('later'), false, 'the input is about to close');
-  assert.equal(turn.events.expectsResult(), true, 'the CLI may still run what it holds');
+  assert.equal(turn.events.hasUnanswered([turn.sent[0].uuid]), true, 'the CLI may still run what it holds');
+  assert.equal(turn.events.hasUnanswered([turn.promptUuid]), false, 'the prompt has its result');
   assert.equal(turn.seen.idle, 1);
 });
 
