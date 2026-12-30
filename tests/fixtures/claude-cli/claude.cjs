@@ -78,6 +78,8 @@ if (argv.at(-1) === '/usage') {
   process.exit(0);
 }
 const sessionId = valueOf('--session-id') || valueOf('--resume');
+// CLAUDE_FIXTURE_STEER: a turn that takes messages while it runs (#330).
+if (sessionId && env.CLAUDE_FIXTURE_STEER) return require('./steerable.cjs').run({ env, valueOf, sessionId });
 const scenario = env.CLAUDE_FIXTURE_SCENARIO || (valueOf('--resume') ? 'resume' : 'success-partial');
 const recordings = {
   'success-partial': ['success-partial', 0],
