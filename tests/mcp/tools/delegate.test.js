@@ -199,7 +199,14 @@ test('delegate refuses a workspace outside Git and a scope that leaves the works
 
 test('a read-only session cannot run a write turn and a delegate session cannot run a read-only one', async () => {
   const { repo } = fixtureRepo();
-  const consult = await handleConsult('consult', { task: 'Question?', backend: 'codex', model: MODEL }, repo, null, null, approve);
+  const consult = await handleConsult(
+    'consult',
+    { mode: 'sync', task: 'Question?', backend: 'codex', model: MODEL },
+    repo,
+    null,
+    null,
+    approve,
+  );
   const readOnlyHandle = /session_handle=(\S+)/.exec(text(consult))[1];
   await assert.rejects(
     handleDelegate({ task: 'Change it', session_handle: readOnlyHandle, model: MODEL }, repo, null, null, approve),
@@ -208,7 +215,7 @@ test('a read-only session cannot run a write turn and a delegate session cannot 
   const delegated = await handleDelegate({ task: 'Change it', backend: 'codex', model: MODEL }, repo, null, null, approve);
   const writeHandle = /session_handle=(\S+)/.exec(text(delegated))[1];
   await assert.rejects(
-    handleConsult('consult', { task: 'Question?', session_handle: writeHandle, model: MODEL }, repo, null, null, approve),
+    handleConsult('consult', { mode: 'sync', task: 'Question?', session_handle: writeHandle, model: MODEL }, repo, null, null, approve),
     /belongs to delegate/,
   );
   const again = await handleDelegate({ task: 'Fix it', session_handle: writeHandle, model: MODEL }, repo, null, null, approve);

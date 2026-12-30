@@ -24,18 +24,22 @@ Text the user typed with this command names the target or the review focus.
    independent approval. A model `coagent8-doctor` tags `ask` runs only after
    the user approves the server's form: tell the user before the call. Never
    call a model tagged `deny`.
-4. **Sync vs async and waiting.** By default `review` runs synchronously
-   (`mode: "sync"`, default 15 minutes / cap 30 minutes `timeout_ms`). For large or
-   slow reviews, pass `mode: "async"` (default 60 minutes / cap 4 hours `timeout_ms`,
-   configurable under `limits` in `config.json`): it returns `task_handle`,
-   `session_handle`, `budget`, `wakeup` and `wait_argv` once the turn starts.
-   With `wakeup: background_wait`, start `wait_argv` verbatim as a background command
-   (with `wait_env` when present) to wake when it exits; otherwise read the result
-   later with `session` (`action: "task"`) or run `wait_argv`. Do not edit the work
+4. **Waiting.** `review` runs in the background: it returns `task_handle`,
+   `session_handle`, `budget`, `wakeup` and `wait_argv` once the turn starts
+   (default 60 minutes / cap 4 hours `timeout_ms`, configurable under `limits` in
+   `config.json`). With `wakeup: background_wait`, start `wait_argv` verbatim as a
+   background command (with `wait_env` when present) to wake when it exits. With
+   `wakeup: none`, run `wait_argv` now in the foreground (with `wait_env` when
+   present) and wait for its end: it prints the result. When your shell ends it
+   early, the task goes on: run it again. When it gives no result, read it with
+   `session` (`action: "task"`). Do not edit the work
    tree while the review runs. The finished task result includes the review and the
-   server verdict. With `mode: "async"`, a `request_id` makes a retry of the same call
-   return the existing task instead of starting another turn, also after the work tree
-   changed: use a new id to review the new state. With `mode: "async"`, `root_handle` of an
+   server verdict. Pass `mode: "sync"` only for a small change when you have no shell
+   for `wait_argv` or need the verdict in the call itself (default 15 minutes / cap 30
+   minutes, and your client may stop the call earlier); it is refused with the
+   `session_handle` of a background task. A `request_id` makes a retry of the same
+   background call return the existing task instead of starting another turn, also after
+   the work tree changed: use a new id to review the new state. `root_handle` of an
    earlier task puts the review under the same limits.
 5. Read the result. The reviewer's `VERDICT:` in the body is its judgement; the
    server's `Verdict: READY`, `Verdict: BLOCKED (reason)` or `Verdict: NOT_RUN (reason)`

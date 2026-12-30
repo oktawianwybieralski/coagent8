@@ -14,6 +14,7 @@ import { EXECUTION_PARAMETERS } from '../schema.js';
 import { handleConsult } from './consult.tool.js';
 import { ToolError } from '../../contracts/index.js';
 import type { TaskOptions } from '../../execution/controller.js';
+import { DEPRECATED_TOOLS_MODE } from '../../execution/task.js';
 import { CANONICAL_TOOL_NAMES } from '../constants.js';
 
 export type LegacyAliasName =
@@ -123,6 +124,7 @@ export async function handleLegacyAlias(
   const { file_paths: filePaths, ...shared } = args;
   const mapped: ToolArguments = {
     ...shared,
+    mode: args.mode ?? DEPRECATED_TOOLS_MODE,
     task: request,
     context_files: args.context_files ?? filePaths,
     task_type: alias.taskType,

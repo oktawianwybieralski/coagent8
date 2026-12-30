@@ -159,7 +159,7 @@ export interface TaskBudgetBound {
 
 /** Configurable turn timeout and event-stream line limits (`#246`, `#341`). */
 export interface ExecutionLimits {
-  /** Default total call budget for synchronous calls (`consult`, `review`, `delegate` with `mode: "sync"`). */
+  /** Default total call budget for synchronous calls (`mode: "sync"`). */
   syncDefaultMs: number;
   /** Maximum accepted `timeout_ms` for synchronous calls. */
   syncMaxMs: number;
@@ -184,7 +184,7 @@ export interface CheckResult {
   tail: string;
 }
 
-/** What the delegated tasks of one root may use together (#161). */
+/** What the asynchronous tasks of one root, of any role, may use together (#161). */
 export interface RootLimits {
   /** Backend turns: first turns, fix rounds and review attempts of a loop. */
   maxCalls: number;

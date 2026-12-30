@@ -403,6 +403,7 @@ test('second client cancels a confirmed running Claude turn, releases lease and 
       .callTool({
         name: 'consult',
         arguments: {
+          mode: 'sync',
           task: 'Long-running architecture check',
           backend: 'claude',
           model: 'claude-sonnet-4-6',
@@ -505,6 +506,7 @@ test('second client cancels a confirmed running Claude turn, releases lease and 
     const turn2Res = await client1.callTool({
       name: 'consult',
       arguments: {
+        mode: 'sync',
         task: 'Follow-up question after cancellation',
         backend: 'claude',
         model: 'claude-sonnet-4-6',
