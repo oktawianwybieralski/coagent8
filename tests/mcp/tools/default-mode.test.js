@@ -656,6 +656,23 @@ test('a continuation of the last task that has no record yet names that task, an
   assert.ok(refused.includes(continuedBy(b, { taskHandle: successor }, `send to ${successor}`)), refused);
 });
 
+test('a claim in flight under a cancelled root names a new call, not a message', async t => {
+  const chain = await chainOf(t, 'consult', 1);
+  const [a] = chain.tasks;
+  const successor = createTaskHandle();
+  await claimTaskContinuation(a.taskHandle, successor);
+  await chain.call('session', { action: 'cancel', root_handle: a.rootHandle }, chain.repo);
+  await assertNewCallNamed(chain, 'consult', a, { taskHandle: successor });
+});
+
+test('a refused synchronous call names no message while the task is being continued', async t => {
+  const chain = await chainOf(t, 'consult', 1);
+  const [a] = chain.tasks;
+  await claimTaskContinuation(a.taskHandle, createTaskHandle());
+  const sync = { ...REQUESTS.consult, mode: 'sync', session_handle: a.sessionHandle };
+  assert.doesNotMatch(await refusal(chain, 'consult', sync, chain.repo), /send/);
+});
+
 /** Runs the wait command of a start answer with the source of this checkout; `kill` ends it early. */
 function runWait({ waitArgv, waitEnv }) {
   const args = ['--require', 'tsx/cjs', path.resolve(__dirname, '../../../src/index.ts'), ...waitArgv.slice(2)];

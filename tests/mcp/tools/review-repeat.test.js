@@ -15,7 +15,7 @@ process.env.coagent8_DIR = path.join(tempDir, 'data');
 const { adapterRegistry } = require('../../../src/backends/registry.ts');
 const { handleReview } = require('../../../src/mcp/tools/review.tool.ts');
 const { handleSession, handleCancelSession } = require('../../../src/mcp/tools/session.tool.ts');
-const { claimTaskContinuation, createTaskHandle, readTask, writeTask } = require('../../../src/sessions/tasks.ts');
+const { claimTaskContinuation, createTaskHandle, readTask, releaseTaskContinuation, writeTask } = require('../../../src/sessions/tasks.ts');
 const { saveConfig } = require('../../../src/config.ts');
 const { createSession, updateSession, getSession, acquireSessionTurn, releaseSessionTurn } = require('../../../src/sessions/session.ts');
 const { ToolError } = require('../../../src/contracts/index.ts');
@@ -1104,4 +1104,18 @@ test('an unchanged repeat names no task for a message once its root was cancelle
   const answer = await repeatedAnswer(repo);
   assert.match(answer, /^No model turn/);
   assert.equal(namedIn(answer), undefined);
+});
+
+test('an unchanged repeat says that a task being continued takes the message only in a moment', async () => {
+  const { repo, task } = await namedReview('named-claimed');
+  const successor = createTaskHandle();
+  await claimTaskContinuation(task.taskHandle, successor);
+  const answer = await repeatedAnswer(repo);
+  assert.ok(answer.includes(`task ${task.taskHandle} is being continued right now`), answer);
+  assert.match(answer, /and a message in a moment/);
+  assert.equal(namedIn(answer), task.taskHandle);
+  // The start failed: the named message is then accepted.
+  await releaseTaskContinuation(task.taskHandle, successor);
+  const sent = await handleSession({ action: 'send', task_handle: task.taskHandle, message: 'Go on' }, repo, approve);
+  await finished(sent.structuredContent.taskHandle);
 });

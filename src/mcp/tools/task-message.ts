@@ -36,6 +36,7 @@ import {
   readTask,
   releaseTaskContinuation,
   taskMessageRefusal,
+  waitText,
   wayOn,
 } from '../../sessions/tasks.js';
 import type { DelegationTask } from '../../sessions/task-record.js';
@@ -250,7 +251,9 @@ export async function handleSendTaskMessage(
 
   if (!holdsTaskRequest(prev)) {
     const way = wayOn(prev);
-    const next = 'send' in way ? `Send to ${way.send} instead.` : `Call ${role} again with ${way.again}.`;
+    let next: string;
+    if ('send' in way) next = `Send to ${way.send} instead.`;
+    else next = 'wait' in way ? waitText(way.wait) : `Call ${role} again with ${way.again}.`;
     throw new ToolError(
       'INPUT_LIMIT',
       `The record of this ${role} task does not hold its request: an earlier CoAgent8 version wrote it, the request was too long to keep, or delete_history removed it. ${next}`,

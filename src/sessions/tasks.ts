@@ -186,10 +186,15 @@ function isRootClosed(task: DelegationTask): boolean {
 }
 
 /**
- * How a caller goes on from a task: a message to the task `send`, else a new call with `again`. With `later`,
- * that task is being continued right now, so it takes the message only in a moment.
+ * How a caller goes on from a task: a message to the task `send`, else a new call with `again`. A task that
+ * is being continued right now would take a message only in a moment: `wait`, which no caller may take for `send`.
  */
-export type WayOn = { send: string; later?: true } | { again: string };
+export type WayOn = { send: string } | { wait: string } | { again: string };
+
+/** What is said of a task whose way on is `wait`. */
+export function waitText(taskHandle: string): string {
+  return `Task ${taskHandle} is being continued right now; send to it again in a moment.`;
+}
 
 /**
  * Every advice about a task is written from this answer, so that no text names a call that is refused. It
@@ -201,6 +206,7 @@ export function wayOn(task: DelegationTask): WayOn {
   const broken = { again: 'the full request' };
   const seen = new Set([task.taskHandle]);
   let last = task;
+  let claimed = false;
   for (let next = activeContinuationOf(last); next; next = activeContinuationOf(last)) {
     if (seen.has(next) || seen.size > MAX_TASK_MESSAGES) return broken;
     seen.add(next);
@@ -210,8 +216,12 @@ export function wayOn(task: DelegationTask): WayOn {
     } catch {
       return broken;
     }
-    // A claim still held: its start records the successor or gives the claim back, and either way `last` answers right.
-    if (!successor) return last.continuedByPid === undefined ? broken : { send: last.taskHandle, later: true };
+    if (!successor) {
+      if (last.continuedByPid === undefined) return broken;
+      // A claim still held: its start records the successor or gives the claim back, and either way `last` answers right.
+      claimed = true;
+      break;
+    }
     last = successor;
   }
   const closed = isRootClosed(last);
@@ -222,7 +232,7 @@ export function wayOn(task: DelegationTask): WayOn {
   const chain = [...(last.messages ?? []), ...(running ? (last.queuedMessages ?? []) : [])];
   const isFull = taskMessageRefusal(last.originalTask, chain, 'x') !== undefined;
   if (!closed && !isFull && holdsTaskRequest(last) && !isRefused) {
-    return { send: last.taskHandle };
+    return claimed ? { wait: last.taskHandle } : { send: last.taskHandle };
   }
   const session = closed || !last.sessionHandle ? null : getSession(last.sessionHandle, { workspace: last.workspace });
   return { again: againArguments(last.role ?? 'delegate', session, last.sessionHandle) };
@@ -234,13 +244,13 @@ export function continuedError(task: DelegationTask, successor: string): ToolErr
   const continued = `Task ${task.taskHandle} was already continued by ${successor}`;
   let text: string;
   if ('again' in way) text = `${continued}; call ${task.role ?? 'delegate'} again with ${way.again} instead.`;
-  else if (!way.later) text = `${continued}; send to ${way.send} instead.`;
+  else if ('send' in way) text = `${continued}; send to ${way.send} instead.`;
   else {
     const state =
-      way.send === task.taskHandle
+      way.wait === task.taskHandle
         ? `Task ${task.taskHandle} is being continued by ${successor} right now`
         : `${continued}, which is being continued right now`;
-    text = `${state}; send to ${way.send} again in a moment.`;
+    text = `${state}; send to ${way.wait} again in a moment.`;
   }
   return new ToolError('SESSION_BUSY', text);
 }
@@ -407,16 +417,25 @@ function findLatestFinishedTask(role: TaskRole, sessionHandle: string, workspace
   );
 }
 
-/** The task that takes a message about the latest finished review of a session that matches, if one does. */
-export function findReviewTask(sessionHandle: string, workspace: string, matches: (task: ListedTask) => boolean): string | undefined {
+/**
+ * The way to send a message about a finished review of a session that matches: to the latest that takes one
+ * now, else to one that will in a moment.
+ */
+export function findReviewTask(
+  sessionHandle: string,
+  workspace: string,
+  matches: (task: ListedTask) => boolean,
+): Exclude<WayOn, { again: string }> | undefined {
   const matching = finishedTasks('review', workspace, { sessionHandle }).filter(
     task => task.role === 'review' && task.sessionHandle === sessionHandle && holdsTaskRequest(task) && matches(task),
   );
+  let waiting: { wait: string } | undefined;
   for (const task of matching.reverse()) {
     const way = wayOn(task);
-    if ('send' in way) return way.send;
+    if ('send' in way) return way;
+    if ('wait' in way) waiting ??= way;
   }
-  return undefined;
+  return waiting;
 }
 
 /** The handles of the tasks that run in a session, so a cancel of the session can report how they ended. */
@@ -904,6 +923,7 @@ export function rateLimitedNotice(task: DelegationTask): string {
   const successor = activeContinuationOf(task);
   let next: string;
   if (successor) next = continuedError(task, successor).message;
+  else if ('wait' in way) next = waitText(way.wait);
   else if ('send' in way) {
     next = `To continue after it resets without restating the task, call session with action "send", task_handle=${way.send} and a short message such as "continue"; or choose another backend for a new ${tool} call.`;
   } else next = `To continue after it resets, call ${tool} again with ${way.again}; or choose another backend for a new session.`;

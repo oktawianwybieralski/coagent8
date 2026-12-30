@@ -645,14 +645,18 @@ export async function executeReview(
 /** Names the task of the review that answered without a turn: a message sent there gets a round with its P1 and P2 findings. */
 function withRepeatedTask(outcome: TaskExecutionResult, workspace: string, snapshot: string, instructions: string): TaskExecutionResult {
   if (!outcome.repeatOf) return outcome;
-  const task = findReviewTask(
+  const way = findReviewTask(
     outcome.repeatOf,
     workspace,
     ({ review, originalTask, messages = [] }) =>
       Boolean(review?.judgedWhole) && review?.snapshot === snapshot && formatLoopReviewTask(originalTask, messages) === instructions,
   );
-  if (!task) return outcome;
-  const output = `${outcome.result.output} To ask more about it, call session with action "send", task_handle=${task} and a message: that starts a new round, which gets its P1 and P2 findings.`;
+  if (!way) return outcome;
+  const call =
+    'send' in way
+      ? `call session with action "send", task_handle=${way.send} and a message`
+      : `task ${way.wait} is being continued right now: call session with action "send", task_handle=${way.wait} and a message in a moment`;
+  const output = `${outcome.result.output} To ask more about it, ${call}: that starts a new round, which gets its P1 and P2 findings.`;
   return { ...outcome, result: { ...outcome.result, output } };
 }
 
