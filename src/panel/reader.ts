@@ -41,6 +41,8 @@ export interface PanelReaderOptions {
   all?: boolean;
   /** The directory the panel was started in: inside a workspace, that workspace is shown; without it, all. */
   cwd?: string;
+  /** The workspaces to show instead of the one `cwd` lies in: each as a panel started in it would. */
+  workspaces?: string[];
   now?: () => number;
 }
 
@@ -62,7 +64,7 @@ function gitTop(cwd: string): string | undefined {
   }
 }
 
-export function createPanelReader({ dataDirs, root, all, cwd, now = Date.now }: PanelReaderOptions): PanelReader {
+export function createPanelReader({ dataDirs, root, all, cwd, workspaces, now = Date.now }: PanelReaderOptions): PanelReader {
   const found = new Map<string, PanelDataSource>();
   let sources: PanelDataSource[] = [];
   /** Adds only: a directory that is gone stays, with its warning. */
@@ -76,6 +78,7 @@ export function createPanelReader({ dataDirs, root, all, cwd, now = Date.now }: 
 
   /** Chosen once, so that the panel does not change what it shows while it runs. */
   function chooseScope(): PanelScope {
+    if (workspaces?.length) return { workspace: workspaces.map(dir => canonicalPath(gitTop(dir) ?? dir)), root, all };
     let workspace: string | undefined;
     // A root names its tasks itself.
     if (cwd && !root) {

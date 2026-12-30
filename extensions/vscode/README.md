@@ -108,6 +108,24 @@ Answers come back as Markdown with the backend, model, duration and session
 handle; passing the handle continues the same conversation. Your chat host
 controls tool visibility, progress and approvals.
 
+## Agents view
+
+The **CoAgent8** icon in the activity bar opens a list of the agents that work
+in this workspace and those that ended in the last 10 minutes: roots with their
+task trees, tasks without a root, synchronous calls and warnings about the data.
+It reads the extension's data and `~/.coagent8` of the command line clients (or
+`coagent8_DIR`, when set). Hover over a line for model, effort, time, usage,
+estimated cost and progress. You can drag the view to either side bar or the
+panel; VS Code 1.106 and newer has a secondary side bar that suits it.
+
+- The view's title bar refreshes it, filters it, switches between this workspace
+  and all, and shows older finished tasks. These choices and the collapsed lines
+  are kept per workspace.
+- **Cancel** on a task or root asks first and names what it stops, then tells
+  what came of it. A synchronous call can only be cancelled in its client.
+- **Copy Agent Handle** copies the task, root or session handle.
+- It reads only while it is visible, through one `coagent8 top --json` process.
+
 ## Commands
 
 Press `F1` (or `Ctrl+Shift+P`, `Cmd+Shift+P` on macOS), type `CoAgent8` and

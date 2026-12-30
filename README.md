@@ -421,6 +421,11 @@ of each root, and synchronous calls while they run. Run it in a terminal; a bare
   reads one directory only, which a portable VS Code, another `--user-data-dir`
   or another editor needs. When `coagent8_DIR` is set, as inside a turn of an
   agent, it reads only that directory; `--data-dir` wins over it.
+- `--workspace <dir>` (more than once for several) shows those workspaces
+  instead of the current one, `--all-workspaces` all of them; `--data-dir` can
+  also be given more than once.
+- The VS Code extension shows the same list in its **CoAgent8** view
+  ([extension README](extensions/vscode/README.md#agents-view)).
 - `--once` prints the state once. `--json` prints one snapshot per line on each
   change and at least every 10 seconds, until its input closes.
 - Model, effort and the estimated list-price cost are stored by this version on;

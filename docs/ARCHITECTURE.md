@@ -1292,13 +1292,13 @@ bound to its token, the latest started if several, gives a running task its prog
 Without one they come from the task record. The entry keeps the task's role, id and session, so its history is that
 of the first turn's session.
 
-**Data directories.** `--data-dir` names one, else `coagent8_DIR` does: a turn of an agent has it on a directory of
+**Data directories.** `--data-dir` names one, or given more than once several, else `coagent8_DIR` does: a turn of an agent has it on a directory of
 the turn (#248), so that a panel started there reads nothing of the user. Of the registrations CoAgent8 writes, only
 those of the VS Code extension set it, for their server. Without either: `~/.coagent8`, and each default global storage of the
 extension in VS Code and VS Code Server (stable and Insiders) that has a database, looked for again at each refresh. A
 portable installation, another `--user-data-dir` or another editor needs `--data-dir`.
 
-**Scope.** Inside a Git work tree, or a recorded workspace, that workspace is shown; otherwise all. It is chosen once, at the first
+**Scope.** `--workspace` (repeatable) names the workspaces, `--all-workspaces` all; without either, inside a Git work tree, or a recorded workspace, that workspace is shown; otherwise all. It is chosen once, at the first
 read: a later record does not narrow a view of all, which would take entries off the screen.
 `--root` shows one root wherever it works. A finished entry stays for 10 minutes, with `--all` for good; a parent of a
 shown entry is shown with it.
@@ -1320,6 +1320,23 @@ directory for writing, for that call only, and never creates one; on Windows and
 process identity, which holds the screen up for that moment. The view goes on while the cancel waits, and then shows the
 observed result in the words of the `cancel` tool (`src/sessions/cancellation.ts`). Leaving the panel ends the wait, not
 the request. `--json` and `--once` take no input: a program that shows snapshots cancels with `coagent8 session cancel`.
+
+**VS Code view (PR 3 of #243).** `extensions/vscode/src/agents-view.ts` is a native tree view over the same snapshot; it
+takes its rows, wording and filter from `src/panel/`, and reads lines with `parseSnapshotLine`, which checks their shape
+and their number of entries. Only while the view is visible it runs one `coagent8 top --json` of the bundled runtime
+through `runCommand`, with `--data-dir` for the extension's storage and for the command line's directory, `--workspace`
+for each folder or `--all-workspaces`, and `--all` for older finished entries. Hiding, disposing or deactivating closes
+its input, which ends it, as the end of the extension host does. One that ends by itself is started again after 1 s,
+doubled up to 60 s, and from 1 s again after it ran for 30 s. Times advance with each line, at least every 10 s; the view
+has no timer of its own for them. A version it does not know ends the reading with a message. Scope, filter and collapsed
+ids are kept in the workspace state. A cancel runs `coagent8 session cancel --json`. There is no history in the view.
+
+The view is contributed to the activity bar, not to `viewsContainers.secondarySidebar`, from the source of
+`viewsExtensionPoint.ts` in [microsoft/vscode](https://github.com/microsoft/vscode/blob/1.106.0/src/vs/workbench/api/browser/viewsExtensionPoint.ts):
+1.101 to 1.103 ignore that key, so that views of its container land in the Explorer; 1.104 and 1.105 call
+`checkProposedApiEnabled` for it, which throws for a normal extension and drops the containers of that extension and of
+those read after it; 1.106 accepts it. A manifest with it therefore needs `engines.vscode` 1.106 or newer. Read in the
+source, not run.
 
 ## Processes and backend profiles
 
@@ -1699,7 +1716,7 @@ Argument parsing rules:
   `cancelled`, `message` and the task's `state` or the root's `ended`, `running` and `interrupted`. Exit code 0 also when no
   end was observed or nothing was left to cancel, 1 for a refusal, 2 for a usage error, 130 after Ctrl+C, which ends only
   the wait.
-- `coagent8 top [--root <handle>] [--all] [--data-dir <dir>] [--json] [--once]`:
+- `coagent8 top [--root <handle>] [--all] [--workspace <dir> | --all-workspaces] [--data-dir <dir>] [--json] [--once]`:
   The [live panel](#live-panel). `--json` emits snapshots as lines of JSON.
 
 #### Management and integration commands

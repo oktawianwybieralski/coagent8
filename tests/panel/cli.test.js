@@ -177,3 +177,24 @@ test('coagent8_DIR names the one directory that is read, as --data-dir does, whi
     [editor.taskHandle],
   );
 });
+
+test('--data-dir can be named more than once; --workspace and --all-workspaces choose what is shown', async t => {
+  const other = path.join(dir, 'other data');
+  const elsewhere = path.join(dir, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  const second = await openWriter(other);
+  t.after(() => second.close());
+  writeActivity(other);
+  const there = await second.task(runningTask({ workspace: elsewhere }));
+  const read = (...args) => {
+    const res = run('--once', '--json', '--data-dir', other, ...args);
+    assert.equal(res.status, 0, res.stderr);
+    const snapshot = JSON.parse(res.stdout);
+    return { sources: snapshot.sources.length, ids: snapshot.tasks.map(entry => entry.id).sort() };
+  };
+  assert.deepEqual(read('--all-workspaces', '--all'), { sources: 2, ids: [task.taskHandle, there.taskHandle].sort() });
+  assert.deepEqual(read('--workspace', elsewhere, '--all'), { sources: 2, ids: [there.taskHandle] });
+  assert.deepEqual(read('--workspace', elsewhere, '--workspace', dir, '--all').ids.length, 2);
+  const both = run('--once', '--workspace', dir, '--all-workspaces');
+  assert.equal(both.status, 2);
+});

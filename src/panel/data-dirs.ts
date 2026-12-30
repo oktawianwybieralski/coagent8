@@ -29,21 +29,24 @@ function extensionDataDirs(home: string, env: NodeJS.ProcessEnv): string[] {
 }
 
 /**
- * The one named directory: that of `--data-dir`, else that of `coagent8_DIR`, which a turn of an agent has so
+ * The named directories: those of `--data-dir`, else the one of `coagent8_DIR`, which a turn of an agent has so
  * that nothing in it reads the user's data. Without either, `~/.coagent8` and each default directory of the
  * VS Code extension that has a database by now (owner plan 2026-12-28, #243).
- * @param named - The directory of `--data-dir`.
+ * @param named - The directories of `--data-dir`.
  */
-export function panelDataDirs(named?: string, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
-  const only = named || env.coagent8_DIR;
-  if (only) return [path.resolve(only)];
-  const own = path.join(home, '.coagent8');
-  const found = new Map([[canonicalPath(own), own]]);
-  for (const dir of extensionDataDirs(home, env)) {
-    if (!fs.existsSync(path.join(dir, DATABASE_FILE))) continue;
-    // The first name of a directory stays, so that a later look does not take it for another one.
+export function panelDataDirs(named?: string | string[], home = os.homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
+  const only = [named || env.coagent8_DIR || []].flat();
+  // The first name of a directory stays, so that a later look does not take it for another one.
+  const found = new Map<string, string>();
+  const add = (dir: string) => {
     const key = canonicalPath(dir);
     if (!found.has(key)) found.set(key, dir);
+  };
+  for (const dir of only) add(path.resolve(dir));
+  if (only.length) return [...found.values()];
+  add(path.join(home, '.coagent8'));
+  for (const dir of extensionDataDirs(home, env)) {
+    if (fs.existsSync(path.join(dir, DATABASE_FILE))) add(dir);
   }
   return [...found.values()];
 }
