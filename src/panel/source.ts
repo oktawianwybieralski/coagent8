@@ -266,10 +266,12 @@ export function createDataSource(dataDir: string): PanelDataSource {
 
   async function read(stamp: string, live: boolean): Promise<void> {
     if (!open) {
-      const database = await openDatabase(dataDir, { inspect: true, knownLocal, timeoutMs: OPEN_TIMEOUT_MS });
+      const onLocal = () => {
+        knownLocal = true;
+      };
+      const database = await openDatabase(dataDir, { inspect: true, knownLocal, onLocal, timeoutMs: OPEN_TIMEOUT_MS });
       // Closed while it opened.
       if (isClosed) return database.close();
-      knownLocal = true;
       open = { database, store: databaseStore(database), live, stamp };
     }
     const current = open;
@@ -319,11 +321,8 @@ export function createDataSource(dataDir: string): PanelDataSource {
         // Another process is in the way for a moment: what was read stands.
         if (err instanceof LockTimeoutError) return;
         drop();
-        if (err instanceof DatabaseError) {
-          // These are found in a file that the check of its place already passed.
-          knownLocal ||= !['network', 'unavailable', 'missing', 'unsupported-node'].includes(err.failure);
-          without(warningOf(err));
-        } else if ((err as NodeJS.ErrnoException).code) {
+        if (err instanceof DatabaseError) without(warningOf(err));
+        else if ((err as NodeJS.ErrnoException).code) {
           without({ kind: 'unavailable', message: redactedText((err as Error).message, 512) });
         } else throw err;
         failed = { stamp, at: performance.now() };

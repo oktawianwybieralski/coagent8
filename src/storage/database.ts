@@ -127,10 +127,15 @@ export interface OpenDatabaseOptions extends FileLockOptions {
    */
   inspect?: boolean;
   /**
-   * The caller opened this directory before and found it local, so it is not asked again; on macOS the
+   * An earlier call for this directory found it local, so it is not asked again; on macOS the
    * question starts `mount`.
    */
   knownLocal?: boolean;
+  /**
+   * Runs when this call has asked and found the directory local. The opening can still fail after that,
+   * so a caller that waits for the database to be returned would have the question asked again.
+   */
+  onLocal?: () => void;
   /** The schema to apply (default: {@link SCHEMA_STEPS}). */
   steps?: readonly SchemaStep[];
   /** What a database that this call creates holds from the start (default: nothing). */
@@ -791,7 +796,10 @@ export async function openDatabase(dataDir: string, options: OpenDatabaseOptions
   assertSafeSqlite(process.versions.sqlite);
   try {
     if (create && !readOnly) await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-    if (!options.knownLocal) await assertLocal(file, directory, wait);
+    if (!options.knownLocal) {
+      await assertLocal(file, directory, wait);
+      options.onLocal?.();
+    }
 
     let found = await lookAt(file);
     if (!found) {
