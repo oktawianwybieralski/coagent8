@@ -43,7 +43,7 @@ export interface LoopSteps {
 /**
  * Runs a review on a backend that did not write the change, moving on from one that is out of
  * quota or ended without a review for a reason of its own (`RATE_LIMITED`, `POLICY_DENIED`, `SANDBOX_UNAVAILABLE`),
- * a refusal thrown before its turn included.
+ * a refusal or a missing model (`MODEL_UNAVAILABLE`) thrown before its turn included.
  * @param pick - The preferred backend outside `excluded`; throws when none remains.
  * @param run - One review on that backend.
  * @param needsApproval - The refusals of models that need the user's approval, by backend, the
@@ -51,7 +51,7 @@ export interface LoopSteps {
  * map for a later review does not try them again (#325).
  * @returns The first result without one of those errors, or the last result with one when no backend remains.
  * @throws When no backend remains: the first refusal in `needsApproval`, which the user can act on;
- * without one and without a result, the first thrown `POLICY_DENIED`.
+ * without one and without a result, the first error thrown before a turn.
  */
 export async function reviewOnAnotherBackend(
   writer: string | null,
@@ -79,7 +79,8 @@ export async function reviewOnAnotherBackend(
       if (code !== 'RATE_LIMITED' && code !== 'POLICY_DENIED' && code !== 'SANDBOX_UNAVAILABLE') return reviewed;
       limited = reviewed;
     } catch (err) {
-      if (errorCodeOf(err) !== 'POLICY_DENIED') throw err;
+      const code = errorCodeOf(err);
+      if (code !== 'POLICY_DENIED' && code !== 'MODEL_UNAVAILABLE') throw err;
       if (err instanceof ApprovalRequiredError) needsApproval.set(backend, err);
       else refused ??= err;
     }

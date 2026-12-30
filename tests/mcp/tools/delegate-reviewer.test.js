@@ -246,11 +246,13 @@ test('a group whose quota is used up gives way to the next group', async () => {
     await recordQuotaCooldown('claude', 60 * 60 * 1000, 'limit');
     const config = loadConfig();
     try {
-      const chosen = await resolveBackend('auto', {
-        config: { ...config, routing: { ...config.routing, strategy: 'smart_quota' } },
-        order: async () => [['claude'], ['agy']],
-      });
-      assert.equal(chosen.id, 'agy');
+      for (const strategy of ['fixed', 'smart_quota']) {
+        const chosen = await resolveBackend('auto', {
+          config: { ...config, routing: { ...config.routing, strategy } },
+          order: async () => [['claude'], ['agy']],
+        });
+        assert.equal(chosen.id, 'agy', strategy);
+      }
     } finally {
       await endCooldown('claude');
     }
@@ -354,6 +356,23 @@ test('a reviewer passed over for approval is not tried in a later review, and a 
       err => err.code === code,
     );
   }
+});
+
+test('a reviewer without a model it can run gives way to the next, and is named when none is left', async () => {
+  const left = ['claude', 'agy'];
+  const judged = { result: {} };
+  const pick = async excluded => {
+    const next = left.find(id => !excluded.has(id));
+    if (!next) throw new ToolError('CLI_NOT_FOUND', 'none left');
+    return next;
+  };
+  const run = async backend => {
+    if (backend === 'claude') throw new ToolError('MODEL_UNAVAILABLE', 'no model for claude');
+    return judged;
+  };
+  assert.equal(await reviewOnAnotherBackend('codex', pick, run), judged);
+  left.pop();
+  await assert.rejects(reviewOnAnotherBackend('codex', pick, run), /no model for claude/);
 });
 
 // Last: a failed read of the list is not repeated for some minutes.

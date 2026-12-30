@@ -3184,7 +3184,8 @@ chooses. The model compared is the one the review turn runs without a named one.
 stale price counts, since it only orders reviewers and approves nothing. A price list or model that
 cannot be read makes the strength unknown and does not fail the review; an unknown price of the
 worker's model makes every candidate unknown. The order does not look at approval. A reviewer refused
-with `POLICY_DENIED` before its turn, for a model that is denied or needs approval, gives way to the next
+with `POLICY_DENIED` before its turn, for a model that is denied or needs approval, or without a model it
+can run (`MODEL_UNAVAILABLE`), gives way to the next
 as one out of quota does, and the model never runs without the approval. One passed over for approval is
 not tried again in the task. When no backend can review and one needed approval, the loop ends with
 `needs_input` and the message of the first such reviewer. The result warns once when the reviewer that
