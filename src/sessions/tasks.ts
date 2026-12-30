@@ -175,14 +175,13 @@ export function activeContinuationOf(task: DelegationTask, answers: ProcessAnswe
   return isClaimHolderAlive(task.continuedByPid, task.continuedByIdentity, answers) ? successor : undefined;
 }
 
-/** Whether the root of a task was cancelled, so nothing starts in it any more. */
-function isInCancelledRoot(task: DelegationTask): boolean {
+/** Whether nothing of a task's session can start: its root was cancelled, or is damaged, which refuses a message too. */
+function isRootClosed(task: DelegationTask): boolean {
   if (!task.rootHandle) return false;
   try {
     return readRoot(task.rootHandle)?.state === 'cancelled';
   } catch {
-    // A damaged root: the refusal of the call itself names it.
-    return false;
+    return true;
   }
 }
 
@@ -191,7 +190,8 @@ export type WayOn = { send: string } | { again: string };
 
 /**
  * Every advice about a task is written from this answer, so that no text names a call that is refused. It
- * follows the continuations of the task to the last one, reading single records by their handles.
+ * follows the continuations of the task to the last one, reading single records by their handles. A
+ * condition which passes by itself (a turn that holds the session) does not change the way on.
  */
 export function wayOn(task: DelegationTask): WayOn {
   // Nothing of a broken chain can be named: a cycle, or a successor that is damaged or gone.
@@ -211,12 +211,17 @@ export function wayOn(task: DelegationTask): WayOn {
     if (!successor) return last.continuedByPid === undefined ? broken : { send: next };
     last = successor;
   }
-  const cancelled = isInCancelledRoot(last);
+  const closed = isRootClosed(last);
   // A running task takes a message itself, whatever its session record says by now.
-  if (!cancelled && holdsTaskRequest(last) && (last.state === 'running' || !messageSession(last, last.workspace).refused)) {
+  const running = last.state === 'running';
+  const isRefused = !running && messageSession(last, last.workspace).refused;
+  // A chain that refuses one byte takes no message at all. A running task counts what still waits.
+  const chain = [...(last.messages ?? []), ...(running ? (last.queuedMessages ?? []) : [])];
+  const isFull = taskMessageRefusal(last.originalTask, chain, 'x') !== undefined;
+  if (!closed && !isFull && holdsTaskRequest(last) && !isRefused) {
     return { send: last.taskHandle };
   }
-  const session = cancelled || !last.sessionHandle ? null : getSession(last.sessionHandle, { workspace: last.workspace });
+  const session = closed || !last.sessionHandle ? null : getSession(last.sessionHandle, { workspace: last.workspace });
   return { again: againArguments(last.role ?? 'delegate', session, last.sessionHandle) };
 }
 

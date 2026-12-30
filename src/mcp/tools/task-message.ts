@@ -258,13 +258,14 @@ export async function handleSendTaskMessage(
   }
 
   const earlierMessages = Array.isArray(prev.messages) ? prev.messages : [];
-  const refusal = taskMessageRefusal(prev.originalTask, earlierMessages, message);
-  if (refusal) throw new ToolError('INPUT_LIMIT', refusal);
-
+  // Before the bounds of the chain: a continued task is left whatever its room.
   const activeSuccessor = activeContinuationOf(prev);
   if (activeSuccessor && activeSuccessor !== idempotentHandle) {
     throw continuedError(prev, activeSuccessor);
   }
+
+  const refusal = taskMessageRefusal(prev.originalTask, earlierMessages, message);
+  if (refusal) throw new ToolError('INPUT_LIMIT', refusal);
 
   const { session: existingSession, resumedId, seeds: shouldSeed, refused } = messageSession(prev, verifiedWorkspace);
   if (existingSession) assertNoTurn(existingSession);

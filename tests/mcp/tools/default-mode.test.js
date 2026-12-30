@@ -27,9 +27,17 @@ const { saveConfig } = require('../../../src/config.ts');
 const { stopActiveDelegations } = require('../../../src/execution/delegation.ts');
 const { continueArguments } = require('../../../src/sessions/continue-arguments.ts');
 const { findRootOfTask, readRoot, reserveRootCall } = require('../../../src/sessions/roots.ts');
-const { closeSession, createSession, updateSession } = require('../../../src/sessions/session.ts');
+const { acquireSessionTurn, closeSession, createSession, releaseSessionTurn, updateSession } = require('../../../src/sessions/session.ts');
 const { removeRecord, storeRecord, storedRecord } = require('../../helpers/records.cjs');
-const { endNotesPath, finishedTaskText, readTask, stripSessionTaskTexts } = require('../../../src/sessions/tasks.ts');
+const {
+  MAX_STORED_TASK_CHAIN_BYTES,
+  MAX_TASK_MESSAGES,
+  endNotesPath,
+  finishedTaskText,
+  readTask,
+  stripSessionTaskTexts,
+  wayOn,
+} = require('../../../src/sessions/tasks.ts');
 
 const BASE = {
   defaultBackend: 'codex',
@@ -548,6 +556,74 @@ for (const [state, damage] of [
     await assertNewCallNamed(chain, 'consult', a, b);
   });
 }
+
+/** Stored texts that leave no room for one more byte. */
+const FULL = {
+  count: () => ({ messages: Array(MAX_TASK_MESSAGES).fill('m') }),
+  bytes: () => ({ originalTask: 'a'.repeat(MAX_STORED_TASK_CHAIN_BYTES), messages: [] }),
+};
+const fill = (handle, by) => storeRecord(handle, { ...storedRecord(handle), ...FULL[by]() });
+
+for (const by of Object.keys(FULL)) {
+  for (const role of ['consult', 'delegate']) {
+    test(`a ${role} whose message chain is full by ${by} is named a new call in its session`, async t => {
+      const { call, send, repo, tasks } = await chainOf(t, role, 1);
+      const [{ taskHandle, sessionHandle }] = tasks;
+      fill(taskHandle, by);
+      const notice = finishedTaskText(readTask(taskHandle));
+      assert.ok(notice.includes(`call ${role} again with session_handle=${sessionHandle}`), notice);
+      assert.doesNotMatch(notice, /action "send"/);
+      assert.match((await send(taskHandle)).content[0].text, /^Error \[INPUT_LIMIT\]: .*limit/);
+      const next = started(await call(role, { ...REQUESTS[role], session_handle: sessionHandle }, repo));
+      assert.equal((await finishedTask(next.taskHandle)).state, 'completed');
+    });
+  }
+}
+
+test('a continued task whose chain is full is refused with its continuation, not the limit', async t => {
+  const { send, tasks } = await chainOf(t, 'consult', 2);
+  const [a, b] = tasks;
+  fill(a.taskHandle, 'bytes');
+  const refused = (await send(a.taskHandle)).content[0].text;
+  assert.ok(refused.includes(continuedBy(a, b, `send to ${b.taskHandle}`)), refused);
+});
+
+test('a task whose session runs another turn is still named a message, accepted once the turn ends', async t => {
+  const { send, tasks } = await chainOf(t, 'consult', 1);
+  const [{ taskHandle, sessionHandle }] = tasks;
+  const { data } = await acquireSessionTurn(sessionHandle);
+  let held = true;
+  const release = async () => {
+    if (held) await releaseSessionTurn(sessionHandle, data.token);
+    held = false;
+  };
+  t.after(release);
+  const notice = finishedTaskText(readTask(taskHandle));
+  assert.ok(notice.includes(`action "send", task_handle=${taskHandle}`), notice);
+  const refused = await send(taskHandle);
+  assert.match(refused.content[0].text, /^Error \[SESSION_BUSY\]: .*is currently busy executing another turn/);
+  await release();
+  assert.equal((await finishedTask(started(await send(taskHandle)).taskHandle)).state, 'completed');
+});
+
+test('a task whose root is damaged is named a new call without its session', async t => {
+  const { call, repo, tasks } = await chainOf(t, 'consult', 1);
+  const [{ taskHandle, rootHandle }] = tasks;
+  const record = storedRecord(rootHandle);
+  storeRecord(rootHandle, 'damaged');
+  t.after(() => storeRecord(rootHandle, record));
+  const notice = finishedTaskText(readTask(taskHandle));
+  assert.ok(notice.includes('call consult again with the full request;'), notice);
+  const next = started(await call('consult', REQUESTS.consult, repo));
+  assert.equal((await finishedTask(next.taskHandle)).state, 'completed');
+});
+
+test('a running task whose chain, with what waits, is full takes no message', async t => {
+  const { tasks } = await chainOf(t, 'consult', 1);
+  const running = { ...tasks[0], state: 'running', messages: Array(MAX_TASK_MESSAGES - 1).fill('m') };
+  assert.ok('send' in wayOn(running));
+  assert.ok('again' in wayOn({ ...running, queuedMessages: ['m'] }));
+});
 
 /** Runs the wait command of a start answer with the source of this checkout; `kill` ends it early. */
 function runWait({ waitArgv, waitEnv }) {
