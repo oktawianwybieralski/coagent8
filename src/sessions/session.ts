@@ -600,6 +600,16 @@ export function assertSessionWorkspace(handle: string, workspace: string): void 
   if (stored && canonicalPath(stored) !== canonicalPath(workspace)) throw new ToolError('SESSION_INVALID', 'Session workspace mismatch.');
 }
 
+const runsInOtherServer = (s: SessionRecord, answers?: ProcessAnswers) =>
+  Boolean(s.activePid) && s.activePid !== process.pid && active(s, answers);
+
+/** The refusal of a cancel that stopped nothing. */
+const turnOfOtherServer = (s: SessionRecord) =>
+  new ToolError(
+    'SESSION_BUSY',
+    `Cannot cancel session '${s.sessionHandle}': actively running in another CoAgent8 server process (PID ${s.activePid}). Nothing was stopped; an async task can be cancelled by its task_handle.`,
+  );
+
 /**
  * Cancels the active turn of a session owned by this CoAgent8 server process, or
  * recovers a stale turn lease left by a dead owner process.
@@ -608,12 +618,16 @@ export function assertSessionWorkspace(handle: string, workspace: string): void 
  * `activePid` on the session record identifies the CoAgent8 server process that
  * owns the turn lease, not the backend CLI child process. If `activePid` belongs
  * to another live CoAgent8 server process, cancellation is refused rather than
- * signalling a foreign process.
+ * signalling a foreign process, and before anything of this process is stopped (#507). A
+ * process that takes the turn only after that stop is given as `turnTakenBy` instead.
  *
  * A cancellation whose end was not observed within the wait releases nothing: the turn may still run.
- * @returns What was cancelled; `timedOut` when the wait ran out.
+ * @returns What was cancelled; `timedOut` when the wait ran out. `message` does not tell of `turnTakenBy`.
  */
-export async function cancelSession(handle: string, workspace?: string): Promise<{ cancelled: boolean; message: string; timedOut?: true }> {
+export async function cancelSession(
+  handle: string,
+  workspace?: string,
+): Promise<{ cancelled: boolean; message: string; timedOut?: true; turnTakenBy?: number }> {
   const sanitized = sanitizeHandle(handle);
   if (!sanitized) throw new ToolError('INPUT_LIMIT', `Invalid session handle: '${handle}'.`);
 
@@ -631,27 +645,32 @@ export async function cancelSession(handle: string, workspace?: string): Promise
     return { cancelled: false, message: `Session '${sanitized}' is closed; nothing to cancel.` };
   }
 
+  // No wait lies between this look and the abort below.
+  if (runsInOtherServer(stored)) throw turnOfOtherServer(stored);
+
   const targetToken = stored.turnToken;
 
   // 1. Cancel active execution in this process and wait for clean turn release
   const outcome = executionCanceller ? await executionCanceller(sanitized) : 'none';
   if (outcome === 'timed_out') {
+    const now = readRecord(sanitized);
     return {
       cancelled: true,
       message: `Session '${sanitized}' cancellation requested; no end was observed within the wait, so its processes may still be running.`,
       timedOut: true,
+      ...(now?.activePid && runsInOtherServer(now) ? { turnTakenBy: now.activePid } : {}),
     };
   }
 
   // 2. Validate external process and reset running state under session lock
+  let takenBy: number | null | undefined;
   const locked = await changeSession<boolean>(sanitized, (s, answers) => {
     if (!s) return { result: false };
 
-    if (s.activePid && s.activePid !== process.pid && active(s, answers)) {
-      throw new ToolError(
-        'SESSION_BUSY',
-        `Cannot cancel session '${sanitized}': actively running in another CoAgent8 server process (PID ${s.activePid}).`,
-      );
+    if (runsInOtherServer(s, answers)) {
+      if (outcome === 'none') throw turnOfOtherServer(s);
+      takenBy = s.activePid;
+      return { result: false };
     }
 
     const release = targetToken ? s.turnToken === targetToken : !s.turnToken && Boolean(s.state === 'running' || s.activePid);
@@ -675,6 +694,9 @@ export async function cancelSession(handle: string, workspace?: string): Promise
     throw locked.cause instanceof ToolError ? new ToolError(locked.cause.code, message, { cause: locked.cause }) : new Error(message);
   }
 
+  if (takenBy) {
+    return { cancelled: true, message: `Session '${sanitized}' execution in this server cancelled.`, turnTakenBy: takenBy };
+  }
   return outcome === 'settled' || locked.data
     ? { cancelled: true, message: `Session '${sanitized}' execution cancelled and resources released.` }
     : { cancelled: false, message: `Session '${sanitized}' has no running turn; nothing to cancel.` };
