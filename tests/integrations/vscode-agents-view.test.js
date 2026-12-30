@@ -468,6 +468,10 @@ test('a line with a value of a wrong type in a nested field keeps the last tree 
       usage: { ...tokens, [field]: '3' },
     })),
     { usage: [] },
+    { kind: 'other' },
+    { state: 'unknown' },
+    { state: 'toString' },
+    { role: 'planner' },
   ]) {
     await view.send(snapshot({ sources: sources(), tasks: [entry(TASK, overrides)] }));
     assert.deepEqual(view.lines(), before, JSON.stringify(overrides));

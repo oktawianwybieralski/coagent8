@@ -4,7 +4,15 @@
  * @packageDocumentation
  */
 import type { TokenUsage } from '../contracts/conversation.js';
-import { PANEL_SNAPSHOT_VERSION, type PanelSnapshot } from '../contracts/panel.js';
+import type { TaskRole } from '../contracts/execution.js';
+import {
+  PANEL_SNAPSHOT_VERSION,
+  type PanelEntry,
+  type PanelEntryState,
+  type PanelRoot,
+  type PanelSnapshot,
+  type PanelWarningKind,
+} from '../contracts/panel.js';
 
 /** Most entries a line may hold; its length the reading program bounds before. */
 const MAX_ENTRIES = 5000;
@@ -20,6 +28,11 @@ type Check = (value: unknown) => boolean;
 const text: Check = value => typeof value === 'string';
 const amount: Check = value => typeof value === 'number' && Number.isFinite(value);
 const flag: Check = value => typeof value === 'boolean';
+/** Typed by a union of the contract, so that a value added there and not named here is a type error. */
+const oneOf =
+  <T extends string>(values: Record<T, true>): Check =>
+  value =>
+    typeof value === 'string' && Object.hasOwn(values, value);
 const orNull =
   (check: Check): Check =>
   value =>
@@ -39,7 +52,10 @@ const shape =
   value =>
     isObject(value) && Object.entries(fields).every(([key, check]) => check(value[key]));
 
-const warning = shape({ kind: text, message: text });
+const warning = shape({
+  kind: oneOf<PanelWarningKind>({ missing: true, older: true, newer: true, damaged: true, unavailable: true }),
+  message: text,
+});
 const source = shape({ dataDir: text, warnings: listOf(warning) });
 /** Typed by the contract, so that a field added there and not checked here is a type error. */
 const USAGE_FIELDS: Record<keyof TokenUsage, Check> = {
@@ -56,20 +72,32 @@ const USAGE_FIELDS: Record<keyof TokenUsage, Check> = {
 const usage = orNull(shape(USAGE_FIELDS));
 const cost = orNull(shape({ usd: amount, source: text }));
 
+const kind = oneOf<PanelEntry['kind']>({ task: true, turn: true });
+const role = oneOf<TaskRole>({ consult: true, review: true, delegate: true });
+const entryState = oneOf<PanelEntryState>({
+  running: true,
+  completed: true,
+  failed: true,
+  cancelled: true,
+  timed_out: true,
+  interrupted: true,
+  rate_limited: true,
+});
+
 /** A check of entries that counts them across a whole line. */
 function entryCheck(): Check {
   let count = 0;
   const entry = (depth: number): Check => {
     const own = shape({
-      kind: text,
+      kind,
       id: text,
       dataDir: text,
       sessionHandle: text,
-      role: orNull(text),
+      role: orNull(role),
       backend: text,
       model: orNull(text),
       effort: orNull(text),
-      state: text,
+      state: entryState,
       workspace: text,
       startedAt: orNull(text),
       finishedAt: orNull(text),
@@ -96,7 +124,7 @@ export function parseSnapshotLine(line: string): SnapshotLine {
   const root = shape({
     rootHandle: text,
     dataDir: text,
-    state: text,
+    state: oneOf<PanelRoot['state']>({ open: true, cancelled: true }),
     runningMs: amount,
     limitMs: amount,
     graceMs: amount,
