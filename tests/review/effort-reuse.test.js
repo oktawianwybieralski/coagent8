@@ -95,38 +95,38 @@ test('Claude review reuse tracks inherited CLAUDE_CODE_EFFORT_LEVEL and matches 
     });
 
     process.env[CLAUDE_EFFORT_ENV] = 'low';
-    const first = readResult(await handleReview('review', {}, repo, null, null, approve));
+    const first = readResult(await handleReview('review', { mode: 'sync' }, repo, null, null, approve));
     assert.equal(claudeTurns, 1, 'initial review with inherited CLAUDE_CODE_EFFORT_LEVEL=low runs a turn');
     assert.equal(first.verdict, 'READY');
     assert.equal(getSession(first.sessionHandle, { workspace: repo })?.lastReview?.reasoningEffort, 'low');
 
     // Same inherited value reuses without a model turn.
-    const sameInherited = readResult(await handleReview('review', {}, repo, null, null, approve));
+    const sameInherited = readResult(await handleReview('review', { mode: 'sync' }, repo, null, null, approve));
     assert.equal(claudeTurns, 1, 'repeat with same inherited CLAUDE_CODE_EFFORT_LEVEL starts no model turn');
     assert.equal(sameInherited.sessionHandle, first.sessionHandle);
     assert.match(sameInherited.answer, /^No model turn/);
 
     // Explicit effort equal to the inherited value reuses without a model turn.
-    const matchingExplicit = readResult(await handleReview('review', { reasoning_effort: 'low' }, repo, null, null, approve));
+    const matchingExplicit = readResult(await handleReview('review', { mode: 'sync', reasoning_effort: 'low' }, repo, null, null, approve));
     assert.equal(claudeTurns, 1, 'explicit reasoning_effort equal to inherited value starts no model turn');
     assert.equal(matchingExplicit.sessionHandle, first.sessionHandle);
     assert.match(matchingExplicit.answer, /^No model turn/);
 
     // Changing inherited CLAUDE_CODE_EFFORT_LEVEL starts a new model turn.
     process.env[CLAUDE_EFFORT_ENV] = 'high';
-    const changedInherited = readResult(await handleReview('review', {}, repo, null, null, approve));
+    const changedInherited = readResult(await handleReview('review', { mode: 'sync' }, repo, null, null, approve));
     assert.equal(claudeTurns, 2, 'changed inherited CLAUDE_CODE_EFFORT_LEVEL starts a new model turn');
     assert.equal(changedInherited.verdict, 'READY');
     assert.equal(getSession(changedInherited.sessionHandle, { workspace: repo })?.lastReview?.reasoningEffort, 'high');
 
     // Same new inherited value reuses without a turn.
-    const sameChangedInherited = readResult(await handleReview('review', {}, repo, null, null, approve));
+    const sameChangedInherited = readResult(await handleReview('review', { mode: 'sync' }, repo, null, null, approve));
     assert.equal(claudeTurns, 2, 'repeat with unchanged inherited high starts no model turn');
     assert.equal(sameChangedInherited.sessionHandle, changedInherited.sessionHandle);
 
     // Clearing inherited CLAUDE_CODE_EFFORT_LEVEL starts a new turn and records null.
     delete process.env[CLAUDE_EFFORT_ENV];
-    const clearedInherited = readResult(await handleReview('review', {}, repo, null, null, approve));
+    const clearedInherited = readResult(await handleReview('review', { mode: 'sync' }, repo, null, null, approve));
     assert.equal(claudeTurns, 3, 'clearing inherited CLAUDE_CODE_EFFORT_LEVEL starts a new model turn');
     assert.equal(getSession(clearedInherited.sessionHandle, { workspace: repo })?.lastReview?.reasoningEffort, null);
   } finally {
@@ -190,7 +190,7 @@ test('agy effort-suffixed model variants reuse across X-high and X + reasoning_e
   });
 
   // 1. Suffixed model without reasoning_effort runs a turn and stores model='gemini-3.8-flash-high', reasoningEffort=null.
-  const suffixed = readResult(await handleReview('review', { model: 'gemini-3.8-flash-high' }, repo, null, null, approve));
+  const suffixed = readResult(await handleReview('review', { mode: 'sync', model: 'gemini-3.8-flash-high' }, repo, null, null, approve));
   assert.equal(agyTurns, 1, 'initial suffixed agy review runs a turn');
   assert.equal(suffixed.verdict, 'READY');
   const firstReview = getSession(suffixed.sessionHandle, { workspace: repo })?.lastReview;
@@ -199,7 +199,7 @@ test('agy effort-suffixed model variants reuse across X-high and X + reasoning_e
 
   // 2. Base model + reasoning_effort='high' resolves to the same variant and reuses without a turn.
   const basePlusHigh = readResult(
-    await handleReview('review', { model: 'gemini-3.8-flash', reasoning_effort: 'high' }, repo, null, null, approve),
+    await handleReview('review', { mode: 'sync', model: 'gemini-3.8-flash', reasoning_effort: 'high' }, repo, null, null, approve),
   );
   assert.equal(agyTurns, 1, 'X + reasoning_effort=high reuses the X-high verdict without a model turn');
   assert.equal(basePlusHigh.sessionHandle, suffixed.sessionHandle);
@@ -207,14 +207,14 @@ test('agy effort-suffixed model variants reuse across X-high and X + reasoning_e
 
   // 3. Suffixed model + same reasoning_effort='high' also reuses without a turn.
   const suffixedPlusHigh = readResult(
-    await handleReview('review', { model: 'gemini-3.8-flash-high', reasoning_effort: 'high' }, repo, null, null, approve),
+    await handleReview('review', { mode: 'sync', model: 'gemini-3.8-flash-high', reasoning_effort: 'high' }, repo, null, null, approve),
   );
   assert.equal(agyTurns, 1, 'X-high + reasoning_effort=high reuses the X-high verdict without a model turn');
   assert.equal(suffixedPlusHigh.sessionHandle, suffixed.sessionHandle);
 
   // 4. Another effort (different variant X-low) starts a new model turn.
   const lowVariant = readResult(
-    await handleReview('review', { model: 'gemini-3.8-flash', reasoning_effort: 'low' }, repo, null, null, approve),
+    await handleReview('review', { mode: 'sync', model: 'gemini-3.8-flash', reasoning_effort: 'low' }, repo, null, null, approve),
   );
   assert.equal(agyTurns, 2, 'another effort variant starts a new model turn');
   assert.equal(lowVariant.verdict, 'READY');
@@ -223,7 +223,7 @@ test('agy effort-suffixed model variants reuse across X-high and X + reasoning_e
   assert.equal(secondReview?.reasoningEffort, null);
 
   // 5. Suffixed X-low reuses the X + reasoning_effort=low verdict without a turn.
-  const suffixedLow = readResult(await handleReview('review', { model: 'gemini-3.8-flash-low' }, repo, null, null, approve));
+  const suffixedLow = readResult(await handleReview('review', { mode: 'sync', model: 'gemini-3.8-flash-low' }, repo, null, null, approve));
   assert.equal(agyTurns, 2, 'X-low reuses X + reasoning_effort=low without a model turn');
   assert.equal(suffixedLow.sessionHandle, lowVariant.sessionHandle);
 });

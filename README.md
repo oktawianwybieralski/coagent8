@@ -458,6 +458,15 @@ over. A `coagent8 wait` of 0.8 that looks for its task after the move prints
 `No task <task_handle> in this data directory.` and ends with exit code 1. Read the
 result with the `session` tool or repeat the command with the new version.
 
+**`consult` and `review` now run in the background.** Without `mode` they return a
+`task_handle` as soon as the agent runs, as `delegate` does, and their time limit is that
+of a task (60 minutes). A script that reads the answer from the call needs
+`mode: "sync"`. A session of a background task cannot go on with `mode: "sync"`: leave
+`mode` out, or send a message to the task with `session` and `action: "send"`. The record
+of a background task keeps the text of its request, also with `coagent8_HISTORY=off`,
+except that a `consult` or `delegate` that continues a session does not keep a text over the
+stored bounds, and its result warns.
+
 **Look first, or do it yourself.**
 
 ```text
@@ -506,12 +515,11 @@ reason.
   this protection ([limits](docs/ARCHITECTURE.md#posix-server-death-186)).
 - Output is bounded: 512 KiB per collected backend answer (16 MiB per backend turn event-stream line by default, configurable from 1 to 511 MiB or turned off with `null` via `limits.maxEventLineMiB`; non-turn reads keep 512 KiB), 1 MiB per response.
 - `timeout_ms` (minimum 100 ms) covers Git, preparation, approval, the turn and
-  teardown, with progress notifications. Synchronous calls (`consult`, `review`,
-  and `delegate` with `mode: "sync"`) default to 15 minutes and are capped at
-  30 minutes; asynchronous tasks (`delegate` by default, and `review`/`consult`
-  with `mode: "async"`) default to 60 minutes and are capped at 4 hours
+  teardown, with progress notifications. `consult`, `review` and `delegate` start
+  an asynchronous task unless the call says otherwise: it defaults to 60 minutes and is capped at 4 hours
   (`14,400,000` ms), also bounded by the root's remaining running time (and
-  continuation grace). Configurable in `config.json` under `limits`.
+  continuation grace). With `mode: "sync"` they default to 15 minutes and are capped at
+  30 minutes. Configurable in `config.json` under `limits`.
 - Answers and archives are redacted for credential formats; diagnostics also
   hide keyword values and home-directory paths. Errors carry a typed code such
   as `CLI_NOT_FOUND`, `AUTH_REQUIRED`, `MODEL_UNAVAILABLE`, `RATE_LIMITED`,
@@ -521,8 +529,8 @@ reason.
 
 | Tool | Purpose |
 | --- | --- |
-| `consult` | A second opinion on a question, design, plan or bug; optional architecture, debugging or implementation analysis; synchronous by default, or `mode: "async"` for a task handle |
-| `review` | An independent review of Git changes with a verdict CoAgent8 derives; the reviewer reads the whole change itself (0.8.2), with more turns only when it reports partial coverage, and `checks` CoAgent8 runs first (0.8.0); synchronous by default, or `mode: "async"` for a task handle whose result includes the verdict |
+| `consult` | A second opinion on a question, design, plan or bug; optional architecture, debugging or implementation analysis; returns a task handle once the agent runs, or waits with `mode: "sync"` |
+| `review` | An independent review of Git changes with a verdict CoAgent8 derives; the reviewer reads the whole change itself (0.8.2), with more turns only when it reports partial coverage, and `checks` CoAgent8 runs first (0.8.0); returns a task handle, whose result includes the verdict, once the reviewer runs, or waits with `mode: "sync"` |
 | `delegate` (0.8.0) | Another agent makes a code change in the workspace, asked to keep to the `scope` paths (changes outside them are reported, not prevented) and to run `checks`; with `loop: true` CoAgent8 runs the checks and an independent review and returns failures to the agent. The call returns once the agent runs, with a task handle and a `wait` command; `mode: "sync"` waits instead; the result adds the files CoAgent8 saw change in Git, with warnings for changes outside the scope, to files that already had uncommitted changes, and commits. Agents in a work tree must have disjoint `scope`s: an overlapping start is refused, and no `scope` or `loop: true` takes the whole work tree. `root_handle` puts tasks under one budget; it never commits |
 | `doctor` | Models, efforts, output prices, defaults and approval per backend; `scope: "health"` checks installation, versions, sign-in and quota; `detail: "full"` returns data |
 | `session` | List the workspace's sessions (`mine: true` for your own), page a session's history (`cursor` and `limit`, from the start or with `from: "end"` from the latest events) or its messages only, read a task with its progress (latest events, the tool running now, files changed so far; `rate_limited` with the reset time), send a follow-up message to a running or ended async `consult`, `review` or `delegate` task without restating it, close a session, or cancel with `action: cancel`: a running turn (interrupted where the CLI supports it, then the CLI process ends), one async task, or every running task of a root |
@@ -536,6 +544,12 @@ A consultation can be as small as:
   "backend": "codex"
 }
 ```
+
+The call returns once the other agent runs. Claude Code then waits in the background with
+the returned `wait_argv` and is woken at the end. Every other client is told to run
+`wait_argv` in the foreground: it prints the result when the task ends. Both can also read the
+result with `session` (`action: "task"` and the `task_handle`). Pass `mode: "sync"` to wait in
+the call itself, for a short question or a script that reads the answer.
 
 `context_files` passes paths for the other agent to read, not file contents.
 Results are Markdown: the answer or a typed error, then the backend, model,
@@ -852,8 +866,8 @@ save context budget; this section is the complete reference.
 - `reasoning_effort` (`"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`, optional): Reasoning effort for the turn. Omit to reuse the effort a continued session was given explicitly, as long as the call keeps that session's model (naming another model drops it); otherwise `backends.<id>.defaultEffort` applies, then the CLI's default. Accepted values per model are listed by `doctor`; required where `doctor` marks it required (or pass as a `<model>-<effort>` suffix).
 - `output_price_below` (number >= 0, optional): Strict user price limit in USD per million output tokens (`5` excludes `5`). Only exact prices from a list younger than 7 days qualify. When neither the call nor its session names a model, CoAgent8 picks the qualifying default or the most recently released qualifying model. A continued session called without `model` keeps the session's model: if that model is above the limit, the call fails with `PRICE_LIMIT` and no other model is chosen. A `model` in the call takes precedence over the session's.
 - `session_handle` (non-empty string, optional): Handle from a previous result footer to continue that conversation. Omit to start a fresh agent. Must belong to the same workspace and the same session group: `consult` and `review` sessions form one group and `delegate` sessions another, and continuing a session from the other group fails with `POLICY_DENIED`. The groups only keep the session kinds apart and do not change what an agent may do: every role runs on the host, with the tools each backend's CLI is started with.
-- `mode` (`"sync" | "async"`, optional): `"sync"` waits for completion and returns the formatted result; `"async"` starts a background task and returns `task_handle`, `session_handle`, `budget`, `wakeup` and `wait_argv` once the turn starts. Default is `"sync"` for `consult` and `review`, and `"async"` for `delegate`.
-- `timeout_ms` (integer >= 100, optional): Monotonic call budget in milliseconds. Interacts with `mode` and `limits` in `config.json`: sync defaults to `900000` (15m, cap `1800000` / 30m); async defaults to `3600000` (60m, cap `14400000` / 4h).
+- `mode` (`"sync" | "async"`, optional): `"sync"` waits for completion and returns the formatted result; `"async"` starts a background task and returns `task_handle`, `session_handle`, `budget`, `wakeup` and `wait_argv` once the turn starts, and in `next` (structured content) and the last lines of the text what to do now. Default is `"async"` for `consult`, `review` and `delegate`. The deprecated `run`, `analyze`, `debug` and `implement` wait unless the call passes `"async"`. `"sync"` is refused with the `session_handle` of a session that belongs to a root, as that of every task does: leave `mode` out, or use `session` with `action: "send"`.
+- `timeout_ms` (integer >= 100, optional): Monotonic call budget in milliseconds. Interacts with `mode` and `limits` in `config.json`: async, so also a call without `mode`, defaults to `3600000` (60m, cap `14400000` / 4h); sync defaults to `900000` (15m, cap `1800000` / 30m).
 - `workspace_path` (string, optional): Repository path. If omitted, CoAgent8 uses the client's single workspace root; with several roots, the one containing the server's working directory; with no root, the server's working directory. It fails with `INPUT_LIMIT` (pass `workspace_path`) when several roots exist and none contains the server's directory, or when the client reports no usable root and the server's directory is the home or a system directory.
 
 In `mode: "async"` the request is stored in the task record: the `task` text, for a `consult` with its `task_type`, `context_files` and `specific_questions`. It is limited to 256 KiB (refused instead of truncated). A `consult` or `delegate` with a `session_handle` is not refused for it: a text that does not fit the stored bounds is not kept for later messages, and the result carries a warning.
@@ -868,7 +882,7 @@ Second opinion on a question, design, bug or plan. The agent is told not to edit
 - `task_type` (`"architecture" | "debug" | "implementation"`, optional): Analysis focus. Omit for a plain question.
 - `context_files` (string[], optional): Workspace paths the agent reads itself; only the paths are sent (not file contents). A blank entry is refused.
 - `specific_questions` (string, optional): Extra questions or criteria. Overrides the default focus questions of `task_type` when both are set.
-- Shared parameters: `request_id`, `root_handle`, `parent_task`, `backend`, `model`, `reasoning_effort`, `output_price_below`, `session_handle`, `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
+- Shared parameters: `request_id`, `root_handle`, `parent_task`, `backend`, `model`, `reasoning_effort`, `output_price_below`, `session_handle`, `mode` (default `"async"`), `timeout_ms`, `workspace_path`.
 
 Example:
 
@@ -889,7 +903,7 @@ Independent review of Git changes with a server-derived `Verdict: READY | BLOCKE
 - `task` (string, optional): Extra review focus (acceptance criteria or risky areas). Adds to the full review and never narrows it. Pass the text itself rather than a path to a local or Git-ignored note file: CoAgent8 warns without blocking when `task` references an existing file missing from the reviewer's copy. Default: `"Review correctness, security, edge cases and architecture."`.
 - `checks` (string[], optional): Commands the server runs on the reviewed state before the model turn (one command with arguments, not parsed by a shell). Requires user approval via MCP form unless listed verbatim in `allowedChecks`. If a check modifies reviewed files, the review fails with `POLICY_DENIED` before any turn starts.
 - `reviewer_checks` (`"none" | "run"`, default from `review.reviewerChecks`, which defaults to `"none"`): Whether the reviewer may run project checks in its snapshot. `"none"`: the reviewer is told to read Git, files and searches, may use the network, and is told to run no typecheck, tests, builds or other project commands (`CHECKS: not run by the reviewer`) and relies on server `checks`. `"run"`: reviewer may run project checks itself, though only server `checks` are gate evidence.
-- Shared parameters: `request_id`, `root_handle`, `parent_task`, `backend` (`"auto"` follows the effective routing: when it does not fix one backend, which a concrete `defaultBackend` does unless `routing.strategy` is `"smart_quota"`, it prefers a CLI other than the caller's among the eligible backends; a model or price constraint can also move it away from an ineligible default), `model`, `reasoning_effort`, `output_price_below`, `session_handle` (re-reviews in the same session; a repeat of a completed review with complete coverage and input, the same snapshot, `target`, `task`, effective `reviewer_checks`, backend, model, effective reasoning effort and project profile, while its session is live, with no server `checks` and no message asking for the round, returns the earlier verdict without a model turn), `mode` (default `"sync"`), `timeout_ms`, `workspace_path`.
+- Shared parameters: `request_id`, `root_handle`, `parent_task`, `backend` (`"auto"` follows the effective routing: when it does not fix one backend, which a concrete `defaultBackend` does unless `routing.strategy` is `"smart_quota"`, it prefers a CLI other than the caller's among the eligible backends; a model or price constraint can also move it away from an ineligible default), `model`, `reasoning_effort`, `output_price_below`, `session_handle` (re-reviews in the same session; a repeat of a completed review with complete coverage and input, the same snapshot, `target`, `task`, effective `reviewer_checks`, backend, model, effective reasoning effort and project profile, while its session is live, with no server `checks` and no message asking for the round, returns the earlier verdict without a model turn), `mode` (default `"async"`), `timeout_ms`, `workspace_path`.
 
 Example:
 
@@ -910,7 +924,7 @@ Another agent edits files in the workspace without committing.
 - `scope` (string[], optional, max 50 entries): Workspace-relative paths the worker may edit (whole path segments; empty means whole workspace). Overlapping active scopes in the same work tree fail with `SESSION_BUSY`.
 - `checks` (string[], optional, max 50 entries): Commands for the worker to run, and for the server to run when `loop: true`.
 - `loop` (boolean, default `false`): When `true`, after the worker finishes, the server runs `checks` (requiring form approval or `allowedChecks`); checks must pass before the independent `review` runs on another backend, and either a failing check or a `BLOCKED` review with findings goes back to the worker for up to two fix rounds. Takes an exclusive lock on the work tree.
-- Shared parameters: `request_id`, `root_handle`, `parent_task`, `backend`, `model`, `reasoning_effort`, `output_price_below`, `session_handle` (continues a `delegate` session; continuing a root session requires `mode: "async"`), `mode` (default `"async"`), `timeout_ms`, `workspace_path`.
+- Shared parameters: `request_id`, `root_handle`, `parent_task`, `backend`, `model`, `reasoning_effort`, `output_price_below`, `session_handle` (continues a `delegate` session), `mode` (default `"async"`), `timeout_ms`, `workspace_path`.
 
 Example:
 
@@ -1163,9 +1177,9 @@ Complete example `config.json`:
   `"hostExecution": "accepted"` and list the exact commands in `allowedChecks`
   of `config.json` instead.
 - **Host deadlines.** A host can stop a synchronous tool call before CoAgent8's
-  own deadline; a headless agy client stopped calls after 180 seconds. Use
-  `mode: "async"` on `consult` or `review` (the default for `delegate`) to
-  return a task handle immediately.
+  own deadline; a headless agy client stopped calls after 180 seconds. Without
+  `mode: "sync"`, `consult`, `review` and `delegate` return a task handle once the
+  agent runs, so such a deadline does not end the work.
 - **Project guards and instructions.** Hooks come from the configured `ref`
   commit (never the working tree or a review snapshot) and apply only to
   Claude Code; Codex and agy get instructions, not hooks. Guards stop mistakes

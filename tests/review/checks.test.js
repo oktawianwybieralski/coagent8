@@ -73,7 +73,7 @@ test('passing server checks are reported, and a kind they do not cover stays not
   try {
     await setup([PASS]);
     const prompts = stubReviewer('typecheck=NOT_RUN; tests=NOT_RUN');
-    const result = readResult(await handleReview('review', { checks: [PASS] }, repo(), null, null));
+    const result = readResult(await handleReview('review', { mode: 'sync', checks: [PASS] }, repo(), null, null));
     assert.match(prompts[0], /The server ran these checks on exactly this change/);
     // The tester contract asks it with checks, also when no edit of a test was flagged.
     assert.match(prompts[0], /^Required: say whether the checks the server ran exercise the change\.$/m);
@@ -91,7 +91,7 @@ test('a failing server check blocks, whatever the reviewer reports', async () =>
   try {
     await setup([FAIL]);
     const prompts = stubReviewer('typecheck=PASS; tests=PASS');
-    const result = readResult(await handleReview('review', { checks: [FAIL] }, repo(), null, null));
+    const result = readResult(await handleReview('review', { mode: 'sync', checks: [FAIL] }, repo(), null, null));
     assert.match(prompts[0], /broken/, 'the reviewer sees the failure');
     assert.equal(result.verdict, 'BLOCKED');
     assert.match(result.reason, /A check the server ran did not pass/);
@@ -106,7 +106,7 @@ test('a check outside allowedChecks is refused before it runs or any turn starts
     await setup([]);
     const prompts = stubReviewer('typecheck=PASS; tests=PASS');
     await assert.rejects(
-      handleReview('review', { checks: [PASS] }, repo(), null, null),
+      handleReview('review', { mode: 'sync', checks: [PASS] }, repo(), null, null),
       err => err.code === 'POLICY_DENIED' && /allowedChecks/.test(err.message),
     );
     assert.equal(prompts.length, 0);
@@ -121,7 +121,7 @@ test('a check that changes the reviewed files is refused before any turn', async
     await setup([WRITES]);
     const prompts = stubReviewer('typecheck=PASS; tests=PASS');
     await assert.rejects(
-      handleReview('review', { checks: [WRITES] }, repo(), null, null),
+      handleReview('review', { mode: 'sync', checks: [WRITES] }, repo(), null, null),
       err => err.code === 'POLICY_DENIED' && /changed the reviewed files/.test(err.message),
     );
     assert.equal(prompts.length, 0);

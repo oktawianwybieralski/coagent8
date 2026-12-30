@@ -16,7 +16,6 @@ import { loadConfig, resolveExecutionLimits, resolveTurnTimeout } from '../../co
 import { executeReview } from './review.tool.js';
 import { formatLoopReviewTask } from './review-rounds.js';
 import { describeMode, formatTaskOutcome, formatTaskStarted, requestedPlace, resolveExecutionMode, waitCommand } from './async-task.js';
-import { findRootOfSession } from '../../sessions/roots.js';
 import { storedTaskTexts } from '../../sessions/tasks.js';
 import type { ExecutionRequest, TaskOptions } from '../../execution/controller.js';
 import { stripAnsi } from '../../execution/cli-output.js';
@@ -488,10 +487,6 @@ export async function handleDelegate(
     });
   }
   const looped = loop ? loopParts(() => task, checks, workspaceCwd, options) : undefined;
-  // A synchronous call has no task, so nothing could stop or count it under the root of its session.
-  if (typeof request.session_handle === 'string' && findRootOfSession(request.session_handle)) {
-    throw new ToolError('INPUT_LIMIT', 'This session belongs to a root; continue it with mode async.');
-  }
   const { askChecks: _askChecks, clientName: _clientName, ...taskOptions } = options;
   const syncRequest = resolvedTimeoutMs !== undefined ? { ...request, timeout_ms: resolvedTimeoutMs } : request;
   const outcome = await executeDelegation(prompt, publicInput, syncRequest, workspaceCwd, effectiveScope, abortSignal, onProgress, {

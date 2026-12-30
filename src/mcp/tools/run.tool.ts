@@ -2,6 +2,7 @@ import type { ToolArguments, ToolProgress } from '../arguments.js';
 import { EXECUTION_PARAMETERS } from '../schema.js';
 import { CANONICAL_TOOL_NAMES } from '../constants.js';
 import type { TaskOptions } from '../../execution/controller.js';
+import { DEPRECATED_TOOLS_MODE } from '../../execution/task.js';
 import { handleConsult } from './consult.tool.js';
 import { handleReview } from './review.tool.js';
 import { handleIssue } from './issue.tool.js';
@@ -108,6 +109,7 @@ export async function handleRun(
   } = {},
 ) {
   const action = args?.action;
+  const mode = args?.mode ?? DEPRECATED_TOOLS_MODE;
   switch (action) {
     case 'consult': {
       if (typeof args.proposal !== 'string' || !args.proposal.trim()) {
@@ -116,7 +118,7 @@ export async function handleRun(
       const { proposal, file_paths: filePaths, ...shared } = args;
       return await handleConsult(
         CANONICAL_TOOL_NAMES.CONSULT,
-        { ...shared, task: proposal, context_files: args.context_files ?? filePaths },
+        { ...shared, mode, task: proposal, context_files: args.context_files ?? filePaths },
         workspaceCwd,
         abortSignal,
         onProgress,
@@ -127,7 +129,7 @@ export async function handleRun(
       const { instructions, scope, ...shared } = args;
       return await handleReview(
         CANONICAL_TOOL_NAMES.REVIEW,
-        { ...shared, task: instructions, target: scope || args.target },
+        { ...shared, mode, task: instructions, target: scope || args.target },
         workspaceCwd,
         abortSignal,
         onProgress,

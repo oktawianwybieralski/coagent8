@@ -24,9 +24,9 @@ from the conversation.
    and why, and the cost: one turn per backend, plus one for each backend asked
    again in step 6.
 3. **First round.** Call `consult` once per backend with its `backend`,
-   `mode: "async"`, no `session_handle` and identical `task`,
-   `context_files` and `specific_questions`. Start all of them before you read
-   any answer. Ask for the recommendation, its reasons, the risks, the strongest
+   no `mode`, no `session_handle` and identical `task`,
+   `context_files` and `specific_questions`. Start all of them before you wait
+   for one or read any answer, also when a start tells you to wait now. Ask for the recommendation, its reasons, the risks, the strongest
    argument against it and what would change it. No request holds another
    agent's answer. While they run, write no opinion into the workspace: the
    agents can read it, and nothing isolates them.
