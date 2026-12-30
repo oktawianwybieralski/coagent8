@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
 
 // #159 to #162: parallel workers under one root, in disjoint scopes of one work tree.
 
@@ -18,6 +20,7 @@ const { handleDelegate } = require('../../../src/mcp/tools/delegate.tool.ts');
 const { handleSession, handleCancelSession } = require('../../../src/mcp/tools/session.tool.ts');
 const { saveConfig, loadConfig } = require('../../../src/config.ts');
 const { stopActiveDelegations } = require('../../../src/execution/delegation.ts');
+const { createServer } = require('../../../src/mcp/server.ts');
 require('../../../src/execution/controller.ts').composeExecutionCancellation();
 const { readTask, createTaskHandle, claimTaskRequest } = require('../../../src/sessions/tasks.ts');
 const {
@@ -421,7 +424,7 @@ test('a start outside the root contract is refused', async () => {
   await handleCancelSession({ root_handle: first.rootHandle });
 });
 
-test('a continued session stays under its root, also without naming it', async () => {
+test('a continued session stays under its root, also without naming it', async t => {
   const repo = fixtureRepo();
   const first = await handleDelegate(REQUEST, repo, null, null, approve);
   const { rootHandle, taskHandle, sessionHandle } = first.structuredContent;
@@ -431,14 +434,30 @@ test('a continued session stays under its root, also without naming it', async (
     handleDelegate({ ...REQUEST, session_handle: sessionHandle, root_handle: other.rootHandle }, repo, null, null, approve),
     code('INPUT_LIMIT'),
   );
-  await assert.rejects(
-    handleDelegate({ ...REQUEST, mode: 'sync', session_handle: sessionHandle }, repo, null, null, approve),
-    code('INPUT_LIMIT'),
-  );
+  const turns = path.join(tempDir, 'continued-turns.jsonl');
+  process.env.CODEX_FIXTURE_TURN_LOG = turns;
+  t.after(() => delete process.env.CODEX_FIXTURE_TURN_LOG);
+  // The server refuses a synchronous call of every role in the session of a root, not the handler.
+  const server = createServer();
+  const client = new Client({ name: 'some-client', version: '1' });
+  t.after(async () => {
+    await client.close();
+    await server.close();
+  });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const refused = await client.callTool({
+    name: 'delegate',
+    arguments: { ...REQUEST, mode: 'sync', session_handle: sessionHandle, workspace_path: repo },
+  });
+  assert.match(refused.content[0].text, /^Error \[INPUT_LIMIT\]: This session belongs to a root/);
+  assert.equal(fs.existsSync(turns), false, 'the refused call started no turn');
   const next = await handleDelegate({ ...REQUEST, session_handle: sessionHandle }, repo, null, null, approve);
   assert.equal(next.structuredContent.rootHandle, rootHandle);
   await finished(next.structuredContent.taskHandle);
   assert.equal(readRoot(rootHandle).calls, 2);
+  assert.equal(fs.readFileSync(turns, 'utf8').trim().split('\n').length, 1, 'the log records a turn that did start');
 });
 
 test('a damaged root refuses no start that names the session or task of another root', async () => {

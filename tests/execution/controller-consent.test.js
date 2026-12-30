@@ -390,7 +390,7 @@ test('MCP server: binds elicitInput timeout to execution budget and cancels clea
     const cancelRes = readResult(
       await client.callTool({
         name: 'consult',
-        arguments: { task: 'q', model: 'gpt-expensive', workspace_path: tempDir },
+        arguments: { mode: 'sync', task: 'q', model: 'gpt-expensive', workspace_path: tempDir },
       }),
     );
     assert.equal(cancelRes.error?.code, 'POLICY_DENIED');
@@ -402,7 +402,7 @@ test('MCP server: binds elicitInput timeout to execution budget and cancels clea
     const uncheckRes = readResult(
       await client.callTool({
         name: 'consult',
-        arguments: { task: 'q', model: 'gpt-expensive', workspace_path: tempDir },
+        arguments: { mode: 'sync', task: 'q', model: 'gpt-expensive', workspace_path: tempDir },
       }),
     );
     assert.equal(uncheckRes.error?.code, 'POLICY_DENIED');
@@ -414,7 +414,7 @@ test('MCP server: binds elicitInput timeout to execution budget and cancels clea
     const approvedRes = readResult(
       await client.callTool({
         name: 'consult',
-        arguments: { task: 'q', model: 'gpt-unknown', workspace_path: tempDir },
+        arguments: { mode: 'sync', task: 'q', model: 'gpt-unknown', workspace_path: tempDir },
       }),
     );
     assert.equal(approvedRes.answer, 'mcp-approved-answer');
@@ -429,7 +429,7 @@ test('MCP server: binds elicitInput timeout to execution budget and cancels clea
     const timeoutRes = readResult(
       await client.callTool({
         name: 'consult',
-        arguments: { task: 'q', model: 'gpt-expensive', workspace_path: tempDir },
+        arguments: { mode: 'sync', task: 'q', model: 'gpt-expensive', workspace_path: tempDir },
       }),
     );
     assert.equal(timeoutRes.error?.code, 'TIMEOUT');
@@ -445,7 +445,7 @@ test('MCP server: binds elicitInput timeout to execution budget and cancels clea
     const abortServerRes = await server._requestHandlers.get('tools/call')(
       {
         method: 'tools/call',
-        params: { name: 'consult', arguments: { task: 'q', model: 'gpt-expensive', workspace_path: tempDir } },
+        params: { name: 'consult', arguments: { mode: 'sync', task: 'q', model: 'gpt-expensive', workspace_path: tempDir } },
       },
       { signal: callAbort.signal },
     );
@@ -1273,7 +1273,7 @@ test('MCP: a denied model sends no approval form and returns the reason to the c
   });
   try {
     const refused = readResult(
-      await client.callTool({ name: 'consult', arguments: { task: 'x', workspace_path: tempDir, model: 'gpt-expensive' } }),
+      await client.callTool({ name: 'consult', arguments: { mode: 'sync', task: 'x', workspace_path: tempDir, model: 'gpt-expensive' } }),
     ).error;
     assert.equal(refused.code, 'POLICY_DENIED');
     assert.match(

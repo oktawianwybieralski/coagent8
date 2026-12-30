@@ -89,7 +89,7 @@ const snapshotNow = async () => {
 test('a synchronous turn shows its model and effort while it runs, before any answer', async () => {
   let seen;
   during = async () => (seen = await snapshotNow());
-  await handleConsult('consult', { task: 'A question' }, dataDir);
+  await handleConsult('consult', { task: 'A question', mode: 'sync' }, dataDir);
   assert.equal(seen.turns.length, 1);
   assert.deepEqual([seen.turns[0].model, seen.turns[0].effort, seen.turns[0].role], [MODEL, 'high', 'consult']);
 });

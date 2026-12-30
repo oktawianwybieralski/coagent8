@@ -218,7 +218,7 @@ test('handleReview instruments git_collection alongside execution controller pha
     await saveConfig({ defaultBackend: 'codex', routing: { strategy: 'fixed', allowedBackends: ['codex'] } });
 
     let recordedTrace = null;
-    await handleReview('review', { backend: 'codex' }, repo, null, null, {
+    await handleReview('review', { mode: 'sync', backend: 'codex' }, repo, null, null, {
       onTiming: trace => {
         recordedTrace = trace;
       },
@@ -245,7 +245,7 @@ test('handleReview preparation failure closes git_collection and emits timing tr
   let recordedTrace = null;
   await assert.rejects(
     async () => {
-      await handleReview('review', {}, nonRepo, null, null, {
+      await handleReview('review', { mode: 'sync' }, nonRepo, null, null, {
         onTiming: trace => {
           recordedTrace = trace;
         },

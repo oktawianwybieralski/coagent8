@@ -732,7 +732,7 @@ test('a Codex review turn runs with full access and the host tool guidance (#211
   git('commit', '-qm', 'base');
   fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 2;\n');
   await saveConfig({ defaultBackend: 'codex', routing: { strategy: 'fixed', allowedBackends: ['codex'] } });
-  await handleReview('review', { backend: 'codex', model: options.model, reviewer_checks: 'run' }, repo);
+  await handleReview('review', { mode: 'sync', backend: 'codex', model: options.model, reviewer_checks: 'run' }, repo);
   const capture = JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8'));
   // Codex has no file tool: its shell (`exec_command`, feature `shell_tool`) is how it reads files.
   assert.ok(!capture.args.includes('features.shell_tool=false'), 'the shell stays on');
@@ -751,7 +751,7 @@ test('a Codex review turn runs with full access and the host tool guidance (#211
   );
 
   // Default (reviewer_checks: 'none') carries READ_ONLY_REVIEW_TOOL_GUIDANCE with the same full access (#296).
-  await handleReview('review', { backend: 'codex', model: options.model, task: 'default read-only check' }, repo);
+  await handleReview('review', { mode: 'sync', backend: 'codex', model: options.model, task: 'default read-only check' }, repo);
   const defaultCapture = JSON.parse(fs.readFileSync(process.env.CODEX_FIXTURE_CAPTURE, 'utf8'));
   assert.ok(!defaultCapture.args.includes('features.shell_tool=false'), 'the shell stays on for read-only review');
   assert.ok(defaultCapture.prompt.includes(READ_ONLY_REVIEW_TOOL_GUIDANCE));

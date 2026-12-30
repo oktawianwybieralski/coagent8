@@ -115,7 +115,7 @@ test('parameters with one meaning have one name, type and text in consult, revie
 test('the default mode comes from the role and is stated in the description of its tool (#505)', () => {
   const { DEFAULT_MODES } = require('../../src/execution/task.ts');
   const { resolveExecutionMode } = require('../../src/mcp/tools/async-task.ts');
-  assert.deepEqual(DEFAULT_MODES, { consult: 'sync', review: 'sync', delegate: 'async' });
+  assert.deepEqual(DEFAULT_MODES, { consult: 'async', review: 'async', delegate: 'async' });
   for (const [role, mode] of Object.entries(DEFAULT_MODES)) {
     const tool = createToolDefinitions().find(t => t.name === role);
     assert.ok(tool.description.includes(`Mode ${mode} (default)`), tool.description);
@@ -549,7 +549,7 @@ test('server activity registry writes no file at startup, tracks admitted tools/
     await saveConfig({ defaultBackend: 'agy', routing: { strategy: 'fixed', allowedBackends: ['agy'] }, hostConsent: true });
     const call = server._requestHandlers.get('tools/call');
     const pending = call(
-      { method: 'tools/call', params: { name: 'consult', arguments: { workspace_path: tempDir, task: 'Check activity' } } },
+      { method: 'tools/call', params: { name: 'consult', arguments: { mode: 'sync', workspace_path: tempDir, task: 'Check activity' } } },
       { signal: new AbortController().signal },
     );
     await awaitBeforeCallSettles(enteredPromise, pending, 'adapter execute');
