@@ -709,3 +709,33 @@ test('messages expanding 6x in JSON (U+0001) and multibyte messages split cleanl
     fs.rmSync(workspace, { recursive: true, force: true });
   }
 });
+
+test('the reason of a failed tool is stored bounded and redacted; a record without it reads as before (#227)', async () => {
+  const sess = await createSession('codex', tempDir);
+  const key = `sk-${'a1B2'.repeat(8)}`;
+  const writer = createHistoryWriter(sess.sessionHandle, tempDir, 'codex', randomUUID());
+  writer.accept({ type: 'tool_finished', toolId: 'old', name: 'webSearch', success: false });
+  writer.accept({
+    type: 'tool_finished',
+    toolId: 'split',
+    name: 'mcpToolCall',
+    success: false,
+    reason: `\u001b[31mbad ${key.slice(0, 10)}\u001b[0m${key.slice(10)}\nprivate-second-line`,
+  });
+  writer.accept({ type: 'tool_finished', toolId: 'blank', name: 'mcpToolCall', success: false, reason: '\nprivate-second-line' });
+  writer.accept({ type: 'tool_finished', toolId: 'long', name: 'mcpToolCall', success: false, reason: 'word '.repeat(5000) });
+  writer.accept({ type: 'tool_finished', toolId: 'ok', name: 'mcpToolCall', success: true, reason: 'private-on-success' });
+  assert.throws(
+    () => writer.accept({ type: 'tool_finished', toolId: 'bad', name: 'x', success: false, reason: { output: 'x' } }),
+    /Invalid tool result/,
+  );
+  await writer.flush();
+  const { events } = await sessionHistory(sess.sessionHandle, tempDir, undefined, 100);
+  const byId = Object.fromEntries(events.map(e => [e.toolId, e]));
+  assert.equal('reason' in byId.old, false);
+  assert.equal('reason' in byId.blank, false);
+  assert.equal(byId.split.reason, 'bad sk-***[REDACTED]***');
+  assert.ok(Buffer.byteLength(byId.long.reason) <= 300);
+  assert.equal('reason' in byId.ok, false);
+  assert.doesNotMatch(storedHistoryText(sess.sessionHandle), /a1B2|private-/);
+});

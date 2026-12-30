@@ -1,7 +1,7 @@
 /** Public Codex app-server notification collector shared by production execution and parser regressions. @packageDocumentation */
 import { BufferLimitError, truncateToByteLength } from '../../execution/runtime/stream.js';
 import { StreamReducer } from '../../execution/stream-reducer.js';
-import { redactDiagnostic, redactCredentialFormats } from '../../security/redaction.js';
+import { redactDiagnostic, redactCredentialFormats, toolFailureReason } from '../../security/redaction.js';
 import { ToolError, validEventIdentifier, type AdapterEvent, type ExecutionError, type TokenUsage } from '../../contracts/index.js';
 import type { TerminalExecutionResult } from '../types.js';
 import { classifyCodexTurnError } from './errors.js';
@@ -44,14 +44,33 @@ function breakdown(value: Record<string, unknown>): UsageCounts {
   }
   return counts;
 }
-/** Thread item types reported as tool activity; their operands and output stay private. */
-const TOOL_ITEMS: Record<string, string> = {
-  commandExecution: 'shell command',
-  mcpToolCall: 'MCP tool',
-  webSearch: 'web search',
-  fileChange: 'file change',
-  dynamicToolCall: 'tool',
+/**
+ * Thread item types reported as tool activity; their operands and output stay private.
+ * `status` says whether the type has a status field (app-server protocol, `v2/ThreadItem.ts` of
+ * Codex 0.136, 0.160 and 0.180): such an item succeeded only as `completed`. A `webSearch` has
+ * none, so it is finished when it completes; Codex reports no failed search (#227).
+ */
+const TOOL_ITEMS: Record<string, { name: string; status: boolean }> = {
+  commandExecution: { name: 'shell command', status: true },
+  mcpToolCall: { name: 'MCP tool', status: true },
+  webSearch: { name: 'web search', status: false },
+  fileChange: { name: 'file change', status: true },
+  dynamicToolCall: { name: 'tool', status: true },
 };
+/** Whether a completed tool item failed, and what it says about why, without its output. */
+function toolOutcome(item: Record<string, unknown>, hasStatus: boolean): { success: boolean; reason?: string } {
+  const failedStatus = item.status === undefined ? hasStatus : item.status !== 'completed';
+  const exited = item.exitCode != null && item.exitCode !== 0;
+  if (!failedStatus && !exited && item.error == null && item.success !== false) return { success: true };
+  const facts = [
+    failedStatus ? (typeof item.status === 'string' ? `status ${item.status}` : 'no status reported') : '',
+    exited ? `exit code ${String(item.exitCode)}` : '',
+    item.success === false ? 'reported success: false' : '',
+  ];
+  const error = typeof item.error === 'string' ? item.error : record(item.error)?.message;
+  const reason = toolFailureReason(error) ?? toolFailureReason(facts.filter(Boolean).join(', '));
+  return { success: false, ...(reason ? { reason } : {}) };
+}
 
 /**
  * Collects validated answers, tool activity, usage and terminal state from `codex app-server`
@@ -62,7 +81,7 @@ const TOOL_ITEMS: Record<string, string> = {
  * @throws On malformed notifications for the run's thread or a second terminal event.
  * @remarks
  * Notifications for other threads (for example sub-agents) are ignored. Private reasoning,
- * raw commands and tool output are discarded. Latest public snapshots replace drafts,
+ * raw commands and tool output are discarded; a failed tool keeps only the short reason of {@link toolFailureReason}. Latest public snapshots replace drafts,
  * including under budget pressure. Truncation is explicit; the adapter returns
  * BUFFER_LIMIT rather than claiming a complete answer. Turn usage is the sum of
  * `tokenUsage.last` over the turn's `thread/tokenUsage/updated` notifications, which the
@@ -218,20 +237,15 @@ export function createCodexStreamCollector(options: CodexStreamCollectorOptions 
       if (started) emit({ type: 'status', message: 'Analyzing context and architecture...' });
       return;
     }
-    const name = TOOL_ITEMS[item.type];
-    if (!name) return;
+    // An unknown type is not reported: nothing says how it ends.
+    const tool = Object.hasOwn(TOOL_ITEMS, item.type) ? TOOL_ITEMS[item.type] : undefined;
+    if (!tool) return;
     if (!validEventIdentifier(item.id)) protocolError('Invalid Codex tool ID.');
     if (started) {
-      emit({ type: 'status', message: `Executing ${name}...` });
+      emit({ type: 'status', message: `Executing ${tool.name}...` });
       emit({ type: 'tool_started', toolId: item.id as string, name: item.type });
     } else {
-      emit({
-        type: 'tool_finished',
-        toolId: item.id as string,
-        name: item.type,
-        success:
-          item.status === 'completed' && item.error == null && item.success !== false && (item.exitCode == null || item.exitCode === 0),
-      });
+      emit({ type: 'tool_finished', toolId: item.id as string, name: item.type, ...toolOutcome(item, tool.status) });
       const denial = extractToolDenial(item);
       if (denial) {
         const key = `${denial.operation}:${denial.path}:${denial.reason}`;
