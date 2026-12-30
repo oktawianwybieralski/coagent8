@@ -2,6 +2,9 @@
 
 const { setTimeout: delay } = require('node:timers/promises');
 
+// Only ends a hang: a computer can stand still for half a minute (#492), and the runner ends a test after 300 s.
+const HANG_LIMIT_MS = 60_000;
+
 /**
  * Extracts a human-readable summary from a call settlement value or rejection error
  * so a test that expected a fixture or callback to run fails with the call's error text (#305).
@@ -70,4 +73,4 @@ async function until(condition, timeoutMs, what) {
   }
 }
 
-module.exports = { awaitBeforeCallSettles, describeSettlement, until };
+module.exports = { HANG_LIMIT_MS, awaitBeforeCallSettles, describeSettlement, until };
