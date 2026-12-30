@@ -923,7 +923,8 @@ export async function startBackgroundTask(start: BackgroundTaskStart): Promise<T
     try {
       await releaseRequest();
     } finally {
-      // Last, so that whoever cancelled the start finds everything it held free.
+      // Last, so that a cancel in this process finds everything the start held free. The reservation in the root ended
+      // before the request id was released: a repeat uses the same handle, which one reservation at a time may hold.
       if (entry && !entry.started) entry.end(false);
     }
   }

@@ -17,7 +17,14 @@ process.env.coagent8_END_NOTES_DIR = path.join(tempDir, 'notes');
 const { startBackgroundTask, stopActiveDelegations } = require('../../../src/execution/delegation.ts');
 const { handleSession } = require('../../../src/mcp/tools/session.tool.ts');
 const { cancelInDataDir, cancelStoredRoot, cancelTaskOfOtherServer } = require('../../../src/sessions/cancellation.ts');
-const { createRoot, isTaskCancelRequested, readRoot, requestTaskCancel, reserveRootCall } = require('../../../src/sessions/roots.ts');
+const {
+  createRoot,
+  findStartingTask,
+  isTaskCancelRequested,
+  readRoot,
+  requestTaskCancel,
+  reserveRootCall,
+} = require('../../../src/sessions/roots.ts');
 const { createSession } = require('../../../src/sessions/session.ts');
 const { readTask } = require('../../../src/sessions/tasks.ts');
 const { editRecord, rootRecord, storeRecord, storedRecord, taskRecord } = require('../../helpers/records.cjs');
@@ -217,6 +224,36 @@ test('a cancel asks the server that starts a task, which has no record yet, thro
   const { structuredContent } = await cancel();
   assert.deepEqual([structuredContent.cancelled, structuredContent.state], [true, 'not_started'], structuredContent.message);
 });
+
+for (const [when, look, options] of [
+  ['in a look of the wait', 1, undefined],
+  ['in the last look after the wait', 2, SOON],
+]) {
+  for (const [state, cancelled, message] of [
+    ['cancelled', true, /execution cancelled and final state stored/],
+    ['completed', false, /was not cancelled: task_\w+ ended as completed/],
+  ]) {
+    test(`a start that gets its record and ends as ${state} between the reads ${when} is told by that state (#507)`, async t => {
+      const { taskHandle, rootHandle } = foreignStart();
+      const store = require('../../../src/sessions/state.ts').state();
+      const { read } = store.tasks;
+      let looks = 0;
+      t.mock.method(store.tasks, 'read', handle => {
+        const found = read(handle);
+        if (++looks === look) {
+          // After this read of the state and before that of the root, in the order of a server.
+          const record = taskRecord({ taskHandle, rootHandle, serverPid: other.pid, state });
+          storeRecord(taskHandle, record);
+          editRecord(rootHandle, root => (root.tasks[0].endedAt = record.finishedAt));
+        }
+        return found;
+      });
+      const answer = await cancelTaskOfOtherServer(findStartingTask(taskHandle), options);
+      assert.deepEqual([answer.cancelled, answer.state], [cancelled, undefined], answer.message);
+      assert.match(answer.message, message);
+    });
+  }
+}
 
 test('a stored request prevents the first turn before the server looked at its root (#507)', async () => {
   const { rootHandle } = await createRoot();

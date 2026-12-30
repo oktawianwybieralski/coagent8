@@ -2715,15 +2715,20 @@ have it. A task that had left the root is not asked. An owner of an older versio
 record that holds the task its server cannot be asked, and the cancel is refused with `SESSION_BUSY`; a damaged root is
 `PROTOCOL_ERROR`.
 
-**Cancel of a task that is starting (#507).** A start can wait long before its first turn: for a form, for the checks of a
-review, for the copy of the reviewed state. Its server knows the task by its handle from before the handle can be seen, in
-the root or as the continuation of an earlier task. A cancel by `task_handle` aborts the start as a root cancel does, and
-answers once the reservation is refunded and the writer, the continuation claim and the `request_id` are free: `cancelled:
-true` with `not_started`. The task then has no record and is not in its root. `starting` means that this end was not
-observed within the wait. Another server finds a task without a record by its reservation and asks through the same mark,
-which the bind of the root before the first turn (`bindRootTask`) refuses too. The reservation names no workspace, so such
-a cancel with `workspace_path` is refused with `SESSION_INVALID`. When no root holds the handle and one is damaged, the answer
-is `PROTOCOL_ERROR` instead of not found.
+**Cancel of a task that is starting (#507).** A start can wait long before its first turn: for a form, for the checks of
+a review, for the copy of the reviewed state. Its server knows the task by its handle from before the handle can be
+seen, in the root or as the continuation of an earlier task. A cancel by `task_handle` aborts the start as a root cancel
+does, and, in the server that starts the task, answers once the reservation is refunded and the writer, the continuation
+claim and the `request_id` are free: `cancelled: true` with `not_started`. The task then has no record and is not in its
+root. `starting` means that this end was not observed within the wait. Another server finds a task without a record by
+its reservation and asks through the same mark, which the bind of the root before the first turn (`bindRootTask`)
+refuses too. A request stored after that bind counts as one for a running task: the owner's look at the root aborts it
+within about a second. For a task of another server `not_started` means that its reservation is refunded, its writer is
+free and it has no record. That server gives back the continuation claim and then the `request_id` a moment later, so
+the same message or `request_id` sent at once can be refused with `SESSION_BUSY`; send it again shortly. The reservation
+ends first on purpose: a repeated `request_id` gives the same task handle, which must not meet the old reservation. The
+reservation names no workspace, so such a cancel with `workspace_path` is refused with `SESSION_INVALID`. When no root
+holds the handle and one is damaged, the answer is `PROTOCOL_ERROR` instead of not found.
 
 **Cancel of a session with a turn of another server (#507).** A session is idle between two turns of a task, such as while
 a review runs its checks again for a message, so another server can take a turn in it. A cancel by `session_handle` is

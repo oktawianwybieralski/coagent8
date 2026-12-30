@@ -107,7 +107,8 @@ export function observedTaskCancel(result: CancelResult, taskHandle: string, sta
 /**
  * Asks the live server that runs or starts a task to cancel it, and waits for the end.
  * @param task - Its record, `running`, of another process, or its reservation there.
- * @returns What was observed. A server of a version without such requests does not answer one.
+ * @returns What was observed. A server of a version without such requests does not answer one. `not_started` follows
+ * the end of the reservation; the continuation claim and the `request_id` can be held for a moment after it.
  * @throws `SESSION_BUSY` when no root record holds the running task, so that its server cannot be asked; and
  * what a damaged root or the store throws.
  */
@@ -127,13 +128,19 @@ export async function cancelTaskOfOtherServer(task: DelegationTask | StartingTas
   }
   const isRequestHeld = () =>
     readRoot(rootHandle!, store)?.tasks.some(entry => entry.taskHandle === taskHandle && entry.cancelRequestedAt && !entry.endedAt);
-  const ended = await lookUntil(() => {
-    // Read before the root: a start that got a record stays in its root until after that.
-    const now = readState(taskHandle, store);
-    if (now) return now === 'running' ? undefined : now;
-    if (!wasStarting) return 'unreadable';
-    return isRequestHeld() ? undefined : 'not_started';
-  }, options);
+  /** The state the task ended in, or undefined while it runs or starts. */
+  const endNow = () => {
+    let now: TaskState | 'unreadable' | 'not_started' | undefined = readState(taskHandle, store);
+    if (!now) {
+      if (!wasStarting) return 'unreadable';
+      if (isRequestHeld()) return undefined;
+      // A record is written before its task leaves the root, so one still missing now was never written.
+      now = readState(taskHandle, store) ?? 'not_started';
+    }
+    return now === 'running' ? undefined : now;
+  };
+  // A start can have ended since the last look of the wait.
+  const ended = (await lookUntil(endNow, options)) ?? (wasStarting ? endNow() : undefined);
   if (ended === 'not_started') return startEnded(taskHandle);
   if (request === 'ended') {
     return ended ? nothingToCancel(taskHandle, { state: ended as TaskState })! : endNotStored(taskHandle);
@@ -143,8 +150,6 @@ export async function cancelTaskOfOtherServer(task: DelegationTask | StartingTas
   }
   if (ended) return observedTaskCancel(taskCancelled(taskHandle), taskHandle, ended);
   if (wasStarting && !readState(taskHandle, store)) {
-    // It can have ended since the last look of the wait.
-    if (!isRequestHeld()) return startEnded(taskHandle);
     return {
       cancelled: true,
       message: `Task '${taskHandle}' cancellation requested, not confirmed: the CoAgent8 server that starts it (PID ${serverPid}) has not ended the start within the wait. Read its root ${rootHandle} again shortly; cancelling that root, with all its tasks, also reaches a server of an older version, which ignores the request.`,
