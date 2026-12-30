@@ -450,7 +450,10 @@ is the single owner for doctor, execution and the planned CLI models command.
 
 doctor defaults to scope models: the model view from cached probes, catalogs and
 prices (runModelReport). It reads no quota, records nothing and refreshes only an
-expired cache. scope health runs runDoctor: it forces backend/catalog refresh,
+expired cache. scope health runs runDoctor: it states per backend whether a turn has web search,
+network and MCP servers (for Codex it reads `web_search` from app-server `config/read` in its own
+directory and keeps nothing else of the answer; the read has its own limit of at most 10 s, and one
+that fails or runs out of it is reported as unknown), forces backend/catalog refresh,
 reads quota, records an absent default and reads a day-old price list again. Where `migration.json`
 exists, it also has a short section `data`: the data directory, its state, the counts, the findings by reason (without claims, locks, temporary files and the size cache) with the first ten names, the other
 sessions folders that were read, a warning when the variable names one that exists and was not, and the backups with their paths, and with a last day when they go by themselves (`src/sessions/migration/data-summary.ts`). It opens no
@@ -1148,7 +1151,7 @@ execution/answer; coagent8_HISTORY=off suppresses new archives only. Session acq
 and turn leases remain required; lease release failure is SESSION_INVALID.
 Post-turn metadata failure preserves output but disables continuation.
 
-Private reasoning/raw tool stdout/stderr are excluded. Bounds: 10 MiB per session,
+Private reasoning/raw tool stdout/stderr are excluded. A failed tool call keeps only its short `reason`. Bounds: 10 MiB per session,
 100 MiB accounted global archive, 100 events/240 KiB per history page (`from: "start"` forward or `"end"` backward); UTF-8-safe
 fragments and revision-bound cursors (HISTORY_CHANGED on intervening writes).
 Both limits hold before a write. To make room, whole histories are removed, the oldest first, but never
@@ -1164,6 +1167,13 @@ interval, and what the redaction held back at the end of a streamed message.
 
 A finish of a tool ends every start of its id in the turn, and of the starts without a finish the latest one is the
 running tool. No tool runs in a turn that has a `turn_finished`, whatever was stored after it.
+
+A Codex tool item with a status field succeeded only as `completed`; `webSearch` has none and is
+finished when it completes. A failed finish can carry `reason` (#227): one line of at most 300 bytes,
+terminal sequences removed and then redacted (`toolFailureReason`). It is the first line of a text;
+a blank first line gives none. Codex gives the error, else the status and exit code; Claude Code the
+first line of the `tool_result`; agy what its step says (else that the step failed), a recognized
+denial without the denied command. A record without the field reads as before.
 
 The functions below exist for the tools of #388; no tool uses the last three yet.
 

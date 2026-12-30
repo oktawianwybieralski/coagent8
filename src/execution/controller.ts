@@ -622,7 +622,7 @@ async function executeTaskInternal(
         if (event.type === 'tool_finished') {
           toolCount++;
           const name = event.name === 'command_execution' ? 'shell command' : event.name;
-          report(`Completed: ${name} (${event.success ? 'success' : 'error'})`);
+          report(`Completed: ${name} (${event.success ? 'success' : event.reason ? `error: ${event.reason}` : 'error'})`);
         } else if (event.type === 'tool_started') {
           const name = event.name === 'command_execution' ? 'shell command' : event.name;
           lastPhase = `Tool (${name})`;

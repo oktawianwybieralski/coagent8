@@ -395,8 +395,15 @@ function handle(message) {
       send({ id, error: { code: -32601, message: `unknown method ${method}` } });
       return;
     }
-    if (method === 'config/read') send({ id, result: { config: { model: 'gpt-6.1-sol', mcp_servers: CONFIGURED_SERVERS }, origins: {} } });
-    else if (method === 'experimentalFeature/list')
+    if (method === 'config/read') {
+      if (mode === 'hang-config') {
+        if (process.env.CODEX_FIXTURE_CONFIG_PID) fs.writeFileSync(process.env.CODEX_FIXTURE_CONFIG_PID, String(process.pid));
+        return;
+      }
+      if (mode === 'exit-config') process.exit(1);
+      const web = process.env.CODEX_FIXTURE_WEB_SEARCH;
+      send({ id, result: { config: { model: 'gpt-6.1-sol', mcp_servers: CONFIGURED_SERVERS, web_search: web || null }, origins: {} } });
+    } else if (method === 'experimentalFeature/list')
       send({
         id,
         result: {

@@ -275,7 +275,7 @@ test('doctor summary is a few lines, backend filter keeps other cached quotas, f
  * Runs doctor as on `platform` with every backend installed and agy's inherited tools read by
  * `agyTools`: the agy profile of #224 applies on Windows only.
  */
-async function doctorWithAgyTools(platform, agyTools) {
+async function doctorWithAgyTools(platform, agyTools, webSearch) {
   const { formatDoctorSummary } = require('../../src/diagnostics/doctor.ts');
   const original = { ...adapterRegistry };
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -285,6 +285,7 @@ async function doctorWithAgyTools(platform, agyTools) {
         ...original[id],
         inspectQuota: async () => undefined,
         listModels: undefined,
+        webSearchSetting: id === 'codex' ? async () => webSearch : undefined,
         observeModel: id === 'claude' ? async requested => requested : undefined,
         inheritedTools: id === 'agy' ? agyTools : undefined,
         probe: async () => ({
@@ -324,6 +325,73 @@ test('doctor names the MCP servers and plugins agy turns inherit on macOS and Li
   assert.equal(report.status, withoutNote.length ? 'partially_configured' : 'operational', 'the note alone does not change the status');
 });
 
+test('doctor states web search, network and MCP servers of a turn for each backend and platform (#227)', async () => {
+  const { getAgyProfileDir } = require('../../src/paths.ts');
+  fs.mkdirSync(getAgyProfileDir(), { recursive: true });
+  const reach = (summary, id) => summary.split('\n').find(line => line.startsWith(`${id}: `));
+  const none = async () => ({ mcpServers: [], plugins: [] });
+  const claude = 'commands, web search, web fetch and network on the host, no MCP servers in a turn';
+  for (const platform of ['linux', 'darwin', 'win32']) {
+    const { report, summary } = await doctorWithAgyTools(platform, none, 'enabled');
+    for (const id of ['codex', 'claude', 'agy']) {
+      assert.ok(reach(summary, id).endsWith(` - ${report.turnReach[id]}`), summary);
+    }
+    assert.ok(
+      reach(summary, 'codex').endsWith(
+        `commands, web search (not disabled in the Codex configuration read from ${process.cwd()}) and network on the host, no MCP servers in a turn`,
+      ),
+      summary,
+    );
+    assert.ok(reach(summary, 'claude').endsWith(claude), summary);
+    assert.match(
+      reach(summary, 'agy'),
+      platform === 'win32'
+        ? /commands, web search and network on the host, no MCP servers or plugins of yours \(CoAgent8 agy profile/
+        : /commands, web search, network and your agy MCP servers and plugins on the host in a turn$/,
+    );
+  }
+  const disabled = await doctorWithAgyTools('linux', none, 'disabled');
+  assert.ok(
+    reach(disabled.summary, 'codex').endsWith(
+      `commands and network on the host, no web search (web_search is disabled in the Codex configuration read from ${process.cwd()}), no MCP servers in a turn`,
+    ),
+    disabled.summary,
+  );
+  const unread = await doctorWithAgyTools('linux', none, undefined);
+  assert.ok(
+    reach(unread.summary, 'codex').endsWith(
+      'commands, web search (unless web_search is disabled in the Codex configuration) and network on the host, no MCP servers in a turn',
+    ),
+    unread.summary,
+  );
+});
+
+test('the full health report of the doctor tool names the reach of each selected backend (#227)', async t => {
+  const { handleDoctor } = require('../../src/mcp/tools/doctor.tool.ts');
+  const original = { ...adapterRegistry };
+  t.after(() => Object.assign(adapterRegistry, original));
+  for (const id of ['codex', 'claude', 'agy']) {
+    adapterRegistry[id] = {
+      ...original[id],
+      inspectQuota: async () => undefined,
+      listModels: undefined,
+      webSearchSetting: id === 'codex' ? async () => 'disabled' : undefined,
+      observeModel: id === 'claude' ? async requested => requested : undefined,
+      inheritedTools: undefined,
+      probe: async () => ({ installed: true, executionSupported: true, authStatus: 'authenticated', version: 'v' }),
+    };
+  }
+
+  const { structuredContent } = await handleDoctor({ scope: 'health', detail: 'full' });
+  assert.deepEqual(Object.keys(structuredContent.turnReach).sort(), ['agy', 'claude', 'codex']);
+  assert.match(structuredContent.turnReach.codex, /^commands and network on the host, no web search .*, no MCP servers in a turn$/);
+  assert.match(structuredContent.turnReach.claude, /web search, web fetch and network on the host, no MCP servers in a turn$/);
+  assert.match(structuredContent.turnReach.agy, /web search/);
+
+  const only = await handleDoctor({ scope: 'health', detail: 'full', backend: 'claude' });
+  assert.deepEqual(Object.keys(only.structuredContent.turnReach), ['claude']);
+});
+
 test('doctor reports the verified CoAgent8 agy profile on Windows (#224)', async () => {
   const { getAgyProfileDir } = require('../../src/paths.ts');
   fs.mkdirSync(getAgyProfileDir(), { recursive: true });
@@ -334,7 +402,7 @@ test('doctor reports the verified CoAgent8 agy profile on Windows (#224)', async
   assert.ok(!report.recommendations.some(text => text.startsWith('agy:')), JSON.stringify(report.recommendations));
   assert.ok(
     summary.includes(
-      `commands and network on the host, no MCP servers or plugins of yours (CoAgent8 agy profile, none as checked from ${process.cwd()}; every turn checks again in its own directory)`,
+      `commands, web search and network on the host, no MCP servers or plugins of yours (CoAgent8 agy profile, none as checked from ${process.cwd()}; every turn checks again in its own directory)`,
     ),
     summary,
   );
@@ -945,8 +1013,8 @@ test('AX-005b: a completed agy turn turns an unverified sign-in into ready, with
       process.platform === 'win32' && !fs.existsSync(getAgyProfileDir())
         ? 'CoAgent8 agy profile not created yet; the first agy turn creates and verifies it'
         : process.platform === 'win32'
-          ? 'commands and network on the host, no MCP servers or plugins of yours \\(CoAgent8 agy profile, none as checked from .*; every turn checks again in its own directory\\)'
-          : 'commands, network and its own MCP servers on the host in a turn';
+          ? 'commands, web search and network on the host, no MCP servers or plugins of yours \\(CoAgent8 agy profile, none as checked from .*; every turn checks again in its own directory\\)'
+          : 'commands, web search, network and your agy MCP servers and plugins on the host in a turn';
     assert.match(
       summary,
       new RegExp(
@@ -1155,6 +1223,80 @@ test('#254/#263: runDoctor reports not_responding within budget when fixture CLI
   } finally {
     budget.dispose();
   }
+});
+
+for (const [mode, what] of [
+  ['hang-config', 'never answers'],
+  ['exit-config', 'ends the process'],
+]) {
+  test(`doctor reports the Codex web search as unknown when config/read ${what} (#227)`, async t => {
+    const { formatDoctorSummary } = require('../../src/diagnostics/doctor.ts');
+    const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
+    const saved = { mode: process.env.CODEX_FIXTURE_MODE, pid: process.env.CODEX_FIXTURE_CONFIG_PID };
+    const pidFile = path.join(tempDir, `${mode}.pid`);
+    t.after(() => {
+      for (const [name, value] of [
+        ['CODEX_FIXTURE_MODE', saved.mode],
+        ['CODEX_FIXTURE_CONFIG_PID', saved.pid],
+      ]) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    });
+    await saveConfig({ defaultBackend: null, routing: { strategy: 'fixed', allowedBackends: ['codex'] }, backends: { codex: {} } });
+    process.env.CODEX_FIXTURE_MODE = mode;
+    process.env.CODEX_FIXTURE_CONFIG_PID = pidFile;
+    // Far more than the read's own limit: only that limit lets a silent server be reported in time.
+    const budget = createExecutionBudget({ totalBudgetMs: 45_000 });
+    const started = Date.now();
+    try {
+      const report = await runDoctor({ backend: 'codex', quota: false, budget });
+      assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`);
+      assert.match(report.turnReach.codex, /web search \(unless web_search is disabled/);
+      assert.ok(report.backends.codex.models.length, 'the rest of the report is there');
+      assert.match(formatDoctorSummary(report), /web search \(unless web_search is disabled in the Codex configuration\)/);
+      if (mode === 'hang-config') {
+        const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+        assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'no process is left');
+      }
+    } finally {
+      budget.dispose();
+    }
+  });
+}
+
+test('doctor keeps time to finish when config/read hangs and the budget is below the read limit (#227)', async t => {
+  const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
+  const saved = process.env.CODEX_FIXTURE_MODE;
+  t.after(() => {
+    if (saved === undefined) delete process.env.CODEX_FIXTURE_MODE;
+    else process.env.CODEX_FIXTURE_MODE = saved;
+  });
+  await saveConfig({ defaultBackend: null, routing: { strategy: 'fixed', allowedBackends: ['codex'] }, backends: { codex: {} } });
+  process.env.CODEX_FIXTURE_MODE = 'hang-config';
+  // Below the read's own limit of 10 s, and half of it is far more than the fixture's other reads take.
+  const budget = createExecutionBudget({ totalBudgetMs: 9_500, teardownAllowanceMs: 500 });
+  try {
+    const report = await runDoctor({ backend: 'codex', quota: false, budget });
+    assert.match(report.turnReach.codex, /web search \(unless web_search is disabled/);
+    assert.ok(report.backends.codex.models.length, 'the rest of the report is there');
+  } finally {
+    budget.dispose();
+  }
+});
+
+test('a cancel by the caller during the Codex web search read ends doctor (#227)', async t => {
+  const saved = adapterRegistry.codex.webSearchSetting;
+  t.after(() => {
+    adapterRegistry.codex.webSearchSetting = saved;
+  });
+  await saveConfig({ defaultBackend: null, routing: { strategy: 'fixed', allowedBackends: ['codex'] }, backends: { codex: {} } });
+  const controller = new AbortController();
+  adapterRegistry.codex.webSearchSetting = async () => {
+    controller.abort();
+    throw new Error('read cancelled');
+  };
+  await assert.rejects(runDoctor({ backend: 'codex', quota: false, signal: controller.signal }));
 });
 
 test('#295: doctor reports running runtime build (version and 8-char bundle digest) in report, summary, and MCP tool', async t => {
