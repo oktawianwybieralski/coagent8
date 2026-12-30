@@ -41,6 +41,7 @@ const {
   readTask,
   stripSessionTaskTexts,
   wayOn,
+  holdsTaskRequest,
 } = require('../../../src/sessions/tasks.ts');
 
 const BASE = {
@@ -628,6 +629,63 @@ test('a running task whose chain, with what waits, is full takes no message', as
   assert.ok('send' in wayOn(running));
   assert.ok('again' in wayOn({ ...running, queuedMessages: ['m'] }));
 });
+
+test('a running consult without its stored request is named a message, which it takes; once ended, a new call', async t => {
+  const connected = await chainOf(t, 'consult', 1);
+  const { call, send, repo, tasks } = connected;
+  const [{ taskHandle, sessionHandle }] = tasks;
+  // No room is left in the chain of the session, so the next task in it keeps no request.
+  fill(taskHandle, 'count');
+  const running = await withEnvironment({ CODEX_FIXTURE_MODE: 'interruptible' }, async () => {
+    const task = started(await call('consult', { ...REQUESTS.consult, session_handle: sessionHandle }, repo));
+    await until(() => readRoot(task.rootHandle).tasks[0].sessionHandle, 30_000, 'the session');
+    return task;
+  });
+  const record = readTask(running.taskHandle);
+  assert.equal(record.state, 'running');
+  assert.equal(holdsTaskRequest(record), false);
+  assert.deepEqual(wayOn(record), { send: running.taskHandle });
+  assert.ok('again' in wayOn({ ...record, state: 'completed' }));
+
+  const sync = { ...REQUESTS.consult, mode: 'sync', session_handle: sessionHandle };
+  const text = await refusal(connected, 'consult', sync, repo);
+  assert.ok(text.includes(`action "send", task_handle=${running.taskHandle}`), text);
+  const sent = await send(running.taskHandle);
+  assert.notEqual(sent.isError, true, sent.content[0].text);
+  // The turn does not end by itself.
+  await call('session', { action: 'cancel', task_handle: running.taskHandle }, repo);
+  await finishedTask(running.taskHandle);
+});
+
+for (const [state, change, way] of [
+  ['damaged', () => 'damaged', 'send'],
+  ['cancelled', root => ({ ...root, state: 'cancelled' }), 'again'],
+]) {
+  test(`a task that still runs under a ${state} root is named ${way}, once ended a new call`, async t => {
+    const { call } = await connect(t);
+    const repo = fixtureRepo();
+    const running = await withEnvironment({ CODEX_FIXTURE_MODE: 'interruptible' }, async () => {
+      const task = started(await call('consult', REQUESTS.consult, repo));
+      await until(() => readRoot(task.rootHandle).tasks[0].sessionHandle, 30_000, 'the session');
+      return task;
+    });
+    const record = readTask(running.taskHandle);
+    const root = storedRecord(running.rootHandle);
+    storeRecord(running.rootHandle, change(root));
+    try {
+      assert.ok(way in wayOn(record));
+      assert.ok('again' in wayOn({ ...record, state: 'completed' }));
+      if (way === 'send') {
+        const sent = await call('session', { action: 'send', task_handle: running.taskHandle, message: 'Go on' }, repo);
+        assert.notEqual(sent.isError, true, sent.content[0].text);
+      }
+    } finally {
+      storeRecord(running.rootHandle, root);
+      await call('session', { action: 'cancel', task_handle: running.taskHandle }, repo);
+      await finishedTask(running.taskHandle);
+    }
+  });
+}
 
 test('a task that is being continued is named itself, and takes the message after that start failed', async t => {
   const { send, tasks } = await chainOf(t, 'consult', 1);
