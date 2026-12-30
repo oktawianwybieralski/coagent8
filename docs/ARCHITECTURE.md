@@ -1466,7 +1466,8 @@ redacts (#526): `redactDiagnostic` for diagnostics, and with them the stored sta
 and tool events, and `redactShownText` for what `coagent8 session`, `coagent8 data` and the live
 panel print. Newlines, carriage returns, tabs and escapes written in plain characters stay. Messages
 are stored with their sequences, so one that splits a credential is stored with its parts;
-`session history --json` keeps the sequences too, except in a text where one splits a credential.
+`session history --json` keeps the sequences too, except in a text where one hides a credential or a
+home path from the patterns.
 A page of a history is redacted on its own, so a credential that is split by a sequence and by the
 border of two pages of one long message is not recognized. An answer loses its ANSI escape
 sequences (`stripAnsi`) before it is redacted, but not OSC sequences and other control characters.
