@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { connect } = require('../helpers/stdio.cjs');
-const { awaitBeforeCallSettles, until } = require('../helpers/wait.cjs');
+const { HANG_LIMIT_MS, awaitBeforeCallSettles, until } = require('../helpers/wait.cjs');
 const { jobHelperPath } = require('../../src/execution/job-helper.ts');
 
 const root = path.resolve(__dirname, '../..');
@@ -69,7 +69,6 @@ async function start(t, cli, env = {}) {
   const log = path.join(dir, 'turns.log');
   const connection = connect(process.execPath, [path.join(pkg, 'dist', 'index.cjs')], {
     cwd: workspace,
-    timeoutMs: 60_000,
     env: {
       ...process.env,
       coagent8_DIR: path.join(dir, 'data'),
@@ -141,7 +140,7 @@ const DISAPPEARED =
 async function endHelper(server, pending, deleteAfterMs = 0) {
   const logged = () => fs.existsSync(server.log) && Number(fs.readFileSync(server.log, 'utf8').split('\n')[0]);
   const pid = await awaitBeforeCallSettles(
-    until(logged, 30_000, () => 'no turn started'),
+    until(logged, HANG_LIMIT_MS, () => 'no turn started'),
     pending,
     'the turn',
   );
@@ -160,7 +159,7 @@ async function endHelper(server, pending, deleteAfterMs = 0) {
         return false;
       }
     },
-    5_000,
+    HANG_LIMIT_MS,
     () => 'the helper stayed locked',
   );
 }
@@ -193,7 +192,7 @@ for (const [cli, { env, cliError }] of Object.entries(BACKENDS)) {
   test(`an asynchronous ${cli} delegate reports the removed helper`, { skip }, async t => {
     const server = await start(t, cli, env);
     const task = await delegateAsync(server);
-    await endHelper(server, delay(60_000, undefined, { ref: false }));
+    await endHelper(server, new Promise(() => {}));
     const text = await task.ended();
     assert.match(text, /^state: failed$/m);
     assert.match(text, /Error \[PROCESS_ERROR\]: The Windows job helper/);

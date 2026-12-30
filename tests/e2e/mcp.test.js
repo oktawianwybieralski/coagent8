@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { connect: connectStdio } = require('../helpers/stdio.cjs');
 const { readResult } = require('../helpers/result.cjs');
-const { awaitBeforeCallSettles } = require('../helpers/wait.cjs');
+const { HANG_LIMIT_MS, awaitBeforeCallSettles } = require('../helpers/wait.cjs');
 const { rowsOf } = require('../helpers/migration-case.cjs');
 const { setTimeout: delay } = require('node:timers/promises');
 
@@ -91,7 +91,7 @@ test('MCP stdio exposes unified schema; two fixture turns, public history, fallb
   assert.ok(progress.length);
   assert.ok(progress.every((n, i) => i === 0 || n > progress[i - 1]));
   c.proc.stdin.end();
-  await c.waitForExit(5000);
+  await c.waitForExit();
   assert.ok(c.getStderr().includes('running on stdio'));
 });
 test('MCP active EOF cancels CLI and writes terminal history before exit', async t => {
@@ -122,7 +122,7 @@ test('MCP active EOF cancels CLI and writes terminal history before exit', async
   const watchCapture = new AbortController();
   const waitForCapture = (async () => {
     while (!fs.existsSync(capture)) {
-      if (Date.now() - started > 30000) throw new Error('Fixture did not start');
+      if (Date.now() - started > HANG_LIMIT_MS) throw new Error('Fixture did not start');
       await delay(25, undefined, { signal: watchCapture.signal });
     }
   })();
@@ -133,7 +133,7 @@ test('MCP active EOF cancels CLI and writes terminal history before exit', async
     await waitForCapture.catch(() => {});
   }
   c.proc.stdin.end();
-  await c.waitForExit(20000);
+  await c.waitForExit();
   await activeRequest;
   const rows = rowsOf(dir);
   const { type, body } = rows.history_events.at(-1);

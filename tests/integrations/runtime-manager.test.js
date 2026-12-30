@@ -271,7 +271,7 @@ test('stable launcher runs in-process, preserves immutable getRuntimePath() for 
 
     // Close the v1 server cleanly -> its lease is released
     conn.proc.stdin.end();
-    await conn.waitForExit(5000);
+    await conn.waitForExit();
   } finally {
     await conn.cleanup();
   }
@@ -433,7 +433,7 @@ test('direct runtime lease waits for runtime lock, writes lease, and fails safel
     const status = readRuntimeStatus(home, 'current');
     assert.ok(status.activeLeases.some(lease => lease.pid === conn.proc.pid && lease.digest === digest));
     conn.proc.stdin.end();
-    await conn.waitForExit(5000);
+    await conn.waitForExit();
   } finally {
     await conn.cleanup();
   }
