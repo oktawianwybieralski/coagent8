@@ -139,7 +139,7 @@ export async function cancelTaskOfOtherServer(task: DelegationTask | StartingTas
     return ended ? nothingToCancel(taskHandle, { state: ended as TaskState })! : endNotStored(taskHandle);
   }
   if (ended === 'unreadable') {
-    return { cancelled: true, message: `Task '${taskHandle}' cancellation requested; its record cannot be read.` };
+    return { cancelled: true, message: `Task '${taskHandle}' cancellation requested, not confirmed: its record cannot be read.` };
   }
   if (ended) return observedTaskCancel(taskCancelled(taskHandle), taskHandle, ended);
   if (wasStarting && !readState(taskHandle, store)) {
