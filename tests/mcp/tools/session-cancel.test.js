@@ -475,12 +475,15 @@ for (const { status, cancelled, message, listed } of [
   { status: 'cancelled', cancelled: true, message: () => 'execution in this server cancelled\\.' },
   { status: 'completed', cancelled: false, message: task => `was not cancelled: ${task} ended as completed\\.` },
   { status: 'failed', cancelled: false, message: task => `was not cancelled: ${task} ended as failed\\.` },
+  // The task gave its session back, but its end was not seen within the wait.
+  { status: 'running', cancelled: true, message: () => 'no end was observed within the wait, .* read its task again shortly\\.' },
   // The task whose turn goes on is known already: it was between two turns when the cancel listed the tasks.
   { status: 'completed', cancelled: false, message: task => `was not cancelled: ${task} ended as completed\\.`, listed: true },
 ]) {
-  test(`a session cancel names a turn that another server took after the task of this one ended as ${status}${listed ? ', with its task listed' : ''} (#507)`, async t => {
+  test(`a session cancel names a turn that another server took while the task of this one is ${status}${listed ? ', with its task listed' : ''} (#507)`, async t => {
     const workspace = workspaceDir('taken');
-    const { sessionHandle, taskHandle, end } = await startTask(workspace, status, { hangs: true });
+    const timesOut = status === 'running';
+    const { sessionHandle, taskHandle, end } = await startTask(workspace, timesOut ? 'cancelled' : status, { hangs: true });
     const other = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
     const gone = new Promise(resolve => other.once('exit', resolve));
     t.after(() => {
@@ -490,9 +493,9 @@ for (const { status, cancelled, message, listed } of [
     await new Promise((resolve, reject) => other.once('spawn', resolve).once('error', reject));
     const foreign = listed && (await writeTaskRecord(workspace, sessionHandle, { serverPid: other.pid, serverIdentity: undefined }));
     setExecutionCanceller(async () => {
-      await end();
+      if (!timesOut) await end();
       editRecord(sessionHandle, record => Object.assign(record, { state: 'running', activePid: other.pid, turnToken: randomUUID() }));
-      return 'settled';
+      return timesOut ? 'timed_out' : 'settled';
     });
     try {
       const { structuredContent, content } = await handleSession({ action: 'cancel', session_handle: sessionHandle });
@@ -506,6 +509,7 @@ for (const { status, cancelled, message, listed } of [
       ]);
       assert.equal(storedRecord(sessionHandle).activePid, other.pid, 'its turn is not released');
     } finally {
+      if (timesOut) await end();
       composeExecutionCancellation();
     }
   });

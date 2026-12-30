@@ -653,10 +653,12 @@ export async function cancelSession(
   // 1. Cancel active execution in this process and wait for clean turn release
   const outcome = executionCanceller ? await executionCanceller(sanitized) : 'none';
   if (outcome === 'timed_out') {
+    const now = readRecord(sanitized);
     return {
       cancelled: true,
       message: `Session '${sanitized}' cancellation requested; no end was observed within the wait, so its processes may still be running.`,
       timedOut: true,
+      ...(now?.activePid && runsInOtherServer(now) ? { turnTakenBy: now.activePid } : {}),
     };
   }
 

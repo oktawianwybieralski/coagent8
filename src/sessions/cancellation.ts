@@ -95,7 +95,7 @@ export function observedCancel<T extends CancelResult>(
  */
 export const turnTakenNotice = ({ turnTakenBy }: CancelResult): string =>
   turnTakenBy
-    ? ` Another CoAgent8 server process (PID ${turnTakenBy}) has started a turn in the session since the stop in this server, which goes on.`
+    ? ` Another CoAgent8 server process (PID ${turnTakenBy}) has started a turn in the session since the cancel in this server, which goes on.`
     : '';
 
 /** The answer for a task that had ended before the cancel, while its record does not say so yet. */
