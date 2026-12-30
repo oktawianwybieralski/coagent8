@@ -49,7 +49,7 @@ import {
   writeFinalTask,
   writeTask,
 } from '../sessions/tasks.js';
-import type { DelegationTask } from '../sessions/task-record.js';
+import type { DelegationTask, FormattedTaskOutcome } from '../sessions/task-record.js';
 import type { RootTask } from '../sessions/root-record.js';
 import {
   bindRootTask,
@@ -793,7 +793,7 @@ export interface BackgroundTaskStart {
   /** Runs when the start fails before a turn begins, undoing `beforeLaunch` (#330). */
   rollbackLaunch?: (taskHandle: string) => Promise<void>;
   /** Formats the outcome the way the tool returns it. */
-  format: (outcome: TaskExecutionResult) => { text: string; isError: boolean };
+  format: (outcome: TaskExecutionResult) => FormattedTaskOutcome;
   options: Pick<TaskOptions, 'askConsent' | 'requireEnvelope' | 'warnings' | 'clock' | 'recordedSelection'>;
   /** Executes the role's operation under the task's budget, signal, and hooks. */
   run: (env: BackgroundTaskRunEnv) => Promise<TaskExecutionResult>;
@@ -848,7 +848,7 @@ export interface DelegationStart {
   /** Builds the prompt of a turn from messages sent while the task runs (#330). */
   messagePrompt?: (messages: readonly string[]) => string;
   /** Formats the outcome the way the tool returns it. */
-  format: (outcome: TaskExecutionResult) => { text: string; isError: boolean };
+  format: (outcome: TaskExecutionResult) => FormattedTaskOutcome;
   options: Pick<TaskOptions, 'askConsent' | 'requireEnvelope' | 'warnings' | 'clock' | 'recordedSelection'>;
 }
 
@@ -1130,9 +1130,14 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
       task = record;
       return inOrder(() => write(record));
     };
+    /**
+     * The record keeps the numbers beside the result text, not inside it. Absent ones are set too, so that
+     * those of a result stored before do not stay beside this one.
+     */
+    const resultFields = ({ text, isError, usage, cost }: FormattedTaskOutcome) => ({ result: { text, isError }, usage, cost });
     /** The result, kept for a crash before the release; a failure only delays it to the final record. */
-    const storeResult = async (result: DelegationTask['result']) => {
-      await store({ result }).catch(logUnstored);
+    const storeResult = async (formatted: FormattedTaskOutcome) => {
+      await store(resultFields(formatted)).catch(logUnstored);
     };
     /** The session as the task leaves it, or null: a failed read costs only what the session would have told. */
     const sessionAtEnd = (sessionHandle: string) => {
@@ -1148,7 +1153,9 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     /** Whether the final state was stored; a reader cannot learn the end when it was not. */
     let finalStored = false;
     /** Never rejects: a waiter must learn the end, also when it could not be stored. */
-    const finish = async (update: Pick<DelegationTask, 'state' | 'result' | 'sessionHandle' | 'review' | 'resumeAfter'>) => {
+    const finish = async (
+      update: Pick<DelegationTask, 'state' | 'result' | 'usage' | 'cost' | 'sessionHandle' | 'review' | 'resumeAfter'>,
+    ) => {
       if (!task) return;
       // A review's CLI session can belong to its copy of the change, which is gone.
       const session = start.role !== 'review' ? sessionAtEnd(update.sessionHandle) : null;
@@ -1271,6 +1278,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
         ...(metadata?.messages?.length ? { messages: [...metadata.messages] } : {}),
         ...(metadata?.continues ? { continues: metadata.continues } : {}),
         ...(turn.reasoningEffort ? { reasoningEffort: turn.reasoningEffort } : {}),
+        ...(turn.effort ? { turnEffort: turn.effort } : {}),
         ...(metadata?.outputPriceBelow !== undefined ? { outputPriceBelow: metadata.outputPriceBelow } : {}),
         ...(hasExplicitTimeout ? { requestedTimeoutMs: start.args.timeout_ms as number } : {}),
         timeoutMs: effectiveBudgetMs,
@@ -1343,7 +1351,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
         await finish({
           state,
           ...(resumeAfter ? { resumeAfter } : {}),
-          result: start.format(boundedOutcome),
+          ...resultFields(start.format(boundedOutcome)),
           sessionHandle: boundedOutcome.sessionHandle ?? task?.sessionHandle ?? '',
           ...(boundedOutcome.review ? { review: boundedOutcome.review } : {}),
         });
@@ -1357,7 +1365,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
         await closeInRoot();
         await finish({
           ...ended,
-          result: { text: `The ${roleLabel} failed: ${message}${undelivered.join('')}`, isError: true },
+          ...resultFields({ text: `The ${roleLabel} failed: ${message}${undelivered.join('')}`, isError: true }),
           sessionHandle: task?.sessionHandle ?? '',
         });
         return { error: err };

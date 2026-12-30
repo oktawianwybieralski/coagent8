@@ -3,7 +3,15 @@
  *
  * @packageDocumentation
  */
-import type { TaskExecutionResult, TaskRole, TimeoutBound } from '../contracts/index.js';
+import type { EstimatedCost, TaskExecutionResult, TaskRole, TimeoutBound, TokenUsage } from '../contracts/index.js';
+
+/** What the end of a turn gives a task record: the result it stores, and the numbers beside it. */
+export interface FormattedTaskOutcome {
+  text: string;
+  isError: boolean;
+  usage?: TokenUsage;
+  cost?: EstimatedCost;
+}
 
 /**
  * State of a task. `rate_limited` is final like `failed`: the turn stopped at the provider's limit
@@ -66,6 +74,12 @@ export interface DelegationTask {
   continuedByIdentity?: string;
   /** Explicit reasoning effort passed to the task, kept for continuations and seeds (#330). */
   reasoningEffort?: string;
+  /** Effort the first turn ran with, a configured default included; read for display, never to continue. */
+  turnEffort?: string;
+  /** Token counts of the turn whose result the task holds, when the CLI reported them. */
+  usage?: TokenUsage;
+  /** List-price estimate of `usage`, stored at the end when the price is known. */
+  cost?: EstimatedCost;
   /** The CLI's own session id when a `delegate` or `consult` task ended, so it can continue after the session record expired (#330). */
   nativeSessionId?: string;
   /**

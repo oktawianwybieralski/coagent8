@@ -15,6 +15,11 @@ export interface SessionRecord {
   model?: string;
   /** Reasoning effort of the last turn; a continuation reuses it with the session's model. */
   reasoningEffort?: string;
+  /**
+   * What the turn that last started runs, for display only. It counts while `turnToken` matches, so a turn
+   * that stored none is not shown with that of an earlier one.
+   */
+  turnRun?: { turnToken: string; model?: string; effort?: string };
   cliVersion?: string;
   safetyProfile?: string;
   /**

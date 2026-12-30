@@ -54,6 +54,7 @@ flowchart LR
 | src/security/, src/contracts/ | Answer/diagnostic redaction and shared event/error/result contracts |
 | src/storage/ | File leases, locks of the operating system, atomic writes, bounded file reads and the SQLite database |
 | src/diagnostics/ | Doctor and sanitized issue reports |
+| src/panel/ | The [live panel](#live-panel) of agents: reads stored records, shows them and changes nothing |
 | src/integrations/, extensions/vscode/ | Optional registration, backups/rollback, owned runtime and editor UI |
 
 ### Names define responsibility
@@ -87,6 +88,7 @@ and is enforced by automated verification (`tooling/scripts/check-dependencies.c
 | security/ | Credential/diagnostic redaction, including safe stream boundaries. No history store, provider selection or transport dependencies. |
 | contracts/ | Shared provider identity, errors, events and execution/catalog/policy contracts. No implementation or SDK imports; domain-local types stay with their owner. |
 | diagnostics/ | Readiness and sanitized issue evidence composed from domain services/adapters. No MCP envelopes or dependency back from execution to diagnostic presentation. |
+| panel/ | The live panel. Uses contracts, storage, security, workspace identity, sessions and, of configuration, paths.ts only; only index.ts imports it. |
 | integrations/, extensions/vscode/ | Optional installation, registrations and editor UI using shared configuration and runtime mechanisms. Core execution never imports client setup/UI. |
 
 Keep generated assets in generated/ and branding metadata in brand.ts;
@@ -1290,6 +1292,63 @@ Damage behind the header shows only when the page is read: opening does not chec
 the whole file. A directory that OneDrive or iCloud synchronizes is not refused (owner
 decision); the module does not detect it, so a warning is up to its callers.
 
+## Live panel
+
+`coagent8 top`, and a bare `coagent8` in a terminal, show the agents of the data directories (#243, owner plan
+2026-12-28). `src/panel/` reads the records and shows them. It cannot cancel anything.
+
+**Snapshot.** `PanelSnapshot` (`src/contracts/panel.ts`) has a `version`, raised when a field changes its meaning or
+goes away. It holds the data directories with their warnings, the roots with their tasks as trees, the tasks without a
+readable root and the synchronous turns that run. An entry has its kind and id, data directory, session, role,
+backend, model, effort, state, workspace, times, last progress line, usage and estimated cost; `null` means the
+records do not say, shown as `unavailable`. A root has its running time, limit, grace and calls. Stored texts are
+redacted and lose terminal sequences before they enter the snapshot.
+
+**Reading.** The database is opened as an inspection (read-only, no writer lock, no schema step, no migration), and as
+immutable when it has no `-wal` file. With one, the reader takes a place in the `-shm` index like any reader. Records
+are read again only when `PRAGMA data_version` changed; running times advance from memory. A missing, older, newer or
+damaged database gives a warning and no entries; a damaged record is left out and counted, and so is one with a field
+that holds another kind of value than the panel reads there.
+
+**Which server lives** is told from the process id in the record and the activity file of the server, never from a
+process list: nothing starts a program, except the one `mount` with which macOS opens a database. On Linux the
+process identity is compared too. Elsewhere a file from before the boot does not count, and within one boot a file
+that a killed server left counts while another process has its PID. A running task of a server that is gone is shown
+as `interrupted`, without storing that.
+
+**Records for the panel.** A turn's model and effort go into the session record with the write that takes the turn
+(`turnRun`, bound to the turn's token), so that keeping them adds no wait before the start, and for a task into the
+task record (`turnEffort`). When a task ends, its record keeps the token
+counts and the list-price estimate with its source (`usage`, `cost`), computed as the result text computes it. They
+are those of the result the record holds: a result without them removes those of an earlier one. Records without
+these fields show `unavailable`.
+
+**A task's present turn.** A later turn can use another session (a loop review), which only the root records
+(`sessionHandles`). Of the task's session and those, the one that runs a turn of the task's server with a `turnRun`
+bound to its token, the latest started if several, gives a running task its progress, backend, model and effort.
+Without one they come from the task record. The entry keeps the task's role, id and session, so its history is that
+of the first turn's session.
+
+**Data directories.** `--data-dir` names one, else `coagent8_DIR` does: a turn of an agent has it on a directory of
+the turn (#248), so that a panel started there reads nothing of the user. Of the registrations CoAgent8 writes, only
+those of the VS Code extension set it, for their server. Without either: `~/.coagent8`, and each default global storage of the
+extension in VS Code and VS Code Server (stable and Insiders) that has a database, looked for again at each refresh. A
+portable installation, another `--user-data-dir` or another editor needs `--data-dir`.
+
+**Scope.** Inside a Git work tree, or a recorded workspace, that workspace is shown; otherwise all. It is chosen once, at the first
+read: a later record does not narrow a view of all, which would take entries off the screen.
+`--root` shows one root wherever it works. A finished entry stays for 10 minutes, with `--all` for good; a parent of a
+shown entry is shown with it.
+
+**Views.** On a terminal the panel uses the alternate screen, writes each changed frame at once without clearing the
+screen in between (a terminal that does not keep up gets the latest frame later), and restores the terminal on quit,
+end or close of input, close of output, `SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGTERM`,
+`SIGBREAK` and uncaught errors; a signal ends it with 128 plus its usual number (`SIGBREAK` with 149). `--json`
+writes one snapshot per line when something other than the passing of time changed, and at least every 10 s, and ends
+when stdin closes, so that a program that shows the panel runs one process. `--once` prints one state and ends.
+Without a terminal (or with `TERM=dumb`) and without either option the command ends with exit code 2 and serves no
+MCP. The history of an entry comes from the history reader, 50 events per page.
+
 ## Processes and backend profiles
 
 No shell parses the command of a backend CLI or a check: processes use shell: false, and on Linux
@@ -1560,12 +1619,12 @@ Bare invocation and transport routing follow owner decision Option D
 (2026-10-13, Codex consultation `syn_sess_dbbaad3b7fd79cadbb8e15dc`):
 
 1. **Recognized commands and root flags** (`--help`, `--version`, `models`,
-   `doctor`, `session`, `setup`, `repair`, `status`, `cleanup`, `skills`, `mcp`):
+   `doctor`, `session`, `top`, `setup`, `repair`, `status`, `cleanup`, `skills`, `mcp`):
    Dispatched immediately, independent of stream or TTY state.
 2. **Zero arguments (bare `coagent8`)**:
    - When both `process.stdin.isTTY === true` and `process.stdout.isTTY === true`:
-     prints root help text to stdout and exits with code 0 (future: opens an
-     interactive terminal UI once accepted).
+     opens the [live panel](#live-panel); with `TERM=dumb` it prints the root
+     help and exits with code 0 (owner note 2026-11-27, #243).
    - When either `stdin` or `stdout` is non-TTY (redirected, piped or spawned by an
      MCP host): starts the legacy MCP stdio server.
 3. **Explicit `coagent8 mcp`**:
@@ -1584,7 +1643,7 @@ Bare invocation and transport routing follow owner decision Option D
 
 | Invocation | Stdin TTY | Stdout TTY | Dispatched action | Exit code |
 | --- | --- | --- | --- | --- |
-| `coagent8` (bare) | Yes | Yes | Print root help (future: open TUI) | 0 |
+| `coagent8` (bare) | Yes | Yes | Open the live panel; print root help with `TERM=dumb` | As `coagent8 top`; 0 for the help |
 | `coagent8` (bare) | No | Yes | Start legacy MCP stdio server | 0 (clean shutdown) |
 | `coagent8` (bare) | Yes | No | Start legacy MCP stdio server | 0 (clean shutdown) |
 | `coagent8` (bare) | No | No | Start legacy MCP stdio server | 0 (clean shutdown) |
@@ -1600,7 +1659,8 @@ Root dispatch enforces strict isolation to prevent unnecessary initialization ov
   entry imports the server (`stdio-server.ts`) and the diagnostic and session commands statically.
 - `coagent8 mcp` loads the MCP transport and execution pipeline, but never loads the
   optional setup bundle.
-- Information commands (`models`, `doctor`, `session`) do not load `setup.cjs` or start the MCP server.
+- Information commands (`models`, `doctor`, `session`, `top`) do not load `setup.cjs` or start the MCP server.
+- The panel is part of `index.cjs`; its modules are evaluated only when a call opens it.
 - Management commands (`setup`, `repair`, `status`, `cleanup`, `skills`, `runtime` and `data`) lazily load
   `setup.cjs` on first dispatch, through the literal `require('./setup.cjs')`.
 - The build parses both emitted bundles and fails when one requires anything but
@@ -1661,6 +1721,8 @@ Argument parsing rules:
   `--limit` (1 to 100, default 20). Rejects invalid handles or unknown cursors with
   errors matching MCP `session`. Default output is human text; `--json` emits paginated
   turn records.
+- `coagent8 top [--root <handle>] [--all] [--data-dir <dir>] [--json] [--once]`:
+  The [live panel](#live-panel). `--json` emits snapshots as lines of JSON.
 
 #### Management and integration commands
 

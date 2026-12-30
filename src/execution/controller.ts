@@ -120,6 +120,8 @@ export interface TurnStart {
   model: string | null;
   /** Explicit reasoning effort passed by the caller or kept by the session (#330). */
   reasoningEffort?: string;
+  /** The effort the turn runs with, an explicit or a default one, when it is known. */
+  effort?: string;
 }
 
 export interface TaskOptions {
@@ -530,6 +532,11 @@ async function executeTaskInternal(
         sessionContext,
         roleProfile(options.role ?? 'consult'),
         options.role,
+        // A turn of a sync call has no other record of these while it runs.
+        {
+          ...(model ? { model } : {}),
+          ...(prepared.effectiveReasoningEffort ? { effort: prepared.effectiveReasoningEffort } : {}),
+        },
       );
       if (!acquired.session) throw new ToolError('SESSION_BUSY', acquired.error ?? 'Session is busy executing another turn.');
     } catch (err) {
@@ -728,6 +735,7 @@ async function executeTaskInternal(
           backend: backend.id,
           model: model ?? null,
           ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(prepared.effectiveReasoningEffort ? { effort: prepared.effectiveReasoningEffort } : {}),
         });
         backendRan = true;
         const runAdapter = () =>
