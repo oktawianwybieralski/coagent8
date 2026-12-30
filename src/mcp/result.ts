@@ -24,9 +24,11 @@ import type {
   ReviewVerdict,
   TimeoutBound,
   WorkspaceChanges,
+  EstimatedCost,
 } from '../contracts/execution.js';
 import type { ProjectProfileSummary } from '../contracts/project-profile.js';
 import type { TokenUsage } from '../contracts/conversation.js';
+import { formatUsd } from '../contracts/format.js';
 import { redactDiagnostic, redactCredentialFormats } from '../security/redaction.js';
 import { GITHUB_BUG_REPORT_TEMPLATE_URL } from '../diagnostics/issue.js';
 import { stripAnsi } from '../execution/cli-output.js';
@@ -211,16 +213,19 @@ export function formatUsage(usage: TokenUsage | undefined, price: ListPrice | un
   if (usage.outputTokens !== undefined)
     parts.push(`${n(usage.outputTokens)} output${usage.reasoningTokens ? ` (${n(usage.reasoningTokens)} reasoning)` : ''}`);
   let line = `Usage${usage.incomplete ? ' (incomplete, the CLI did not report all of it)' : ''}: ${parts.join(' - ')} tokens`;
-  const cost = listPriceEquivalent(usage, price);
-  if (cost !== undefined && price) line += ` - list price ~${formatUsd(cost)} USD (${price.source})`;
+  const cost = estimatedCost(usage, price);
+  if (cost) line += ` - list price ~${formatUsd(cost.usd)} USD (${cost.source})`;
   return line;
 }
 
-/** Cents from 1 USD up; two significant digits below, down to a millionth of a dollar. */
-function formatUsd(amount: number): string {
-  if (amount >= 1) return amount.toFixed(2);
-  if (amount < 0.000001) return amount === 0 ? '0' : '<0.000001';
-  return String(Number(amount.toFixed(Math.min(6, 1 - Math.floor(Math.log10(amount))))));
+/**
+ * A turn's list-price equivalent as a number with the list it came from, or undefined when
+ * {@link formatUsage} shows no amount.
+ */
+export function estimatedCost(usage: TokenUsage | undefined, price: ListPrice | undefined): EstimatedCost | undefined {
+  if (!usage || !price) return undefined;
+  const usd = listPriceEquivalent(usage, price);
+  return usd === undefined ? undefined : { usd, source: price.source };
 }
 
 /** USD at list price, or undefined when a needed count or price is unknown. */

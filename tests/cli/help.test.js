@@ -12,6 +12,7 @@ const COMMANDS = [
   'doctor',
   'session',
   'wait',
+  'top',
   'issue',
   'setup',
   'repair',

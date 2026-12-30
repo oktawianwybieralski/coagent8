@@ -33,6 +33,8 @@ import { resolveWorkspacePath } from '../../workspace/workspace.js';
 import { ToolError } from '../../contracts/index.js';
 import { DEFAULT_ROOT_LIMITS } from '../../contracts/execution.js';
 import { redactDiagnostic } from '../../security/redaction.js';
+import { formatDuration } from '../../contracts/format.js';
+import { progressEvent, publicLine, type ProgressEvent } from '../../sessions/history/progress-line.js';
 import {
   activeContinuationOf,
   finishedTaskText,
@@ -226,13 +228,6 @@ const PROGRESS_LISTED_FILES = 30;
 
 type Unavailable = 'unavailable';
 
-/** One history event in a task's progress. */
-export interface ProgressEvent {
-  at: string;
-  type: PaginatedHistoryEvent['type'];
-  text: string;
-}
-
 /** What a task has done so far, read from its record, its session history and its workspace. */
 export interface TaskProgress {
   /** Since the start, to the end of a finished task. */
@@ -261,14 +256,6 @@ export interface TaskProgress {
     | Unavailable;
 }
 
-/** History-derived text for public output: redacted like every diagnostic, on one line. */
-function publicLine(text: string, max: number): string {
-  const flat = redactDiagnostic(text, 16 * 1024)
-    .replace(/\s+/g, ' ')
-    .trim();
-  return flat.length <= max ? flat : `${flat.slice(0, max)}...`;
-}
-
 /**
  * The end of a whole message for public output. The complete message is redacted first, so a cut
  * never removes the context redaction needs to recognize a value.
@@ -278,32 +265,6 @@ function publicTail(text: string): string {
   // input could still cut the end. The history already bounds a message to 1 MiB.
   const flat = redactDiagnostic(text, Number.POSITIVE_INFINITY).replace(/\s+/g, ' ').trim();
   return flat.length <= PROGRESS_TEXT_CHARS ? flat : `...${flat.slice(-PROGRESS_TEXT_CHARS)}`;
-}
-
-function progressEvent(e: PaginatedHistoryEvent): ProgressEvent {
-  const text = (() => {
-    switch (e.type) {
-      case 'tool_started':
-        return `tool started: ${publicLine(e.name, 128)}`;
-      case 'tool_finished':
-        return `tool finished: ${publicLine(e.name, 128)} (${e.success ? 'ok' : e.reason ? `error: ${publicLine(e.reason, 200)}` : 'error'})`;
-      case 'status':
-        return `status: ${publicLine(e.message, 200)}`;
-      case 'warning':
-        return `warning: ${publicLine(e.message, 200)}`;
-      case 'error':
-        return `error ${e.error.code}: ${publicLine(e.error.message, 200)}`;
-      case 'turn_started':
-        return 'turn started';
-      case 'turn_finished':
-        return `turn finished: ${e.status}`;
-      case 'user_message':
-        return `user message (${e.fragment?.totalBytes ?? Buffer.byteLength(e.text)} bytes)`;
-      default:
-        return `assistant message (${e.fragment?.totalBytes ?? Buffer.byteLength(e.text)} bytes)`;
-    }
-  })();
-  return { at: e.timestamp, type: e.type, text };
 }
 
 /** The latest events of a session, oldest first, read backwards for a bounded number of pages. */
@@ -397,15 +358,6 @@ async function taskProgress(task: DelegationTask, now = Date.now()): Promise<Tas
     }
   }
   return progress;
-}
-
-/** A duration as hours, minutes and seconds. */
-function formatDuration(ms: number): string {
-  const seconds = Math.floor(ms / 1000);
-  const h = Math.floor(seconds / 3600),
-    m = Math.floor((seconds % 3600) / 60),
-    s = seconds % 60;
-  return h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`;
 }
 
 /** Time of day of an ISO timestamp, in UTC. */

@@ -130,6 +130,7 @@ test('S6 owner mapping: accurately categorizes all layers', () => {
   assert.equal(getOwner('src/mcp/server.ts'), 'mcp');
   assert.equal(getOwner('src/integrations/setup.ts'), 'integrations');
   assert.equal(getOwner('src/index.ts'), 'root');
+  assert.equal(getOwner('src/panel/view.ts'), 'panel');
   assert.equal(getOwner('src/brand.ts'), 'brand');
   assert.equal(getOwner('src/constants.ts'), 'unknown');
   assert.equal(getOwner('src/unassigned.ts'), 'unknown');
@@ -186,6 +187,32 @@ test('S6 fixtures: detects forbidden architectural boundary edges', () => {
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('S6 fixtures: the panel reads stored records only, and only the CLI entry imports it', t => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-panel-boundary-test-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const sources = {
+    'src/execution/run.ts': 'export const run = true;\n',
+    'src/config.ts': 'export const config = true;\n',
+    'src/paths.ts': 'export const dir = true;\n',
+    'src/panel/view.ts': 'export const view = true;\n',
+    'src/panel/runs.ts': "export { run } from '../execution/run.js';\n",
+    'src/panel/configured.ts': "export { config } from '../config.js';\n",
+    'src/panel/placed.ts': "export { dir } from '../paths.js';\n",
+    'src/sessions/shows.ts': "export { view } from '../panel/view.js';\n",
+    'src/index.ts': "export { view } from './panel/view.js';\n",
+  };
+  for (const [file, content] of Object.entries(sources)) {
+    fs.mkdirSync(path.dirname(path.join(tmpDir, file)), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, file), content);
+  }
+  const { violations } = checkDependencies({ rootDir: tmpDir, files: Object.keys(sources) });
+  assert.deepEqual([...new Set(violations.map(violation => violation.from))].sort(), [
+    'src/panel/configured.ts',
+    'src/panel/runs.ts',
+    'src/sessions/shows.ts',
+  ]);
 });
 
 test('S6 fixtures: detects runtime dependency cycles', () => {

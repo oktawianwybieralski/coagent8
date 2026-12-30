@@ -62,6 +62,7 @@ function getOwner(filePath) {
   if (p.startsWith('diagnostics/')) return 'diagnostics';
   if (p.startsWith('mcp/')) return 'mcp';
   if (p.startsWith('integrations/')) return 'integrations';
+  if (p.startsWith('panel/')) return 'panel';
   if (p.startsWith('generated/')) return 'generated';
   if (p === 'brand.ts') return 'brand';
   if (p === 'index.ts') return 'root';
@@ -222,6 +223,23 @@ const BOUNDARY_RULES = [
     from: 'diagnostics',
     forbidden: ['mcp', 'integrations', 'sessions', 'review', 'root', 'extensions'],
     reason: 'diagnostics/ composes domain services for doctor and issue reports; it must not depend on MCP presentation.',
+  },
+  {
+    from: 'panel',
+    forbidden: [
+      'review',
+      'models',
+      'backends',
+      'execution',
+      'execution/runtime',
+      'diagnostics',
+      'mcp',
+      'integrations',
+      'generated',
+      'root',
+      'extensions',
+    ],
+    reason: 'panel/ only reads what agents stored and shows it; it must not import execution, models, backends, transport or setup.',
   },
   {
     from: '*',
@@ -505,6 +523,11 @@ function verifyBoundaries(edges, options = {}) {
     if (toOwner === 'mcp' && from !== 'src/index.ts') return 'mcp/ is the transport edge; no application/domain module may depend on it.';
     if (toOwner === 'integrations' && from !== 'src/index.ts')
       return 'integrations/ owns optional setup and registrations; core server/domain modules must not depend on it.';
+    if (toOwner === 'panel' && from !== 'src/index.ts')
+      return 'panel/ is a view of its own; no application/domain module may depend on it.';
+    // Of the configuration the panel needs the data directory only.
+    if (fromOwner === 'panel' && toOwner === 'config' && to !== 'src/paths.ts')
+      return 'panel/ takes the data directory from paths.ts and loads no configuration.';
     return undefined;
   }
 
