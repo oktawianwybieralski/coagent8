@@ -10,7 +10,7 @@ import { openDatabaseStore } from './database-store.js';
 import { isRootHandle } from './identity.js';
 import type { StateStore } from './record-store.js';
 import type { RootTask } from './root-record.js';
-import { cancelRoot, isRootTaskServerAlive, readRoot, requestTaskCancel } from './roots.js';
+import { cancelRoot, findStartingTask, isRootTaskServerAlive, readRoot, requestTaskCancel, type StartingTask } from './roots.js';
 import { state } from './state.js';
 import type { DelegationTask, TaskState } from './task-record.js';
 import { readTask, readTaskState } from './tasks.js';
@@ -24,6 +24,10 @@ export interface CancelResult {
   /** False when nothing was cancelled; true also when the cancel was requested and no end was observed. */
   cancelled: boolean;
   message: string;
+  /** How a task stands that has no record to read a state from (#507). */
+  state?: 'starting' | 'not_started';
+  /** The other server process that took the session's turn after the stop in this one; `message` does not tell of it (#507). */
+  turnTakenBy?: number;
 }
 
 /** Where the records are, and what bounds the wait for the end. */
@@ -47,6 +51,18 @@ async function lookUntil<T>(look: () => T | undefined, { waitMs = CANCEL_SETTLE_
 
 const readState = (taskHandle: string, store: StateStore) => readTaskState(taskHandle, () => store.tasks.read(taskHandle));
 
+/**
+ * The record of a task, or its reservation while a live server starts it.
+ * @param store - An open state to search instead of that of this process's data directory.
+ * @returns Null when there is neither.
+ * @throws What {@link readTask} and {@link findStartingTask} throw.
+ */
+export function findTaskToCancel(taskHandle: string, store?: StateStore): DelegationTask | StartingTask | null {
+  const recorded = () => readTask(taskHandle, store && (() => store.tasks.read(taskHandle)));
+  // A start gets its record before it leaves the root, so one in neither look can have got it between them.
+  return recorded() ?? findStartingTask(taskHandle, store) ?? recorded();
+}
+
 /** Why there is nothing to cancel in a task, or undefined for one that runs. */
 export function nothingToCancel(taskHandle: string, task: Pick<DelegationTask, 'state'> | null): CancelResult | undefined {
   if (!task) return { cancelled: false, message: `Task '${taskHandle}' not found.` };
@@ -58,6 +74,13 @@ export function nothingToCancel(taskHandle: string, task: Pick<DelegationTask, '
 export const taskCancelled = (taskHandle: string): CancelResult => ({
   cancelled: true,
   message: `Task '${taskHandle}' execution cancelled and final state stored.`,
+});
+
+/** The answer for a task whose start ended without a turn, as every start does that a cancel reached (#507). */
+export const startEnded = (taskHandle: string): CancelResult => ({
+  cancelled: true,
+  message: `Task '${taskHandle}' did not start: its start ended before the first turn, so it has no record.`,
+  state: 'not_started',
 });
 
 /**
@@ -78,6 +101,15 @@ export function observedCancel<T extends CancelResult>(
   return { cancelled: false, message: `${subject} was not cancelled: ${ends}.` };
 }
 
+/**
+ * What to add to the final message of a cancel: the turn that goes on in another server, or nothing. It is separate,
+ * because {@link observedCancel} and {@link observedTaskCancel} can replace the message.
+ */
+export const turnTakenNotice = ({ turnTakenBy }: CancelResult): string =>
+  turnTakenBy
+    ? ` Another CoAgent8 server process (PID ${turnTakenBy}) has started a turn in the session since the cancel in this server, which goes on.`
+    : '';
+
 /** The answer for a task that had ended before the cancel, while its record does not say so yet. */
 const endNotStored = (taskHandle: string): CancelResult => ({
   cancelled: false,
@@ -95,35 +127,71 @@ export function observedTaskCancel(result: CancelResult, taskHandle: string, sta
   return observedCancel(reached, `Task '${taskHandle}'`, [{ taskHandle, state }]);
 }
 
+/** Stores the request in the root; a root that is gone, also since the caller saw it, holds no task (#507). */
+async function requestInRoot(rootHandle: string, task: DelegationTask | StartingTask, store: StateStore) {
+  try {
+    return await requestTaskCancel(rootHandle, task, store);
+  } catch (err) {
+    if (err instanceof ToolError && err.code === 'SESSION_INVALID') return 'missing';
+    throw err;
+  }
+}
+
 /**
- * Asks the live server that runs a task to cancel it, and waits for the end.
- * @param task - Its record, `running`, of another process.
- * @returns What was observed. A server of a version without such requests does not answer one.
+ * Asks the live server that runs or starts a task to cancel it, and waits for the end.
+ * @param task - Its record, `running`, of another process, or its reservation there.
+ * @returns What was observed. A server of a version without such requests does not answer one. `not_started` follows
+ * the end of the reservation; the continuation claim and the `request_id` can be held for a moment after it.
  * @throws `SESSION_BUSY` when no root record holds the running task, so that its server cannot be asked; and
- * what a damaged root or the store throws.
+ * what a damaged root, a damaged record of a task that no root holds, or the store throws.
  */
-export async function cancelTaskOfOtherServer(task: DelegationTask, options: CancelOptions = {}): Promise<CancelResult> {
+export async function cancelTaskOfOtherServer(task: DelegationTask | StartingTask, options: CancelOptions = {}): Promise<CancelResult> {
   const { store = state() } = options;
   const { taskHandle, rootHandle, serverPid } = task;
-  const held = rootHandle !== undefined && readRoot(rootHandle, store) !== null;
-  const request = held ? await requestTaskCancel(rootHandle, task, store) : 'missing';
+  const wasStarting = 'starting' in task;
+  const request = rootHandle === undefined ? 'missing' : await requestInRoot(rootHandle, task, store);
   if (request === 'missing') {
+    // The caller's look is older than that at the root: the task can have got its record, and ended, since.
+    const recorded = readTask(taskHandle, () => store.tasks.read(taskHandle));
+    // A start that ended leaves its root.
+    if (wasStarting && !recorded) return startEnded(taskHandle);
+    const nothing = recorded && nothingToCancel(taskHandle, recorded);
+    if (nothing) return nothing;
     throw new ToolError(
       'SESSION_BUSY',
       `Cannot cancel task '${taskHandle}': actively running in another CoAgent8 server process (PID ${serverPid}), and no root record holds it, through which that server is asked. Cancel it in the client that started it.`,
     );
   }
-  const ended = await lookUntil(() => {
-    const now = readState(taskHandle, store);
-    return now === 'running' ? undefined : (now ?? 'unreadable');
-  }, options);
+  const isRequestHeld = () =>
+    readRoot(rootHandle!, store)?.tasks.some(entry => entry.taskHandle === taskHandle && entry.cancelRequestedAt && !entry.endedAt);
+  /** The state the task ended in, or undefined while it runs or starts. */
+  const endNow = () => {
+    let now: TaskState | 'unreadable' | 'not_started' | undefined = readState(taskHandle, store);
+    if (!now) {
+      if (!wasStarting) return 'unreadable';
+      if (isRequestHeld()) return undefined;
+      // A record is written before its task leaves the root, so one still missing now was never written.
+      now = readState(taskHandle, store) ?? 'not_started';
+    }
+    return now === 'running' ? undefined : now;
+  };
+  // A start can have ended since the last look of the wait.
+  const ended = (await lookUntil(endNow, options)) ?? (wasStarting ? endNow() : undefined);
+  if (ended === 'not_started') return startEnded(taskHandle);
   if (request === 'ended') {
     return ended ? nothingToCancel(taskHandle, { state: ended as TaskState })! : endNotStored(taskHandle);
   }
   if (ended === 'unreadable') {
-    return { cancelled: true, message: `Task '${taskHandle}' cancellation requested; its record cannot be read.` };
+    return { cancelled: true, message: `Task '${taskHandle}' cancellation requested, not confirmed: its record cannot be read.` };
   }
   if (ended) return observedTaskCancel(taskCancelled(taskHandle), taskHandle, ended);
+  if (wasStarting && !readState(taskHandle, store)) {
+    return {
+      cancelled: true,
+      message: `Task '${taskHandle}' cancellation requested, not confirmed: the CoAgent8 server that starts it (PID ${serverPid}) has not ended the start within the wait. Read its root ${rootHandle} again shortly; cancelling that root, with all its tasks, also reaches a server of an older version, which ignores the request.`,
+      state: 'starting',
+    };
+  }
   return {
     cancelled: true,
     message: `Task '${taskHandle}' cancellation requested, not confirmed: the CoAgent8 server that runs it (PID ${serverPid}) stored no end within the wait. The task may still be stopping, or that server is of an older version that ignores the request. Read the task again shortly; cancelling its root ${rootHandle}, with all its tasks, also reaches an older server.`,
@@ -203,7 +271,7 @@ export function rootCancelMessage(rootHandle: string, { ended, running, interrup
 
 /** A cancel by handle in a named data directory, as it was observed. */
 export type StoredCancel =
-  | ({ taskHandle: string; state?: TaskState | 'unreadable' } & CancelResult)
+  | ({ taskHandle: string; state?: TaskState | 'unreadable' | CancelResult['state'] } & Omit<CancelResult, 'state'>)
   | ({ rootHandle: string } & CancelResult & Pick<RootCancellation, 'ended' | 'running' | 'interrupted'>);
 
 /**
@@ -220,8 +288,9 @@ export async function cancelInDataDir(dataDir: string, handle: string, options: 
       const { ended, running, interrupted } = reached;
       return { rootHandle: handle, cancelled: true, ended, running, interrupted, message: rootCancelMessage(handle, reached) };
     }
-    const task = readTask(handle, () => store.tasks.read(handle));
-    const result = nothingToCancel(handle, task) ?? (await cancelTaskOfOtherServer(task!, { ...options, store }));
+    const live = findTaskToCancel(handle, store);
+    const nothing = live && 'starting' in live ? undefined : nothingToCancel(handle, live);
+    const result = nothing ?? (await cancelTaskOfOtherServer(live!, { ...options, store }));
     const now = readState(handle, store);
     return { taskHandle: handle, ...observedTaskCancel(result, handle, now), ...(now ? { state: now } : {}) };
   } finally {

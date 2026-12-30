@@ -15,7 +15,7 @@ import {
   observeTaskChanges,
   type ProgressChange,
 } from '../../execution/delegation.js';
-import { observedCancel, observedTaskCancel, rootCancelMessage } from '../../sessions/cancellation.js';
+import { observedCancel, observedTaskCancel, rootCancelMessage, turnTakenNotice } from '../../sessions/cancellation.js';
 import { CANONICAL_TOOL_NAMES } from '../constants.js';
 import { WORKSPACE_PARAMETER } from '../schema.js';
 import {
@@ -519,16 +519,18 @@ export async function handleCancelSession(args: {
   if (args.task_handle) {
     const taskHandle = args.task_handle;
     const requested = await cancelTaskHandle(taskHandle, workspace);
-    const state = readTaskState(taskHandle);
-    const result = observedTaskCancel(requested, taskHandle, state);
+    const recorded = readTaskState(taskHandle);
+    const result = observedTaskCancel(requested, taskHandle, recorded);
+    const state = recorded ?? result.state;
+    const message = result.message + turnTakenNotice(requested);
     return {
-      content: [{ type: 'text' as const, text: `> CoAgent8: ${result.message}${state ? `\nState: ${state}` : ''}` }],
+      content: [{ type: 'text' as const, text: `> CoAgent8: ${message}${state ? `\nState: ${state}` : ''}` }],
       structuredContent: {
         schemaVersion: 1,
         taskHandle,
         cancelled: result.cancelled,
         ...(state ? { state } : {}),
-        message: result.message,
+        message,
       },
     };
   }
@@ -553,15 +555,19 @@ export async function handleCancelSession(args: {
   // The end can be stored just after the look at the delegation: the state read last decides.
   const ownState = tasks.find(task => task.taskHandle === own)?.state;
   const isPending = settled === 'pending' && (ownState === 'running' || ownState === 'unreadable');
-  // Without a readable session only the end of its delegation tells that of the turn.
-  const hasTurnEnded = !requested.timedOut || (state ? state !== 'running' : Boolean(own) && !isPending);
+  // Without a readable session, or with a turn of another server in it, only the end of its delegation tells that of
+  // the turn.
+  const hasTurnEnded = !requested.timedOut || (state && !requested.turnTakenBy ? state !== 'running' : Boolean(own) && !isPending);
   if (requested.timedOut && hasTurnEnded) {
     requested.message = `Session '${sessionHandle}' ${isPending ? 'cancellation requested' : 'execution cancelled'}.`;
   }
-  const result = hasTurnEnded ? observedCancel(requested, `Session '${sessionHandle}'`, tasks) : requested;
+  // With a turn of another server only the task of this one was stopped: the others tell nothing about the cancel.
+  const stopped = requested.turnTakenBy ? tasks.filter(task => task.taskHandle === own) : tasks;
+  const result = hasTurnEnded ? observedCancel(requested, `Session '${sessionHandle}'`, stopped) : requested;
   if (isPending) result.message += ' The delegation has not stored its final state yet; read its task again shortly.';
   if (settled === 'unstored')
     result.message += ' The delegation ended, but its final state could not be stored: check the work tree with git status.';
+  result.message += turnTakenNotice(requested);
   const lines = [`> CoAgent8: ${result.message}`];
   if (state) lines.push(`Session state: ${state}`);
   lines.push(...tasks.map(task => `- ${task.taskHandle}: ${task.state}`));
