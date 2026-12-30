@@ -2811,7 +2811,9 @@ One function words every such message (`jobHelperProblem`): an antivirus program
 or blocked the file, and the way to get it back, which depends on where the bundle that lacks it lies.
 `setup` and `repair` judge the helper beside the runtime copy they selected, not the one beside
 their own package, and by the digest that copy's bundle carries: a kept copy can be another build,
-and the VS Code extension's own code embeds no digest. Without a usable helper every result carries
+and the VS Code extension's own code embeds no digest. For a pinned copy of another build the
+message says to restore the file, or to unpin and repair with a newer version: repair keeps a
+pinned copy, and without the pin one that is not older than its package. Without a usable helper every result carries
 `jobHelperWarning` with that message. Registrations and skills are written all the same. The CLI
 prints the warning, `repair` exits with code 1 and `setup` keeps its exit code; the extension shows
 it in the notice about the chats it added or updated.

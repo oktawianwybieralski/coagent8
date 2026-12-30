@@ -680,6 +680,7 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
     let candidateVersion = options.version ?? extractRuntimeVersion(options.runtimeSource) ?? BRAND.SERVER_VERSION;
     let pointerMessage: string | undefined;
     let selectedRuntime: string | undefined;
+    let pinnedOver: RuntimeNamespace | undefined;
     const cleanupWarnings: string[] = [];
     const pending = (client: SetupClient): SetupStatus => ({
       client,
@@ -746,6 +747,7 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
         throw new Error(redactDiagnostic([reason, ...changed, ...notReplaced].join(' '), 1024), { cause: error });
       });
       selectedRuntime = installed.runtimePath;
+      if (installed.action === 'pinned-blocked') pinnedOver = installed.namespace;
       if (installed.action === 'kept-incumbent' || installed.action === 'downgrade-blocked' || installed.action === 'pinned-blocked') {
         pointerMessage = installed.message;
       }
@@ -786,7 +788,7 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
         }
       }
       if (process.platform === 'win32' && selectedRuntime && !hasUsableJobHelper(selectedRuntime)) {
-        const problem = jobHelperProblem(undefined, path.dirname(selectedRuntime));
+        const problem = jobHelperProblem(undefined, path.dirname(selectedRuntime), pinnedOver);
         for (const result of results) {
           result.jobHelperWarning = `${problem} Until it is back, consult, review and delegate refuse to run.`;
         }

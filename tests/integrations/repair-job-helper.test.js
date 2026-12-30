@@ -3,7 +3,7 @@
 // a temporary home, so that no installed helper, runtime or client registration is touched.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { execFileSync, spawnSync } = require('node:child_process');
+const { execFileSync, spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -73,6 +73,8 @@ function installation() {
   const registration = path.join(home, '.claude.json');
   return {
     run,
+    runtime: (...args) => spawnSync(process.execPath, [source, 'runtime', ...args], { cwd, env, encoding: 'utf8', windowsHide: true }),
+    digest,
     source,
     sourceHelper: path.join(pkg, 'dist', HELPER),
     runtimeBundle: path.join(runtime, 'index.cjs'),
@@ -135,6 +137,78 @@ test('a package without the helper is no failure while the selected runtime copy
   const result = install.run(install.source, 'repair');
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stderr, WARNING);
+});
+
+/** Pins the installed copy under an older version label and makes the package another build. */
+function pinAgainstAnotherBuild(install) {
+  const pinned = install.runtime('pin', install.digest, '--version=0.0.1');
+  assert.equal(pinned.status, 0, pinned.stderr);
+  fs.appendFileSync(install.source, '\n// another build\n');
+}
+
+test('a pinned copy without a helper is named as pinned, and unpin then repair gets past it', { skip }, () => {
+  const install = installation();
+  pinAgainstAnotherBuild(install);
+  fs.rmSync(install.runtimeHelper);
+
+  const kept = install.run(install.source, 'repair');
+  assert.equal(kept.status, 1, kept.stderr);
+  assert.match(kept.stderr, WARNING);
+  assert.match(
+    kept.stderr,
+    /This runtime copy is pinned.*restore the file.*`npx -y coagent8 runtime unpin`, then `npx -y coagent8 repair`/,
+  );
+  assert.doesNotMatch(kept.stderr, /npm install -g/);
+  assert.equal(fs.existsSync(install.runtimeHelper), false);
+
+  const unpinned = install.runtime('unpin');
+  assert.equal(unpinned.status, 0, unpinned.stderr);
+  const repaired = install.run(install.source, 'repair');
+  assert.equal(repaired.status, 0, repaired.stderr);
+  assert.doesNotMatch(repaired.stderr, WARNING);
+});
+
+test('a pinned copy of another build with a good helper of its own is no failure', { skip }, () => {
+  const install = installation();
+  pinAgainstAnotherBuild(install);
+  fs.rmSync(install.sourceHelper);
+  const result = install.run(install.source, 'repair');
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, WARNING);
+});
+
+/** Holds a file as a running program does: others can read it, but not write, rename or delete it. */
+async function holdForReading(file) {
+  const script =
+    "$held = [IO.File]::Open($env:LOCK_FILE, 'Open', 'Read', 'Read'); [Console]::Out.WriteLine('READY'); $null = [Console]::In.ReadLine(); $held.Close()";
+  const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+    windowsHide: true,
+    env: { ...process.env, LOCK_FILE: file },
+  });
+  const exited = new Promise(resolve => child.once('close', resolve));
+  await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => reject(new Error(`The lock holder ended early (${code}).`)));
+    child.stdout.once('data', resolve);
+  });
+  return async () => {
+    child.stdin.end('\n');
+    await exited;
+  };
+}
+
+test('a good helper that is locked and cannot be replaced is no failure', { skip }, async () => {
+  const install = installation();
+  const release = await holdForReading(install.runtimeHelper);
+  try {
+    assert.throws(() => fs.rmSync(install.runtimeHelper), /EPERM|EBUSY/, 'the helper is locked');
+    const result = install.run(install.source, 'repair');
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stderr, WARNING);
+  } finally {
+    await release();
+  }
 });
 
 test('setup with a missing helper warns, keeps its registrations and keeps its exit code', { skip }, () => {
