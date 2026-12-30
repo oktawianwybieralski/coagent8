@@ -52,6 +52,7 @@ import {
   type GitScopeInfo,
 } from '../workspace/git.js';
 import { canonicalPath } from '../workspace/identity.js';
+import { unquotedPathBytes } from '../workspace/quoted-path.js';
 import type { BackendReadContext } from '../contracts/execution.js';
 import { ToolError } from '../contracts/error.js';
 import { redactDiagnostic } from '../security/redaction.js';
@@ -158,7 +159,7 @@ async function partitionAttributeDirs(
     assertNotExpired(context?.abortSignal, context, 'Snapshot check');
     await Promise.all(
       dirs.slice(i, i + LSTAT_CONCURRENCY).map(async dir => {
-        const bytes = gitPathBytes(dir);
+        const bytes = unquotedPathBytes(dir);
         // Node lengthens long Windows paths only when they are strings; a name there is always Unicode.
         const file =
           process.platform === 'win32'
@@ -173,18 +174,6 @@ async function partitionAttributeDirs(
     );
   }
   return { free, holding, unreadable };
-}
-
-/** The bytes of a path Git printed without `-z`: quoted with C escapes when it is not plain ASCII. */
-function gitPathBytes(printed: string): Buffer {
-  if (!printed.startsWith('"')) return Buffer.from(printed);
-  const escapes: Record<string, string> = { a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r' };
-  const raw = printed
-    .slice(1, -1)
-    .replace(/\\([0-7]{3}|.)/g, (_, code: string) =>
-      code.length === 3 ? String.fromCharCode(parseInt(code, 8)) : (escapes[code] ?? code),
-    );
-  return Buffer.from(raw, 'latin1');
 }
 
 /**

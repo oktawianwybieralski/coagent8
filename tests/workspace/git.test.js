@@ -15,6 +15,7 @@ const {
   reviewGitTimeout,
   snapshotId,
   assertReviewWorkspace,
+  streamReviewDiff,
 } = require('../../src/workspace/git.ts');
 const { activeProcesses } = require('../../src/execution/process.ts');
 const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
@@ -449,5 +450,29 @@ test('collectGitScope with a larger budget completes a Git command slower than 1
     process.env[pathKey] = savedPath;
     budget.dispose();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('streamReviewDiff fails for an untracked file it can no longer read, naming only its path (#325)', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-diff-lost-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  execFileSync('git', ['init', '-q'], { cwd: root, windowsHide: true });
+  const file = path.join(root, 'new.test.js');
+  const changes = {
+    gone: () => fs.rmSync(file),
+    'no regular file': () => (fs.rmSync(file), fs.mkdirSync(file)),
+    'past the read bound': () => fs.writeFileSync(file, 'x'.repeat(256 * 1024 + 1)),
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    fs.rmSync(file, { recursive: true, force: true });
+    fs.writeFileSync(file, 'run();\n');
+    const scope = await collectGitScope('uncommitted', root);
+    change();
+    const sink = { line() {}, addedFile: () => assert.fail(name) };
+    await assert.rejects(
+      streamReviewDiff(scope, root, false, undefined, undefined, sink),
+      { message: 'An untracked file can no longer be read: "new.test.js"' },
+      name,
+    );
   }
 });

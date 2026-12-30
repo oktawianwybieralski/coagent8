@@ -510,6 +510,35 @@ test('the tool reports the loop apart from the worker, and a failed check is not
   assert.equal(fs.existsSync(path.join(repo, '.git', 'coagent8-writer.json')), false, 'the writer is released at the end');
 });
 
+test("the loop's review names the number of flagged test edits", async () => {
+  const repo = fixtureRepo();
+  const variables = {
+    // Spelled in parts, so that no line of this file reads as a disabled test.
+    CODEX_FIXTURE_WRITES: JSON.stringify({ 'tests/a.test.js': `test.${'sk' + 'ip'}('adds', () => {});\n` }),
+    CLAUDE_FIXTURE_MODE: 'acceptance',
+    AGY_FIXTURE_MODE: 'acceptance',
+  };
+  const saved = Object.fromEntries(Object.keys(variables).map(name => [name, process.env[name]]));
+  Object.assign(process.env, variables);
+  try {
+    const result = await handleDelegate(
+      { task: 'Change it', backend: 'codex', model: MODEL, loop: true, checks: [PASS], mode: 'sync' },
+      repo,
+      null,
+      null,
+      { ...approve, askChecks: async () => 'approved' },
+    );
+    const text = result.content.map(part => part.text).join('\n');
+    assert.match(text, /^Review: READY by /m);
+    assert.match(text, /1 test edit flagged/);
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
 test('a later turn has its own time limit, also without a limit on the task', async () => {
   const repo = fixtureRepo();
   let stopped;
