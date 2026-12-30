@@ -17,10 +17,17 @@ process.env.coagent8_END_NOTES_DIR = path.join(tempDir, 'notes');
 const { startBackgroundTask, stopActiveDelegations } = require('../../../src/execution/delegation.ts');
 const { handleSession } = require('../../../src/mcp/tools/session.tool.ts');
 const { cancelInDataDir, cancelStoredRoot, cancelTaskOfOtherServer } = require('../../../src/sessions/cancellation.ts');
-const { createRoot, isTaskCancelRequested, readRoot, requestTaskCancel, reserveRootCall } = require('../../../src/sessions/roots.ts');
+const {
+  createRoot,
+  findStartingTask,
+  isTaskCancelRequested,
+  readRoot,
+  requestTaskCancel,
+  reserveRootCall,
+} = require('../../../src/sessions/roots.ts');
 const { createSession } = require('../../../src/sessions/session.ts');
 const { readTask } = require('../../../src/sessions/tasks.ts');
-const { editRecord, rootRecord, storeRecord, storedRecord, taskRecord } = require('../../helpers/records.cjs');
+const { editRecord, removeRecord, rootRecord, storeRecord, storedRecord, taskRecord } = require('../../helpers/records.cjs');
 const { HANG_LIMIT_MS, until } = require('../../helpers/wait.cjs');
 const { finishedTask } = require('../../helpers/task-case.cjs');
 
@@ -193,6 +200,128 @@ test('a task that ends at the moment of the cancel is told by the state it ended
   assert.match(raced.message, /was not cancelled: task_\w+ ended as completed/);
 });
 
+/** A reservation that the other process seems to hold, of a task without a record. */
+function foreignStart() {
+  const { taskHandle, startedAt } = taskRecord();
+  const root = rootRecord({ calls: 1, tasks: [{ taskHandle, pid: other.pid, depth: 1, startedAt }] });
+  storeRecord(root.rootHandle, root);
+  return { taskHandle, rootHandle: root.rootHandle };
+}
+
+test('a cancel asks the server that starts a task, which has no record yet, through the root (#507)', async t => {
+  const dataDir = process.env.coagent8_DIR;
+  const silent = foreignStart();
+  const cancel = args => handleSession({ action: 'cancel', task_handle: silent.taskHandle, ...args });
+  await assert.rejects(cancel({ workspace_path: tempDir }), { code: 'SESSION_INVALID', message: /without workspace_path/ });
+  assert.equal(storedRecord(silent.rootHandle).tasks[0].cancelRequestedAt, undefined, 'nobody was asked');
+  const open = await cancelInDataDir(dataDir, silent.taskHandle, SOON);
+  assert.deepEqual([open.cancelled, open.state], [true, 'starting']);
+  assert.match(open.message, /requested, not confirmed.*PID \d+.*root_/);
+  assert.ok(storedRecord(silent.rootHandle).tasks[0].cancelRequestedAt);
+
+  // Its server gives the reservation back during the wait, as it does for every start that ends without a turn.
+  endsAfterTheWait(t, () => editRecord(silent.rootHandle, record => (record.tasks = [])));
+  const { structuredContent } = await cancel();
+  assert.deepEqual([structuredContent.cancelled, structuredContent.state], [true, 'not_started'], structuredContent.message);
+});
+
+for (const [when, look, options] of [
+  ['in a look of the wait', 1, undefined],
+  ['in the last look after the wait', 2, SOON],
+]) {
+  for (const [state, cancelled, message] of [
+    ['cancelled', true, /execution cancelled and final state stored/],
+    ['completed', false, /was not cancelled: task_\w+ ended as completed/],
+  ]) {
+    test(`a start that gets its record and ends as ${state} between the reads ${when} is told by that state (#507)`, async t => {
+      const { taskHandle, rootHandle } = foreignStart();
+      const store = require('../../../src/sessions/state.ts').state();
+      const { read } = store.tasks;
+      let looks = 0;
+      t.mock.method(store.tasks, 'read', handle => {
+        const found = read(handle);
+        if (++looks === look) {
+          // After this read of the state and before that of the root, in the order of a server.
+          const record = taskRecord({ taskHandle, rootHandle, serverPid: other.pid, state });
+          storeRecord(taskHandle, record);
+          editRecord(rootHandle, root => (root.tasks[0].endedAt = record.finishedAt));
+        }
+        return found;
+      });
+      const answer = await cancelTaskOfOtherServer(findStartingTask(taskHandle), options);
+      assert.deepEqual([answer.cancelled, answer.state], [cancelled, undefined], answer.message);
+      assert.match(answer.message, message);
+    });
+  }
+}
+
+for (const [name, state, expected] of [
+  ['without a record is not started', undefined, [true, 'not_started', /did not start: its start ended before the first turn/]],
+  ['with a record that ended is told by its state', 'completed', [false, undefined, /already ended \(completed\); nothing to cancel/]],
+]) {
+  test(`a start whose root is removed between the look for it and the request ${name} (#507)`, async t => {
+    const { roots } = require('../../../src/sessions/state.ts').state();
+    const { place } = roots;
+    const { taskHandle, rootHandle } = foreignStart();
+    const starting = findStartingTask(taskHandle);
+    // The place is asked for just before the change of the root, after every earlier look at it.
+    t.mock.method(roots, 'place', handle => {
+      if (handle === rootHandle && storedRecord(rootHandle)) {
+        if (state) storeRecord(taskHandle, taskRecord({ taskHandle, rootHandle, serverPid: other.pid, state }));
+        removeRecord(rootHandle);
+      }
+      return place(handle);
+    });
+    const answer = await cancelTaskOfOtherServer(starting, SOON);
+    assert.equal(storedRecord(rootHandle), null, 'the root was removed during the cancel');
+    assert.deepEqual([answer.cancelled, answer.state], expected.slice(0, 2), answer.message);
+    assert.match(answer.message, expected[2]);
+  });
+}
+
+test('a task that got its record and ended while its start was looked for is told by its state (#507)', async t => {
+  const { roots } = require('../../../src/sessions/state.ts').state();
+  const { entries } = roots;
+  const { taskHandle, rootHandle } = foreignStart();
+  t.mock.method(roots, 'entries', () => {
+    if (!storedRecord(taskHandle)) {
+      storeRecord(taskHandle, taskRecord({ taskHandle, rootHandle, serverPid: other.pid, state: 'completed' }));
+      editRecord(rootHandle, record => (record.tasks[0].endedAt = new Date().toISOString()));
+    }
+    return entries();
+  });
+  const { structuredContent } = await handleSession({ action: 'cancel', task_handle: taskHandle });
+  assert.deepEqual([structuredContent.cancelled, structuredContent.state], [false, 'completed']);
+  assert.match(structuredContent.message, /already ended \(completed\); nothing to cancel/);
+});
+
+test('a stored request prevents the first turn before the server looked at its root (#507)', async () => {
+  const { rootHandle } = await createRoot();
+  const workspace = fs.mkdtempSync(path.join(tempDir, 'work-'));
+  const { sessionHandle } = await createSession('agy', workspace);
+  let handle;
+  const start = startBackgroundTask({
+    role: 'consult',
+    publicInput: 'Answer',
+    args: {},
+    cwd: workspace,
+    scope: [],
+    root: { handle: rootHandle },
+    format: ({ isError }) => ({ text: '', isError }),
+    options: {},
+    run: async env => {
+      const [{ taskHandle, pid }] = readRoot(rootHandle).tasks;
+      handle = taskHandle;
+      await requestTaskCancel(rootHandle, { taskHandle, serverPid: pid });
+      await env.onTurnStart({ sessionHandle, backend: 'agy', model: null });
+      throw new Error('the turn started');
+    },
+  });
+  await assert.rejects(start, { code: 'ABORTED' });
+  assert.equal(readTask(handle), null);
+  assert.deepEqual([readRoot(rootHandle).tasks, readRoot(rootHandle).calls], [[], 0]);
+});
+
 test('a task that no root holds is refused, and a wrong workspace or an ended task stores no request', async () => {
   const cancel = (task, args = {}) => handleSession({ action: 'cancel', task_handle: task.taskHandle, ...args });
   const refused = { code: 'SESSION_BUSY', message: /actively running in another CoAgent8 server process.*no root record holds it/ };
@@ -224,6 +353,9 @@ test('a task of a cancelled root takes a request too, and a damaged root refuses
   const damaged = foreignTask();
   storeRecord(damaged.rootHandle, 'not a record');
   await assert.rejects(cancelTaskOfOtherServer(readTask(damaged.taskHandle), SOON), { code: 'PROTOCOL_ERROR' });
+  // Nor can it be told whether that root holds the start of a task without a record.
+  const unknown = { action: 'cancel', task_handle: `task_${'b'.repeat(32)}` };
+  await assert.rejects(handleSession(unknown), { code: 'PROTOCOL_ERROR', message: /whether it is starting cannot be told/ });
 });
 
 test('an old request does not reach a later run: a new entry, or another process with the PID', async () => {

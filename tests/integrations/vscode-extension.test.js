@@ -140,6 +140,7 @@ async function runExtension({
   command = 'coagent8.manageClis',
   failInstall = false,
   blocked = [],
+  jobHelperWarning,
   signedOut = [],
   vendorExtensions = [],
   discoverable = installed,
@@ -180,6 +181,7 @@ async function runExtension({
   failSettingUpdate = false,
   onSettingUpdate,
   runtimeBundle,
+  jobHelper,
   extensionVersion,
   useRealSetup = false,
   deferredClients = [],
@@ -625,6 +627,7 @@ async function runExtension({
         registered: registrations[client] !== undefined,
         action: blocked.includes(client) ? 'blocked' : 'missing',
         message: 'fixture',
+        ...(jobHelperWarning ? { jobHelperWarning } : {}),
       };
       // A CLI installed during the command is found, compatible and not yet signed in.
       return !present && found(client)
@@ -761,6 +764,11 @@ async function runExtension({
     '});',
   ].join('\n');
   fs.writeFileSync(path.join(extensionRoot, 'dist/index.cjs'), runtimeBundle ?? defaultFixtureRuntime);
+  if (jobHelper) {
+    const helper = path.join(extensionRoot, 'dist', `win32-${process.arch}`, 'coagent8-job.exe');
+    fs.mkdirSync(path.dirname(helper), { recursive: true });
+    fs.writeFileSync(helper, jobHelper);
+  }
   const context = {
     subscriptions: [],
     globalStorageUri: { fsPath: storage },
@@ -1141,8 +1149,11 @@ test('activation migrates legacy CLI registration, then newer real bundle update
 
   const distBundle = path.resolve(__dirname, '../../dist/index.cjs');
   const baseBytes = fs.readFileSync(distBundle, 'utf8');
-  const bundleV1 = baseBytes + '\n// real bundle v1\n';
-  const bundleV2 = baseBytes + '\n// real bundle v2\n';
+  // A packaged bundle names the digest of the job helper beside it; setup warns without such a pair.
+  const jobHelper = 'synthetic job helper';
+  const named = createHash('sha256').update(jobHelper).digest('hex');
+  const bundleV1 = baseBytes + `\n// real bundle v1 ${named}\n`;
+  const bundleV2 = baseBytes + `\n// real bundle v2 ${named}\n`;
   const digestV1 = createHash('sha256').update(bundleV1).digest('hex');
   const digestV2 = createHash('sha256').update(bundleV2).digest('hex');
 
@@ -1174,6 +1185,7 @@ test('activation migrates legacy CLI registration, then newer real bundle update
     useRealSetup: true,
     extensionVersion: '0.7.0',
     runtimeBundle: bundleV1,
+    jobHelper,
     nodePath: process.execPath,
     envOverrides,
     awaitState: true,
@@ -1214,6 +1226,7 @@ test('activation migrates legacy CLI registration, then newer real bundle update
     useRealSetup: true,
     extensionVersion: '0.8.0',
     runtimeBundle: bundleV2,
+    jobHelper,
     nodePath: process.execPath,
     storedState: first.state,
     envOverrides,
@@ -1658,6 +1671,14 @@ test('Add CoAgent8 to Its Chat registers the CLI and offers to restart its exten
     terminalOnly.notifications.at(-1).message,
     /^CoAgent8 added to the chats of Claude Code CLI\. New terminal sessions have it\.$/,
   );
+});
+test('a missing Windows job helper is shown first, as a warning, with the setup outcome (#516)', async () => {
+  const result = await runExtension({
+    steps: [{ client: 'claude' }, { action: 'connect' }],
+    jobHelperWarning: 'The job helper is missing: fixture.',
+  });
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /^The job helper is missing: fixture\. CoAgent8 added to the chats of Claude Code CLI\./);
 });
 test('Remove CoAgent8 from Its Chat removes only the entry CoAgent8 wrote, tagged as the extension', async () => {
   const result = await runExtension({ registrations: { codex: 'owned' }, steps: [{ client: 'codex' }, { action: 'disconnect' }] });

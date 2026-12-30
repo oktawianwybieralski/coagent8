@@ -152,6 +152,13 @@ test('the message names the cause, the antivirus program and the way back for wh
     `${start}Otherwise run \`cargo build --release\` in native/coagent8-job and \`npm run build\`, then restart the client.`,
     'a source checkout',
   );
+  // A pinned copy: the published package repairs the current namespace only.
+  const copy = path.join(home, '.coagent8', 'runtime', 'a'.repeat(64));
+  assert.match(jobHelperProblem(undefined, copy, 'current'), /`npx -y coagent8 runtime unpin`, then `npx -y coagent8 repair`\.$/);
+  assert.match(
+    jobHelperProblem(undefined, copy, 'dev'),
+    /newer development build.*`npx -y coagent8 runtime unpin --namespace=dev`, then `repair` from that build\.$/,
+  );
   assert.match(jobHelperProblem('disappeared', home), /^The Windows job helper coagent8-job\.exe disappeared\. An antivirus program may/);
 });
 
