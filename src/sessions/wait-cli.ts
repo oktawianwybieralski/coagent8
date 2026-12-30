@@ -1,5 +1,5 @@
 /**
- * `coagent8 wait`: blocks until a delegation finishes and prints its result (`DELEGATE-001c`).
+ * `coagent8 wait`: blocks until a task finishes and prints its result (`DELEGATE-001c`).
  *
  * @remarks
  * A client that wakes its agent when a background command exits runs this command. The waiter

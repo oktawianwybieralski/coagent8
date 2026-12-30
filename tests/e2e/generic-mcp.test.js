@@ -110,6 +110,7 @@ test('CONSULT-001: consult returns plain advice and NOT_APPLICABLE verdict witho
   const res = await c.request('tools/call', {
     name: 'consult',
     arguments: {
+      mode: 'sync',
       task: 'How should we handle [P1] critical bugs and [P2] latency bottlenecks in our service?',
       backend: 'agy',
       workspace_path: dir,
@@ -174,6 +175,7 @@ test('CONSULT-001 & REVIEW: review evaluates State Envelope gate and states the 
   const res = await c.request('tools/call', {
     name: 'review',
     arguments: {
+      mode: 'sync',
       task: 'Audit recent changes for security defects.',
       backend: 'agy',
       workspace_path: dir,

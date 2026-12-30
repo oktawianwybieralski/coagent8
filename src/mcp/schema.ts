@@ -54,12 +54,13 @@ export const EXECUTION_PARAMETERS = {
   mode: {
     type: 'string',
     enum: ['async', 'sync'],
-    description: 'sync: wait; async: return task_handle, wait via wait_argv or session task.',
+    description:
+      'async: return a task_handle once the turn starts; then do what `next` or the last lines of the answer say. sync: wait for the result.',
   },
   timeout_ms: {
     type: 'integer',
     minimum: 100,
-    description: 'Monotonic budget, ms: sync 15m/30m, async 60m/4h.',
+    description: 'Monotonic budget, ms, default/most unless configured: sync 15m/30m, async 60m/4h.',
   },
   ...WORKSPACE_PARAMETER,
 };

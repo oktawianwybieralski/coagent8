@@ -355,7 +355,7 @@ test('baseline: review workflow collects git diff, evaluates state envelope, and
   const before = snapshotCounters(counters);
   const start = Date.now();
   let reviewTrace = null;
-  const reviewResult = await handleReview('review', {}, repoDir, null, null, {
+  const reviewResult = await handleReview('review', { mode: 'sync' }, repoDir, null, null, {
     onTiming: trace => {
       reviewTrace = trace;
     },

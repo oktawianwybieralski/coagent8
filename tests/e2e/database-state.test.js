@@ -57,7 +57,7 @@ test('the server loads and creates the database at the first call that needs sta
 
   const second = await serve(t, dataDir);
   const { sessionHandle } = readResult(answer);
-  const next = await second.call('consult', { task: 'and then', session_handle: sessionHandle, workspace_path: root });
+  const next = await second.call('consult', { mode: 'sync', task: 'and then', session_handle: sessionHandle, workspace_path: root });
   assert.equal(readResult(next).turn, 2, 'another server continues the session');
   await second.end();
 });
