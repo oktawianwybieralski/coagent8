@@ -12,7 +12,7 @@ import { ToolError } from '../../contracts/index.js';
 import { canonicalPath } from '../../workspace/identity.js';
 import { openState, state } from '../state.js';
 import { historyToJsonl } from './jsonl.js';
-import { historyPageRange, paginateHistory } from './page.js';
+import { historyPageRange, historyRangeBefore, paginateBefore, paginateHistory, type EarlierEvents, type HistoryPlace } from './page.js';
 import type { HistoryStore, ToolStarted } from './store.js';
 import type { History, HistoryPage, HistoryPageOptions } from './types.js';
 
@@ -71,6 +71,25 @@ export async function sessionHistory(
     throw err;
   }
   return paginateHistory(owned(await store.read(handle, range), workspace), handle, cursor, limit, options);
+}
+
+/**
+ * The events before a place, also after the history got a new revision, for a reader that keeps what it
+ * has read and so cannot start over with each batch that a running turn stores.
+ *
+ * @param from - As for {@link sessionHistory}.
+ * @returns Null when the history of this workspace was removed or replaced.
+ */
+export async function sessionHistoryBefore(
+  handle: string,
+  workspace: string,
+  place: HistoryPlace,
+  limit: number,
+  from?: HistoryStore,
+): Promise<EarlierEvents | null> {
+  const history = await (from ?? (await openHistory())).read(handle, historyRangeBefore(place, limit));
+  if (history?.workspace !== canonicalPath(workspace)) return null;
+  return paginateBefore(history, handle, place, limit);
 }
 
 /**

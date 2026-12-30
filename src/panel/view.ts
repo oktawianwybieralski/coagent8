@@ -7,6 +7,7 @@ import { formatDuration, formatUsd } from '../contracts/format.js';
 import type { PanelEntry, PanelRoot, PanelSnapshot } from '../contracts/panel.js';
 import { stripTerminalSequences } from '../security/redaction.js';
 import { cancelQuestion, type PanelSelection } from './cancel-words.js';
+import type { HistoryCursor } from './reader.js';
 import { shortId } from './text.js';
 
 export interface ScreenSize {
@@ -22,11 +23,12 @@ export interface ScreenState {
   /** Whether typing goes into the filter. */
   filtering: boolean;
   history: {
-    key: string;
+    /** As it was listed at the opening: it can leave the list while its history is read. */
+    entry: PanelEntry;
     title: string;
     /** Null while the first page is read. */
     lines: string[] | null;
-    olderCursor: string | null;
+    olderCursor: HistoryCursor | null;
     loading: boolean;
     /** Lines scrolled up from the latest one. */
     offset: number;

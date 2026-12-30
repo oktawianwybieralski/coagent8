@@ -9,26 +9,38 @@ import path from 'node:path';
 import type { PanelEntry, PanelSnapshot } from '../contracts/panel.js';
 import { redactPublicContent } from '../security/redaction.js';
 import { isListedServerAlive } from '../sessions/activity.js';
-import { getTurnMapping, sessionHistory } from '../sessions/history/reader.js';
+import { getTurnMapping, sessionHistory, sessionHistoryBefore } from '../sessions/history/reader.js';
+import type { PaginatedHistoryEvent } from '../sessions/history/types.js';
 import { formatSessionHistoryText } from '../sessions/session-cli.js';
 import { canonicalPath, isSameOrInside } from '../workspace/identity.js';
 import { buildSnapshot, panelText, type PanelScope } from './snapshot.js';
-import { createDataSource, type PanelDataSource } from './source.js';
+import { createDataSource, quotable, type PanelDataSource } from './source.js';
 import { plainText } from './text.js';
 
 /** Events of one page of a history. */
 const HISTORY_PAGE = 50;
 
+/** What has been read of a history, from which the older events are read. */
+export interface HistoryCursor {
+  dataDir: string;
+  handle: string;
+  workspace: string;
+  /** Oldest first; they are formatted together each time, so that they read as one text. */
+  events: PaginatedHistoryEvent[];
+  turns: Map<string, number>;
+}
+
 export interface HistoryLines {
+  /** All that has been read, the latest last. */
   lines: string[];
   /** Continues toward older events. */
-  olderCursor: string | null;
+  olderCursor: HistoryCursor | null;
 }
 
 export interface PanelReader {
   snapshot(): Promise<PanelSnapshot>;
-  /** A page of the history of an entry's session, the latest one without a cursor. */
-  history(entry: PanelEntry, cursor?: string): Promise<HistoryLines>;
+  /** The latest page of the history of an entry's session; with a cursor, one page more before what it holds. */
+  history(entry: PanelEntry, cursor?: HistoryCursor): Promise<HistoryLines>;
   /** The data directory that a snapshot shows by this text; none when it could be several. */
   dataDirOf(shown: string): string | undefined;
   close(): void;
@@ -64,6 +76,28 @@ function gitTop(cwd: string): string | undefined {
   }
 }
 
+function historyLines(handle: string, events: PaginatedHistoryEvent[], turns: Map<string, number>): string[] {
+  // Each text is made plain on its own: an unfinished terminal sequence must not take the later events with
+  // it. The parts of a message are joined by now, and no page note belongs between them.
+  const plain = events.map(event =>
+    event.type === 'user_message' || event.type === 'assistant_message'
+      ? { ...event, text: plainText(event.text), fragment: undefined }
+      : quotable(event),
+  );
+  const text = formatSessionHistoryText(panelText(handle), { events: plain }, turns);
+  return redactPublicContent(plainText(text)).split(/\r?\n/);
+}
+
+/** Puts an older page before the events held, joining the parts of a message that was split between them. */
+function joined(older: PaginatedHistoryEvent[], held: PaginatedHistoryEvent[]): PaginatedHistoryEvent[] {
+  const last = older.at(-1);
+  const [first, ...rest] = held;
+  if (!last || !first || last.sequence !== first.sequence) return [...older, ...held];
+  // The fragment is that of the older part: it says from where the message is held now.
+  const whole = 'text' in last && 'text' in first ? { ...last, text: last.text + first.text } : last;
+  return [...older.slice(0, -1), whole, ...rest];
+}
+
 export function createPanelReader({ dataDirs, root, all, cwd, workspaces, now = Date.now }: PanelReaderOptions): PanelReader {
   const found = new Map<string, PanelDataSource>();
   let sources: PanelDataSource[] = [];
@@ -95,6 +129,25 @@ export function createPanelReader({ dataDirs, root, all, cwd, workspaces, now = 
     return { workspace, root, all };
   }
 
+  /** One page more before what a cursor holds. */
+  async function earlier(cursor: HistoryCursor): Promise<HistoryLines> {
+    const { dataDir, handle, workspace, events } = cursor;
+    const store = found.get(dataDir)?.store();
+    if (!store) throw new Error('The history cannot be read now.');
+    const oldest = events[0]!;
+    const offset = oldest.fragment?.offsetBytes;
+    const part = offset && 'text' in oldest ? { offset, text: oldest.text } : undefined;
+    const place = { sequence: oldest.sequence, turnId: oldest.turnId, part };
+    const page = await sessionHistoryBefore(handle, workspace, place, HISTORY_PAGE, store.history);
+    if (!page) {
+      const gone = 'The history was removed or replaced meanwhile; older events cannot be read.';
+      return { lines: [gone, '', ...historyLines(handle, events, cursor.turns)], olderCursor: null };
+    }
+    const all = joined(page.events, page.isReadAgain ? events.slice(1) : events);
+    const turns = new Map([...cursor.turns, ...(await getTurnMapping(handle, workspace, store.history))]);
+    return { lines: historyLines(handle, all, turns), olderCursor: page.hasEarlier ? { ...cursor, events: all, turns } : null };
+  }
+
   return {
     async snapshot() {
       findSources();
@@ -112,6 +165,7 @@ export function createPanelReader({ dataDirs, root, all, cwd, workspaces, now = 
       );
     },
     async history(entry, cursor) {
+      if (cursor) return earlier(cursor);
       for (const source of sources) {
         if (panelText(source.dataDir, 1024) !== entry.dataDir) continue;
         const store = source.store();
@@ -121,10 +175,11 @@ export function createPanelReader({ dataDirs, root, all, cwd, workspaces, now = 
             ? tasks.find(stored => stored.handle === entry.id)?.task
             : sessions.find(session => session.sessionHandle === entry.id);
         if (!store || !record) break;
-        const page = await sessionHistory(record.sessionHandle, record.workspace, cursor, HISTORY_PAGE, { from: 'end' }, store.history);
-        const turns = await getTurnMapping(record.sessionHandle, record.workspace, store.history);
-        const text = formatSessionHistoryText(panelText(record.sessionHandle), { events: page.events }, turns);
-        return { lines: redactPublicContent(plainText(text)).split(/\r?\n/), olderCursor: page.nextCursor };
+        const { sessionHandle: handle, workspace } = record;
+        const page = await sessionHistory(handle, workspace, undefined, HISTORY_PAGE, { from: 'end' }, store.history);
+        const turns = await getTurnMapping(handle, workspace, store.history);
+        const read = { dataDir: source.dataDir, handle, workspace, events: page.events, turns };
+        return { lines: historyLines(handle, page.events, turns), olderCursor: page.nextCursor === null ? null : read };
       }
       return { lines: ['No history of this entry can be read.'], olderCursor: null };
     },
