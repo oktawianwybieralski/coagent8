@@ -58,7 +58,9 @@ Text the user typed with this command names the target or the review focus.
    without them does not.
    The server also flags edits of tests (skip markers, removed assertions, deleted test
    files, CI, runner configuration, fixtures, snapshots) for the reviewer to judge; a READY
-   names their number. Pass that on: the flags inform and never block.
+   names their number. Pass that on: the flags inform and never block. When the result warns that
+   test edits could not be scanned (a change too large, a file no longer readable), pass that on
+   too: nothing was flagged.
 7. Fix the findings you accept, then review again. Pass the `session_handle`
    from the footer and list the earlier findings and your dispositions in a few
    lines of `task` (not the transcript), because a reviewer may not

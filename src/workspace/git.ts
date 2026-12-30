@@ -1090,6 +1090,7 @@ export interface ReviewDiffSink {
  * @param abortSignal - Cancellation signal, combined with `context`.
  * @param context - Read context with the call's cancellation and deadline.
  * @param sink - Receives the diff.
+ * @throws When Git or the sink fails, or an untracked file of the scope can no longer be read.
  */
 export async function streamReviewDiff(
   scope: GitScopeInfo,
@@ -1124,11 +1125,15 @@ export async function streamReviewDiff(
   for (const { path: file } of untracked) {
     assertNotExpired(abortSignal, context, 'Untracked file scan');
     const full = path.resolve(cwd, file);
-    // Collection read it as a bounded regular file; one that changed since is left to the turn's checks.
-    if ((await fs.lstat(full).catch(() => undefined))?.isFile()) {
-      const content = await readBoundedFile(full, 256 * 1024).catch(() => undefined);
-      if (content !== undefined) sink.addedFile(prefix + file, content);
+    // Collection read it as a bounded regular file. A scan without it would look complete, so its loss fails the scan.
+    let content: string | undefined;
+    try {
+      if ((await fs.lstat(full)).isFile()) content = await readBoundedFile(full, 256 * 1024);
+    } catch {
+      // The system's message would name the file by its absolute path.
     }
+    if (content === undefined) throw new Error(`An untracked file can no longer be read: ${JSON.stringify(prefix + file)}`);
+    sink.addedFile(prefix + file, content);
   }
 }
 

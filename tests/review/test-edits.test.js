@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { MAX_TEST_EDIT_FLAGS, formatTestEditFlag, scanTestEdits } = require('../../src/review/test-edits.ts');
+const { MAX_TEST_EDIT_FLAGS, createTestEditScanner, formatTestEditFlag, scanTestEdits } = require('../../src/review/test-edits.ts');
 
 // #325: which edits of a diff the review request flags. The markers are spelled in parts, so that
 // no line of this file reads as a disabled test.
@@ -187,6 +187,38 @@ test(`at most ${50} entries are listed, then their total`, () => {
   const { flags, total } = scanTestEdits(lines);
   assert.equal(flags.length, 50);
   assert.equal(total, 60);
+});
+
+// The limit of tracked lines and of kept files.
+const LIMIT = 100_000;
+const TOO_LARGE = /^Error: The change has too many test lines or files to scan\.$/;
+
+test('files that cannot matter are not kept: any number of them leaves the scan whole', () => {
+  // Only the limit of kept files shows from outside whether an entry stays.
+  const scanner = createTestEditScanner();
+  for (let index = 0; index <= LIMIT; index++) {
+    for (const line of fileDiff(`src/${index}.js`, { added: ['run();'] })) scanner.line(line);
+    scanner.addedFile(`notes/${index}.txt`, 'text\n');
+  }
+  for (const line of fileDiff('tests/a.test.js', { mode: 'deleted' })) scanner.line(line);
+  assert.equal(scanner.finish().total, 1);
+});
+
+test('a change past the limit of tracked lines or of kept files is not scanned', () => {
+  const lines = count => {
+    const scanner = createTestEditScanner();
+    scanner.addedFile('tests/a.test.js', `test.${SKIP}('x', fn);\n`.repeat(count));
+    return scanner.finish();
+  };
+  assert.equal(lines(LIMIT).total, LIMIT);
+  assert.throws(() => lines(LIMIT + 1), TOO_LARGE);
+  const files = count => {
+    const scanner = createTestEditScanner();
+    for (let index = 0; index < count; index++) scanner.line(`diff --git a/.github/workflows/${index} b/.github/workflows/${index}`);
+    return scanner.finish();
+  };
+  assert.equal(files(LIMIT).total, LIMIT);
+  assert.throws(() => files(LIMIT + 1), TOO_LARGE);
 });
 
 const MIB = 1024 * 1024;

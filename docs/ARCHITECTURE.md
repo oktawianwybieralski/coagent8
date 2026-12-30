@@ -676,7 +676,9 @@ reviewer to say for each entry whether it is justified, an unjustified weakening
 The gate does not read these answers: flags never block,
 and a READY names their number. A review in a session, a later round and the review of a delegate loop
 scan the same way. A scan that fails is a warning, the request says that nothing was scanned, and that
-verdict is not reused; a cancel or a timeout ends the call.
+verdict is not reused; a cancel or a timeout ends the call. A scan also fails for a change with more than
+100,000 assertion and marker lines, or more than 100,000 files that can give or cancel a flag, and when
+an untracked file that was collected can no longer be read as a bounded regular file.
 
 Limits: it is a line match, not a parser, of the first 4 KiB of each changed line. It can flag a harmless edit, and it does not see a test
 weakened without removing an assertion line or adding a marker, a test renamed to a path no runner

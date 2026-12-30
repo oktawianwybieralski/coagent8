@@ -145,6 +145,37 @@ test('a scan that fails is a warning, is said to the reviewer, and does not bloc
   );
 });
 
+/** The request and the result of a review whose scan failed: the reviewer and the caller are told. */
+function assertNotScanned({ prompt, result }, reason) {
+  assert.match(prompt, /^The server could not scan this change for test edits/m);
+  assert.doesNotMatch(prompt, ITEM);
+  assert.equal(result.verdict, 'READY', result.text);
+  assert.ok(result.warnings.includes(`Test edits could not be scanned, so none is flagged: ${reason}`), result.text);
+}
+
+test('a change with more test lines than the scan tracks is a warning, not a shortened list', async () => {
+  const { dir, write, commit, git } = repo();
+  write({ 'tests/big.test.js': 'assert.ok(1);\n'.repeat(100_001) });
+  commit('many assertions');
+  assertNotScanned(await review(dir, { target: git('rev-parse', 'HEAD') }), 'The change has too many test lines or files to scan.');
+});
+
+test('an untracked file that becomes unreadable after collection is a warning', async t => {
+  const { dir, write, git } = repo({ 'tests/a.test.js': BASE, '.gitattributes': '*.dat filter=fixture\n', 'x.dat': 'x\n' });
+  git('config', 'filter.fixture.smudge', 'cat');
+  write({ 'tests/new.test.js': `test.${SKIP}('later', () => {});\n` });
+  const files = require('node:fs/promises');
+  const open = files.open;
+  // Only the scan's read fails: collection has read the file before.
+  t.mock.method(files, 'open', async (file, ...rest) => {
+    if (String(file).endsWith('new.test.js') && new Error().stack.includes('streamReviewDiff')) {
+      throw Object.assign(new Error(`EACCES: permission denied, open '${file}'`), { code: 'EACCES' });
+    }
+    return open(file, ...rest);
+  });
+  assertNotScanned(await review(dir), 'An untracked file can no longer be read: "tests/new.test.js"');
+});
+
 test('a repeated review of an unchanged change names the number of flags again, without a turn', async () => {
   const { dir, write } = repo();
   write({ 'tests/a.test.js': WEAKENED });

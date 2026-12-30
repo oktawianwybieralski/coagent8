@@ -16,8 +16,11 @@ import { unquotedPathBytes } from '../workspace/quoted-path.js';
 
 /** Most flags listed to the reviewer; the total counts the others. */
 export const MAX_TEST_EDIT_FLAGS = 50;
-/** Most assertion and marker lines remembered for matching; further ones are only counted. */
+/** Most assertion and marker lines remembered for matching; a change with more is not scanned. */
 const MAX_TRACKED_LINES = 100_000;
+/** Most files remembered, those that can give a flag or cancel one; a change with more is not scanned. */
+const MAX_KEPT_FILES = 100_000;
+const TOO_LARGE = 'The change has too many test lines or files to scan.';
 /**
  * Most characters of a changed line the patterns see; a longer line is generated or minified code.
  * They run on the event loop, so none of them may take more than linear time on repository text
@@ -154,8 +157,9 @@ interface FileEdits {
   removedMarkers: Tracked[];
   addedAssertions: string[];
   addedMarkers: Tracked[];
-  /** Lines past {@link MAX_TRACKED_LINES}: counted, never matched. */
-  untracked: { removedAssertions: number; removedMarkers: number; addedAssertions: number; addedMarkers: number };
+  /** By both paths, set when the file ends: the end of the scan then runs no pattern over every path at once. */
+  rule?: (typeof PATH_RULES)[number] | undefined;
+  test: boolean;
 }
 
 const newFile = (path: string): FileEdits => ({
@@ -167,8 +171,22 @@ const newFile = (path: string): FileEdits => ({
   removedMarkers: [],
   addedAssertions: [],
   addedMarkers: [],
-  untracked: { removedAssertions: 0, removedMarkers: 0, addedAssertions: 0, addedMarkers: 0 },
+  test: false,
 });
+
+const byPath = (edits: FileEdits) => PATH_RULES.find(({ pattern }) => pattern.test(edits.path) || pattern.test(edits.oldPath));
+const isTest = (path: string) => {
+  const language = languageOf(path);
+  return Boolean(language && TEST_PATHS[language].test(path));
+};
+/** Whether a file, read to its end, can give a flag or cancel a removed line of another. */
+const canMatter = (edits: FileEdits) =>
+  edits.removedAssertions.length > 0 ||
+  edits.removedMarkers.length > 0 ||
+  edits.addedAssertions.length > 0 ||
+  edits.addedMarkers.length > 0 ||
+  Boolean(edits.rule) ||
+  (edits.deleted && edits.test);
 
 const unquote = (printed: string) => unquotedPathBytes(printed).toString('utf8');
 /** The path of a `---` or `+++` line without its `a/` or `b/`; Git ends a path with spaces with a tab. */
@@ -221,21 +239,31 @@ export function createTestEditScanner() {
     const marker = SKIP_MARKERS[language].some(pattern => pattern.test(code));
     if (!assertion && !marker) return;
     const hash = createHash('sha256').update(text.trim()).digest('base64');
-    const room = () => tracked++ < MAX_TRACKED_LINES;
+    tracked += Number(assertion) + Number(marker);
+    if (tracked > MAX_TRACKED_LINES) throw new Error(TOO_LARGE);
     if (assertion) {
-      if (!room()) target.untracked[`${side}Assertions`]++;
-      else if (side === 'added') target.addedAssertions.push(hash);
+      if (side === 'added') target.addedAssertions.push(hash);
       else target.removedAssertions.push({ hash, line });
     }
-    if (marker) {
-      if (!room()) target.untracked[`${side}Markers`]++;
-      else target[`${side}Markers`].push({ hash, line });
+    if (marker) target[`${side}Markers`].push({ hash, line });
+  };
+
+  /** Ends the file being read, and forgets it when it cannot matter. */
+  const close = () => {
+    if (file) {
+      file.rule = byPath(file);
+      file.test = isTest(file.path) || isTest(file.oldPath);
+      if (canMatter(file)) {
+        if (files.length >= MAX_KEPT_FILES) throw new Error(TOO_LARGE);
+        files.push(file);
+      }
     }
+    file = undefined;
   };
 
   const start = (path: string) => {
+    close();
     file = newFile(path);
-    files.push(file);
     oldLeft = newLeft = 0;
     return file;
   };
@@ -285,11 +313,11 @@ export function createTestEditScanner() {
     },
 
     finish(): TestEditScan {
+      close();
       const deleted: TestEditFlag[] = [];
       const assertions: TestEditFlag[] = [];
       const skips: TestEditFlag[] = [];
       const paths: TestEditFlag[] = [];
-      let skipsNotListed = 0;
 
       // Every added assertion line, by its text: one cancels one removed line of the same text.
       const moved = new Map<string, FileEdits[]>();
@@ -300,13 +328,8 @@ export function createTestEditScanner() {
           else moved.set(hash, [edits]);
         }
       const cancelled = new Map<FileEdits, number>();
-      const byPath = (edits: FileEdits) => PATH_RULES.find(({ pattern }) => pattern.test(edits.path) || pattern.test(edits.oldPath));
-      const isTest = (path: string) => {
-        const language = languageOf(path);
-        return Boolean(language && TEST_PATHS[language].test(path));
-      };
       const lost = files.map(edits => {
-        if (byPath(edits) || edits.deleted || !(isTest(edits.path) || isTest(edits.oldPath))) return undefined;
+        if (edits.rule || edits.deleted || !edits.test) return undefined;
         return edits.removedAssertions.filter(({ hash }) => {
           const owner = moved.get(hash)?.pop();
           if (owner) cancelled.set(owner, (cancelled.get(owner) ?? 0) + 1);
@@ -315,25 +338,23 @@ export function createTestEditScanner() {
       });
 
       files.forEach((edits, index) => {
-        const rule = byPath(edits);
+        const { rule, test } = edits;
         if (rule) {
           if (rule.always || !edits.created) paths.push({ rule: rule.rule, path: edits.path });
           return;
         }
-        const test = isTest(edits.path) || isTest(edits.oldPath);
         if (edits.deleted) {
           if (test) deleted.push({ rule: 'test-file-deleted', path: edits.path });
           return;
         }
         const remaining = lost[index];
-        const removed = (remaining?.length ?? 0) + (remaining ? edits.untracked.removedAssertions : 0);
-        if (removed) {
+        if (remaining?.length) {
           assertions.push({
             rule: 'assertions-removed',
             path: edits.path,
-            ...(remaining!.length ? { line: remaining![0]!.line } : {}),
-            removed,
-            added: edits.addedAssertions.length + edits.untracked.addedAssertions - (cancelled.get(edits) ?? 0),
+            line: remaining[0]!.line,
+            removed: remaining.length,
+            added: edits.addedAssertions.length - (cancelled.get(edits) ?? 0),
           });
         }
         // Rust keeps unit tests beside the code they test.
@@ -345,19 +366,15 @@ export function createTestEditScanner() {
           if (count) before.set(hash, count - 1);
           return !count;
         });
-        const gone = [...before.values()].reduce((sum, count) => sum + count, edits.untracked.removedMarkers);
-        const net = fresh.length + edits.untracked.addedMarkers - gone;
-        if (net <= 0) return;
-        const listed = fresh.slice(0, net);
-        for (const { line } of listed) skips.push({ rule: 'skip-added', path: edits.path, line });
-        skipsNotListed += net - listed.length;
+        const gone = [...before.values()].reduce((sum, count) => sum + count, 0);
+        for (const { line } of fresh.slice(0, Math.max(0, fresh.length - gone))) skips.push({ rule: 'skip-added', path: edits.path, line });
       });
 
       // Net losses first, the largest first.
       const loss = (flag: TestEditFlag) => Math.max(0, flag.removed! - flag.added!);
       assertions.sort((a, b) => loss(b) - loss(a));
       const all = [...deleted, ...assertions, ...skips, ...paths];
-      return { flags: all.slice(0, MAX_TEST_EDIT_FLAGS), total: all.length + skipsNotListed };
+      return { flags: all.slice(0, MAX_TEST_EDIT_FLAGS), total: all.length };
     },
   };
 }
