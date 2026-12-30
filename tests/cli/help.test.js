@@ -91,6 +91,13 @@ test('a wrong argument keeps its exit code', t => {
     ['skills', 1],
     ['runtime', 1],
     ['wait', 2],
+    ['mcp', 2],
+    ['models', 2],
+    ['doctor', 2],
+    ['session', 2],
+    ['top', 2],
+    ['issue', 2],
+    ['data', 2],
   ]) {
     const res = profile.run([command, '--unknown']);
     assert.equal(res.status, status, `${command}: ${res.stdout}${res.stderr}`);

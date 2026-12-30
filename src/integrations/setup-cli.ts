@@ -31,14 +31,45 @@ const USAGE = {
   status: `Usage: coagent8 status ${CLIENTS}\nChecks CLI readiness across the supported hosts.`,
   cleanup: `Usage: coagent8 cleanup ${CLIENTS} [--apply=<preview token>]\nRemoves owned registrations and skills. ${PREVIEW}.\nnpm uninstall runs no cleanup: run cleanup first.`,
   skills: `Usage: coagent8 skills status|install|uninstall|enable|disable ${CLIENTS} [--skills=coagent8-review,...] [--apply=<preview token>]\nManages the client skills; status takes only --clients. ${PREVIEW}, one client at a time.\nStart a new client chat to refresh skills.`,
-  runtime: `Usage: coagent8 runtime status|rollback|pin|unpin|prune [<sha256>] [--version=<version>] [--reason=<text>] [--namespace=current|dev]\nInspects, pins, rolls back or prunes the owned runtime copies.`,
+  runtime: `Usage: coagent8 runtime status|unpin [--namespace=current|dev]\n       coagent8 runtime pin|rollback <sha256> [--version=<version>] [--reason=<text>] [--namespace=current|dev]\n       coagent8 runtime prune\nInspects, pins, rolls back or prunes the owned runtime copies.`,
 };
 
+/** What each action of `runtime` takes: the names of its `--name=value` flags and how many positional words. */
+const RUNTIME_ACTIONS = {
+  status: { flags: ['--namespace'], words: 0 },
+  rollback: { flags: ['--namespace', '--version', '--reason'], words: 1 },
+  pin: { flags: ['--namespace', '--version', '--reason'], words: 1 },
+  unpin: { flags: ['--namespace'], words: 0 },
+  prune: { flags: [], words: 0 },
+};
+
+/**
+ * Reads the arguments of `runtime`. An argument that the action does not take is an error, because an action
+ * that ran without it would change something the user did not ask for (#502).
+ */
+function parseRuntimeArguments([action, ...rest]: string[]) {
+  if (!Object.hasOwn(RUNTIME_ACTIONS, action)) throw new Error(USAGE.runtime);
+  const name = action as keyof typeof RUNTIME_ACTIONS;
+  const taken: { flags: string[]; words: number } = RUNTIME_ACTIONS[name];
+  const flags = new Map<string, string>();
+  const words: string[] = [];
+  for (const arg of rest) {
+    if (!arg.startsWith('-')) {
+      words.push(arg);
+      continue;
+    }
+    const [, flag, value] = /^(--[a-z]+)=(.+)$/s.exec(arg) ?? [];
+    if (!taken.flags.includes(flag) || flags.has(flag)) throw new Error(USAGE.runtime);
+    flags.set(flag, value);
+  }
+  if (words.length !== taken.words || words.includes('')) throw new Error(USAGE.runtime);
+  return { action: name, digest: words[0], flags };
+}
+
 async function runRuntimeCli(args: string[]): Promise<void> {
-  const [action, ...rest] = args;
+  const { action, digest, flags } = parseRuntimeArguments(args);
   const home = os.homedir();
-  const nsFlag = rest.find(arg => arg.startsWith('--namespace='));
-  const namespace = (nsFlag?.slice('--namespace='.length) ?? 'current') as RuntimeNamespace;
+  const namespace = (flags.get('--namespace') ?? 'current') as RuntimeNamespace;
   if (namespace !== 'current' && namespace !== 'dev') {
     throw new Error('Runtime namespace must be current or dev.');
   }
@@ -47,9 +78,8 @@ async function runRuntimeCli(args: string[]): Promise<void> {
     return;
   }
   if (action === 'pin' || action === 'rollback') {
-    const digest = rest.find(arg => !arg.startsWith('--'));
-    const version = rest.find(arg => arg.startsWith('--version='))?.slice('--version='.length);
-    const reason = rest.find(arg => arg.startsWith('--reason='))?.slice('--reason='.length) ?? action;
+    const version = flags.get('--version');
+    const reason = flags.get('--reason') ?? action;
     const result = await rollbackOrPinRuntime({ home, namespace, digest, version, reason });
     process.stdout.write(JSON.stringify(result, null, 2) + '\n');
     return;
@@ -59,15 +89,11 @@ async function runRuntimeCli(args: string[]): Promise<void> {
     process.stdout.write(JSON.stringify(result, null, 2) + '\n');
     return;
   }
-  if (action === 'prune') {
-    const result = await cleanupUnreferencedRuntimes(coagentRootForHome(home), home, process.env, { keepStableNamespaces: true });
-    process.stdout.write(JSON.stringify(result, null, 2) + '\n');
-    if (result.warnings?.length) {
-      process.stderr.write(`Warning: ${redactDiagnostic(result.warnings.join('; '), 1024)}\n`);
-    }
-    return;
+  const result = await cleanupUnreferencedRuntimes(coagentRootForHome(home), home, process.env, { keepStableNamespaces: true });
+  process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  if (result.warnings?.length) {
+    process.stderr.write(`Warning: ${redactDiagnostic(result.warnings.join('; '), 1024)}\n`);
   }
-  throw new Error(USAGE.runtime);
 }
 
 async function runSkillsCli(args: string[]): Promise<void> {
