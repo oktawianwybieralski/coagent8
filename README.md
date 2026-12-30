@@ -293,7 +293,7 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   configured efforts and shows each model's approval at the effort a turn
   without one runs.
 - Prices come from OpenRouter's public model list (no key, no user data) or
-  from `coagent8_PRICES_URL`. They decide whether to ask; they are not a bill.
+  from `coagent8_PRICES_URL`. They decide whether to ask and order the reviewers of `delegate` with `loop: true`; they are not a bill.
 - Your rules in `governance.models` come first: `deny` never runs a model,
   `ask` asks before every turn, `allow` runs it without asking (`deny` wins over
   `ask`, `ask` over `allow`). Any other model asks when its price is unknown or
@@ -591,8 +591,12 @@ retries once inside the workspace, and if that also fails, names the denied
 action.
 The agent reports each check as PASS, FAIL or NOT_RUN. With `loop: true` CoAgent8 runs the checks itself after the agent, with
 your account, then gets an independent review on a backend
-other than the agent's (and other than your client's CLI while one remains) and returns failures to the agent for up to two fix rounds; the checks
-need your approval as in reviews. Without the loop, run the checks yourself
+other than the agent's and returns failures to the agent for up to two fix rounds; the checks
+need your approval as in reviews. It prefers a reviewer whose model is at least as strong as the
+agent's (by list price for output tokens), and among equally suited ones a CLI other than your
+client's. The loop shows no model approval form, so it passes over a reviewer whose model needs your approval
+and stops with `needs_input` only when no other can review. The result warns when the reviewer is weaker
+or its strength is unknown, and then names a model passed over this way. Without the loop, run the checks yourself
 before accepting the change. On Windows a cancelled agent's child processes end
 with it; partial changes stay, so check `git status` after a cancel or timeout.
 
@@ -624,7 +628,8 @@ showing it: headless clients, Codex (0.160.1 and 0.164), the Antigravity chat an
 Claude Code 2.1.317 in VS Code did so when measured. CoAgent8 then says the
 client answered, not you. CoAgent8 never
 accepts an approval relayed by the calling agent, so there the turn fails with
-`POLICY_DENIED`. To use such a model anyway, allow it with **CoAgent8: Manage
+`POLICY_DENIED` (the reviewer of `delegate` with `loop: true` is passed over
+while another backend remains). To use such a model anyway, allow it with **CoAgent8: Manage
 Model Approvals** in VS Code or in `governance.models.allow`, or call it from a
 client that shows MCP forms.
 
@@ -941,7 +946,7 @@ Another agent edits files in the workspace without committing.
 - `task` (string, required, non-empty): Self-contained task description and acceptance criteria; name files and symbols instead of pasting contents.
 - `scope` (string[], optional, max 50 entries): Workspace-relative paths the worker may edit (whole path segments; empty means whole workspace). Overlapping active scopes in the same work tree fail with `SESSION_BUSY`.
 - `checks` (string[], optional, max 50 entries): Commands for the worker to run, and for the server to run when `loop: true`.
-- `loop` (boolean, default `false`): When `true`, after the worker finishes, the server runs `checks` (requiring form approval or `allowedChecks`); checks must pass before the independent `review` runs on another backend, and either a failing check or a `BLOCKED` review with findings goes back to the worker for up to two fix rounds. Takes an exclusive lock on the work tree.
+- `loop` (boolean, default `false`): When `true`, after the worker finishes, the server runs `checks` (requiring form approval or `allowedChecks`); checks must pass before the independent `review` runs on another backend (preferably one [at least as strong](docs/ARCHITECTURE.md#loop-reviewer) as the worker's), and either a failing check or a `BLOCKED` review with findings goes back to the worker for up to two fix rounds. Takes an exclusive lock on the work tree.
 - Shared parameters: `request_id`, `root_handle`, `parent_task`, `backend`, `model`, `reasoning_effort`, `output_price_below`, `session_handle` (continues a `delegate` session), `mode` (default `"async"`), `timeout_ms`, `workspace_path`.
 
 Example:

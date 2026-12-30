@@ -13,7 +13,14 @@ import { loadConfig, type CoAgent8Config, type ConfigSnapshot } from '../config.
 import { selectSmartQuotaBackend } from '../backends/availability.js';
 import { findCatalogEntry } from '../models/catalog.js';
 import type { AdapterProbeResult, CliAdapter, ModelCatalog, BackendReadContext } from '../backends/types.js';
-import { DEFAULT_PROBE_RETRY_TIMEOUT_MS, PROVIDERS, ToolError, type ProviderId } from '../contracts/index.js';
+import {
+  DEFAULT_PROBE_RETRY_TIMEOUT_MS,
+  errorCodeOf,
+  PROVIDERS,
+  terminalStatusOf,
+  ToolError,
+  type ProviderId,
+} from '../contracts/index.js';
 
 function probeSecondsText(probe: AdapterProbeResult): string {
   const ms = probe.probeTimeoutMs ?? DEFAULT_PROBE_RETRY_TIMEOUT_MS;
@@ -29,6 +36,12 @@ function transientProbeToolError(id: ProviderId, probe: AdapterProbeResult): Too
 
 export interface ResolveBackendOptions {
   eligible?: (id: ProviderId, probe: AdapterProbeResult) => Promise<ToolError | undefined>;
+  /**
+   * Ranks the eligible backends of an `auto` route in groups, the preferred first. The configured
+   * default or headroom chooses within a group; a group that yields none, such as one whose quota
+   * is used up, gives way to the next.
+   */
+  order?: (pool: readonly ProviderId[], probes: ReadonlyMap<ProviderId, AdapterProbeResult>) => Promise<readonly (readonly ProviderId[])[]>;
   config?: CoAgent8Config | ConfigSnapshot;
   /** Optional cancellation and deadline context for backend reads (`EXEC-001-T08`). */
   context?: BackendReadContext;
@@ -73,7 +86,8 @@ export function setCallerProvider(provider: ProviderId | null): void {
  * Resolves the backend of a turn: an explicit backend, else the configured default, else one
  * chosen like smart_quota among the permitted installed CLIs.
  * @param requested - The call's or session's backend; `auto` or absent for the configured route.
- * @param options - `eligible` narrows an `auto` route; `config` supplies an existing snapshot or configuration.
+ * @param options - `eligible` narrows an `auto` route and `order` ranks what remains; `config` supplies an existing
+ * snapshot or configuration.
  * The configured default is kept when eligible; otherwise the
  * route chooses among the eligible backends. An explicit backend is never replaced.
  * @throws The reasons of every backend `eligible` rejected, with the first one's code, when none remains.
@@ -97,7 +111,7 @@ export async function resolveBackend(requested?: string | null, options: Resolve
     return { id, adapter: adapterRegistry[id], probe, isSmartQuota: smart };
   }
   const preferred = target && PROVIDERS.includes(target as ProviderId) ? (target as ProviderId) : undefined;
-  if (preferred && !(raw === 'auto' && options.eligible)) return selected(preferred);
+  if (preferred && !(raw === 'auto' && (options.eligible || options.order))) return selected(preferred);
   if (target && !preferred && target !== 'smart_quota') throw new ToolError('INPUT_LIMIT', `Invalid routing target '${target}'.`);
   const results = await Promise.all(candidates.map(async id => [id, await probeBackend(id, { context: options.context })] as const));
   for (const [id, probe] of results) probes.set(id, probe);
@@ -117,14 +131,28 @@ export async function resolveBackend(requested?: string | null, options: Resolve
     pool = installed.filter((_, index) => !rejected[index]);
     if (!pool.length) throw new ToolError(rejected[0]!.code, installed.map((id, index) => `${id}: ${rejected[index]!.message}`).join(' '));
   }
-  if (preferred && pool.includes(preferred)) return selected(preferred);
-  if (target === 'smart_quota' || pool.length > 1) {
-    // Without a configured default, auto chooses like smart_quota: another CLI than the caller's, most headroom first.
-    const warnings: string[] = [];
-    const id = await selectSmartQuotaBackend(pool, { probesOverride: Object.fromEntries(probes), config, callerProvider, warnings });
-    return { ...(await selected(id as ProviderId, true)), ...(warnings.length ? { warnings } : {}) };
+  async function chooseFrom(group: readonly ProviderId[]): Promise<ResolvedBackend> {
+    if (preferred && group.includes(preferred)) return selected(preferred);
+    if (target === 'smart_quota' || group.length > 1) {
+      // Without a configured default, auto chooses like smart_quota: another CLI than the caller's, most headroom first.
+      const warnings: string[] = [];
+      const probesOverride = Object.fromEntries(probes);
+      const id = await selectSmartQuotaBackend([...group], { probesOverride, config, callerProvider, warnings });
+      return { ...(await selected(id as ProviderId, true)), ...(warnings.length ? { warnings } : {}) };
+    }
+    return selected(group[0]);
   }
-  return selected(pool[0]);
+  if (!options.order) return chooseFrom(pool);
+  let failure: unknown;
+  for (const group of await options.order(pool, probes)) {
+    try {
+      return await chooseFrom(group);
+    } catch (err) {
+      if (terminalStatusOf(errorCodeOf(err)) !== 'failed') throw err;
+      failure = err;
+    }
+  }
+  throw failure;
 }
 
 /**

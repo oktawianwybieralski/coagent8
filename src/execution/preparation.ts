@@ -10,6 +10,7 @@
  */
 
 import {
+  ApprovalRequiredError,
   ToolError,
   errorCodeOf,
   type ProviderId,
@@ -548,7 +549,7 @@ export async function prepareTask(args: ExecutionRequest, cwd: string, options: 
     if (decision.deny) throw new ToolError('POLICY_DENIED', modelDeniedMessage(model, run));
     if (decision.ask) {
       if (!consentOptions.askConsent) {
-        throw new ToolError('POLICY_DENIED', consentRequiredMessage(model, decision.reason));
+        throw new ApprovalRequiredError(model, decision.basis === 'ask', consentRequiredMessage(model, decision.reason));
       }
       const promptPromise = consentOptions.askConsent({
         backend: backend.id,
