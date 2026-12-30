@@ -104,7 +104,7 @@ export function formatRootHelp(): string {
     '                                   Inspect paginated session turn history',
     '  session cancel <task_handle|root_handle> [--data-dir <dir>] [--json]',
     '                                   Cancel a task or a root, also of another server process',
-    '  wait <task_handle> [--data-dir <dir>] [--timeout-ms <ms>]  Wait for a delegation and print its result',
+    '  wait <task_handle> [--data-dir <dir>] [--timeout-ms <ms>]  Wait for a task and print its result',
     '  top [--root <handle>] [--all] [--data-dir <dir>] [--json] [--once]',
     '                                   Show running and just finished agents live',
     '  issue [--title <t>] [text...]    Open the GitHub bug report form filled in with the text and environment',

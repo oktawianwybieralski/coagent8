@@ -21,11 +21,13 @@ import type { ExecutionRequest } from '../../execution/controller.js';
 import { sendToRunningTask, type TaskContinuation } from '../../execution/delegation.js';
 import { carriedInstructionsHash } from '../../execution/project-instructions.js';
 import { isRecordedProcessAlive } from '../../sessions/activity.js';
+import { messageSession } from '../../sessions/continue-arguments.js';
 import { readRoot } from '../../sessions/roots.js';
 import { closeSession, continueNativeSession, getSession, unavailableSessionState } from '../../sessions/session.js';
 import {
   activeContinuationOf,
   claimTaskContinuation,
+  continuedError,
   createTaskHandle,
   holdsTaskRequest,
   isRepeatedMessage,
@@ -34,6 +36,8 @@ import {
   readTask,
   releaseTaskContinuation,
   taskMessageRefusal,
+  waitText,
+  wayOn,
 } from '../../sessions/tasks.js';
 import type { DelegationTask } from '../../sessions/task-record.js';
 import type { SessionRecord } from '../../sessions/types.js';
@@ -245,11 +249,20 @@ export async function handleSendTaskMessage(
   }
   if (repeated) return accepted(prev, 'queued');
 
+  // Before the request and the bounds of the chain: a continued task is left, whatever its record still holds.
+  const activeSuccessor = activeContinuationOf(prev);
+  if (activeSuccessor && activeSuccessor !== idempotentHandle) {
+    throw continuedError(prev, activeSuccessor);
+  }
+
   if (!holdsTaskRequest(prev)) {
-    const usable = prev.sessionHandle && getSession(prev.sessionHandle, { workspace: verifiedWorkspace });
+    const way = wayOn(prev);
+    let next: string;
+    if ('send' in way) next = `Send to ${way.send} instead.`;
+    else next = 'wait' in way ? waitText(way.wait) : `Call ${role} again with ${way.again}.`;
     throw new ToolError(
       'INPUT_LIMIT',
-      `The record of this ${role} task does not hold its request: an earlier CoAgent8 version wrote it, the request was too long to keep, or delete_history removed it. Call ${role} again with the full request${usable ? ` and session_handle=${prev.sessionHandle}` : ''}.`,
+      `The record of this ${role} task does not hold its request: an earlier CoAgent8 version wrote it, the request was too long to keep, or delete_history removed it. ${next}`,
     );
   }
 
@@ -257,23 +270,9 @@ export async function handleSendTaskMessage(
   const refusal = taskMessageRefusal(prev.originalTask, earlierMessages, message);
   if (refusal) throw new ToolError('INPUT_LIMIT', refusal);
 
-  const activeSuccessor = activeContinuationOf(prev);
-  if (activeSuccessor && activeSuccessor !== idempotentHandle) {
-    throw new ToolError(
-      'SESSION_BUSY',
-      `Task ${prev.taskHandle} was already continued by ${activeSuccessor}; send to ${activeSuccessor} instead.`,
-    );
-  }
-
-  const recordState = prev.sessionHandle ? unavailableSessionState(prev.sessionHandle, verifiedWorkspace) : undefined;
-  const nativeSessionId = recordState === 'closed' || recordState === 'invalidated' ? undefined : prev.nativeSessionId;
-  const existingSession = prev.sessionHandle
-    ? getSession(prev.sessionHandle, { backend: prev.backend, workspace: verifiedWorkspace })
-    : null;
+  const { session: existingSession, resumedId, seeds: shouldSeed, refused } = messageSession(prev, verifiedWorkspace);
   if (existingSession) assertNoTurn(existingSession);
-  const resumedId = existingSession ? undefined : nativeSessionId;
-  const shouldSeed = !existingSession?.threadId && !resumedId;
-  if (shouldSeed && prev.originalTask === undefined) {
+  if (refused) {
     throw new ToolError(
       'SESSION_INVALID',
       `This task record has no stored task text and its session cannot be continued; start a new ${role} call with the full task instead.`,

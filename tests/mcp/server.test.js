@@ -220,17 +220,17 @@ test('execution results report a workspace taken from client roots; roots are re
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     await client.connect(clientTransport);
-    const first = await client.callTool({ name: 'consult', arguments: { task: 'x' } });
+    const first = await client.callTool({ name: 'consult', arguments: { mode: 'sync', task: 'x' } });
     assert.equal(first.isError, false, JSON.stringify(first));
     assert.equal(fs.realpathSync(seen[0]), fs.realpathSync(root));
     assert.equal(readResult(first).workspace, null, 'a client root costs no extra text');
-    await client.callTool({ name: 'consult', arguments: { task: 'y' } });
+    await client.callTool({ name: 'consult', arguments: { mode: 'sync', task: 'y' } });
     assert.equal(rootsRequests, 1, 'roots are cached per connection');
     await client.sendRootsListChanged();
     await new Promise(resolve => setTimeout(resolve, 50));
-    await client.callTool({ name: 'consult', arguments: { task: 'z' } });
+    await client.callTool({ name: 'consult', arguments: { mode: 'sync', task: 'z' } });
     assert.equal(rootsRequests, 2, 'a roots change is read again');
-    const explicit = await client.callTool({ name: 'consult', arguments: { task: 'w', workspace_path: tempDir } });
+    const explicit = await client.callTool({ name: 'consult', arguments: { mode: 'sync', task: 'w', workspace_path: tempDir } });
     assert.equal(readResult(explicit).workspace, null, 'an explicit path costs no extra text');
     assert.equal(fs.realpathSync(seen[3]), fs.realpathSync(tempDir), 'the explicit path is the workspace');
     assert.equal(rootsRequests, 2, 'an explicit path needs no roots request');
@@ -266,7 +266,7 @@ test('execution errors carry the code raised at their source; an unknown failure
     await server.connect(serverTransport);
     await client.connect(clientTransport);
     const call = async args =>
-      readResult(await client.callTool({ name: 'consult', arguments: { workspace_path: tempDir, ...args } })).error;
+      readResult(await client.callTool({ name: 'consult', arguments: { mode: 'sync', workspace_path: tempDir, ...args } })).error;
     const unknown = await call({ task: 'x' });
     assert.equal(unknown.code, 'PROCESS_ERROR');
     assert.equal(unknown.message, 'Lock timeout on probe cache.');
@@ -283,15 +283,20 @@ test('execution errors carry the code raised at their source; an unknown failure
       assert.ok(review.error, review.text);
       assert.equal(review.verdict, 'NOT_RUN', name);
     }
-    const invalid = await client.callTool({ name: 'consult', arguments: { task: '', workspace_path: tempDir } });
+    const invalid = await client.callTool({ name: 'consult', arguments: { mode: 'sync', task: '', workspace_path: tempDir } });
     assert.equal(readResult(invalid).error.code, 'INPUT_LIMIT', 'rejected input keeps INPUT_LIMIT');
     // Live, 2026-10-07: a call refused before launch showed "provider default" beside the model the caller named.
     const refused = readResult(
-      await client.callTool({ name: 'consult', arguments: { task: 'x', model: 'gemini-3.8-flash', workspace_path: tempDir } }),
+      await client.callTool({
+        name: 'consult',
+        arguments: { mode: 'sync', task: 'x', model: 'gemini-3.8-flash', workspace_path: tempDir },
+      }),
     );
     assert.equal(refused.model, 'gemini-3.8-flash', 'the footer names the requested model');
     assert.equal(
-      readResult(await client.callTool({ name: 'consult', arguments: { task: 'x', model: '--yolo', workspace_path: tempDir } })).model,
+      readResult(
+        await client.callTool({ name: 'consult', arguments: { mode: 'sync', task: 'x', model: '--yolo', workspace_path: tempDir } }),
+      ).model,
       'provider default',
       'an invalid identifier is not echoed',
     );
@@ -361,7 +366,8 @@ test('a top-tier model runs only after the user approves it through MCP elicitat
       routing: { strategy: 'fixed', allowedBackends: ['agy'] },
       governance: { priceMultiplier: 2, askAbovePrice: 20, models: { allow: [], ask: [], deny: [] } },
     });
-    const callWith = (client, args) => client.callTool({ name: 'consult', arguments: { task: 'x', workspace_path: tempDir, ...args } });
+    const callWith = (client, args) =>
+      client.callTool({ name: 'consult', arguments: { mode: 'sync', task: 'x', workspace_path: tempDir, ...args } });
     const call = (client, model) => callWith(client, model ? { model } : {});
 
     const plain = await connect({});
@@ -569,10 +575,7 @@ test('EXEC-001-T11c: early failure during tool preparation or Git collection for
 
     const res = await client.callTool({
       name: 'consult',
-      arguments: {
-        task: 'testing early timing failure',
-        workspace_path: tempDir,
-      },
+      arguments: { mode: 'sync', task: 'testing early timing failure', workspace_path: tempDir },
     });
 
     assert.equal(res.isError, true, 'tool call should fail');
@@ -629,11 +632,7 @@ test('EXEC-001-T11c: cancelled or timed-out consent wait reflects actual elapsed
 
     const res = await client.callTool({
       name: 'consult',
-      arguments: {
-        task: 'testing consent timeout timing',
-        model: 'expensive-model',
-        workspace_path: tempDir,
-      },
+      arguments: { mode: 'sync', task: 'testing consent timeout timing', model: 'expensive-model', workspace_path: tempDir },
     });
 
     assert.equal(res.isError, true, 'cancelled consent should result in error');

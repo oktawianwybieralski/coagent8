@@ -397,3 +397,25 @@ test('leaving gives the terminal back at once, ends the wait of a cancel and let
   assert.equal(stored, true);
   restored(h);
 });
+
+test('the result of a cancel that ended while a history was open is shown back in the list', async t => {
+  const h = harness(t);
+  let end;
+  const run = h.start({ cancel: () => new Promise(resolve => (end = resolve)) });
+  // Also when an assertion fails: a panel that is still open would keep the process.
+  t.after(() => h.input.end());
+  await h.shows('task_one');
+  h.input.write('c');
+  h.input.write('y');
+  await h.shows('waiting for its end');
+  h.input.write('\r');
+  await h.shows('the history line');
+  end('the observed result');
+  // The look that follows the result takes a changed list.
+  h.reader.view = snapshot({ tasks: [entry('task_one', { state: 'cancelled' })] });
+  await delay(60);
+  h.input.write('\x7f');
+  await h.shows('the observed result');
+  h.input.write('q');
+  assert.equal(await run, 0);
+});

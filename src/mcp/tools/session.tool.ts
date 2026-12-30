@@ -15,7 +15,7 @@ import {
   observeTaskChanges,
   type ProgressChange,
 } from '../../execution/delegation.js';
-import { observedCancel, rootCancelMessage } from '../../sessions/cancellation.js';
+import { observedCancel, observedTaskCancel, rootCancelMessage } from '../../sessions/cancellation.js';
 import { CANONICAL_TOOL_NAMES } from '../constants.js';
 import { WORKSPACE_PARAMETER } from '../schema.js';
 import {
@@ -415,10 +415,11 @@ function formatTaskProgress(progress: TaskProgress): string {
 
 /**
  * A task of a root as its record has it; a reservation has no record until its turn is about to start.
+ * @param recorded - The state in its record, none without one.
  * @param entry - Its place in the root, none once the reservation was refunded.
  */
-function rootTaskState(taskHandle: string, entry: RootTask | undefined) {
-  return readTaskState(taskHandle) ?? (entry && isRootTaskActive(entry) ? 'starting' : 'not_started');
+function rootTaskState(recorded: ReturnType<typeof readTaskState>, entry: RootTask | undefined) {
+  return recorded ?? (entry && isRootTaskActive(entry) ? 'starting' : 'not_started');
 }
 
 /** What a root may use, what it used and how its tasks stand; a root has no state of acceptance. */
@@ -431,7 +432,7 @@ function rootReport(handle: unknown) {
     taskHandle: task.taskHandle,
     ...(task.parentTask ? { parentTask: task.parentTask } : {}),
     depth: task.depth,
-    state: rootTaskState(task.taskHandle, task),
+    state: rootTaskState(readTaskState(task.taskHandle), task),
   }));
   // On the root's timeline, so a clock set back does not shorten the report.
   const runningMinutes = rootRunningMs(root, rootNow(root)) / 60_000;
@@ -462,7 +463,7 @@ function rootReport(handle: unknown) {
 /** Tasks listed with their states in the answer of a root cancel. */
 const CANCEL_LISTED_TASKS = 30;
 
-/** A task that a cancel reached and its state afterwards. */
+/** A task that a cancel reached and its state at the end of the wait. */
 export interface CancelledTask {
   taskHandle: string;
   state: ReturnType<typeof rootTaskState>;
@@ -474,7 +475,7 @@ async function cancelRootHandle(rootHandle: string) {
   const { tasks: reached, ended, running, interrupted } = cancellation;
   const tasks: CancelledTask[] = reached
     .slice(0, CANCEL_LISTED_TASKS)
-    .map(({ taskHandle, entry }) => ({ taskHandle, state: rootTaskState(taskHandle, entry) }));
+    .map(({ taskHandle, entry, state }) => ({ taskHandle, state: rootTaskState(state, entry) }));
   const omittedTasks = reached.length - tasks.length;
   const message = rootCancelMessage(rootHandle, cancellation);
   const lines = [`> CoAgent8: ${message}`, ...tasks.map(task => `- ${task.taskHandle}: ${task.state}`)];
@@ -498,7 +499,7 @@ async function cancelRootHandle(rootHandle: string) {
 /**
  * Cancels the active turn of a session owned by this CoAgent8 server process (`activePid`), a running
  * background task or a root of any server, or reclaims a stale turn lease from a dead server process.
- * The answer gives states read afterwards, a root cancel for 30 tasks at most; one can still be `running`.
+ * The answer gives states read at the end of the wait, a root cancel for 30 tasks at most; one can still be `running`.
  * @throws Only for a cancel that was refused, or whose state cannot be read or written; an end that
  * was not observed within the wait is an answer.
  */
@@ -519,7 +520,7 @@ export async function handleCancelSession(args: {
     const taskHandle = args.task_handle;
     const requested = await cancelTaskHandle(taskHandle, workspace);
     const state = readTaskState(taskHandle);
-    const result = observedCancel(requested, `Task '${taskHandle}'`, state ? [{ taskHandle, state }] : []);
+    const result = observedTaskCancel(requested, taskHandle, state);
     return {
       content: [{ type: 'text' as const, text: `> CoAgent8: ${result.message}${state ? `\nState: ${state}` : ''}` }],
       structuredContent: {

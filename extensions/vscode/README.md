@@ -97,8 +97,8 @@ reported only when the snapshot or its completeness changed.
 
 | Tool | Purpose |
 | --- | --- |
-| `consult` | A second opinion on a question, design, plan or bug; optional architecture, debugging or implementation analysis; synchronous by default, or `mode: "async"` for a task handle |
-| `review` | An independent review of Git changes with a verdict CoAgent8 derives; optional pre-turn `checks`, and `mode: "async"` for a task handle |
+| `consult` | A second opinion on a question, design, plan or bug; optional architecture, debugging or implementation analysis; returns a task handle by default (`mode: "sync"` waits instead) |
+| `review` | An independent review of Git changes with a verdict CoAgent8 derives; optional pre-turn `checks`; returns a task handle by default (`mode: "sync"` waits instead) |
 | `delegate` | Hand a code change in a Git work tree to another agent, optionally with `scope` paths, `checks` and a review loop; returns a task handle by default (`mode: "sync"` waits instead) |
 | `doctor` | Models, efforts, prices and approval per backend; installation, sign-in and quota with `scope: "health"` |
 | `session` | List the workspace's sessions, page a session's history (`cursor` and `limit`), read an async task (`action: "task"`) or close a session; a closed session reports that it is closed on a follow-up or a cancel, while its history stays readable; with `action: cancel` stop a session's running turn (interrupt where the CLI supports it, then end the CLI process), one async task, or every running task of a `root_handle`. A permission for `session` covers these cancels, of work of any role, and `send`, which can start turns that edit files |
@@ -304,8 +304,9 @@ check the generated report for private data before submitting it.
   `"hostExecution": "accepted"` and `allowedChecks` in `config.json` when
   your chat cannot show those forms.
 - **Host deadlines.** A chat host can stop a synchronous tool call before
-  CoAgent8's own deadline; use `mode: "async"` on `consult` or `review` (the
-  default for `delegate`) to return a task handle immediately.
+  CoAgent8's own deadline. Without `mode: "sync"`, `consult`, `review` and
+  `delegate` return a task handle once the agent runs, so such a deadline does
+  not end the work.
 - **Updating from 0.7.x.** Installing `0.8.0` over `0.7.x` migrates existing
   CLI chat registrations once to the stable runtime launcher
   (`~/.coagent8/runtime/current/index.cjs`), so VS Code may still ask to

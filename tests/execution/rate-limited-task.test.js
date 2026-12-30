@@ -14,10 +14,10 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-rate-limited-'))
 process.env.coagent8_DIR = path.join(tempDir, 'data');
 process.env.coagent8_END_NOTES_DIR = path.join(tempDir, 'notes');
 const { startBackgroundTask, stopActiveDelegations } = require('../../src/execution/delegation.ts');
-const { readTask, finishedTaskText } = require('../../src/sessions/tasks.ts');
+const { readTask, finishedTaskText, claimTaskContinuation, writeTask, createTaskHandle } = require('../../src/sessions/tasks.ts');
 const { ToolError } = require('../../src/contracts/index.ts');
 const { parseResumeAfter } = require('../../src/backends/rate-limit.ts');
-const { createSession } = require('../../src/sessions/session.ts');
+const { createSession, closeSession, updateSession } = require('../../src/sessions/session.ts');
 const { handleSession } = require('../../src/mcp/tools/session.tool.ts');
 const { runWaitCli } = require('../../src/sessions/wait-cli.ts');
 const { storeRecord, storedRecord } = require('../helpers/records.cjs');
@@ -28,6 +28,13 @@ test.after(async () => {
 });
 
 const SESSION = 'syn_sess_0123456789abcdef01234567';
+const THREAD = '22222222-aaaa-bbbb-cccc-123456789012';
+
+// The notice names what the session still knows, so the tasks of this file run in a stored one.
+test.beforeEach(async () => {
+  const session = await createSession('claude', tempDir, THREAD);
+  storeRecord(SESSION, { ...storedRecord(session.sessionHandle), sessionHandle: SESSION });
+});
 const unchanged = role => `The ${role} turn was told to leave the workspace unchanged, but nothing enforces that: check git status.`;
 const KEPT = {
   delegate: 'The work done so far is kept in the workspace: inspect it with git status and git diff.',
@@ -243,7 +250,7 @@ const NOTICE = {
   ],
 };
 
-// These records hold no request: a delegate is continued through session send even then.
+// The consult and review records hold no request; a delegate is continued through session send even then.
 for (const [role, lines] of Object.entries(NOTICE)) {
   test(`the notice of a ${role} task at the limit says how to continue it (#505)`, async () => {
     const error = { code: 'RATE_LIMITED', retryable: true, message: 'Limit resets at 2026-11-29T21:00:00Z.' };
@@ -253,3 +260,61 @@ for (const [role, lines] of Object.entries(NOTICE)) {
     assert.ok(text.startsWith(`${notice.join('\n')}\n\n`), text);
   });
 }
+
+/** The line of the notice that says how to continue a task whose session is `sessionHandle`. */
+const wayOn = task => finishedTaskText(task).split('\n')[3];
+const limited = () => outcomeWith({ code: 'RATE_LIMITED', retryable: true, message: 'Usage limit reached.' });
+const call = (role, what) => `To continue after it resets, call ${role} again with ${what}; or choose another backend for a new session.`;
+
+// Each case is a state of the session and what the notice of each role then names.
+for (const [state, make, expected] of [
+  [
+    'never reached its CLI',
+    () => updateSession(SESSION, { threadId: null }),
+    { delegate: 'the full request', consult: 'the full request', review: `the full request and session_handle=${SESSION}` },
+  ],
+  ['is closed', () => closeSession(SESSION), { delegate: 'the full request', consult: 'the full request', review: 'the full request' }],
+]) {
+  for (const [role, what] of Object.entries(expected)) {
+    test(`the notice of a ${role} task without its request, whose session ${state}, names what a new call needs`, async () => {
+      const task = await runTask(limited(), role === 'delegate' ? {} : { role, scope: [], checks: undefined });
+      await make();
+      assert.equal(wayOn(task), call(role, what));
+    });
+  }
+}
+
+test('the notice names a message only when a session can take it', async () => {
+  const task = await runTask(limited(), { taskMetadata: { originalTask: 'Add a file' } });
+  await closeSession(SESSION);
+  // With its task text a message starts a new session.
+  assert.match(wayOn(task), /call session with action "send"/);
+  const without = await runTask(outcomeWith({ code: 'RATE_LIMITED', retryable: true, message: 'Usage limit reached.' }));
+  await closeSession(SESSION);
+  assert.equal(wayOn(without), call('delegate', 'the full request'));
+});
+
+test('the notice of a continued task names its successor in the words of the refused send', async () => {
+  const task = await runTask(limited(), { taskMetadata: { originalTask: 'Add a file' } });
+  const successor = createTaskHandle();
+  await writeTask({ ...task, taskHandle: successor, continues: task.taskHandle });
+  await claimTaskContinuation(task.taskHandle, successor);
+  const continued = readTask(task.taskHandle);
+  assert.equal(wayOn(continued), `Task ${task.taskHandle} was already continued by ${successor}; send to ${successor} instead.`);
+  assert.match(finishedTaskText(continued), /Original checks: 1 \(kept by session send\)\./);
+  // The notice of an interrupted task says the same.
+  const interrupted = finishedTaskText({ ...continued, state: 'interrupted' });
+  assert.ok(interrupted.includes(`before you edit. Task ${task.taskHandle} was already continued by ${successor}; send to`), interrupted);
+  assert.doesNotMatch(interrupted, /action "send"/);
+});
+
+test('while a claim is held and the successor not recorded, the task itself is named for later', async () => {
+  const task = await runTask(limited(), { taskMetadata: { originalTask: 'Add a file' } });
+  const successor = createTaskHandle();
+  await claimTaskContinuation(task.taskHandle, successor);
+  const claimed = readTask(task.taskHandle);
+  assert.equal(
+    wayOn(claimed),
+    `Task ${task.taskHandle} is being continued by ${successor} right now; send to ${task.taskHandle} again in a moment.`,
+  );
+});

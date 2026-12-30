@@ -35,7 +35,7 @@ export interface ScreenState {
   confirm: string | null;
   /** What is told while a cancel waits for its end. */
   cancelling: string | null;
-  /** What came of a cancel, until the next key. */
+  /** What came of a cancel or why nothing is asked, until the next key on the list. */
   notice: string | null;
 }
 

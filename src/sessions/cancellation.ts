@@ -78,6 +78,23 @@ export function observedCancel<T extends CancelResult>(
   return { cancelled: false, message: `${subject} was not cancelled: ${ends}.` };
 }
 
+/** The answer for a task that had ended before the cancel, while its record does not say so yet. */
+const endNotStored = (taskHandle: string): CancelResult => ({
+  cancelled: false,
+  message: `Task '${taskHandle}' had ended before the cancel; its final state is not stored yet.`,
+});
+
+/**
+ * Makes the answer of a task cancel agree with the state given beside it, which can have been read after what
+ * the answer was made from. Without a final state that can be read the answer stays.
+ */
+export function observedTaskCancel(result: CancelResult, taskHandle: string, state: TaskState | 'unreadable' | undefined): CancelResult {
+  if (!state || state === 'running' || state === 'unreadable') return result;
+  if (result.message === endNotStored(taskHandle).message) return nothingToCancel(taskHandle, { state })!;
+  const reached = result.cancelled && state === 'cancelled' ? taskCancelled(taskHandle) : result;
+  return observedCancel(reached, `Task '${taskHandle}'`, [{ taskHandle, state }]);
+}
+
 /**
  * Asks the live server that runs a task to cancel it, and waits for the end.
  * @param task - Its record, `running`, of another process.
@@ -101,14 +118,12 @@ export async function cancelTaskOfOtherServer(task: DelegationTask, options: Can
     return now === 'running' ? undefined : (now ?? 'unreadable');
   }, options);
   if (request === 'ended') {
-    return ended
-      ? nothingToCancel(taskHandle, { state: ended as TaskState })!
-      : { cancelled: false, message: `Task '${taskHandle}' had ended before the cancel; its final state is not stored yet.` };
+    return ended ? nothingToCancel(taskHandle, { state: ended as TaskState })! : endNotStored(taskHandle);
   }
   if (ended === 'unreadable') {
     return { cancelled: true, message: `Task '${taskHandle}' cancellation requested; its record cannot be read.` };
   }
-  if (ended) return observedCancel(taskCancelled(taskHandle), `Task '${taskHandle}'`, [{ taskHandle, state: ended }]);
+  if (ended) return observedTaskCancel(taskCancelled(taskHandle), taskHandle, ended);
   return {
     cancelled: true,
     message: `Task '${taskHandle}' cancellation requested, not confirmed: the CoAgent8 server that runs it (PID ${serverPid}) stored no end within the wait. The task may still be stopping, or that server is of an older version that ignores the request. Read the task again shortly; cancelling its root ${rootHandle}, with all its tasks, also reaches an older server.`,
@@ -117,8 +132,11 @@ export async function cancelTaskOfOtherServer(task: DelegationTask, options: Can
 
 /** What a root's cancellation reached: the tasks that had not ended in the root when it was marked cancelled. */
 export interface RootCancellation {
-  /** Every reached task, in the order of the root; `entry` is its place there after the wait, none when its start was refunded. */
-  tasks: { taskHandle: string; entry?: RootTask }[];
+  /**
+   * Every reached task, in the order of the root; `entry` is its place there after the wait, none when its start was
+   * refunded, and `state` that of its record at the same look, none without a record.
+   */
+  tasks: { taskHandle: string; entry?: RootTask; state?: TaskState | 'unreadable' }[];
   /** Reached tasks that ended within the wait, in whatever state; a refunded start is no task that ended. */
   ended: string[];
   /** Reached tasks of a live server that the root still held open, or whose record was `running`, when the wait ended. */
@@ -141,23 +159,26 @@ export async function cancelStoredRoot(
   const marked = (await cancelRoot(rootHandle, options.store)).tasks;
   onMarked?.();
   const store = options.store ?? state();
+  const reached = marked.filter(task => !task.endedAt);
+  let states = new Map<string, TaskState | 'unreadable' | undefined>();
+  const stateOf = (taskHandle: string) => (states.has(taskHandle) ? states.get(taskHandle) : readState(taskHandle, store));
   // A task leaves the root just before its final state is stored: a read after this cancel must find that state.
-  const isStopping = (entry: RootTask) =>
-    isRootTaskServerAlive(entry) && (!entry.endedAt || readState(entry.taskHandle, store) === 'running');
+  const isStopping = (entry: RootTask) => isRootTaskServerAlive(entry) && (!entry.endedAt || stateOf(entry.taskHandle) === 'running');
   let entries: RootTask[] = [];
   let stopping = new Set<RootTask>();
   await lookUntil(() => {
+    // Read before the root, which a task leaves first: no state here is ahead of the entries.
+    states = new Map(reached.map(({ taskHandle }) => [taskHandle, readState(taskHandle, store)]));
     entries = readRoot(rootHandle, store)?.tasks ?? [];
     stopping = new Set(entries.filter(isStopping));
     return stopping.size ? undefined : true;
   }, options);
-  const tasks = marked
-    .filter(task => !task.endedAt)
-    .map(({ taskHandle, startedAt }) => ({
-      taskHandle,
-      // A root can hold an earlier entry of the same handle.
-      entry: entries.find(entry => entry.taskHandle === taskHandle && entry.startedAt === startedAt),
-    }));
+  const tasks = reached.map(({ taskHandle, startedAt }) => ({
+    taskHandle,
+    // A root can hold an earlier entry of the same handle.
+    entry: entries.find(entry => entry.taskHandle === taskHandle && entry.startedAt === startedAt),
+    state: states.get(taskHandle),
+  }));
   const handlesOf = (holds: (entry: RootTask) => boolean) =>
     tasks.filter(({ entry }) => entry && holds(entry)).map(task => task.taskHandle);
   return {
@@ -202,7 +223,7 @@ export async function cancelInDataDir(dataDir: string, handle: string, options: 
     const task = readTask(handle, () => store.tasks.read(handle));
     const result = nothingToCancel(handle, task) ?? (await cancelTaskOfOtherServer(task!, { ...options, store }));
     const now = readState(handle, store);
-    return { taskHandle: handle, ...result, ...(now ? { state: now } : {}) };
+    return { taskHandle: handle, ...observedTaskCancel(result, handle, now), ...(now ? { state: now } : {}) };
   } finally {
     store.close();
   }

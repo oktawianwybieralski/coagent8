@@ -180,7 +180,7 @@ test('the call a stopped review of a range describes resumes the review of that 
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   await client.connect(clientTransport);
-  const passed = { target: `${base}..${head}`, task: 'Check the constant.', workspace_path: repo };
+  const passed = { mode: 'sync', target: `${base}..${head}`, task: 'Check the constant.', workspace_path: repo };
   const review = args => client.callTool({ name: 'review', arguments: args });
   const reviewed = () => lastTurn('codex').prompt.match(/^Review this change: .*$|^ {2}git .*$/gm);
 

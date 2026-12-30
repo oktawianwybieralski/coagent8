@@ -142,7 +142,7 @@ test('a client without an observed wake-up gets the same task and no promise of 
   const repo = fixtureRepo();
   const started = await handleDelegate(REQUEST, repo, null, null, { ...approve, clientName: 'codex-mcp-client' });
   assert.equal(started.structuredContent.wakeup, 'none');
-  assert.match(started.content[0].text, /session tool, action task, or run wait_argv/);
+  assert.match(started.content[0].text, /Run wait_argv now in the foreground and wait for its end/);
   await finished(started.structuredContent.taskHandle);
 });
 

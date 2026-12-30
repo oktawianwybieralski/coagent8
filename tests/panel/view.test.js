@@ -201,6 +201,7 @@ test('c names what it would cancel, and only y does it', () => {
     DOWN,
     ['/'],
     [undefined, undefined],
+    ['Y', 'y', { shift: true }],
     ['y', 'y', { meta: true }],
     ['\x19', 'y', { ctrl: true }],
   ];
