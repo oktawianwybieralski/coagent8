@@ -57,7 +57,7 @@ function memento(values = {}) {
 }
 
 /** Activates the view; the returned object drives it and records what it did. */
-async function open({ state = memento(), visible = true, folders = ['/work/project'], answers = {}, cancelResult } = {}) {
+async function open({ state = memento(), visible = true, folders = ['/work/project'], answers = {}, cancelResult, lingers = false } = {}) {
   const runs = [];
   const commands = {};
   const listeners = {};
@@ -155,7 +155,8 @@ async function open({ state = memento(), visible = true, folders = ['/work/proje
         send: () => true,
         close() {
           run.inputClosed = true;
-          run.end();
+          // One that lingers ends when the test says so.
+          if (!lingers) run.end();
         },
       };
       options.session.start(channel, '');
@@ -407,6 +408,69 @@ test('refresh starts the reading again at once', async () => {
   await view.command('refresh');
   assert.equal(view.streams().length, 2);
   assert.equal(view.streams()[0].inputClosed, true);
+  await view.agents.dispose();
+});
+
+test('refreshes while the old process ends lead to one new process, with the latest scope', async () => {
+  const view = await open({ lingers: true });
+  await view.send(full());
+  const before = view.lines();
+  const [first] = view.streams();
+  await view.command('refresh');
+  await view.command('refresh');
+  await view.command('showAllWorkspaces');
+  assert.equal(first.inputClosed, true);
+  assert.equal(view.streams().length, 1);
+  await view.send(snapshot({ sources: sources() }), first);
+  assert.equal(view.lines().length, before.length);
+  first.end();
+  await settled();
+  assert.equal(view.streams().length, 2);
+  assert.ok(view.streams()[1].args.includes('--all-workspaces'));
+
+  await view.command('refresh');
+  let disposed = false;
+  const disposing = view.agents.dispose().then(() => (disposed = true));
+  await settled();
+  assert.equal(view.streams()[1].inputClosed, true);
+  assert.equal(disposed, false);
+  view.streams()[1].end();
+  await disposing;
+  assert.equal(view.streams().length, 2);
+});
+
+test('a view hidden while its process ends starts none, and disposing still waits for that process', async () => {
+  const view = await open({ lingers: true });
+  await view.command('refresh');
+  await view.setVisible(false);
+  let disposed = false;
+  const disposing = view.agents.dispose().then(() => (disposed = true));
+  await settled();
+  assert.equal(disposed, false);
+  view.streams()[0].end();
+  await disposing;
+  assert.equal(view.streams().length, 1);
+});
+
+test('a line with a value of a wrong type in a nested field keeps the last tree and says so', async () => {
+  const view = await open();
+  await view.send(full());
+  const before = view.lines();
+  const tokens = { source: 'provider', inputTokens: 1, outputTokens: 2 };
+  for (const overrides of [
+    { usage: { ...tokens, inputTokens: { toString: null } } },
+    { usage: { ...tokens, outputTokens: '2' } },
+    { usage: { ...tokens, incomplete: 'no' } },
+    { usage: [] },
+  ]) {
+    await view.send(snapshot({ sources: sources(), tasks: [entry(TASK, overrides)] }));
+    assert.deepEqual(view.lines(), before, JSON.stringify(overrides));
+    assert.match(view.view.message, /could not be read/);
+  }
+  // A field that a newer runtime adds is no reason to refuse a line.
+  await view.send(snapshot({ sources: sources(), tasks: [entry(TASK, { usage: { ...tokens, added: 'text' } })] }));
+  assert.equal(view.view.message, undefined);
+  assert.match(view.item(view.find('delegate')).tooltip, /usage 1 in, 2 out\n/);
   await view.agents.dispose();
 });
 

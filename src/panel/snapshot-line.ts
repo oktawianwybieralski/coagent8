@@ -23,6 +23,10 @@ const orNull =
   (check: Check): Check =>
   value =>
     value === null || check(value);
+const optional =
+  (check: Check): Check =>
+  value =>
+    value === undefined || check(value);
 
 const isObject = (value: unknown): value is Fields => !!value && typeof value === 'object' && !Array.isArray(value);
 const listOf =
@@ -36,7 +40,7 @@ const shape =
 
 const warning = shape({ kind: text, message: text });
 const source = shape({ dataDir: text, warnings: listOf(warning) });
-const usage = orNull(isObject);
+const usage = orNull(shape({ inputTokens: optional(amount), outputTokens: optional(amount), incomplete: optional(flag) }));
 const cost = orNull(shape({ usd: amount, source: text }));
 
 /** A check of entries that counts them across a whole line. */

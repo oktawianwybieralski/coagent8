@@ -178,9 +178,12 @@ export function createAgentsView(host: AgentsViewHost): { dispose(): Promise<voi
   const changed = new vscode.EventEmitter<undefined>();
   let snapshot: PanelSnapshot | undefined;
   let nodes: AgentNode[] = [];
-  /** The data directories of the running process, in the order of the snapshot's sources. */
+  /** The data directories the snapshot was read from, in the order of its sources. */
   let dirs: string[] = [];
+  /** The one reading process, until it has ended, also while it is stopping. */
   let reading: { controller: AbortController; done: Promise<unknown> } | undefined;
+  /** Whether another one starts once the stopping one has ended. */
+  let again = false;
   let restart: NodeJS.Timeout | undefined;
   let stable: NodeJS.Timeout | undefined;
   let failures = 0;
@@ -241,10 +244,9 @@ export function createAgentsView(host: AgentsViewHost): { dispose(): Promise<voi
   function stop(): Promise<unknown> {
     clearTimeout(restart);
     clearTimeout(stable);
-    const stopped = reading;
-    reading = undefined;
-    stopped?.controller.abort();
-    return stopped?.done ?? Promise.resolve();
+    again = false;
+    reading?.controller.abort();
+    return reading?.done ?? Promise.resolve();
   }
 
   function ended(reason: string): void {
@@ -256,7 +258,7 @@ export function createAgentsView(host: AgentsViewHost): { dispose(): Promise<voi
     restart = setTimeout(start, pause);
   }
 
-  function readLine(line: string): void {
+  function readLine(line: string, readDirs: string[]): void {
     const read = parseSnapshotLine(line);
     if (!read) {
       problem = 'A line of the agent data could not be read; the last state is shown.';
@@ -267,25 +269,30 @@ export function createAgentsView(host: AgentsViewHost): { dispose(): Promise<voi
     } else {
       problem = undefined;
       snapshot = read.snapshot;
+      dirs = readDirs;
     }
     render();
   }
 
   function start(): void {
     clearTimeout(restart);
-    if (disposed || reading || !view.visible) return;
+    if (disposed || !view.visible) return;
+    if (reading) {
+      again = reading.controller.signal.aborted;
+      return;
+    }
     const controller = new AbortController();
     const run = { controller, done: Promise.resolve() as Promise<unknown> };
     reading = run;
     let result: Promise<RunCommandResult>;
     try {
       const runtime = host.runtime();
-      dirs = host.dataDirs();
+      const readDirs = host.dataDirs();
       const args = [
         runtime.runtimeSource,
         'top',
         '--json',
-        ...dirs.flatMap(dir => ['--data-dir', dir]),
+        ...readDirs.flatMap(dir => ['--data-dir', dir]),
         ...(showsAllWorkspaces() ? ['--all-workspaces'] : workspaceFolders().flatMap(folder => ['--workspace', folder])),
         ...(state.allFinished ? ['--all'] : []),
       ];
@@ -300,7 +307,7 @@ export function createAgentsView(host: AgentsViewHost): { dispose(): Promise<voi
         session: { start() {}, interrupt: channel => channel.close() },
         interruptGraceMs: END_GRACE_MS,
         onStdoutLine: line => {
-          if (reading === run) readLine(line);
+          if (!controller.signal.aborted) readLine(line, readDirs);
         },
       });
     } catch (error) {
@@ -309,7 +316,9 @@ export function createAgentsView(host: AgentsViewHost): { dispose(): Promise<voi
     }
     stable = setTimeout(() => (failures = 0), STABLE_MS);
     run.done = result.then(outcome => {
-      if (reading === run) ended(reasonOf(outcome));
+      if (!controller.signal.aborted) return ended(reasonOf(outcome));
+      reading = undefined;
+      if (again) start();
     });
   }
 
@@ -318,7 +327,6 @@ export function createAgentsView(host: AgentsViewHost): { dispose(): Promise<voi
     void stop();
     failures = 0;
     problem = undefined;
-    snapshot = undefined;
     render();
     start();
   }
