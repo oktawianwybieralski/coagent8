@@ -279,6 +279,22 @@ for (const [name, state, expected] of [
   });
 }
 
+test('a task that got its record and ended while its start was looked for is told by its state (#507)', async t => {
+  const { roots } = require('../../../src/sessions/state.ts').state();
+  const { entries } = roots;
+  const { taskHandle, rootHandle } = foreignStart();
+  t.mock.method(roots, 'entries', () => {
+    if (!storedRecord(taskHandle)) {
+      storeRecord(taskHandle, taskRecord({ taskHandle, rootHandle, serverPid: other.pid, state: 'completed' }));
+      editRecord(rootHandle, record => (record.tasks[0].endedAt = new Date().toISOString()));
+    }
+    return entries();
+  });
+  const { structuredContent } = await handleSession({ action: 'cancel', task_handle: taskHandle });
+  assert.deepEqual([structuredContent.cancelled, structuredContent.state], [false, 'completed']);
+  assert.match(structuredContent.message, /already ended \(completed\); nothing to cancel/);
+});
+
 test('a stored request prevents the first turn before the server looked at its root (#507)', async () => {
   const { rootHandle } = await createRoot();
   const workspace = fs.mkdtempSync(path.join(tempDir, 'work-'));

@@ -555,8 +555,9 @@ export async function handleCancelSession(args: {
   // The end can be stored just after the look at the delegation: the state read last decides.
   const ownState = tasks.find(task => task.taskHandle === own)?.state;
   const isPending = settled === 'pending' && (ownState === 'running' || ownState === 'unreadable');
-  // Without a readable session only the end of its delegation tells that of the turn.
-  const hasTurnEnded = !requested.timedOut || (state ? state !== 'running' : Boolean(own) && !isPending);
+  // Without a readable session, or with a turn of another server in it, only the end of its delegation tells that of
+  // the turn.
+  const hasTurnEnded = !requested.timedOut || (state && !requested.turnTakenBy ? state !== 'running' : Boolean(own) && !isPending);
   if (requested.timedOut && hasTurnEnded) {
     requested.message = `Session '${sessionHandle}' ${isPending ? 'cancellation requested' : 'execution cancelled'}.`;
   }

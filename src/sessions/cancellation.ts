@@ -51,6 +51,18 @@ async function lookUntil<T>(look: () => T | undefined, { waitMs = CANCEL_SETTLE_
 
 const readState = (taskHandle: string, store: StateStore) => readTaskState(taskHandle, () => store.tasks.read(taskHandle));
 
+/**
+ * The record of a task, or its reservation while a live server starts it.
+ * @param store - An open state to search instead of that of this process's data directory.
+ * @returns Null when there is neither.
+ * @throws What {@link readTask} and {@link findStartingTask} throw.
+ */
+export function findTaskToCancel(taskHandle: string, store?: StateStore): DelegationTask | StartingTask | null {
+  const recorded = () => readTask(taskHandle, store && (() => store.tasks.read(taskHandle)));
+  // A start gets its record before it leaves the root, so one in neither look can have got it between them.
+  return recorded() ?? findStartingTask(taskHandle, store) ?? recorded();
+}
+
 /** Why there is nothing to cancel in a task, or undefined for one that runs. */
 export function nothingToCancel(taskHandle: string, task: Pick<DelegationTask, 'state'> | null): CancelResult | undefined {
   if (!task) return { cancelled: false, message: `Task '${taskHandle}' not found.` };
@@ -276,8 +288,7 @@ export async function cancelInDataDir(dataDir: string, handle: string, options: 
       const { ended, running, interrupted } = reached;
       return { rootHandle: handle, cancelled: true, ended, running, interrupted, message: rootCancelMessage(handle, reached) };
     }
-    const task = readTask(handle, () => store.tasks.read(handle));
-    const live = task ?? findStartingTask(handle, store);
+    const live = findTaskToCancel(handle, store);
     const nothing = live && 'starting' in live ? undefined : nothingToCancel(handle, live);
     const result = nothing ?? (await cancelTaskOfOtherServer(live!, { ...options, store }));
     const now = readState(handle, store);

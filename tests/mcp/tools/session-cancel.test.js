@@ -471,16 +471,18 @@ test('a cancel whose start does not end within the wait says so, and the root ag
   assert.equal(readTask(handle), null);
 });
 
-for (const { status, cancelled, message, listed } of [
+for (const { status, cancelled, message, listed, late } of [
   { status: 'cancelled', cancelled: true, message: () => 'execution in this server cancelled\\.' },
   { status: 'completed', cancelled: false, message: task => `was not cancelled: ${task} ended as completed\\.` },
   { status: 'failed', cancelled: false, message: task => `was not cancelled: ${task} ended as failed\\.` },
   // The task gave its session back, but its end was not seen within the wait.
   { status: 'running', cancelled: true, message: () => 'no end was observed within the wait, .* read its task again shortly\\.' },
+  // The wait ran out, and the task ended before its state was read for the answer.
+  { status: 'completed', cancelled: false, message: task => `was not cancelled: ${task} ended as completed\\.`, late: true },
   // The task whose turn goes on is known already: it was between two turns when the cancel listed the tasks.
   { status: 'completed', cancelled: false, message: task => `was not cancelled: ${task} ended as completed\\.`, listed: true },
 ]) {
-  test(`a session cancel names a turn that another server took while the task of this one is ${status}${listed ? ', with its task listed' : ''} (#507)`, async t => {
+  test(`a session cancel names a turn that another server took while the task of this one is ${status}${listed ? ', with its task listed' : late ? ', after the wait' : ''} (#507)`, async t => {
     const workspace = workspaceDir('taken');
     const timesOut = status === 'running';
     const { sessionHandle, taskHandle, end } = await startTask(workspace, timesOut ? 'cancelled' : status, { hangs: true });
@@ -495,7 +497,7 @@ for (const { status, cancelled, message, listed } of [
     setExecutionCanceller(async () => {
       if (!timesOut) await end();
       editRecord(sessionHandle, record => Object.assign(record, { state: 'running', activePid: other.pid, turnToken: randomUUID() }));
-      return timesOut ? 'timed_out' : 'settled';
+      return timesOut || late ? 'timed_out' : 'settled';
     });
     try {
       const { structuredContent, content } = await handleSession({ action: 'cancel', session_handle: sessionHandle });

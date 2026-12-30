@@ -36,6 +36,7 @@ import {
   CANCEL_SETTLE_MS,
   cancelStoredRoot,
   cancelTaskOfOtherServer,
+  findTaskToCancel,
   nothingToCancel,
   startEnded,
   taskCancelled,
@@ -65,7 +66,6 @@ import {
   endRootTask,
   findRootOfSession,
   findRootOfTask,
-  findStartingTask,
   isTaskCancelRequested,
   pruneRoots,
   readRoot,
@@ -603,7 +603,9 @@ export async function cancelTaskHandle(taskHandle: string, workspace?: string): 
   }
   const active = delegationByTask.get(taskHandle);
   // A task of this server is stopped also when its record cannot be read.
-  const recorded = active ? null : readTask(taskHandle);
+  const found = active ? null : findTaskToCancel(taskHandle);
+  const starting = found && 'starting' in found ? found : null;
+  const recorded = found && !('starting' in found) ? found : null;
   const taskWorkspace = active?.workspace ?? recorded?.workspace;
   if (workspace && taskWorkspace && canonicalPath(taskWorkspace) !== canonicalPath(workspace)) {
     throw new ToolError('SESSION_INVALID', 'Task workspace mismatch.');
@@ -630,7 +632,6 @@ export async function cancelTaskHandle(taskHandle: string, workspace?: string): 
     }
     return taskCancelled(taskHandle);
   }
-  const starting = recorded ? null : findStartingTask(taskHandle);
   // One of this process without an entry is a start that ended and could not leave its root.
   if (starting && starting.serverPid !== process.pid) {
     if (workspace) {
