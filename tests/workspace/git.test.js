@@ -16,6 +16,8 @@ const {
   snapshotId,
   assertReviewWorkspace,
   streamReviewDiff,
+  createGitAnswers,
+  settleReads,
 } = require('../../src/workspace/git.ts');
 const { activeProcesses } = require('../../src/execution/process.ts');
 const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
@@ -451,6 +453,63 @@ test('collectGitScope with a larger budget completes a Git command slower than 1
     budget.dispose();
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('settleReads waits for every read and throws the first failure in the order given (#492)', async () => {
+  let release;
+  const slow = new Promise((_, reject) => {
+    release = () => reject(new Error('first'));
+  });
+  let settled = false;
+  const reads = settleReads([slow, Promise.reject(new Error('second')), Promise.resolve('answer')]).finally(() => {
+    settled = true;
+  });
+  const outcome = assert.rejects(reads, /^Error: first$/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(settled, false, 'the read that still runs is waited for');
+  release();
+  await outcome;
+  assert.deepEqual(await settleReads([Promise.resolve(1), 'known']), [1, 'known']);
+});
+
+test('settleReads throws a cancellation or a time limit before another failure (#492)', async () => {
+  const failed = () => Promise.reject(new Error('Git exited with code 128'));
+  for (const code of ['ABORTED', 'TIMEOUT']) {
+    const stopped = () => Promise.reject(new ToolError(code, 'stopped'));
+    for (const reads of [
+      [failed(), stopped()],
+      [stopped(), failed()],
+    ]) {
+      await assert.rejects(settleReads(reads), err => err instanceof ToolError && err.code === code);
+    }
+  }
+  // Another refusal does not end the call, so the order decides.
+  await assert.rejects(settleReads([failed(), Promise.reject(new ToolError('INPUT_LIMIT', 'too large'))]), /code 128/);
+});
+
+test('one collection asks Git each question once and a later one asks again (#492)', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-git-answers-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
+  git('init', '-q');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  fs.writeFileSync(path.join(root, 'a.txt'), 'one\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+
+  const answers = createGitAnswers(root);
+  const staged = ['diff', '--cached', '--name-only'];
+  assert.equal((await answers.text(staged)).output, '');
+  assert.equal((await answers.index()).flagged, false);
+  fs.writeFileSync(path.join(root, 'a.txt'), 'two\n');
+  git('add', '.');
+  git('update-index', '--assume-unchanged', 'a.txt');
+  assert.equal((await answers.text(staged)).output, '', 'the same collection keeps its answer');
+  assert.equal((await answers.index()).flagged, false);
+  const later = createGitAnswers(root);
+  assert.equal((await later.text(staged)).output, 'a.txt\n');
+  assert.equal((await later.index()).flagged, true);
 });
 
 test('streamReviewDiff fails for an untracked file it can no longer read, naming only its path (#325)', async t => {
