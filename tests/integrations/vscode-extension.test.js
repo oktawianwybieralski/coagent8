@@ -295,6 +295,9 @@ async function runExtension({
         configurationListener = listener;
         return { dispose };
       },
+      onDidChangeWorkspaceFolders() {
+        return { dispose };
+      },
       createFileSystemWatcher() {
         return {
           dispose,
@@ -354,6 +357,11 @@ async function runExtension({
       },
     },
     window: {
+      // The view of running agents stays hidden here; vscode-agents-view.test.js covers it.
+      createTreeView() {
+        const event = () => ({ dispose });
+        return { visible: false, onDidChangeVisibility: event, onDidCollapseElement: event, onDidExpandElement: event, dispose };
+      },
       // Pickers open at once; one that loads its items is answered once it is enabled.
       createQuickPick() {
         const listeners = {};
@@ -1452,7 +1460,11 @@ test('coagent8.openBugReport explicitly opens the GitHub bug report form URL and
 
 test('every registered command is contributed with a title and every contributed command is registered', () => {
   const source = fs.readFileSync(path.resolve(__dirname, '../../extensions/vscode/src/extension.ts'), 'utf8');
-  const registered = [...source.matchAll(/register\(\s*'(coagent8\.[A-Za-z]+)'/g)].map(match => match[1]).sort();
+  const view = fs.readFileSync(path.resolve(__dirname, '../../extensions/vscode/src/agents-view.ts'), 'utf8');
+  const registered = [
+    ...[...source.matchAll(/register\(\s*'(coagent8\.[A-Za-z]+)'/g)].map(match => match[1]),
+    ...[...view.matchAll(/register\('([A-Za-z]+)'/g)].map(match => `coagent8.agents.${match[1]}`),
+  ].sort();
   const contributed = require('../../extensions/vscode/package.json').contributes.commands;
   assert.deepEqual(contributed.map(item => item.command).sort(), registered);
   // The Command Palette shows the category as a prefix: CoAgent8: Manage Coding CLIs.
@@ -3269,6 +3281,10 @@ test('the profile mcp.json entry starts the bundled server, follows configuratio
     },
     env: { remoteName: 'isolated-test' },
     window: {
+      createTreeView() {
+        const event = () => ({ dispose() {} });
+        return { visible: false, onDidChangeVisibility: event, onDidCollapseElement: event, onDidExpandElement: event, dispose() {} };
+      },
       showErrorMessage(message) {
         errors.push(message);
       },
@@ -3308,6 +3324,9 @@ test('the profile mcp.json entry starts the bundled server, follows configuratio
       onDidChangeConfiguration(listener) {
         configurationListener = listener;
         return disposable();
+      },
+      onDidChangeWorkspaceFolders() {
+        return { dispose() {} };
       },
       createFileSystemWatcher() {
         return { ...disposable(), onDidChange: disposable, onDidCreate: disposable, onDidDelete: disposable };
@@ -3496,7 +3515,7 @@ test('the profile mcp.json entry starts the bundled server, follows configuratio
   await extensionListener();
   assert.notEqual(entry().args[0], firstCopy, 'retry after fixing vscode-mcp.json switches to new build');
   context.subscriptions.forEach(subscription => subscription.dispose());
-  assert.equal(disposed, 19);
+  assert.equal(disposed, 29);
 });
 
 test('remote and multi-root windows guide the user without assuming a global coagent8 CLI', async () => {
