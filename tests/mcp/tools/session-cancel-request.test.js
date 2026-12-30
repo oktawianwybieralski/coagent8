@@ -193,6 +193,58 @@ test('a task that ends at the moment of the cancel is told by the state it ended
   assert.match(raced.message, /was not cancelled: task_\w+ ended as completed/);
 });
 
+/** A reservation that the other process seems to hold, of a task without a record. */
+function foreignStart() {
+  const { taskHandle, startedAt } = taskRecord();
+  const root = rootRecord({ calls: 1, tasks: [{ taskHandle, pid: other.pid, depth: 1, startedAt }] });
+  storeRecord(root.rootHandle, root);
+  return { taskHandle, rootHandle: root.rootHandle };
+}
+
+test('a cancel asks the server that starts a task, which has no record yet, through the root (#507)', async t => {
+  const dataDir = process.env.coagent8_DIR;
+  const silent = foreignStart();
+  const cancel = args => handleSession({ action: 'cancel', task_handle: silent.taskHandle, ...args });
+  await assert.rejects(cancel({ workspace_path: tempDir }), { code: 'SESSION_INVALID', message: /without workspace_path/ });
+  assert.equal(storedRecord(silent.rootHandle).tasks[0].cancelRequestedAt, undefined, 'nobody was asked');
+  const open = await cancelInDataDir(dataDir, silent.taskHandle, SOON);
+  assert.deepEqual([open.cancelled, open.state], [true, 'starting']);
+  assert.match(open.message, /requested, not confirmed.*PID \d+.*root_/);
+  assert.ok(storedRecord(silent.rootHandle).tasks[0].cancelRequestedAt);
+
+  // Its server gives the reservation back during the wait, as it does for every start that ends without a turn.
+  endsAfterTheWait(t, () => editRecord(silent.rootHandle, record => (record.tasks = [])));
+  const { structuredContent } = await cancel();
+  assert.deepEqual([structuredContent.cancelled, structuredContent.state], [true, 'not_started'], structuredContent.message);
+});
+
+test('a stored request prevents the first turn before the server looked at its root (#507)', async () => {
+  const { rootHandle } = await createRoot();
+  const workspace = fs.mkdtempSync(path.join(tempDir, 'work-'));
+  const { sessionHandle } = await createSession('agy', workspace);
+  let handle;
+  const start = startBackgroundTask({
+    role: 'consult',
+    publicInput: 'Answer',
+    args: {},
+    cwd: workspace,
+    scope: [],
+    root: { handle: rootHandle },
+    format: ({ isError }) => ({ text: '', isError }),
+    options: {},
+    run: async env => {
+      const [{ taskHandle, pid }] = readRoot(rootHandle).tasks;
+      handle = taskHandle;
+      await requestTaskCancel(rootHandle, { taskHandle, serverPid: pid });
+      await env.onTurnStart({ sessionHandle, backend: 'agy', model: null });
+      throw new Error('the turn started');
+    },
+  });
+  await assert.rejects(start, { code: 'ABORTED' });
+  assert.equal(readTask(handle), null);
+  assert.deepEqual([readRoot(rootHandle).tasks, readRoot(rootHandle).calls], [[], 0]);
+});
+
 test('a task that no root holds is refused, and a wrong workspace or an ended task stores no request', async () => {
   const cancel = (task, args = {}) => handleSession({ action: 'cancel', task_handle: task.taskHandle, ...args });
   const refused = { code: 'SESSION_BUSY', message: /actively running in another CoAgent8 server process.*no root record holds it/ };
@@ -224,6 +276,9 @@ test('a task of a cancelled root takes a request too, and a damaged root refuses
   const damaged = foreignTask();
   storeRecord(damaged.rootHandle, 'not a record');
   await assert.rejects(cancelTaskOfOtherServer(readTask(damaged.taskHandle), SOON), { code: 'PROTOCOL_ERROR' });
+  // Nor can it be told whether that root holds the start of a task without a record.
+  const unknown = { action: 'cancel', task_handle: `task_${'b'.repeat(32)}` };
+  await assert.rejects(handleSession(unknown), { code: 'PROTOCOL_ERROR', message: /whether it is starting cannot be told/ });
 });
 
 test('an old request does not reach a later run: a new entry, or another process with the PID', async () => {

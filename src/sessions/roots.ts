@@ -469,7 +469,7 @@ export function reserveRootTask(
 /**
  * Binds a reserved task to its worker session just before the turn starts, the last point where a
  * cancellation can still prevent it.
- * @throws `ABORTED` for a cancelled root, `ROOT_LIMIT` for one out of time.
+ * @throws `ABORTED` for a cancelled root or a task whose cancel was requested, `ROOT_LIMIT` for a root out of time.
  */
 export function bindRootTask(
   handle: string,
@@ -480,6 +480,7 @@ export function bindRootTask(
   return updateRoot(handle, (record, now, answers) => {
     const task = record.tasks.findLast(entry => entry.taskHandle === taskHandle);
     if (!task) throw new ToolError('PROTOCOL_ERROR', `Task ${taskHandle} has no reservation in root ${handle}.`);
+    if (task.cancelRequestedAt) throw new ToolError('ABORTED', `Task ${taskHandle} was cancelled.`);
     assertUsable(record, now, answers, Boolean(task.continuation));
     task.sessionHandle = sessionHandle;
     if (writer) task.writer = writer;
@@ -618,19 +619,24 @@ export async function removeUnusedRoot(handle: string): Promise<void> {
   });
 }
 
+/** The first root with a task that `holds`, or null, and why the roots that could not be read were not looked at. */
+function searchRoots(holds: (task: RootTask) => boolean, store = state()) {
+  let found: RootRecord | null = null;
+  const unread = eachRecord(store.roots.entries(), ({ handle, read }) => {
+    if (found) return;
+    const root = toRoot(handle, read, store);
+    if (root?.tasks.some(holds)) found = root;
+  });
+  return { found: found as RootRecord | null, unread };
+}
+
 /**
  * The root with a task that `holds`, or null when no root has one.
  * @param sought - Names what is looked for in the error.
  * @throws `PROTOCOL_ERROR` without a match while a root is damaged.
  */
 function findRoot(sought: string, holds: (task: RootTask) => boolean): RootRecord | null {
-  let found: RootRecord | null = null;
-  const { roots } = state();
-  const unread = eachRecord(roots.entries(), ({ handle, read }) => {
-    if (found) return;
-    const root = toRoot(handle, read);
-    if (root?.tasks.some(holds)) found = root;
-  });
+  const { found, unread } = searchRoots(holds);
   if (found || !unread.length) return found;
   // Severe on purpose: one damaged root refuses this lookup of each session or task without a readable root. Taking it
   // for no root would start work outside its limits.
@@ -654,6 +660,42 @@ export function findRootOfSession(sessionHandle: string): RootRecord | null {
  */
 export function findRootOfTask(taskHandle: string): RootRecord | null {
   return findRoot(`task ${taskHandle.slice(0, 80)}`, task => task.taskHandle === taskHandle);
+}
+
+/** A task that its server has reserved in a root and that need not have a record yet. */
+export interface StartingTask {
+  taskHandle: string;
+  rootHandle: string;
+  serverPid: number;
+  serverIdentity?: string;
+  starting: true;
+}
+
+/**
+ * Finds the reservation of a task without a record, held by a live server (#507).
+ * @param store - An open state to search instead of that of this process's data directory.
+ * @returns Null when no root holds one.
+ * @throws `PROTOCOL_ERROR` when only a damaged root could hold it.
+ */
+export function findStartingTask(taskHandle: string, store?: StateStore): StartingTask | null {
+  const holds = (task: RootTask) => task.taskHandle === taskHandle && !task.endedAt && isRootTaskServerAlive(task);
+  const { found, unread } = searchRoots(holds, store);
+  const entry = found?.tasks.findLast(holds);
+  if (found && entry) {
+    const { pid, pidIdentity } = entry;
+    return {
+      taskHandle,
+      rootHandle: found.rootHandle,
+      serverPid: pid,
+      ...(pidIdentity ? { serverIdentity: pidIdentity } : {}),
+      starting: true,
+    };
+  }
+  if (!unread.length) return null;
+  throw new ToolError(
+    'PROTOCOL_ERROR',
+    `Task ${taskHandle} has no record, and whether it is starting cannot be told: ${unread.map(({ error }) => error.message).join(' ')}`,
+  );
 }
 
 /**

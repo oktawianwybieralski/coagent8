@@ -279,10 +279,11 @@ test('an update starts over only so often, and writes nothing when every round f
 
 const NO_ABORT = { abortSignal: new AbortController().signal };
 const SUCCESSOR = taskHandle('8');
-for (const [operation, prepare] of [
+for (const [operation, prepare, looksBefore = 0] of [
   ['updating a session', () => restlessSession(handle => sessions.updateSession(handle, { model: 'm' }))],
   ['closing a session', () => restlessSession(handle => sessions.closeSession(handle))],
-  ['cancelling a session', () => restlessSession(handle => sessions.cancelSession(handle))],
+  // It looks once more, before it stops anything (#507).
+  ['cancelling a session', () => restlessSession(handle => sessions.cancelSession(handle)), 1],
   ['starting a turn', () => restlessSession(handle => sessions.acquireSessionTurn(handle, NO_ABORT))],
   ['continuing a task', () => restlessTask(handle => tasks.claimTaskContinuation(handle, SUCCESSOR))],
   [
@@ -324,7 +325,7 @@ for (const [operation, prepare] of [
       return kill.call(process, pid, signal);
     });
     await assert.rejects(call(), { code: 'SESSION_BUSY', message: /kept changing.*try again/ });
-    assert.equal(newest - DEAD, 64, 'one other process in each round');
+    assert.equal(newest - DEAD, 64 + looksBefore, 'one other process in each round');
     const left = stored();
     store(newest);
     assert.deepEqual(left, stored(), 'no round wrote anything');

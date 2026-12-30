@@ -519,8 +519,9 @@ export async function handleCancelSession(args: {
   if (args.task_handle) {
     const taskHandle = args.task_handle;
     const requested = await cancelTaskHandle(taskHandle, workspace);
-    const state = readTaskState(taskHandle);
-    const result = observedTaskCancel(requested, taskHandle, state);
+    const recorded = readTaskState(taskHandle);
+    const result = observedTaskCancel(requested, taskHandle, recorded);
+    const state = recorded ?? result.state;
     return {
       content: [{ type: 'text' as const, text: `> CoAgent8: ${result.message}${state ? `\nState: ${state}` : ''}` }],
       structuredContent: {

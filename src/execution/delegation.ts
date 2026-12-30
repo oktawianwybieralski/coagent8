@@ -37,6 +37,7 @@ import {
   cancelStoredRoot,
   cancelTaskOfOtherServer,
   nothingToCancel,
+  startEnded,
   taskCancelled,
   type CancelResult,
   type RootCancellation,
@@ -64,6 +65,7 @@ import {
   endRootTask,
   findRootOfSession,
   findRootOfTask,
+  findStartingTask,
   isTaskCancelRequested,
   pruneRoots,
   readRoot,
@@ -325,7 +327,12 @@ const activeDelegations = new Map<Promise<unknown>, { controller: AbortControlle
 type ActiveDelegationEntry = {
   taskHandle: string;
   controller: AbortController;
+  /** Whether the task has a record; until then it is starting (#507). */
+  started: boolean;
+  /** Resolves once the task ended, with whether its final state was stored, or once its start ended and gave back what it held. */
   settled: Promise<boolean>;
+  /** Settles the entry and takes it out of the tasks of this server. */
+  end: (stored: boolean) => void;
   workspace: string;
   /** Git state before the first turn of a write task, kept while it runs. */
   baseline?: TaskBaseline;
@@ -514,7 +521,29 @@ export async function observeTaskChanges(
  * Settles with whether that state was stored.
  */
 const delegationBySession = new Map<string, ActiveDelegationEntry>();
+/** Every task of this server from before its handle can be seen, in a root or as the continuation of another (#507). */
 const delegationByTask = new Map<string, ActiveDelegationEntry>();
+
+/** Makes a task known by its handle, so that a cancel reaches its start. */
+function registerStart(taskHandle: string, workspace: string): ActiveDelegationEntry {
+  let settle!: (stored: boolean) => void;
+  const entry: ActiveDelegationEntry = {
+    taskHandle,
+    controller: new AbortController(),
+    started: false,
+    settled: new Promise<boolean>(resolve => {
+      settle = resolve;
+    }),
+    end: stored => {
+      if (delegationByTask.get(taskHandle) === entry) delegationByTask.delete(taskHandle);
+      settle(stored);
+    },
+    workspace,
+    accept: async () => undefined,
+  };
+  delegationByTask.set(taskHandle, entry);
+  return entry;
+}
 
 /** How a cancelled delegation ended, as `awaitDelegation` reports it. */
 export type DelegationSettlement = 'stored' | 'unstored' | 'pending' | 'none';
@@ -558,14 +587,15 @@ export function captureDelegation(sessionHandle: string): CapturedDelegation {
 }
 
 /**
- * Cancels an active background task (`delegate`, `review`, or `consult`) by its `taskHandle`,
- * aborting its entire controller and waiting for its final state to be stored. One of another live server is
- * cancelled by a request in its root.
+ * Cancels a background task (`delegate`, `review`, or `consult`) that runs or starts by its `taskHandle`,
+ * aborting its entire controller and waiting for its final state to be stored, or for the end of its start. One of
+ * another live server is cancelled by a request in its root.
  * @param taskHandle - Task handle to cancel.
  * @param workspace - Optional workspace path; rejects mismatches against the recorded task workspace.
  * @returns Cancellation status and human-readable summary.
- * @throws `INPUT_LIMIT` for a malformed handle, `SESSION_INVALID` when the workspace mismatches, `SESSION_BUSY` when
- * another live server owns the task and no root through which to ask it holds the task.
+ * @throws `INPUT_LIMIT` for a malformed handle, `SESSION_INVALID` when the workspace mismatches or cannot be compared,
+ * `SESSION_BUSY` when another live server owns the task and no root through which to ask it holds the task, and
+ * `PROTOCOL_ERROR` when only a damaged root could hold the start of a task without a record.
  */
 export async function cancelTaskHandle(taskHandle: string, workspace?: string): Promise<CancelResult> {
   if (!/^task_[a-f0-9]{32}$/.test(taskHandle)) {
@@ -581,6 +611,14 @@ export async function cancelTaskHandle(taskHandle: string, workspace?: string): 
   if (active) {
     active.controller.abort();
     const settled = await waitDelegationEntry(active.settled);
+    if (!active.started) {
+      if (settled !== 'pending') return startEnded(taskHandle);
+      return {
+        cancelled: true,
+        message: `Task '${taskHandle}' cancellation requested: its start has not ended yet, and no turn will start.`,
+        state: 'starting',
+      };
+    }
     if (settled === 'pending') {
       return { cancelled: true, message: `Task '${taskHandle}' cancellation requested; final state is not stored yet.` };
     }
@@ -591,6 +629,17 @@ export async function cancelTaskHandle(taskHandle: string, workspace?: string): 
       };
     }
     return taskCancelled(taskHandle);
+  }
+  const starting = recorded ? null : findStartingTask(taskHandle);
+  // One of this process without an entry is a start that ended and could not leave its root.
+  if (starting && starting.serverPid !== process.pid) {
+    if (workspace) {
+      throw new ToolError(
+        'SESSION_INVALID',
+        `Task ${taskHandle} is still starting in another CoAgent8 server process, so its workspace is not recorded yet. Cancel it without workspace_path.`,
+      );
+    }
+    return cancelTaskOfOtherServer(starting);
   }
   const nothing = nothingToCancel(taskHandle, recorded);
   if (nothing || !recorded) return nothing!;
@@ -863,13 +912,20 @@ export async function startBackgroundTask(start: BackgroundTaskStart): Promise<T
   const existing = existingTask();
   if (existing) return { task: existing };
   const releaseRequest = key ? await claimTaskRequest(taskHandle) : async () => undefined;
+  let entry: ActiveDelegationEntry | undefined;
   try {
     // The first start may have recorded its task between the look above and this claim.
     const recorded = existingTask();
     if (recorded) return { task: recorded };
-    return await launchTask(start, taskHandle, fingerprint);
+    entry = registerStart(taskHandle, start.cwd);
+    return await launchTask(start, entry, fingerprint);
   } finally {
-    await releaseRequest();
+    try {
+      await releaseRequest();
+    } finally {
+      // Last, so that whoever cancelled the start finds everything it held free.
+      if (entry && !entry.started) entry.end(false);
+    }
   }
 }
 
@@ -921,7 +977,12 @@ export async function startDelegation(start: DelegationStart): Promise<TaskCompl
 }
 
 /** Reserves the task in its root and runs it; see {@link startBackgroundTask}. */
-async function launchTask(start: BackgroundTaskStart, taskHandle: string, fingerprint: string | undefined): Promise<TaskCompletion> {
+async function launchTask(
+  start: BackgroundTaskStart,
+  taskEntry: ActiveDelegationEntry,
+  fingerprint: string | undefined,
+): Promise<TaskCompletion> {
+  const { taskHandle, controller } = taskEntry;
   const limits = start.limits ?? resolveExecutionLimits(loadConfig());
   const requestedTimeoutMs = resolveTurnTimeout('async', start.args.timeout_ms, limits);
   const hasExplicitTimeout = typeof start.args.timeout_ms === 'number' && Number.isFinite(start.args.timeout_ms);
@@ -993,7 +1054,6 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
       }
     };
 
-    const controller = new AbortController();
     const abortStart = () => controller.abort();
     const onCallerBudgetAbort = () => {
       if (callerBudget?.isCallerAborted()) controller.abort();
@@ -1177,32 +1237,22 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
     watch.unref();
 
     const registeredSessions = new Set<string>();
-    let resolveOutcomeStored!: (stored: boolean) => void;
-    const outcomeStored = new Promise<boolean>(resolve => {
-      resolveOutcomeStored = resolve;
-    });
-    const taskEntry: ActiveDelegationEntry = {
-      taskHandle,
-      controller,
-      settled: outcomeStored,
-      workspace: start.cwd,
-      accept: async (text: string, requestKey?: string) => {
-        const requests = messages.all().flatMap(message => message.requestKey ?? []);
-        if (requestKey && isRepeatedMessage(requests, requestKey)) {
-          return messages.all().find(message => message.requestKey === requestKey)?.steered ? 'steered' : 'queued';
-        }
-        const refusal = taskMessageRefusal(
-          start.taskMetadata?.originalTask,
-          [...(start.taskMetadata?.messages ?? []), ...messages.all().map(message => message.text)],
-          text,
-        );
-        if (refusal) throw new ToolError('INPUT_LIMIT', refusal);
-        const message = messages.push(text, requestKey);
-        if (!message) return undefined;
-        await store().catch(logUnstored);
-        const steered = await messages.steer(message, () => void store().catch(logUnstored));
-        return steered ? 'steered' : 'queued';
-      },
+    taskEntry.accept = async (text, requestKey) => {
+      const requests = messages.all().flatMap(message => message.requestKey ?? []);
+      if (requestKey && isRepeatedMessage(requests, requestKey)) {
+        return messages.all().find(message => message.requestKey === requestKey)?.steered ? 'steered' : 'queued';
+      }
+      const refusal = taskMessageRefusal(
+        start.taskMetadata?.originalTask,
+        [...(start.taskMetadata?.messages ?? []), ...messages.all().map(message => message.text)],
+        text,
+      );
+      if (refusal) throw new ToolError('INPUT_LIMIT', refusal);
+      const message = messages.push(text, requestKey);
+      if (!message) return undefined;
+      await store().catch(logUnstored);
+      const steered = await messages.steer(message, () => void store().catch(logUnstored));
+      return steered ? 'steered' : 'queued';
     };
 
     const onTurnStart: NonNullable<TaskOptions['onTurnStart']> = async turn => {
@@ -1248,16 +1298,17 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
         timeoutMs: effectiveBudgetMs,
         timeoutBound,
       };
-      // The last check before the turn: a root cancelled until now prevents it.
+      // The last check before the turn: a cancel of the root or of the task until now prevents it.
       await bindRootTask(rootHandle, taskHandle, turn.sessionHandle, writer);
+      if (controller.signal.aborted) throw new ToolError('ABORTED', `Task ${taskHandle} was cancelled before its first turn.`);
       // A record that cannot be written fails the turn before it starts: nothing could be waited for.
       await writeTask(initial);
       task = initial;
+      taskEntry.started = true;
       if (!registeredSessions.has(turn.sessionHandle)) {
         registeredSessions.add(turn.sessionHandle);
         delegationBySession.set(turn.sessionHandle, taskEntry);
       }
-      delegationByTask.set(taskHandle, taskEntry);
       detachCallerAbort();
       announce();
     };
@@ -1336,19 +1387,14 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
       },
     );
     activeDelegations.set(settled, { controller, rootHandle });
-    void settled.then(
-      () => {
-        endBackgroundActivity();
-        resolveOutcomeStored(finalStored);
-      },
-      () => {
-        endBackgroundActivity();
-        resolveOutcomeStored(finalStored);
-      },
-    );
+    const endTask = () => {
+      endBackgroundActivity();
+      // A start that ended still holds its claims here.
+      if (taskEntry.started) taskEntry.end(finalStored);
+    };
+    void settled.then(endTask, endTask);
     void settled.then(() => {
       activeDelegations.delete(settled);
-      if (delegationByTask.get(taskHandle) === taskEntry) delegationByTask.delete(taskHandle);
       clearInterval(watch);
       // Only its own entry: a newer task in the same session may have registered meanwhile.
       for (const sessionHandle of registeredSessions) {

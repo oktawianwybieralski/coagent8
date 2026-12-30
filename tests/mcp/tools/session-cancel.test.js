@@ -1,6 +1,7 @@
 require('../../helpers/open-state.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -360,6 +361,140 @@ test('a root cancel reports a reservation that it stopped before its turn as not
     { tasks: [{ taskHandle, state: 'not_started' }], ended: [], running: [], interrupted: [], omittedTasks: 0 },
   );
   assert.match(content[0].text, new RegExp(`- ${taskHandle}: not_started`));
+});
+
+/** A start in this server that waits in `run` until the test goes on; `cancel` cancels it by its handle. */
+async function holdStart(run, extra = {}) {
+  const workspace = workspaceDir('starting');
+  const { rootHandle } = await createRoot();
+  const { sessionHandle } = await createSession('agy', workspace);
+  let enter;
+  const entered = new Promise(resolve => (enter = resolve));
+  const start = startBackgroundTask({
+    role: 'consult',
+    publicInput: 'Answer',
+    args: {},
+    cwd: workspace,
+    scope: [],
+    root: { handle: rootHandle },
+    format: ({ isError }) => ({ text: '', isError }),
+    options: {},
+    run: async env => {
+      enter();
+      return run(env, () => env.onTurnStart({ sessionHandle, backend: 'agy', model: null }));
+    },
+    ...extra,
+  });
+  const ended = start.then(
+    () => 'started',
+    err => err.code,
+  );
+  const cancel = async taskHandle => (await handleSession({ action: 'cancel', task_handle: taskHandle })).structuredContent;
+  return { workspace, rootHandle, entered, ended, cancel, taskHandle: () => readRoot(rootHandle).tasks[0].taskHandle };
+}
+
+const untilAborted = signal =>
+  new Promise(resolve => (signal.aborted ? resolve() : signal.addEventListener('abort', resolve, { once: true })));
+
+test('no turn starts after a cancel by task_handle, also when the start does not look at its signal (#507)', async () => {
+  const { rootHandle, entered, ended, cancel, taskHandle } = await holdStart(async (env, startTurn) => {
+    await untilAborted(env.signal);
+    await startTurn();
+    throw new Error('the turn started');
+  });
+  await entered;
+  const handle = taskHandle();
+  const other = workspaceDir('starting-other');
+  await assert.rejects(handleSession({ action: 'cancel', task_handle: handle, workspace_path: other }), { code: 'SESSION_INVALID' });
+  const cancelled = await cancel(handle);
+  assert.deepEqual([cancelled.cancelled, cancelled.state], [true, 'not_started'], cancelled.message);
+  assert.match(cancelled.message, /did not start: its start ended before the first turn/);
+  assert.equal(await ended, 'ABORTED');
+  assert.equal(readTask(handle), null);
+  assert.deepEqual([readRoot(rootHandle).tasks, readRoot(rootHandle).calls], [[], 0]);
+  // Its start is over: nothing knows the handle any more.
+  assert.match((await cancel(handle)).message, /not found/);
+});
+
+test('a cancel reaches a continuation before its root holds it, and answers once its claim is given back (#507)', async () => {
+  let claimed;
+  const claim = new Promise(resolve => (claimed = resolve));
+  let go;
+  const gate = new Promise(resolve => (go = resolve));
+  let isHeld = false;
+  const { rootHandle, ended, cancel } = await holdStart(
+    async env => {
+      await untilAborted(env.signal);
+      throw new ToolError('ABORTED', 'Stopped before the turn.');
+    },
+    {
+      // The handle can be seen from here on, as the continuation of the earlier task.
+      beforeLaunch: async handle => {
+        isHeld = true;
+        claimed(handle);
+        await gate;
+      },
+      rollbackLaunch: async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        isHeld = false;
+      },
+    },
+  );
+  const answer = cancel(await claim);
+  go();
+  assert.equal((await answer).state, 'not_started');
+  assert.equal(isHeld, false, 'the claim on the earlier task was given back before the answer');
+  assert.equal(await ended, 'ABORTED');
+  assert.deepEqual(readRoot(rootHandle).tasks, []);
+});
+
+test('a cancel whose start does not end within the wait says so, and the root agrees (#507)', async t => {
+  let release;
+  const released = new Promise(resolve => (release = resolve));
+  const { workspace, rootHandle, entered, ended, cancel, taskHandle } = await holdStart(async (_env, startTurn) => {
+    await released;
+    await startTurn();
+  });
+  await entered;
+  const handle = taskHandle();
+  skipDelegationWait(t);
+  try {
+    const cancelled = await cancel(handle);
+    assert.deepEqual([cancelled.cancelled, cancelled.state], [true, 'starting']);
+    assert.match(cancelled.message, /its start has not ended yet, and no turn will start/);
+    const root = await handleSession({ action: 'root', root_handle: rootHandle }, workspace);
+    assert.equal(root.structuredContent.tasks[0].state, 'starting');
+  } finally {
+    release();
+  }
+  assert.equal(await ended, 'ABORTED');
+  assert.equal(readTask(handle), null);
+});
+
+test('a session cancel names a turn that another server took after this one stopped its task (#507)', async t => {
+  const { sessionHandle, taskHandle, end } = await startTask(workspaceDir('taken'), 'cancelled', { hangs: true });
+  const other = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+  const gone = new Promise(resolve => other.once('exit', resolve));
+  t.after(() => {
+    other.stdin.end();
+    return gone;
+  });
+  await new Promise((resolve, reject) => other.once('spawn', resolve).once('error', reject));
+  setExecutionCanceller(async () => {
+    await end();
+    editRecord(sessionHandle, record => Object.assign(record, { state: 'running', activePid: other.pid, turnToken: randomUUID() }));
+    return 'settled';
+  });
+  try {
+    const { structuredContent } = await handleSession({ action: 'cancel', session_handle: sessionHandle });
+    assert.equal(structuredContent.cancelled, true);
+    assert.equal(structuredContent.state, 'running');
+    assert.deepEqual(structuredContent.tasks, [{ taskHandle, state: 'cancelled' }]);
+    assert.match(structuredContent.message, new RegExp(`in this server cancelled; another .*\\(PID ${other.pid}\\) .* goes on`));
+    assert.equal(storedRecord(sessionHandle).activePid, other.pid, 'its turn is not released');
+  } finally {
+    composeExecutionCancellation();
+  }
 });
 
 test('a session cancel whose wait ran out reports its running task after one wait and keeps the turn (#495)', async t => {
