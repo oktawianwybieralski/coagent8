@@ -422,8 +422,9 @@ Usage during a turn (#203), from native turns of several steps:
 | agy 1.6.3, 2026-12-23 | For each model call, in `step_update` | No: subagents are missing (#200) |
 | Codex 0.180.0, 2026-12-30 | `thread/tokenUsage/updated` after each response and its tool calls; the four `last` counts added up to the final `total`, and `turn/completed` carried no usage | The watched thread only |
 
-CoAgent8 does not limit what a turn spends. These counts arrive after a model call, so a limit could only
-interrupt a turn once a call has passed it (#400).
+CoAgent8 does not limit what a turn spends. The output of a call is known when the call ends, and its input too, except
+with Claude Code, which reports the input when the call starts. The tokens of a call are spent before a limit could
+see them, so it could interrupt a turn only after it was passed (#400).
 
 - Only an exact match from a list younger than seven days meets a limit. Unknown,
   approximate (including context variants such as [1m]) and stale prices never do;
