@@ -1230,8 +1230,11 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       ...removed.filter(result => result.action !== 'removed'),
     ];
     const changed = [...installed, ...updated, ...gone];
+    const jobHelperWarning = added.find(result => result.jobHelperWarning)?.jobHelperWarning;
     const restart = changed.some(client => vscode.extensions.getExtension(VENDOR_EXTENSIONS[client].id) !== undefined);
     const message = [
+      // First, so that a shortened notice still shows that turns will not run.
+      jobHelperWarning ?? '',
       installed.length ? `CoAgent8 added to the chats of ${labels(installed)}.` : '',
       updated.length ? `CoAgent8 updated in the chats of ${labels(updated)}.` : '',
       gone.length ? `CoAgent8 removed from the chats of ${labels(gone)}.` : '',
@@ -1245,9 +1248,10 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       .filter(Boolean)
       .join(' ');
     const actions = [...(restart ? ['Restart Extensions'] : []), 'Show Details'];
-    const choice = failed.length
-      ? await vscode.window.showWarningMessage(message, ...actions)
-      : await vscode.window.showInformationMessage(message, ...actions);
+    const choice =
+      failed.length || jobHelperWarning
+        ? await vscode.window.showWarningMessage(message, ...actions)
+        : await vscode.window.showInformationMessage(message, ...actions);
     if (choice === 'Restart Extensions') await vscode.commands.executeCommand('workbench.action.restartExtensionHost');
     else if (choice === 'Show Details') showDetails(details);
   }
@@ -3021,7 +3025,7 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
     if (Object.keys(completed).length > 0 && !isDeactivating) {
       await startTracked(() => updateSetupState(storage, { updateOffered: completed }));
     }
-    if (migrated.some(result => result.action === 'updated') && !isDeactivating) {
+    if (migrated.some(result => result.action === 'updated' || result.jobHelperWarning) && !isDeactivating) {
       void announce(migrated, [], { migrated }).catch(showLifecycleError);
     }
   }

@@ -14,8 +14,9 @@ const IN_USE_ERRORS = new Set(['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY']);
 /**
  * Copies this machine's job helper from beside a bundle to its runtime copy, so the copy finds
  * it the way an installed bundle does. A different file there is replaced, which repairs a
- * damaged copy. One that a running server keeps locked stays: the digest check refuses it at
- * launch and `doctor` reports it, which is no reason for setup to fail.
+ * damaged copy. A source without a helper leaves the copy as it is. A different file that a
+ * running server keeps locked stays too: the digest check refuses it at launch, so this copy
+ * step does not fail for it.
  * @param bundle - The source bundle.
  * @param runtimeDir - The directory of the runtime copy.
  * @param arch - Processor architecture.

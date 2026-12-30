@@ -1730,7 +1730,9 @@ Loaded lazily from `setup.cjs` (`src/integrations/setup-cli.ts`):
 - `coagent8 setup [--clients=codex,claude,agy]`:
   Registers CoAgent8 with the specified native hosts and reconciles client skills.
 - `coagent8 repair [--clients=codex,claude,agy]`:
-  Verifies and restores missing or corrupted owned host registrations and skills.
+  Verifies and restores missing or corrupted owned host registrations and skills. Exits with
+  code 1 also when the selected runtime has no usable Windows job helper
+  ([per-call containment](#windows-per-call-containment-windows-001)).
 - `coagent8 status [--clients=codex,claude,agy]`:
   Inspects installation and registration status across hosts without running full doctor.
 - `coagent8 cleanup [--clients=codex,claude,agy] [--apply=<token>]`:
@@ -2776,7 +2778,13 @@ Without it they fail with `SANDBOX_UNAVAILABLE`, also when it disappears before 
 backend read of the call: every launch repeats the check (`withRequiredJobHelper`), and a backend read that had a launch
 refused, or ends without the helper, fails in place of being remembered. `doctor` reports it (`windowsJobHelper`).
 One function words every such message (`jobHelperProblem`): an antivirus program may have removed
-or blocked the file, and the way to get it back, which depends on where the server runs.
+or blocked the file, and the way to get it back, which depends on where the bundle that lacks it lies.
+`setup` and `repair` judge the helper beside the runtime copy they selected, not the one beside
+their own package, and by the digest that copy's bundle carries: a kept copy can be another build,
+and the VS Code extension's own code embeds no digest. Without a usable helper every result carries
+`jobHelperWarning` with that message. Registrations and skills are written all the same. The CLI
+prints the warning, `repair` exits with code 1 and `setup` keeps its exit code; the extension shows
+it in the notice about the chats it added or updated.
 A turn that was running fails with its CLI's error. When the helper did not confirm the end of
 the process tree and can no longer be located, after at most 2 s of looking again, the message
 names that first. It cannot know who removed the file, or whether that ended the turn. A file
