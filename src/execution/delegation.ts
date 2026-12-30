@@ -32,6 +32,15 @@ import { redactDiagnostic } from '../security/index.js';
 import { parseResumeAfter, resumeAfterLimit } from '../backends/rate-limit.js';
 import { beginServerActivity, isRecordedProcessAlive, ownProcessIdentity } from '../sessions/activity.js';
 import { cancelSession, getSession } from '../sessions/session.js';
+import {
+  CANCEL_SETTLE_MS,
+  cancelStoredRoot,
+  cancelTaskOfOtherServer,
+  nothingToCancel,
+  taskCancelled,
+  type CancelResult,
+  type RootCancellation,
+} from '../sessions/cancellation.js';
 import { sweepAsHousekeeping } from '../sessions/record-sweep.js';
 import { acquireWriterLease } from '../sessions/writer.js';
 import { createExecutionBudget } from './runtime/budget.js';
@@ -43,22 +52,19 @@ import {
   isRepeatedMessage,
   pruneTasks,
   readTask,
-  readTaskState,
   taskMessageRefusal,
   undeliveredNotice,
   writeFinalTask,
   writeTask,
 } from '../sessions/tasks.js';
 import type { DelegationTask, FormattedTaskOutcome } from '../sessions/task-record.js';
-import type { RootTask } from '../sessions/root-record.js';
 import {
   bindRootTask,
-  cancelRoot,
   createRoot,
   endRootTask,
   findRootOfSession,
   findRootOfTask,
-  isRootTaskServerAlive,
+  isTaskCancelRequested,
   pruneRoots,
   readRoot,
   refundRootTask,
@@ -510,9 +516,6 @@ export async function observeTaskChanges(
 const delegationBySession = new Map<string, ActiveDelegationEntry>();
 const delegationByTask = new Map<string, ActiveDelegationEntry>();
 
-/** How long a cancel waits for the delegation to store its final state. */
-const CANCEL_SETTLE_MS = 15 * 1000;
-
 /** How a cancelled delegation ended, as `awaitDelegation` reports it. */
 export type DelegationSettlement = 'stored' | 'unstored' | 'pending' | 'none';
 
@@ -556,14 +559,15 @@ export function captureDelegation(sessionHandle: string): CapturedDelegation {
 
 /**
  * Cancels an active background task (`delegate`, `review`, or `consult`) by its `taskHandle`,
- * aborting its entire controller and waiting for its final state to be stored.
+ * aborting its entire controller and waiting for its final state to be stored. One of another live server is
+ * cancelled by a request in its root.
  * @param taskHandle - Task handle to cancel.
  * @param workspace - Optional workspace path; rejects mismatches against the recorded task workspace.
  * @returns Cancellation status and human-readable summary.
  * @throws `INPUT_LIMIT` for a malformed handle, `SESSION_INVALID` when the workspace mismatches, `SESSION_BUSY` when
- * another live server owns the task.
+ * another live server owns the task and no root through which to ask it holds the task.
  */
-export async function cancelTaskHandle(taskHandle: string, workspace?: string): Promise<{ cancelled: boolean; message: string }> {
+export async function cancelTaskHandle(taskHandle: string, workspace?: string): Promise<CancelResult> {
   if (!/^task_[a-f0-9]{32}$/.test(taskHandle)) {
     throw new ToolError('INPUT_LIMIT', `Invalid task handle: '${redactDiagnostic(taskHandle, 80)}'.`);
   }
@@ -586,17 +590,12 @@ export async function cancelTaskHandle(taskHandle: string, workspace?: string): 
         message: `Task '${taskHandle}' ended, but its final state could not be stored: check the work tree with git status.`,
       };
     }
-    return { cancelled: true, message: `Task '${taskHandle}' execution cancelled and final state stored.` };
+    return taskCancelled(taskHandle);
   }
-  if (!recorded) return { cancelled: false, message: `Task '${taskHandle}' not found.` };
-  if (recorded.state !== 'running') {
-    return { cancelled: false, message: `Task '${taskHandle}' already ended (${recorded.state}); nothing to cancel.` };
-  }
+  const nothing = nothingToCancel(taskHandle, recorded);
+  if (nothing || !recorded) return nothing!;
   if (recorded.serverPid !== process.pid && isRecordedProcessAlive(recorded.serverPid, recorded.serverIdentity)) {
-    throw new ToolError(
-      'SESSION_BUSY',
-      `Cannot cancel task '${taskHandle}': actively running in another CoAgent8 server process (PID ${recorded.serverPid}).`,
-    );
+    return cancelTaskOfOtherServer(recorded);
   }
   if (recorded.sessionHandle) return cancelSession(recorded.sessionHandle, workspace);
   return { cancelled: false, message: `Task '${taskHandle}' has no active local controller; nothing to cancel.` };
@@ -631,22 +630,9 @@ export async function sendToRunningTask(
 const ROOT_WATCH_FAILURES = 5;
 // ROOT_WATCH_MS and ROOT_SEEN_TICKS come from the roots: without a usable host-clock reading they charge
 // a clock set back by that note interval.
-const ROOT_SETTLE_POLL_MS = 100;
 /** Attempts to mark a task ended in its root, so a passing failure does not keep its place. */
 const ROOT_END_ATTEMPTS = 3;
 const ROOT_END_RETRY_MS = 200;
-
-/** What a root's cancellation reached: the tasks that had not ended in the root when it was marked cancelled. */
-export interface RootCancellation {
-  /** Every reached task, in the order of the root; `entry` is its place there after the wait, none when its start was refunded. */
-  tasks: { taskHandle: string; entry?: RootTask }[];
-  /** Reached tasks that ended within the wait, in whatever state; a refunded start is no task that ended. */
-  ended: string[];
-  /** Reached tasks of a live server that the root still held open, or whose record was `running`, when the wait ended. */
-  running: string[];
-  /** Reached tasks whose server process died while their turn may have run: on POSIX a guard normally ends them some seconds after it. */
-  interrupted: string[];
-}
 
 /**
  * Cancels a root: no task starts from here on, this server's tasks stop at once and every other
@@ -654,37 +640,15 @@ export interface RootCancellation {
  * @returns What the tasks did within the wait.
  * @throws `SESSION_INVALID` when this data directory has no such root.
  */
-export async function cancelRootTasks(rootHandle: string, waitMs = CANCEL_SETTLE_MS): Promise<RootCancellation> {
-  const marked = (await cancelRoot(rootHandle)).tasks;
-  for (const active of activeDelegations.values()) {
-    if (active.rootHandle === rootHandle) active.controller.abort();
-  }
-  // A task leaves the root just before its final state is stored: a read after this cancel must find that state.
-  const isStopping = (entry: RootTask) => isRootTaskServerAlive(entry) && (!entry.endedAt || readTaskState(entry.taskHandle) === 'running');
-  const deadline = Date.now() + waitMs;
-  for (;;) {
-    const entries = readRoot(rootHandle)?.tasks ?? [];
-    const stopping = new Set(entries.filter(isStopping));
-    if (!stopping.size || Date.now() >= deadline) {
-      const tasks = marked
-        .filter(task => !task.endedAt)
-        .map(({ taskHandle, startedAt }) => ({
-          taskHandle,
-          // A root can hold an earlier entry of the same handle.
-          entry: entries.find(entry => entry.taskHandle === taskHandle && entry.startedAt === startedAt),
-        }));
-      const handlesOf = (holds: (entry: RootTask) => boolean) =>
-        tasks.filter(({ entry }) => entry && holds(entry)).map(task => task.taskHandle);
-      return {
-        tasks,
-        ended: handlesOf(entry => Boolean(entry.endedAt) && !stopping.has(entry)),
-        running: handlesOf(entry => stopping.has(entry)),
-        // Without a session the turn had not started, as the session is bound just before it.
-        interrupted: handlesOf(entry => !entry.endedAt && !isRootTaskServerAlive(entry) && Boolean(entry.sessionHandle)),
-      };
-    }
-    await new Promise(resolve => setTimeout(resolve, ROOT_SETTLE_POLL_MS));
-  }
+export function cancelRootTasks(rootHandle: string, waitMs = CANCEL_SETTLE_MS): Promise<RootCancellation> {
+  return cancelStoredRoot(rootHandle, {
+    waitMs,
+    onMarked: () => {
+      for (const active of activeDelegations.values()) {
+        if (active.rootHandle === rootHandle) active.controller.abort();
+      }
+    },
+  });
 }
 
 /**
@@ -1203,7 +1167,7 @@ async function launchTask(start: BackgroundTaskStart, taskHandle: string, finger
       try {
         const root = readRoot(rootHandle);
         watchFailures = root ? 0 : watchFailures + 1;
-        if (root?.state === 'cancelled') controller.abort();
+        if (root && isTaskCancelRequested(root, taskHandle)) controller.abort();
       } catch {
         // A rename by another process can fail one read on Windows; only repeated failures count.
         watchFailures++;
