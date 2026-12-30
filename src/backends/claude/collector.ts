@@ -1,7 +1,7 @@
 /** Public Claude Code stream-json collector shared by production execution and parser regressions. @packageDocumentation */
 import { BufferLimitError, truncateToByteLength } from '../../execution/runtime/stream.js';
 import { StreamReducer } from '../../execution/stream-reducer.js';
-import { redactDiagnostic } from '../../security/redaction.js';
+import { redactDiagnostic, toolFailureReason } from '../../security/redaction.js';
 import { ToolError, validEventIdentifier, type AdapterEvent, type ExecutionError, type TokenUsage } from '../../contracts/index.js';
 import type { TerminalExecutionResult } from '../types.js';
 import { classifyClaudeFailure, type ClaudeFailureEvidence } from './errors.js';
@@ -141,6 +141,17 @@ function parseCallUsage({ start, delta }: CallUsage): TokenUsage | undefined {
   if (!usage) return undefined;
   const total = usage.totalTokens ?? usage.inputTokens;
   return { ...usage, ...(total !== undefined ? { totalTokens: total } : {}), incomplete: true };
+}
+
+/**
+ * The reason of a failed tool from its `tool_result`: the first line of its text, for a shell
+ * command the exit code, never the output below it (#227).
+ */
+function failureReason(content: unknown): string | undefined {
+  const text = Array.isArray(content)
+    ? content.map(block => record(block)?.text).find((value): value is string => typeof value === 'string' && value.trim() !== '')
+    : content;
+  return toolFailureReason(typeof text === 'string' ? text.replace(/<\/?tool_use_error>/g, '') : text);
 }
 
 /**
@@ -430,7 +441,10 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
       const block = record(value);
       if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue;
       const name = tools.get(block.tool_use_id);
-      if (name) emit({ type: 'tool_finished', toolId: block.tool_use_id, name, success: block.is_error !== true });
+      if (!name) continue;
+      const success = block.is_error !== true;
+      const reason = success ? undefined : failureReason(block.content);
+      emit({ type: 'tool_finished', toolId: block.tool_use_id, name, success, ...(reason ? { reason } : {}) });
     }
   }
   /** Keeps the usage of the main loop's calls; a subagent's call names its tool use in `parent_tool_use_id`. */

@@ -24,7 +24,7 @@ import { jobHelperPath, jobHelperProblem } from '../execution/job-helper.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { isPriceListStale, readPrices, type PriceList } from '../models/prices.js';
 import { decideConsent, type ConsentBasis, type GovernanceSettings } from '../models/governance.js';
-import type { AdapterProbeResult, BackendQuota, CatalogModel, InheritedTools, QuotaReport } from '../backends/types.js';
+import type { AdapterProbeResult, BackendQuota, CatalogModel, InheritedTools, QuotaReport, WebSearchSetting } from '../backends/types.js';
 import { adapterRegistry } from '../backends/registry.js';
 import { createPhaseTracker, type PhaseTracker } from '../execution/runtime/timing.js';
 import { createExecutionBudget } from '../execution/runtime/budget.js';
@@ -241,6 +241,11 @@ export interface DoctorReport {
    * configuration can differ, so every agy turn checks again in its own directory before it starts.
    */
   agyProfile?: { path: string; checkedFrom: string; state: 'verified' | 'refused' | 'unverified' | 'not_created' };
+  /**
+   * Whether the Codex configuration that applies in this process's directory leaves web search
+   * on (#227); absent when Codex is not installed or could not say.
+   */
+  codexWebSearch?: WebSearchSetting;
   /** Optional call-level execution trace measuring diagnostic phases. */
   trace?: ExecutionTrace;
 }
@@ -357,10 +362,11 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     let inherited: (InheritedTools | undefined)[];
     let prices: Awaited<ReturnType<typeof readPrices>>;
     let projectResult: Awaited<ReturnType<typeof readDoctorProjects>>;
+    let codexWebSearch: WebSearchSetting | undefined;
     // Read before the adapter: a read-only doctor never creates CoAgent8's agy profile (#224).
     const agyProfileExisted = usesAgyProfile() && agyProfileExists();
     try {
-      const [c, cats, inh, proj] = await Promise.all([
+      const [c, cats, inh, proj, web] = await Promise.all([
         inspectQuotas(true, probes, {
           nativeQuota: options.quota !== false,
           only: selected,
@@ -375,7 +381,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         ),
         Promise.all(selected.map(id => (probes[id]!.installed ? adapterRegistry[id].inheritedTools?.(readContext) : undefined))),
         readDoctorProjects(config, readContext),
+        selected.includes('codex') && probes.codex!.installed ? adapterRegistry.codex.webSearchSetting?.(readContext) : undefined,
       ]);
+      codexWebSearch = web;
       cached = c;
       catalogs = cats;
       inherited = inh;
@@ -664,6 +672,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       ...(projectResult.projects ? { projects: projectResult.projects } : {}),
       inheritedTools,
       ...(agyProfile ? { agyProfile } : {}),
+      ...(codexWebSearch ? { codexWebSearch } : {}),
       trace,
     };
   } finally {
@@ -757,25 +766,42 @@ function formatCandidates(rows: ModelCandidate[], limit: number): string {
   return `  models, USD per million output tokens, date added to the price list: ${shown.join(', ')}${more}${shared ? `; reasoning_effort ${efforts}` : ''}`;
 }
 
-/** What a turn can reach beyond the workspace (#130); every turn runs on the host (#211). */
-const TURN_REACH: Record<ProviderId, string> = {
-  codex: 'commands and network on the host, no MCP servers in a turn',
-  claude: 'commands, web and network on the host, no MCP servers in a turn',
-  agy: 'commands, network and its own MCP servers on the host in a turn',
+/**
+ * What a turn can reach beyond the workspace (#130); every turn runs on the host (#211). Claude
+ * Code turns get `WebSearch` and `WebFetch` and an empty MCP configuration; CoAgent8 turns off none
+ * of agy's own tools.
+ */
+const TURN_REACH: Record<Exclude<ProviderId, 'codex'>, string> = {
+  claude: 'commands, web search, web fetch and network on the host, no MCP servers in a turn',
+  agy: 'commands, web search, network and your agy MCP servers and plugins on the host in a turn',
 };
 
-/** {@link TURN_REACH}, for agy as its verified profile allows (#224). */
+/** Codex turns get its web search unless the user's configuration disables it (#227). */
+function codexReach(setting: WebSearchSetting | undefined): string {
+  const noServers = 'no MCP servers in a turn';
+  if (setting === 'disabled')
+    return `commands and network on the host, no web search (web_search is disabled in the Codex configuration read from ${process.cwd()}), ${noServers}`;
+  const source =
+    setting === 'enabled'
+      ? `not disabled in the Codex configuration read from ${process.cwd()}`
+      : 'unless web_search is disabled in the Codex configuration';
+  return `commands, web search (${source}) and network on the host, ${noServers}`;
+}
+
+/** {@link TURN_REACH}, for Codex as its configuration and for agy as its verified profile allow (#224). */
 function turnReach(id: ProviderId, report: DoctorReport): string {
+  if (id === 'codex') return codexReach(report.codexWebSearch);
   if (id !== 'agy' || !report.agyProfile) return TURN_REACH[id];
   const { state, checkedFrom } = report.agyProfile;
   const recheck = 'every turn checks again in its own directory';
+  const reach = 'commands, web search and network on the host, no MCP servers or plugins of yours';
   return state === 'verified'
-    ? `commands and network on the host, no MCP servers or plugins of yours (CoAgent8 agy profile, none as checked from ${checkedFrom}; ${recheck})`
+    ? `${reach} (CoAgent8 agy profile, none as checked from ${checkedFrom}; ${recheck})`
     : state === 'refused'
       ? `turns refused: CoAgent8 agy profile has MCP servers or plugins as checked from ${checkedFrom}`
       : state === 'not_created'
-        ? 'CoAgent8 agy profile not created yet; the first agy turn creates and verifies it'
-        : `CoAgent8 agy profile not verified from ${checkedFrom}; ${recheck}`;
+        ? `CoAgent8 agy profile not created yet; the first agy turn creates and verifies it (${reach})`
+        : `CoAgent8 agy profile not verified from ${checkedFrom}; ${recheck} (${reach})`;
 }
 
 function formatQuota(quota: DoctorQuota | undefined): string {

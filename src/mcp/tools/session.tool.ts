@@ -286,7 +286,7 @@ function progressEvent(e: PaginatedHistoryEvent): ProgressEvent {
       case 'tool_started':
         return `tool started: ${publicLine(e.name, 128)}`;
       case 'tool_finished':
-        return `tool finished: ${publicLine(e.name, 128)} (${e.success ? 'ok' : 'error'})`;
+        return `tool finished: ${publicLine(e.name, 128)} (${e.success ? 'ok' : e.reason ? `error: ${publicLine(e.reason, 200)}` : 'error'})`;
       case 'status':
         return `status: ${publicLine(e.message, 200)}`;
       case 'warning':
@@ -791,7 +791,7 @@ export async function handleSessionHistory(
     } else if (e.type === 'tool_started') {
       sections.push(`*Tool \`${e.name}\` started (${e.timestamp})*`);
     } else if (e.type === 'tool_finished') {
-      sections.push(`*Tool \`${e.name}\` finished (${e.success ? 'success' : 'error'})*`);
+      sections.push(`*Tool \`${e.name}\` finished (${e.success ? 'success' : e.reason ? `error: ${e.reason}` : 'error'})*`);
     } else if (e.type === 'status') {
       sections.push(`*Status: ${e.message}*`);
     } else if (e.type === 'turn_finished') {

@@ -90,7 +90,7 @@ export function formatSessionHistoryText(
       if (fragmentNotice && !fragmentNotice.complete) text = `${text}\n\n*[message continued on next page...]*`;
       sections.push(`**Assistant (${e.provider}):**\n\n${text}`);
     } else if (e.type === 'tool_finished') {
-      sections.push(`*Tool \`${e.name}\` finished (${e.success ? 'success' : 'error'})*`);
+      sections.push(`*Tool \`${e.name}\` finished (${e.success ? 'success' : e.reason ? `error: ${e.reason}` : 'error'})*`);
     } else if (e.type === 'turn_finished') {
       sections.push(`*Turn status: \`${e.status}\`*`);
     } else if (e.type === 'error') {

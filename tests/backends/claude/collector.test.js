@@ -776,3 +776,24 @@ test('#330: a failed result and a failed notification after it are each classifi
   assert.equal(snapshot.error.code, 'RATE_LIMITED');
   assert.equal(snapshot.error.resetsAt, RESET_TEXT);
 });
+
+test('Claude collector keeps one bounded, redacted line as the reason of a failed tool (#227)', () => {
+  const key = `sk-${'a1B2'.repeat(8)}`;
+  const events = recording('readonly-refusal');
+  const results = events.flatMap(event =>
+    event.type === 'user' && Array.isArray(event.message?.content) ? event.message.content.filter(b => b.type === 'tool_result') : [],
+  );
+  assert.equal(results.length, 1);
+  const failed = content => {
+    Object.assign(results[0], { is_error: true, content });
+    const { seen } = collect(events);
+    return seen.find(e => e.type === 'tool_finished');
+  };
+  const bash = failed('Exit code 1\nprivate-output');
+  assert.equal(bash.success, false);
+  assert.equal(bash.reason, 'Exit code 1');
+  const blocks = failed([{ type: 'text', text: `<tool_use_error>denied ${key.slice(0, 9)}\u001b[1m${key.slice(9)}</tool_use_error>` }]);
+  assert.equal(blocks.reason, 'denied sk-***[REDACTED]***');
+  assert.ok(Buffer.byteLength(failed('word '.repeat(5000)).reason) <= 300);
+  assert.equal(failed('').reason, undefined);
+});

@@ -200,3 +200,63 @@ test('CUR-005: commentary over the byte or count budget does not mark a small co
   assert.equal(longFinal.truncated, true, 'a final answer over the budget is still reported as truncated');
   assert.equal(longFinal.error.code, 'BUFFER_LIMIT');
 });
+
+/** The events a collector publishes for one completed item. */
+function finished(item) {
+  const events = [];
+  const collector = createCodexStreamCollector({ onEvent: event => events.push(event) });
+  collector.line(JSON.stringify({ method: 'item/completed', params: { item: { id: 'item_1', ...item } } }));
+  return events.filter(event => event.type === 'tool_finished');
+}
+
+test('a completed Codex web search of the real shape is a success, with and without results (#227)', () => {
+  const search = { type: 'webSearch', query: 'private-query', action: { type: 'search', query: 'private-query', queries: null } };
+  for (const results of [[{ type: 'text_result', url: 'https://example.invalid' }], null]) {
+    assert.deepEqual(finished({ ...search, results }), [{ type: 'tool_finished', toolId: 'item_1', name: 'webSearch', success: true }]);
+  }
+  // Codex 0.136 has no `results`.
+  assert.equal(finished(search)[0].success, true);
+});
+
+test('each Codex tool item type is decided by the fields it has (#227)', () => {
+  const cases = [
+    [{ type: 'commandExecution', status: 'completed', exitCode: 0 }, undefined],
+    [{ type: 'commandExecution', status: 'failed', exitCode: 1, aggregatedOutput: 'private-output' }, 'status failed, exit code 1'],
+    [{ type: 'commandExecution', status: 'completed', exitCode: 2 }, 'exit code 2'],
+    [{ type: 'commandExecution', status: 'declined', exitCode: null }, 'status declined'],
+    [{ type: 'commandExecution', exitCode: 0 }, 'no status reported'],
+    [{ type: 'mcpToolCall', status: 'completed', error: null }, undefined],
+    [{ type: 'mcpToolCall', status: 'failed', error: { message: 'server closed\nprivate-second-line' } }, 'server closed'],
+    [{ type: 'mcpToolCall' }, 'no status reported'],
+    [{ type: 'fileChange', status: 'completed' }, undefined],
+    [{ type: 'fileChange', status: 'failed' }, 'status failed'],
+    [{ type: 'fileChange', status: 'declined' }, 'status declined'],
+    [{ type: 'fileChange' }, 'no status reported'],
+    [{ type: 'dynamicToolCall', status: 'completed', success: true }, undefined],
+    [{ type: 'dynamicToolCall', status: 'completed', success: null }, undefined],
+    [{ type: 'dynamicToolCall', status: 'completed', success: false, contentItems: ['private-output'] }, 'reported success: false'],
+    [{ type: 'dynamicToolCall', status: 'failed', success: null }, 'status failed'],
+    [{ type: 'webSearch' }, undefined],
+    [{ type: 'webSearch', status: 'failed' }, 'status failed'],
+    [{ type: 'webSearch', error: 'search backend down' }, 'search backend down'],
+  ];
+  for (const [item, reason] of cases) {
+    const [event] = finished(item);
+    assert.equal(event.success, reason === undefined, JSON.stringify(item));
+    assert.equal(event.reason, reason, JSON.stringify(item));
+  }
+  assert.deepEqual(finished({ type: 'someNewItem', status: 'failed' }), []);
+});
+
+test('the reason of a failed Codex tool is one bounded, redacted line, also for a split credential (#227, #526)', () => {
+  const key = `sk-${'a1B2'.repeat(8)}`;
+  const split = `${key.slice(0, 10)}\u001b[0m${key.slice(10)}`;
+  const [event] = finished({
+    type: 'mcpToolCall',
+    status: 'failed',
+    error: { message: `\u001b[31mrejected ${split} ${'x '.repeat(600)}` },
+  });
+  assert.match(event.reason, /^rejected sk-\*\*\*\[REDACTED\]\*\*\* x/);
+  assert.ok(Buffer.byteLength(event.reason) <= 300, String(Buffer.byteLength(event.reason)));
+  assert.doesNotMatch(event.reason, /a1B2|\u001b|[\r\n]/);
+});

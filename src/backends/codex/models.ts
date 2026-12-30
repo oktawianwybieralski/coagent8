@@ -1,14 +1,21 @@
 /**
  * Codex metadata from `codex app-server` without a thread or a model call: the model catalog
  * from `model/list` (Codex CLI 0.160, about 0.1 to 0.7 s on Windows, 2026-10-07) and the
- * account's rate-limit windows from `account/rateLimits/read` (0.7 s, 2026-10-08).
+ * account's rate-limit windows from `account/rateLimits/read` (0.7 s, 2026-10-08), and the web
+ * search setting of the effective configuration from `config/read` (#227).
  *
  * @packageDocumentation
  */
 import { BRAND } from '../../brand.js';
 import { abortOutcome, runCommand, type StdinChannel } from '../../execution/process.js';
 import { ToolError } from '../../contracts/index.js';
-import { DEFAULT_MODEL_LIST_TIMEOUT_MS, type CatalogModel, type ModelCatalog, type BackendReadContext } from '../types.js';
+import {
+  DEFAULT_MODEL_LIST_TIMEOUT_MS,
+  type CatalogModel,
+  type ModelCatalog,
+  type BackendReadContext,
+  type WebSearchSetting,
+} from '../types.js';
 import { summarizeQuotaWindows, type NativeQuota, type QuotaWindow } from '../quota.js';
 import { codexAppServerArgs } from './app-server.js';
 
@@ -183,7 +190,25 @@ export async function readCodexRateLimits(command: string, context?: BackendRead
   if (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut()) {
     throw new ToolError('TIMEOUT', 'Execution budget expired before reading Codex rate limits.');
   }
-  let channel: StdinChannel | undefined, quota: NativeQuota | undefined;
+  return requestOnce(command, 'account/rateLimits/read', undefined, parseCodexRateLimits, abortSignal, context, 'Codex rate limits read');
+}
+
+/**
+ * Sends one request to a `codex app-server` without a thread and reads its answer.
+ * @param parse - Reads the `result` of the answer.
+ * @param label - Names the read in its cancellation error.
+ * @returns What `parse` read, or undefined when the server answers with an error or not in time.
+ */
+async function requestOnce<T>(
+  command: string,
+  method: string,
+  params: Record<string, unknown> | undefined,
+  parse: (result: unknown) => T | undefined,
+  abortSignal: AbortSignal | undefined,
+  context: BackendReadContext | undefined,
+  label: string,
+): Promise<T | undefined> {
+  let channel: StdinChannel | undefined, answer: T | undefined;
   try {
     const result = await runCommand(command, codexAppServerArgs(), {
       timeoutMs:
@@ -216,18 +241,40 @@ export async function readCodexRateLimits(command: string, context?: BackendRead
         if (!message || typeof message.id !== 'number' || typeof message.method === 'string') return;
         if (message.id === 1 && message.error === undefined) {
           channel?.send({ method: 'initialized' });
-          channel?.send({ id: 2, method: 'account/rateLimits/read' });
+          channel?.send({ id: 2, method, ...(params ? { params } : {}) });
           return;
         }
-        if (message.id === 2 && message.error === undefined) quota = parseCodexRateLimits(message.result);
+        if (message.id === 2 && message.error === undefined) answer = parse(message.result);
         channel?.close();
       },
     });
     if (abortSignal?.aborted || result.error?.code === 'ABORTED' || result.status === 'cancelled') {
-      throw new ToolError(...abortOutcome(abortSignal, 'Codex rate limits read cancelled.'));
+      throw new ToolError(...abortOutcome(abortSignal, `${label} cancelled.`));
     }
-    return result.status === 'completed' ? quota : undefined;
+    return result.status === 'completed' ? answer : undefined;
   } finally {
     channel?.close();
   }
+}
+
+/**
+ * Reads whether the effective Codex configuration for this process's directory, project layers
+ * included, sets `web_search = "disabled"`. Nothing else of the `config/read` answer is kept.
+ * @param command - The Codex executable.
+ * @param context - Optional cancellation and deadline context (`EXEC-001-T08c`).
+ * @returns The setting, or undefined when the server does not answer `config/read`.
+ */
+export async function readCodexWebSearch(command: string, context?: BackendReadContext): Promise<WebSearchSetting | undefined> {
+  const abortSignal = context?.abortSignal ?? context?.budget?.executionSignal;
+  if (abortSignal?.aborted) {
+    throw new ToolError(...abortOutcome(abortSignal, 'Codex configuration read cancelled before launch.'));
+  }
+  if (context?.budget?.isExecutionExpired() || context?.budget?.isTimedOut()) {
+    throw new ToolError('TIMEOUT', 'Execution budget expired before reading the Codex configuration.');
+  }
+  const parse = (result: unknown): WebSearchSetting | undefined => {
+    const config = record(record(result)?.config);
+    return config ? (config.web_search === 'disabled' ? 'disabled' : 'enabled') : undefined;
+  };
+  return requestOnce(command, 'config/read', { cwd: process.cwd() }, parse, abortSignal, context, 'Codex configuration read');
 }

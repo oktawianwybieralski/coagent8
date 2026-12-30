@@ -275,7 +275,7 @@ test('doctor summary is a few lines, backend filter keeps other cached quotas, f
  * Runs doctor as on `platform` with every backend installed and agy's inherited tools read by
  * `agyTools`: the agy profile of #224 applies on Windows only.
  */
-async function doctorWithAgyTools(platform, agyTools) {
+async function doctorWithAgyTools(platform, agyTools, webSearch) {
   const { formatDoctorSummary } = require('../../src/diagnostics/doctor.ts');
   const original = { ...adapterRegistry };
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -285,6 +285,7 @@ async function doctorWithAgyTools(platform, agyTools) {
         ...original[id],
         inspectQuota: async () => undefined,
         listModels: undefined,
+        webSearchSetting: id === 'codex' ? async () => webSearch : undefined,
         observeModel: id === 'claude' ? async requested => requested : undefined,
         inheritedTools: id === 'agy' ? agyTools : undefined,
         probe: async () => ({
@@ -324,6 +325,47 @@ test('doctor names the MCP servers and plugins agy turns inherit on macOS and Li
   assert.equal(report.status, withoutNote.length ? 'partially_configured' : 'operational', 'the note alone does not change the status');
 });
 
+test('doctor states web search, network and MCP servers of a turn for each backend and platform (#227)', async () => {
+  const { getAgyProfileDir } = require('../../src/paths.ts');
+  fs.mkdirSync(getAgyProfileDir(), { recursive: true });
+  const reach = (summary, id) => summary.split('\n').find(line => line.startsWith(`${id}: `));
+  const none = async () => ({ mcpServers: [], plugins: [] });
+  const claude = 'commands, web search, web fetch and network on the host, no MCP servers in a turn';
+  for (const platform of ['linux', 'darwin', 'win32']) {
+    const { report, summary } = await doctorWithAgyTools(platform, none, 'enabled');
+    assert.equal(report.codexWebSearch, 'enabled');
+    assert.ok(
+      reach(summary, 'codex').endsWith(
+        `commands, web search (not disabled in the Codex configuration read from ${process.cwd()}) and network on the host, no MCP servers in a turn`,
+      ),
+      summary,
+    );
+    assert.ok(reach(summary, 'claude').endsWith(claude), summary);
+    assert.match(
+      reach(summary, 'agy'),
+      platform === 'win32'
+        ? /commands, web search and network on the host, no MCP servers or plugins of yours \(CoAgent8 agy profile/
+        : /commands, web search, network and your agy MCP servers and plugins on the host in a turn$/,
+    );
+  }
+  const disabled = await doctorWithAgyTools('linux', none, 'disabled');
+  assert.equal(disabled.report.codexWebSearch, 'disabled');
+  assert.ok(
+    reach(disabled.summary, 'codex').endsWith(
+      `commands and network on the host, no web search (web_search is disabled in the Codex configuration read from ${process.cwd()}), no MCP servers in a turn`,
+    ),
+    disabled.summary,
+  );
+  const unread = await doctorWithAgyTools('linux', none, undefined);
+  assert.equal('codexWebSearch' in unread.report, false);
+  assert.ok(
+    reach(unread.summary, 'codex').endsWith(
+      'commands, web search (unless web_search is disabled in the Codex configuration) and network on the host, no MCP servers in a turn',
+    ),
+    unread.summary,
+  );
+});
+
 test('doctor reports the verified CoAgent8 agy profile on Windows (#224)', async () => {
   const { getAgyProfileDir } = require('../../src/paths.ts');
   fs.mkdirSync(getAgyProfileDir(), { recursive: true });
@@ -334,7 +376,7 @@ test('doctor reports the verified CoAgent8 agy profile on Windows (#224)', async
   assert.ok(!report.recommendations.some(text => text.startsWith('agy:')), JSON.stringify(report.recommendations));
   assert.ok(
     summary.includes(
-      `commands and network on the host, no MCP servers or plugins of yours (CoAgent8 agy profile, none as checked from ${process.cwd()}; every turn checks again in its own directory)`,
+      `commands, web search and network on the host, no MCP servers or plugins of yours (CoAgent8 agy profile, none as checked from ${process.cwd()}; every turn checks again in its own directory)`,
     ),
     summary,
   );
@@ -945,8 +987,8 @@ test('AX-005b: a completed agy turn turns an unverified sign-in into ready, with
       process.platform === 'win32' && !fs.existsSync(getAgyProfileDir())
         ? 'CoAgent8 agy profile not created yet; the first agy turn creates and verifies it'
         : process.platform === 'win32'
-          ? 'commands and network on the host, no MCP servers or plugins of yours \\(CoAgent8 agy profile, none as checked from .*; every turn checks again in its own directory\\)'
-          : 'commands, network and its own MCP servers on the host in a turn';
+          ? 'commands, web search and network on the host, no MCP servers or plugins of yours \\(CoAgent8 agy profile, none as checked from .*; every turn checks again in its own directory\\)'
+          : 'commands, web search, network and your agy MCP servers and plugins on the host in a turn';
     assert.match(
       summary,
       new RegExp(

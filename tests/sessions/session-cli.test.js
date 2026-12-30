@@ -98,6 +98,7 @@ test('coagent8 session history inspects paginated turn history in text and JSON'
     writer2.accept({ type: 'turn_started' });
     writer2.accept({ type: 'user_message', text: 'Calculate 2 + 2' });
     writer2.accept({ type: 'tool_finished', toolId: 't1', name: 'calc', success: true });
+    writer2.accept({ type: 'tool_finished', toolId: 't2', name: 'calc', success: false, reason: 'exit code 3' });
     writer2.accept({ type: 'assistant_message', messageId: 'm2', text: 'Result is 4.' });
     writer2.accept({ type: 'turn_finished', status: 'completed' });
     await writer2.flush();
@@ -124,6 +125,7 @@ test('coagent8 session history inspects paginated turn history in text and JSON'
     assert.match(textOut.text(), /### Turn 2/);
     assert.match(textOut.text(), /Calculate 2 \+ 2/);
     assert.match(textOut.text(), /\*Tool `calc` finished \(success\)\*/);
+    assert.match(textOut.text(), /\*Tool `calc` finished \(error: exit code 3\)\*/);
     assert.match(textOut.text(), /Result is 4\./);
     assert.match(textOut.text(), /### Turn 3/);
     assert.ok(textOut.text().includes('const token = 42;'), 'Code with token keyword must not be rewritten');

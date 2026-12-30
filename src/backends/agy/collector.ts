@@ -1,7 +1,7 @@
 /** Bounded Gemini public-event parsing, independent of process launch. @packageDocumentation */
 import { BufferLimitError } from '../../execution/runtime/stream.js';
 import { StreamReducer } from '../../execution/stream-reducer.js';
-import { redactDiagnostic } from '../../security/redaction.js';
+import { redactDiagnostic, toolFailureReason } from '../../security/redaction.js';
 import { validEventIdentifier, type AdapterEvent, type ExecutionError, type TokenUsage } from '../../contracts/index.js';
 import { ENDED_EARLY, failedResultUsage, sumUsage } from '../token-usage.js';
 import { extractStructuredGeminiError } from './errors.js';
@@ -39,6 +39,16 @@ function stepDenial(message: unknown): 'rule-or-hook' | 'headless' | undefined {
 }
 
 /**
+ * Why a tool step failed. A recognized denial is named without the rest of its text, which quotes
+ * the command or path that was denied.
+ */
+function stepFailureReason(message: unknown, denial: ReturnType<typeof stepDenial>): string {
+  if (denial === 'headless') return 'denied by the headless permission check';
+  if (denial === 'rule-or-hook') return 'denied by a deny rule or a pre-tool hook';
+  return toolFailureReason(message) ?? 'step state ERROR';
+}
+
+/**
  * Reads one agy usage object.
  * @returns The counts, or undefined when it holds none.
  * @remarks `input_tokens` and `total_tokens` leave out `cache_read_tokens`, and `thinking_tokens`
@@ -67,7 +77,8 @@ function readUsage(raw: unknown): TokenUsage | undefined {
 
 /**
  * Collects supported native event dialects into one bounded public result.
- * @param onEvent - Optional public-event callback; private thought/tool operands are omitted.
+ * @param onEvent - Optional public-event callback; private thought/tool operands are omitted, and a failed
+ * tool carries only the short reason of {@link toolFailureReason}.
  * @returns Line collector, independent denial evidence, and terminal snapshot.
  * @throws On malformed public metadata, duplicate terminals or byte/count overflow. Unknown
  * event types are ignored with one warning per type.
@@ -238,7 +249,9 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
             recordDeniedAction(toolName, denial === 'headless' ? headlessStepTools : deniedActions);
           }
           if (reducer.recordTool(toolId, toolName, u.state === 'DONE' ? 'done' : 'error')) {
-            onEvent?.({ type: 'tool_finished', toolId, name: toolName, success: u.state === 'DONE' });
+            const success = u.state === 'DONE';
+            const reason = success ? {} : { reason: stepFailureReason(info?.error?.message, denial) };
+            onEvent?.({ type: 'tool_finished', toolId, name: toolName, success, ...reason });
           }
         }
         return;
@@ -300,7 +313,10 @@ export function createGeminiCollector(onEvent?: (event: AdapterEvent) => void) {
       }
       if (reducer.getFinishedTools().has(e.tool_id)) return;
       reducer.recordTool(e.tool_id, activeTools.get(e.tool_id)!, e.status === 'success' ? 'done' : 'error');
-      onEvent?.({ type: 'tool_finished', toolId: e.tool_id, name: activeTools.get(e.tool_id)!, success: e.status === 'success' });
+      const success = e.status === 'success';
+      const error = typeof e.error === 'string' ? e.error : (e.error as { message?: unknown } | undefined)?.message;
+      const reason = success ? {} : { reason: toolFailureReason(error) ?? 'status error' };
+      onEvent?.({ type: 'tool_finished', toolId: e.tool_id, name: activeTools.get(e.tool_id)!, success, ...reason });
       return;
     }
 

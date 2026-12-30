@@ -884,3 +884,22 @@ test('a Codex turn is marked notLaunched only when its CLI never started (#409)'
   assert.equal(aborted.notLaunched, true);
   assert.equal((await execute('x', options)).notLaunched, undefined);
 });
+
+test('Codex reports the effective web_search setting through config/read, without a turn (#227)', async () => {
+  delete process.env.CODEX_FIXTURE_MODE;
+  try {
+    for (const [value, expected] of [
+      ['disabled', 'disabled'],
+      ['cached', 'enabled'],
+      ['', 'enabled'],
+    ]) {
+      process.env.CODEX_FIXTURE_WEB_SEARCH = value;
+      assert.equal(await codexAdapter.webSearchSetting(), expected, value);
+    }
+    process.env.CODEX_FIXTURE_MODE = 'no-isolation-api';
+    assert.equal(await codexAdapter.webSearchSetting(), undefined, 'an unanswered read says nothing');
+  } finally {
+    delete process.env.CODEX_FIXTURE_MODE;
+    delete process.env.CODEX_FIXTURE_WEB_SEARCH;
+  }
+});
