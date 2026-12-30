@@ -285,17 +285,24 @@ test('F09/F10/F11: unique claim ownership, async contention, stale claimant reco
   editRecord(sess.sessionHandle, record => (record.lastUsedAt = 'invalid-date'));
   assert.equal(getSession(sess.sessionHandle), null);
   const lock = path.join(tempDir, 'counter');
-  let responsive = false;
-  const held = withFileLock(lock, async () => {
-    await new Promise(resolve => setTimeout(resolve, 80));
+  let release;
+  let entered = false;
+  let held;
+  await new Promise(resolve => {
+    held = withFileLock(lock, () => {
+      resolve();
+      return new Promise(done => (release = done));
+    });
   });
-  await new Promise(resolve => setTimeout(resolve, 10));
-  const contender = withFileLock(lock, async () => {});
-  setTimeout(() => {
-    responsive = true;
-  }, 20);
+  const contender = withFileLock(lock, async () => {
+    entered = true;
+  });
+  // Only this timer frees the lock: a contender that blocked the event loop would wait until its own limit and fail.
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(entered, false);
+  release();
   await Promise.all([held, contender]);
-  assert.ok(responsive);
+  assert.equal(entered, true);
 });
 
 test('session leases reject a second process, permit an independent session and recover a dead turn owner', async () => {
