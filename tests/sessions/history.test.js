@@ -14,6 +14,7 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-sessions-history
 process.env.coagent8_DIR = tempDir;
 
 const { createHistoryWriter, sessionHistory, getHistory } = require('../../src/sessions/history/index.ts');
+const { sanitize } = require('../../src/sessions/history/types.ts');
 const { createSession } = require('../../src/sessions/session.ts');
 const { ageHistory, damageFirstEvent, hasHistory, storedHistoryText } = require('../helpers/records.cjs');
 
@@ -738,4 +739,29 @@ test('the reason of a failed tool is stored bounded and redacted; a record witho
   assert.ok(Buffer.byteLength(byId.long.reason) <= 300);
   assert.equal('reason' in byId.ok, false);
   assert.doesNotMatch(storedHistoryText(sess.sessionHandle), /a1B2|private-/);
+});
+
+test('a stored event never holds a credential that a terminal sequence split, whole or joined (#526)', async () => {
+  const sess = await createSession('codex', tempDir);
+  const key = ['sk', 'a1B2c3D4e5'.repeat(3)].join('-');
+  const split = separator => `${key.slice(0, 14)}${separator}${key.slice(14)}`;
+  // On its own too: the writer sanitizes an event twice, and the second time would hide what the first one joined.
+  assert.equal(sanitize({ type: 'status', message: split('\x1b[31m') }).message, 'sk-***[REDACTED]***');
+  const writer = createHistoryWriter(sess.sessionHandle, tempDir, 'codex', randomUUID());
+  writer.accept({ type: 'status', message: `status ${split('\x1b[31m')}` });
+  writer.accept({ type: 'warning', message: `warning ${split('\x1b]0;title\x07')}` });
+  writer.accept({ type: 'error', error: { code: 'PROCESS_ERROR', message: `error ${split('\x00')}`, retryable: false } });
+  // An identifier may hold no C0 control character, but the one-character form of a sequence.
+  writer.accept({ type: 'tool_started', toolId: 't1', name: `tool ${split('\u009b31m')}` });
+  writer.accept({ type: 'tool_finished', toolId: 't1', name: `tool ${split('\u009b31m')}`, success: false, reason: split('\x08') });
+  await writer.flush();
+
+  const { events } = await sessionHistory(sess.sessionHandle, tempDir, undefined, 100);
+  const hidden = 'sk-***[REDACTED]***';
+  assert.deepEqual(
+    events.map(e => e.message ?? e.error?.message ?? e.name),
+    [`status ${hidden}`, `warning ${hidden}`, `error ${hidden}`, `tool ${hidden}`, `tool ${hidden}`],
+  );
+  assert.equal(events.at(-1).reason, hidden);
+  for (const part of [key.slice(3, 14), key.slice(14, 25)]) assert.ok(!storedHistoryText(sess.sessionHandle).includes(part));
 });

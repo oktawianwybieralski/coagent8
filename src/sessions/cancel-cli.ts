@@ -7,7 +7,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { getDataDir } from '../paths.js';
-import { redactDiagnostic, stripTerminalSequences } from '../security/redaction.js';
+import { redactDiagnostic } from '../security/redaction.js';
 import { cancelInDataDir } from './cancellation.js';
 import { isRootHandle, isTaskHandle } from './identity.js';
 
@@ -63,7 +63,7 @@ export async function runCancelCli(
     out.write(parsed.json ? `${JSON.stringify({ schemaVersion: 1, ...result })}\n` : `${result.message}${state}\n`);
     return stop.aborted ? 130 : 0;
   } catch (error) {
-    err.write(`Error: ${redactDiagnostic(stripTerminalSequences((error as Error).message))}\n`);
+    err.write(`Error: ${redactDiagnostic(error)}\n`);
     return 1;
   } finally {
     process.removeListener('SIGINT', onSigInt);

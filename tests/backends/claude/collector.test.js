@@ -276,6 +276,20 @@ function notificationTurn(runId, text, usage = NOTIFICATION_USAGE) {
   ];
 }
 
+test('Claude collector hides a credential that a control character splits in the text of a background task (#526)', () => {
+  const key = ['sk', 'a1B2c3D4e5'.repeat(3)].join('-');
+  const collector = createClaudeStreamCollector({ expectedSessionId: SESSION, allowedTools: TOOLS });
+  // A vertical tab also counts as white space, which the text of a task is shortened by.
+  for (const separator of ['\x0b', '\x1b[31m']) {
+    const description = `run\n  ${key.slice(0, 14)}${separator}${key.slice(14)}`;
+    collector.line(JSON.stringify({ ...backgroundStarted[0], tasks: [{ ...TASK, description }] }));
+    assert.deepEqual(collector.runningTasks(), ['run sk-***[REDACTED]***']);
+  }
+  const description = 'word '.repeat(100);
+  collector.line(JSON.stringify({ ...backgroundStarted[0], tasks: [{ ...TASK, description }] }));
+  assert.ok(Buffer.byteLength(collector.runningTasks()[0]) <= 160);
+});
+
 test('Claude collector composes prompt and notification answers in order, sums usage and warns on failed notifications (#245)', () => {
   const events = recording('success-partial');
   const answer = {

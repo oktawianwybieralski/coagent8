@@ -137,6 +137,18 @@ test('the output of a check is redacted before it is cut', async () => {
   assert.match(leaky.tail, /after the key/);
 });
 
+test('a private key in the output of a check is hidden also when its header and end are colored (#526)', async () => {
+  const file = path.join(tempDir, 'colored-key.js');
+  const marker = kind => `-----${kind} RSA PRI\\x1b[31mVATE KEY-----`;
+  fs.writeFileSync(
+    file,
+    `console.log('${marker('BEGIN')}');console.log('c2VjcmV0');console.log('${marker('END')}');console.log('after the key');process.exitCode = 1;`,
+  );
+  const leaky = await runCheck(`${node} ${JSON.stringify(file)}`, tempDir, null, 60000);
+  assert.doesNotMatch(leaky.tail, /c2VjcmV0/);
+  assert.match(leaky.tail, /after the key/);
+});
+
 test('the end of a very long output line stays', async () => {
   const file = path.join(tempDir, 'long-line.js');
   fs.writeFileSync(file, "console.log('x'.repeat(20000) + ' the real failure');process.exitCode = 1;");

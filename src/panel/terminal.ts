@@ -5,10 +5,10 @@
  */
 import { emitKeypressEvents } from 'node:readline';
 import type { PanelSnapshot } from '../contracts/panel.js';
+import { redactDiagnostic } from '../security/redaction.js';
 import type { CancelTarget, PanelCancel } from './cancel.js';
 import { pressKey, type Key } from './keys.js';
 import type { PanelReader } from './reader.js';
-import { redactedText } from './text.js';
 import { initialState, render } from './view.js';
 
 /** Alternate screen on, cursor off, autowrap off: a wide character is clipped instead of moving the lines. */
@@ -82,7 +82,7 @@ export function runPanel({ input, output, errors, reader, cancel, host = process
       // A terminal that is gone reports the failed restore later; unheard, that ends the process.
       for (const stream of [input, output]) stream.on('error', () => {});
       reader.close();
-      if (error !== undefined) errors.write(`coagent8 top: ${redactedText((error as Error)?.message ?? error)}\n`);
+      if (error !== undefined) errors.write(`coagent8 top: ${redactDiagnostic((error as Error)?.message ?? error)}\n`);
       leaving.abort();
       if (cancelling) void cancelling.finally(() => resolve(code));
       else resolve(code);
@@ -129,7 +129,7 @@ export function runPanel({ input, output, errors, reader, cancel, host = process
         .history(wanted.entry, wanted.cursor)
         // A failed older page leaves what was read in place.
         .catch((err: Error) => ({
-          lines: [redactedText(err.message), ...((wanted.cursor && state.history?.lines) || [])],
+          lines: [redactDiagnostic(err.message), ...((wanted.cursor && state.history?.lines) || [])],
           olderCursor: null,
         }))
         .then(page => {
@@ -151,7 +151,7 @@ export function runPanel({ input, output, errors, reader, cancel, host = process
 
     function cancelTarget(target: CancelTarget): void {
       cancelling = cancel(target, leaving.signal)
-        .catch((err: Error) => `The cancel failed: ${redactedText(err.message)}`)
+        .catch((err: Error) => `The cancel failed: ${redactDiagnostic(err.message)}`)
         .then(notice => {
           cancelling = undefined;
           if (done) return;
