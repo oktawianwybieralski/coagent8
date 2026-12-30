@@ -127,16 +127,19 @@ export function runPanel({ input, output, errors, reader, cancel, host = process
       const asked = opening;
       reader
         .history(wanted.entry, wanted.cursor)
-        .catch((err: Error) => ({ lines: [redactDiagnostic(err.message)], olderCursor: null }))
+        // A failed older page leaves what was read in place.
+        .catch((err: Error) => ({
+          lines: [redactDiagnostic(err.message), ...((wanted.cursor && state.history?.lines) || [])],
+          olderCursor: null,
+        }))
         .then(page => {
           // Left or replaced meanwhile.
           if (done || asked !== opening || !state.history) return;
-          const earlier = wanted.cursor ? (state.history.lines ?? []) : [];
           state = {
             ...state,
             history: {
               ...state.history,
-              lines: [...page.lines, ...earlier],
+              lines: page.lines,
               olderCursor: page.olderCursor,
               loading: false,
             },
