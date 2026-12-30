@@ -54,7 +54,7 @@ flowchart LR
 | src/security/, src/contracts/ | Answer/diagnostic redaction and shared event/error/result contracts |
 | src/storage/ | File leases, locks of the operating system, atomic writes, bounded file reads and the SQLite database |
 | src/diagnostics/ | Doctor and sanitized issue reports |
-| src/panel/ | The [live panel](#live-panel) of agents: reads stored records, shows them and changes nothing |
+| src/panel/ | The [live panel](#live-panel) of agents: reads stored records and shows them; its only change is a cancel confirmed on its screen |
 | src/integrations/, extensions/vscode/ | Optional registration, backups/rollback, owned runtime and editor UI |
 
 ### Names define responsibility
@@ -461,7 +461,10 @@ is the single owner for doctor, execution and the planned CLI models command.
 
 doctor defaults to scope models: the model view from cached probes, catalogs and
 prices (runModelReport). It reads no quota, records nothing and refreshes only an
-expired cache. scope health runs runDoctor: it forces backend/catalog refresh,
+expired cache. scope health runs runDoctor: it states per backend whether a turn has web search,
+network and MCP servers (for Codex it reads `web_search` from app-server `config/read` in its own
+directory and keeps nothing else of the answer; the read has its own limit of at most 10 s, and one
+that fails or runs out of it is reported as unknown), forces backend/catalog refresh,
 reads quota, records an absent default and reads a day-old price list again. Where `migration.json`
 exists, it also has a short section `data`: the data directory, its state, the counts, the findings by reason (without claims, locks, temporary files and the size cache) with the first ten names, the other
 sessions folders that were read, a warning when the variable names one that exists and was not, and the backups with their paths, and with a last day when they go by themselves (`src/sessions/migration/data-summary.ts`). It opens no
@@ -659,6 +662,45 @@ fenced as data, and in the gate a check that did not pass blocks whatever the re
 The reviewer maps them to typecheck and tests; a kind none of them covers stays NOT_RUN. A review
 with checks is never answered from an earlier verdict, and the work tree is checked again after
 them, also for staged and revision scopes.
+
+### Tester review and test edit flags
+
+A tester review is a `review` with `checks` (#325). Its contract is detection, not protection, since
+turns run on the host (#208):
+
+- Asked: the reviewer says whether the checks exercise the change, with or without a flag below.
+
+- Told: the reviewer is told to leave the workspace as it found it.
+- Observed: the server compares the reviewed state after each check and after the turn; a change of it
+  refuses the turn or blocks READY.
+- Not observed: ignored files, edits undone before the comparison, files outside the repository.
+
+Before the turn the server reads one more diff of the reviewed state (`git diff -U0 -M`, streamed, in
+the snapshot when there is one) and flags, with path, line and rule name and never source text:
+
+| Rule | Flagged |
+| --- | --- |
+| `test-file-deleted` | a test file is deleted; a rename is no deletion |
+| `assertions-removed` | a test file lost assertion lines, with its removed and added counts, net losses first; an identical line added anywhere in the diff cancels one |
+| `skip-added` | a test file gained more markers than it lost: skip, todo, only, expected failure, assumption; a Rust marker counts in every `.rs` file |
+| `ci-changed`, `runner-config-changed` | a CI file or a test runner's own configuration file changed |
+| `fixture-changed`, `snapshot-changed` | a fixture or snapshot file that existed before changed |
+
+The patterns cover node:test, Jest, Vitest, Mocha, pytest, unittest, Go, Rust, and JUnit 4, 5 and 6,
+with the usual test paths of each. At most 50 entries are listed, then the total. The request asks the
+reviewer to say for each entry whether it is justified, an unjustified weakening being a P1 or P2.
+The gate does not read these answers: flags never block,
+and a READY names their number. A review in a session, a later round and the review of a delegate loop
+scan the same way. A scan that fails is a warning, the request says that nothing was scanned, and that
+verdict is not reused; a cancel or a timeout ends the call. A scan also fails for a change with more than
+100,000 assertion and marker lines, or more than 100,000 files that can give or cancel a flag, and when
+an untracked file that was collected can no longer be read as a bounded regular file.
+
+Limits: it is a line match, not a parser, of the first 4 KiB of each changed line. It can flag a harmless edit, and it does not see a test
+weakened without removing an assertion line or adding a marker, a test renamed to a path no runner
+reads, Rust assertions outside `tests/`, settings in shared files such as `package.json` or
+`pyproject.toml`, a test directory or marker a project names itself, or a file that Git's attributes
+call binary.
 
 The envelope the reviewer writes (the server writes `SNAPSHOT: <snapshot>` after `REVIEW` and appends `END_REVIEW`):
 
@@ -1120,7 +1162,7 @@ execution/answer; coagent8_HISTORY=off suppresses new archives only. Session acq
 and turn leases remain required; lease release failure is SESSION_INVALID.
 Post-turn metadata failure preserves output but disables continuation.
 
-Private reasoning/raw tool stdout/stderr are excluded. Bounds: 10 MiB per session,
+Private reasoning/raw tool stdout/stderr are excluded. A failed tool call keeps only its short `reason`. Bounds: 10 MiB per session,
 100 MiB accounted global archive, 100 events/240 KiB per history page (`from: "start"` forward or `"end"` backward); UTF-8-safe
 fragments and revision-bound cursors (HISTORY_CHANGED on intervening writes).
 Both limits hold before a write. To make room, whole histories are removed, the oldest first, but never
@@ -1136,6 +1178,13 @@ interval, and what the redaction held back at the end of a streamed message.
 
 A finish of a tool ends every start of its id in the turn, and of the starts without a finish the latest one is the
 running tool. No tool runs in a turn that has a `turn_finished`, whatever was stored after it.
+
+A Codex tool item with a status field succeeded only as `completed`; `webSearch` has none and is
+finished when it completes. A failed finish can carry `reason` (#227): one line of at most 300 bytes,
+terminal sequences removed and then redacted (`toolFailureReason`). It is the first line of a text;
+a blank first line gives none. Codex gives the error, else the status and exit code; Claude Code the
+first line of the `tool_result`; agy what its step says (else that the step failed), a recognized
+denial without the denied command. A record without the field reads as before.
 
 The functions below exist for the tools of #388; no tool uses the last three yet.
 
@@ -1267,13 +1316,15 @@ decision); the module does not detect it, so a warning is up to its callers.
 ## Live panel
 
 `coagent8 top`, and a bare `coagent8` in a terminal, show the agents of the data directories (#243, owner plan
-2026-12-28). `src/panel/` reads the records and shows them. It cannot cancel anything.
+2026-12-28). `src/panel/` reads the records and shows them. Only a cancel that was confirmed on the screen changes
+anything.
 
 **Snapshot.** `PanelSnapshot` (`src/contracts/panel.ts`) has a `version`, raised when a field changes its meaning or
 goes away. It holds the data directories with their warnings, the roots with their tasks as trees, the tasks without a
 readable root and the synchronous turns that run. An entry has its kind and id, data directory, session, role,
 backend, model, effort, state, workspace, times, last progress line, usage and estimated cost; `null` means the
-records do not say, shown as `unavailable`. A root has its running time, limit, grace and calls. Stored texts are
+records do not say, shown as `unavailable`. A root has its running time, limit, grace, calls and the number of its running tasks, also of
+those the view leaves out. Stored texts are
 redacted and lose terminal sequences before they enter the snapshot.
 
 **Reading.** The database is opened as an inspection (read-only, no writer lock, no schema step, no migration), and as
@@ -1319,7 +1370,23 @@ end or close of input, close of output, `SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGTERM`
 writes one snapshot per line when something other than the passing of time changed, and at least every 10 s, and ends
 when stdin closes, so that a program that shows the panel runs one process. `--once` prints one state and ends.
 Without a terminal (or with `TERM=dumb`) and without either option the command ends with exit code 2 and serves no
-MCP. The history of an entry comes from the history reader, 50 events per page.
+MCP. The history of an entry comes from the history reader, 50 events per page. A running turn gives its history a
+new revision with each batch, which a cursor does not survive, so the panel keeps the events it has read and reads on
+before the oldest one (`paginateBefore` in `history/page.ts`). Before that place no event comes or goes; the text of
+a message can still grow or be replaced, so a message held in part is read again from its end when the held bytes are
+no longer where they were. The place names the turn too, which tells a history that was removed or begun anew; the
+panel says so and keeps what it has read. What it holds is formatted as one text, each event made plain and the whole
+then redacted. The view does not follow events stored after its opening.
+
+**Cancel (PR 2 of #243).** `c` on the screen asks whether to cancel the selected task or root and names it: role, backend
+and short handle, or for a root the number of its running tasks. The headings of roots can be selected for it. `y` acts, on
+what the list holds by then; every other key goes back, and Ctrl+C leaves. A synchronous turn, an ended task and a
+cancelled root without a running task are answered without a question. The cancel opens the database of the entry's own data
+directory for writing, for that call only, and never creates one; on Windows and macOS it can start the program that reads a
+process identity, which holds the screen up for that moment. The view goes on while the cancel waits, and then shows the
+observed result in the words of the `cancel` tool (`src/sessions/cancellation.ts`). A history does not show that result: one
+that arrives while a history is open stays until the list has shown it. Leaving the panel ends the wait, not
+the request. `--json` and `--once` take no input: a program that shows snapshots cancels with `coagent8 session cancel`.
 
 ## Processes and backend profiles
 
@@ -1693,6 +1760,12 @@ Argument parsing rules:
   `--limit` (1 to 100, default 20). Rejects invalid handles or unknown cursors with
   errors matching MCP `session`. Default output is human text; `--json` emits paginated
   turn records.
+- `coagent8 session cancel <task_handle|root_handle> [--data-dir <dir>] [--json]`:
+  Cancels as `session` with `action: cancel` does, without a question, a task or root of any server of the data directory
+  (default: that of `coagent8_DIR`, else `~/.coagent8`). It prints what was observed, with `--json` as one object with
+  `cancelled`, `message` and the task's `state` or the root's `ended`, `running` and `interrupted`. Exit code 0 also when no
+  end was observed or nothing was left to cancel, 1 for a refusal, 2 for a usage error, 130 after Ctrl+C, which ends only
+  the wait.
 - `coagent8 top [--root <handle>] [--all] [--data-dir <dir>] [--json] [--once]`:
   The [live panel](#live-panel). `--json` emits snapshots as lines of JSON.
 
@@ -1702,7 +1775,9 @@ Loaded lazily from `setup.cjs` (`src/integrations/setup-cli.ts`):
 - `coagent8 setup [--clients=codex,claude,agy]`:
   Registers CoAgent8 with the specified native hosts and reconciles client skills.
 - `coagent8 repair [--clients=codex,claude,agy]`:
-  Verifies and restores missing or corrupted owned host registrations and skills.
+  Verifies and restores missing or corrupted owned host registrations and skills. Exits with
+  code 1 also when the selected runtime has no usable Windows job helper
+  ([per-call containment](#windows-per-call-containment-windows-001)).
 - `coagent8 status [--clients=codex,claude,agy]`:
   Inspects installation and registration status across hosts without running full doctor.
 - `coagent8 cleanup [--clients=codex,claude,agy] [--apply=<token>]`:
@@ -2658,6 +2733,18 @@ whose server died, whose processes normally end some seconds after it on POSIX (
 and, as `not_started`, a reservation that the cancel stopped before its turn, which is refunded and leaves the
 root. A task that had left the root before, but whose final state is not stored yet, is waited for and not reported.
 
+**Cancel of one task of another server (#243).** `session` with `action: cancel` and a `task_handle` writes the time into
+the task's entry of its root (`cancelRequestedAt`), in the same kind of transaction. The owner finds it at the look it takes
+at the root every second and aborts the task as its own cancel does; a further turn is refused from the moment the request
+is stored (`reserveRootCall`), so no queued message, fix round or review starts. The cancel waits up to 15 seconds and
+answers with the state it observed; the words follow that state, also when the task ended after the wait. The mark belongs to one run: the entry is chosen by the process the task record names, a
+second request changes nothing, and a later entry of the same handle, a continuation or another process with that PID does not
+have it. A task that had left the root is not asked. An owner of an older version ignores the mark: the answer is then
+`cancelled: true` with `running`, not confirmed, and names the root cancel, which such a server does read. Without a root
+record that holds the task its server cannot be asked, and the cancel is refused with `SESSION_BUSY`; a damaged root is
+`PROTOCOL_ERROR`. A reservation without a task record yet is not found by its handle; only a cancel of its root stops it. A
+`session_handle` whose turn runs in another server stays refused.
+
 **Native runs (Windows, 2026-11-05, real Codex, Claude Code and agy through the built server over MCP stdio).** On each backend: two workers ran at once on disjoint scopes and wrote their files, an overlapping start was refused, and cancelling the root ended two running workers as `cancelled`. Claude ran below a price limit, as this client shows no form. POSIX is not run.
 
 **Not covered.** A worker calling CoAgent8 stays refused. Published
@@ -2748,7 +2835,15 @@ Without it they fail with `SANDBOX_UNAVAILABLE`, also when it disappears before 
 backend read of the call: every launch repeats the check (`withRequiredJobHelper`), and a backend read that had a launch
 refused, or ends without the helper, fails in place of being remembered. `doctor` reports it (`windowsJobHelper`).
 One function words every such message (`jobHelperProblem`): an antivirus program may have removed
-or blocked the file, and the way to get it back, which depends on where the server runs.
+or blocked the file, and the way to get it back, which depends on where the bundle that lacks it lies.
+`setup` and `repair` judge the helper beside the runtime copy they selected, not the one beside
+their own package, and by the digest that copy's bundle carries: a kept copy can be another build,
+and the VS Code extension's own code embeds no digest. For a pinned copy the
+message says to restore the file, or to unpin and repair with a newer version: repair keeps a
+pinned copy, and without the pin one that is not older than its package. Without a usable helper every result carries
+`jobHelperWarning` with that message. Registrations and skills are written all the same. The CLI
+prints the warning, `repair` exits with code 1 and `setup` keeps its exit code; the extension shows
+it in the notice about the chats it added or updated.
 A turn that was running fails with its CLI's error. When the helper did not confirm the end of
 the process tree and can no longer be located, after at most 2 s of looking again, the message
 names that first. It cannot know who removed the file, or whether that ended the turn. A file

@@ -98,6 +98,7 @@ test('coagent8 session history inspects paginated turn history in text and JSON'
     writer2.accept({ type: 'turn_started' });
     writer2.accept({ type: 'user_message', text: 'Calculate 2 + 2' });
     writer2.accept({ type: 'tool_finished', toolId: 't1', name: 'calc', success: true });
+    writer2.accept({ type: 'tool_finished', toolId: 't2', name: 'calc', success: false, reason: 'exit code 3' });
     writer2.accept({ type: 'assistant_message', messageId: 'm2', text: 'Result is 4.' });
     writer2.accept({ type: 'turn_finished', status: 'completed' });
     await writer2.flush();
@@ -124,6 +125,7 @@ test('coagent8 session history inspects paginated turn history in text and JSON'
     assert.match(textOut.text(), /### Turn 2/);
     assert.match(textOut.text(), /Calculate 2 \+ 2/);
     assert.match(textOut.text(), /\*Tool `calc` finished \(success\)\*/);
+    assert.match(textOut.text(), /\*Tool `calc` finished \(error: exit code 3\)\*/);
     assert.match(textOut.text(), /Result is 4\./);
     assert.match(textOut.text(), /### Turn 3/);
     assert.ok(textOut.text().includes('const token = 42;'), 'Code with token keyword must not be rewritten');
@@ -272,4 +274,50 @@ test('coagent8 session aborts with exit code 130 on signal abort', async () => {
   const histCode = await runSessionCli(['history', 'syn_sess_any'], histOut.stream, histErr.stream, acHist.signal);
   assert.equal(histCode, 130);
   assert.equal(histOut.text(), '');
+});
+
+test('coagent8 session cancel tells a usage error from a refusal and an ended task, and creates no database (#243)', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8 session-cli-cancel-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const run = async (...args) => {
+    const out = sink();
+    const err = sink();
+    return { code: await runSessionCli(['cancel', ...args], out.stream, err.stream), out: out.text(), err: err.text() };
+  };
+  const { openWriter, taskRecord } = require('../helpers/panel-data.cjs');
+  const dataDir = path.join(dir, 'data');
+  const writer = await openWriter(dataDir);
+  const ended = await writer.task(taskRecord());
+  writer.close();
+  const { taskHandle } = ended;
+
+  for (const args of [
+    [],
+    ['task_x'],
+    [taskHandle, taskHandle],
+    [taskHandle, '--data-dir'],
+    [taskHandle, '--data-dir', '--json'],
+    [taskHandle, '--json=1'],
+    [taskHandle, '--force'],
+  ]) {
+    const { code, out, err } = await run(...args);
+    assert.deepEqual([code, out], [2, ''], args.join(' '));
+    assert.match(err, /Usage: coagent8 session cancel/);
+  }
+  assert.equal((await run('--help')).code, 0);
+
+  const text = await run(taskHandle, '--data-dir', dataDir);
+  assert.deepEqual([text.code, text.err], [0, '']);
+  assert.match(text.out, /already ended \(completed\); nothing to cancel\.\nState: completed/);
+  const json = JSON.parse((await run(taskHandle, `--data-dir=${dataDir}`, '--json')).out);
+  assert.deepEqual([json.cancelled, json.state, json.taskHandle], [false, 'completed', taskHandle]);
+  const unknown = JSON.parse((await run(`task_${'0'.repeat(32)}`, '--data-dir', dataDir, '--json')).out);
+  assert.deepEqual([unknown.cancelled, 'state' in unknown], [false, false]);
+
+  const noRoot = await run(`root_${'0'.repeat(32)}`, '--data-dir', dataDir);
+  assert.deepEqual([noRoot.code, noRoot.out], [1, '']);
+  assert.match(noRoot.err, /^Error: No root/);
+  const missing = path.join(dir, 'missing');
+  assert.equal((await run(taskHandle, '--data-dir', missing)).code, 1);
+  assert.equal(fs.existsSync(missing), false);
 });

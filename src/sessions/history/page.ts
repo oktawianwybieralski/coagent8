@@ -145,6 +145,57 @@ export function paginateHistory(h: History, handle: string, cursor?: string, lim
     : paginateForward(sourceEvents, h.revision, handle, range.after, range.offset, limit);
 }
 
+/**
+ * How far a reader that keeps the latest events has got on its way back. Unlike a cursor it outlives a
+ * new revision: what is stored after it began comes behind what it holds, and an earlier event keeps its
+ * place and its turn. Only the text of a message can still change.
+ */
+export interface HistoryPlace {
+  /** Of the oldest event the reader holds. */
+  sequence: number;
+  /** Tells a history that replaced the one the reader began with, whose numbers start anew. */
+  turnId: string;
+  /** For a message held from a byte offset on: that offset, and the text held from there. */
+  part?: { offset: number; text: string };
+}
+
+/** The events before a place. */
+export interface EarlierEvents {
+  events: PaginatedHistoryEvent[];
+  hasEarlier: boolean;
+  /** The part held of the message at the place is out of date: the events begin with that message again. */
+  isReadAgain: boolean;
+}
+
+/** What a store has to read for the events before a place, the event at the place with them. */
+export function historyRangeBefore({ sequence, part }: HistoryPlace, limit: number): HistoryPageRange {
+  // Any offset above 0 takes in the event at `before`; its own room comes on top of the limit.
+  return { direction: 'backward', before: sequence, offset: part?.offset ?? 1, limit: limit + 1, messagesOnly: false };
+}
+
+/**
+ * The events before a place, on whatever revision the history has now.
+ *
+ * @param h - As for {@link paginateHistory}, with the events of {@link historyRangeBefore}.
+ * @returns Null when the history holds no event of that turn at that place any more.
+ */
+export function paginateBefore(h: History, handle: string, place: HistoryPlace, limit: number): EarlierEvents | null {
+  const { sequence, turnId, part } = place;
+  const held = h.events[findEventIndexBySequence(h.events, sequence)];
+  if (held?.turnId !== turnId) return null;
+  let isReadAgain = false;
+  if (part) {
+    // A message that was replaced, not only continued, may have other bytes at the offset.
+    const shown = Buffer.from(part.text);
+    const stored = Buffer.from('text' in held ? held.text : '');
+    isReadAgain = !stored.subarray(part.offset, part.offset + shown.length).equals(shown);
+  }
+  const before = isReadAgain ? sequence + 1 : sequence;
+  const offset = isReadAgain ? 0 : (part?.offset ?? 0);
+  const page = paginateBackward(h.events, h.revision, handle, before, offset, limit);
+  return { events: page.events, hasEarlier: page.nextCursor !== null, isReadAgain };
+}
+
 function serializedEventBytes(
   base: TextPaginatedEvent,
   text: string,

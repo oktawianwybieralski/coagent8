@@ -183,6 +183,12 @@ export async function runSetupCli(args: string[]): Promise<boolean> {
   if (cleanupWarning) {
     process.stderr.write(`Warning: ${cleanupWarning}\n`);
   }
+  const jobHelperWarning = results.find(result => result.jobHelperWarning)?.jobHelperWarning;
+  if (jobHelperWarning) {
+    process.stderr.write(`Warning: ${jobHelperWarning}\n`);
+    // Repair promises a working installation; setup keeps what it registered.
+    if (args[0] === 'repair') process.exitCode = 1;
+  }
   if (
     args[0] === 'status'
       ? !results.some(result => result.ready)
