@@ -28,7 +28,7 @@ export function progressEvent(e: PaginatedHistoryEvent): ProgressEvent {
       case 'tool_started':
         return `tool started: ${publicLine(e.name, 128)}`;
       case 'tool_finished':
-        return `tool finished: ${publicLine(e.name, 128)} (${e.success ? 'ok' : 'error'})`;
+        return `tool finished: ${publicLine(e.name, 128)} (${e.success ? 'ok' : e.reason ? `error: ${publicLine(e.reason, 200)}` : 'error'})`;
       case 'status':
         return `status: ${publicLine(e.message, 200)}`;
       case 'warning':

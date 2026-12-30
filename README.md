@@ -387,7 +387,9 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   after seven days. `coagent8_HISTORY=off` stops new archives only: stored
   ones are still removed by `delete_history`, and once seven days old by the next
   turn or session close. Private
-  reasoning and raw tool output are never archived or returned.
+  reasoning and raw tool output are never archived or returned. For a failed tool
+  call the history keeps one redacted line of at most 300 bytes that says why; it
+  can name a file or repeat the first line of an error.
 - Sessions, tasks and history are in one database, `coagent8.db`, in the data
   directory (`~/.coagent8`, or the extension's storage in VS Code).
 - The records of asynchronous tasks store the original request (the `task`
@@ -952,7 +954,7 @@ Example:
 Inspect available models, efforts, prices and approval rules, or check backend health.
 
 - `backend` (`"codex" | "claude" | "agy"`, optional): Filter the report to one backend; omit for all backends.
-- `scope` (`"models" | "health"`, default `"models"`): `"models"` reads cached catalogs and lists models, accepted efforts, output prices, date added, price freshness and approval tags (`ask`, `deny`, `allow`). `"health"` checks CLI installation, versions, sign-in and quota.
+- `scope` (`"models" | "health"`, default `"models"`): `"models"` reads cached catalogs and lists models, accepted efforts, output prices, date added, price freshness and approval tags (`ask`, `deny`, `allow`). `"health"` checks CLI installation, versions, sign-in and quota, and says whether a turn of each backend has web search, network and MCP servers.
 - `detail` (`"summary" | "full"`, default `"summary"`): `"summary"` returns bounded human-readable text; `"full"` returns the redacted report as compact JSON and `structuredContent`.
 
 Example:

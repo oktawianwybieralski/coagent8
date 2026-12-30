@@ -5,7 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { redactDiagnostic, redactCredentialFormats } from '../../security/index.js';
+import { redactDiagnostic, redactCredentialFormats, toolFailureReason } from '../../security/index.js';
 import type { AdapterEvent, ConversationEvent, ProviderId } from '../../contracts/index.js';
 import { validEventIdentifier, PROVIDERS, ERROR_CODES } from '../../contracts/index.js';
 import type { TokenUsage } from '../../contracts/index.js';
@@ -92,7 +92,11 @@ export function validateEvent(event: AdapterEvent): void {
     case 'tool_started':
     case 'tool_finished':
       if (!validEventIdentifier(event.toolId) || !validEventIdentifier(event.name)) throw new Error('Invalid tool metadata.');
-      if (event.type === 'tool_finished' && typeof event.success !== 'boolean') throw new Error('Invalid tool result.');
+      if (
+        event.type === 'tool_finished' &&
+        (typeof event.success !== 'boolean' || (event.reason !== undefined && typeof event.reason !== 'string'))
+      )
+        throw new Error('Invalid tool result.');
       break;
     case 'status':
     case 'warning':
@@ -183,8 +187,17 @@ export function sanitize(event: AdapterEvent): AdapterEvent {
       };
     case 'tool_started':
       return { type: event.type, toolId: event.toolId, name: redactDiagnostic(event.name, 128), ...native };
-    case 'tool_finished':
-      return { type: event.type, toolId: event.toolId, name: redactDiagnostic(event.name, 128), success: event.success, ...native };
+    case 'tool_finished': {
+      const reason = event.success ? undefined : toolFailureReason(event.reason);
+      return {
+        type: event.type,
+        toolId: event.toolId,
+        name: redactDiagnostic(event.name, 128),
+        success: event.success,
+        ...(reason ? { reason } : {}),
+        ...native,
+      };
+    }
     case 'turn_started':
       return { type: event.type };
     case 'turn_finished':

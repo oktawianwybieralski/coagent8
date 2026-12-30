@@ -15,7 +15,7 @@ import { isValidModelIdentifier } from '../../models/identifier.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { createCodexStreamCollector } from './collector.js';
 import { codexAppServerArgs, codexLaunchEnvironment, createCodexAppSession } from './app-server.js';
-import { listCodexModels, readCodexRateLimits } from './models.js';
+import { listCodexModels, readCodexRateLimits, readCodexWebSearch } from './models.js';
 import { classifyCodexError } from './errors.js';
 import { parse as parseToml } from 'smol-toml';
 import { readBoundedFileSync } from '../../storage/read.js';
@@ -269,6 +269,7 @@ export const codexAdapter: CliAdapter = {
   // ChatGPT sign-in limits from app-server; an API-key account has none and stays unmeasured.
   inspectQuota: (_probe?: AdapterProbeResult, context?: BackendReadContext) =>
     readCodexRateLimits(configuredBackendCommand('codex'), context),
+  webSearchSetting: (context?: BackendReadContext) => readCodexWebSearch(configuredBackendCommand('codex'), context),
 };
 
 export default codexAdapter;

@@ -171,7 +171,16 @@ export interface CliAdapter {
    * by doctor; undefined when the CLI cannot say.
    */
   inheritedTools?(context?: BackendReadContext): Promise<InheritedTools | undefined>;
+  /**
+   * Reads, without a model call, whether the CLI's effective configuration for this process's
+   * directory turns web search off (Codex, #227). Called only by doctor; undefined when the CLI
+   * cannot say.
+   */
+  webSearchSetting?(context?: BackendReadContext): Promise<WebSearchSetting | undefined>;
 }
+
+/** Whether the effective configuration leaves a turn's web search on. */
+export type WebSearchSetting = 'enabled' | 'disabled';
 
 /** Tools a backend's turns inherit from the user's CLI configuration. */
 export interface InheritedTools {

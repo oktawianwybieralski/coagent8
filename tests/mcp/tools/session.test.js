@@ -848,12 +848,12 @@ test('task progress does not report a finished tool as running (#264)', async ()
   writer.accept({ type: 'turn_started' });
   writer.accept({ type: 'tool_started', toolId: 'tool-1', name: 'Bash' });
   writer.accept({ type: 'tool_started', toolId: 'tool-2', name: 'Grep' });
-  writer.accept({ type: 'tool_finished', toolId: 'tool-2', name: 'Grep', success: false });
+  writer.accept({ type: 'tool_finished', toolId: 'tool-2', name: 'Grep', success: false, reason: 'no such folder' });
   writer.accept({ type: 'tool_finished', toolId: 'tool-1', name: 'Bash', success: true });
   await writer.flush();
   const read = await handleSession({ action: 'task', task_handle: taskHandle });
   assert.match(read.content[0].text, /Current tool: none running/);
-  assert.match(read.content[0].text, /tool finished: Grep \(error\)/);
+  assert.match(read.content[0].text, /tool finished: Grep \(error: no such folder\)/);
   assert.equal(read.structuredContent.progress.currentTool, null);
 });
 
