@@ -5,6 +5,7 @@
  */
 import type { PanelEntry, PanelSnapshot } from '../contracts/panel.js';
 import { cancelProgress, cancelRefusal, cancelTargetOf, type CancelTarget } from './cancel.js';
+import type { HistoryCursor } from './reader.js';
 import {
   entryKey,
   findSelection,
@@ -28,12 +29,10 @@ export interface KeyOutcome {
   state: ScreenState;
   quit?: true;
   /** The history to read: of an entry, from `cursor` on for an older page. */
-  read?: { entry: PanelEntry; cursor?: string };
+  read?: { entry: PanelEntry; cursor?: HistoryCursor };
   /** What to cancel; only the answer to the question on the screen gives it. */
   cancel?: CancelTarget;
 }
-
-const listed = (snapshot: PanelSnapshot, filter: string) => panelRows(snapshot, filter).flatMap(row => ('entry' in row ? [row.entry] : []));
 
 const STEPS: Record<string, (page: number) => number> = {
   up: () => -1,
@@ -71,7 +70,7 @@ function answerQuestion(snapshot: PanelSnapshot, state: ScreenState, text: strin
   return { state: { ...back, cancelling: cancelProgress(selection) }, cancel: cancelTargetOf(selection) };
 }
 
-function inHistory(snapshot: PanelSnapshot, state: ScreenState, key: Key, size: ScreenSize): KeyOutcome {
+function inHistory(state: ScreenState, key: Key, size: ScreenSize): KeyOutcome {
   const history = state.history!;
   if (key.name === 'escape' || key.name === 'backspace' || key.name === 'left') return { state: { ...state, history: null } };
   const step = STEPS[key.name ?? ''];
@@ -81,9 +80,9 @@ function inHistory(snapshot: PanelSnapshot, state: ScreenState, key: Key, size: 
   // Up is back in time: further from the latest line.
   const offset = Math.max(0, Math.min(top, history.offset - step(page)));
   const next = { ...state, history: { ...history, offset } };
-  const entry = listed(snapshot, '').find(candidate => entryKey(candidate) === history.key);
-  if (step(page) < 0 && history.offset >= top && history.olderCursor && !history.loading && entry) {
-    return { state: { ...next, history: { ...next.history, loading: true } }, read: { entry, cursor: history.olderCursor } };
+  if (step(page) < 0 && history.offset >= top && history.olderCursor && !history.loading) {
+    const read = { entry: history.entry, cursor: history.olderCursor };
+    return { state: { ...next, history: { ...next.history, loading: true } }, read };
   }
   return { state: next };
 }
@@ -109,7 +108,7 @@ export function pressKey(snapshot: PanelSnapshot, before: ScreenState, text: str
     return { state };
   }
   if (text === 'q') return { state, quit: true };
-  if (state.history) return inHistory(snapshot, state, key, size);
+  if (state.history) return inHistory(state, key, size);
   if (text === 'c' && !key.meta) return { state: askToCancel(snapshot, state) };
   if (text === '/') return { state: { ...state, filtering: true } };
   if (key.name === 'escape') return { state: { ...state, filter: '' } };
@@ -124,7 +123,7 @@ export function pressKey(snapshot: PanelSnapshot, before: ScreenState, text: str
       state: {
         ...state,
         selected: entryKey(entry),
-        history: { key: entryKey(entry), title, lines: null, olderCursor: null, loading: true, offset: 0 },
+        history: { entry, title, lines: null, olderCursor: null, loading: true, offset: 0 },
       },
       read: { entry },
     };
