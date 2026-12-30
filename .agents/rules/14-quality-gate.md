@@ -104,7 +104,7 @@ arguments it discovers the full inventory. Concurrency defaults to two test
 files and can be overridden with `--test-concurrency=N`. Each test ends after
 300,000 ms, which `--test-timeout=N` overrides. On Windows the runner refuses to
 start without the process job helper (#305). CI runs the suite once, under
-coverage. Never run the full suite concurrently with a CoAgent8 review.
+coverage, with one test file per processor (#531). Never run the full suite concurrently with a CoAgent8 review.
 
 ## Source, bundle and artifact provenance
 
