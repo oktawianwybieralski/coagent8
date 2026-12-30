@@ -135,9 +135,7 @@ jobs:
       # than a macOS runner gives Node.js (#479).
       # One test file per processor of the runner. With two, the default, the Windows jobs took
       # 45 and 49 minutes, with four 28 and 32 (2026-12-30, #531).
-      # Bash, because PowerShell can keep the `--` from npm.
       - name: Run test suite with source coverage
-        shell: bash
         run: npm run test:coverage -- --test-concurrency=${{ runner.os == 'macOS' && 3 || 4 }}
 
       - name: Verify package bundle integrity
