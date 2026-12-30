@@ -53,6 +53,8 @@ export interface PanelReaderOptions {
   all?: boolean;
   /** The directory the panel was started in: inside a workspace, that workspace is shown; without it, all. */
   cwd?: string;
+  /** The workspaces to show instead of the one `cwd` lies in: each as a panel started in it would. */
+  workspaces?: string[];
   now?: () => number;
 }
 
@@ -96,7 +98,7 @@ function joined(older: PaginatedHistoryEvent[], held: PaginatedHistoryEvent[]): 
   return [...older.slice(0, -1), whole, ...rest];
 }
 
-export function createPanelReader({ dataDirs, root, all, cwd, now = Date.now }: PanelReaderOptions): PanelReader {
+export function createPanelReader({ dataDirs, root, all, cwd, workspaces, now = Date.now }: PanelReaderOptions): PanelReader {
   const found = new Map<string, PanelDataSource>();
   let sources: PanelDataSource[] = [];
   /** Adds only: a directory that is gone stays, with its warning. */
@@ -108,22 +110,29 @@ export function createPanelReader({ dataDirs, root, all, cwd, now = Date.now }: 
   }
   let scope: PanelScope | undefined;
 
+  /**
+   * The workspace a panel started in `dir` shows: its Git work tree, else the nearest recorded workspace that
+   * contains it.
+   */
+  function workspaceAround(dir: string): string | undefined {
+    const top = gitTop(dir);
+    if (top) return canonicalPath(top);
+    const here = canonicalPath(dir);
+    const home = canonicalPath(os.homedir());
+    const recorded = sources
+      .flatMap(source => [...source.records().tasks.map(({ task }) => task), ...source.records().sessions])
+      .flatMap(record => recordedPath(record.workspace))
+      // A record of the home or a root directory would take in every project below it.
+      .filter(candidate => isSameOrInside(here, candidate) && path.dirname(candidate) !== candidate && candidate !== home);
+    return recorded.sort((a, b) => b.length - a.length)[0];
+  }
+
   /** Chosen once, so that the panel does not change what it shows while it runs. */
   function chooseScope(): PanelScope {
-    let workspace: string | undefined;
+    // A directory that was named stays the choice without either: it never widens to all.
+    if (workspaces?.length) return { workspace: workspaces.map(dir => workspaceAround(dir) ?? canonicalPath(dir)), root, all };
     // A root names its tasks itself.
-    if (cwd && !root) {
-      const here = canonicalPath(cwd);
-      const home = canonicalPath(os.homedir());
-      const top = gitTop(cwd);
-      const recorded = sources
-        .flatMap(source => [...source.records().tasks.map(({ task }) => task), ...source.records().sessions])
-        .flatMap(record => recordedPath(record.workspace))
-        // A record of the home or a root directory would take in every project below it.
-        .filter(candidate => isSameOrInside(here, candidate) && path.dirname(candidate) !== candidate && candidate !== home);
-      workspace = top ? canonicalPath(top) : recorded.sort((a, b) => b.length - a.length)[0];
-    }
-    return { workspace, root, all };
+    return { workspace: cwd && !root ? workspaceAround(cwd) : undefined, root, all };
   }
 
   /** One page more before what a cursor holds. */

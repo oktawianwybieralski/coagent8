@@ -97,6 +97,8 @@ import {
 } from '../../../src/integrations/runtime-manager.js';
 import { compareSemver } from '../../../src/integrations/runtime-version.js';
 import { hasActiveServerCalls } from '../../../src/sessions/activity.js';
+import { canonicalPath } from '../../../src/workspace/identity.js';
+import { createAgentsView } from './agents-view.js';
 
 let customPathAdapter: PathSystemAdapter | undefined;
 
@@ -405,6 +407,7 @@ const inFlightTasks = new Set<Promise<unknown>>();
 const deferredActivationTasks = new Set<Promise<unknown>>();
 const runtimeSwitchCancellers = new Set<() => void>();
 let isDeactivating = false;
+let agentsView: ReturnType<typeof createAgentsView> | undefined;
 
 function sleepCancellable(ms: number): Promise<void> {
   if (isDeactivating) return Promise.resolve();
@@ -465,6 +468,8 @@ export async function deactivate(): Promise<void> {
   isDeactivating = true;
   for (const cancel of runtimeSwitchCancellers) cancel();
   runtimeSwitchCancellers.clear();
+  await agentsView?.dispose();
+  agentsView = undefined;
   await whenIdle();
   while (deferredActivationTasks.size > 0) {
     await Promise.allSettled(Array.from(deferredActivationTasks));
@@ -1012,6 +1017,21 @@ export function activate(context: vscode.ExtensionContext): Promise<void> {
       throw new Error('Open the intended workspace folder in its own window and run this command again.');
     return localOptions();
   }
+  /** The data of this extension's server and that of the command line clients, each directory once. */
+  function agentDataDirs(): string[] {
+    const named = [storage, process.env.coagent8_DIR || coagentRootForHome(os.homedir())];
+    return [...new Map(named.map(dir => [canonicalPath(dir), path.resolve(dir)])).values()];
+  }
+  agentsView = createAgentsView({
+    subscriptions: context.subscriptions,
+    workspaceState: context.workspaceState,
+    runtime() {
+      const { nodePath, runtimeSource, env, cwd } = localOptions();
+      return { nodePath, runtimeSource, env, cwd };
+    },
+    dataDirs: agentDataDirs,
+    track: startTracked,
+  });
   let lastStatus: SetupStatus[] = [];
   /** One readable state per CLI; the full evidence is written only through Show Details. */
   function describeState(result: SetupStatus): string {
