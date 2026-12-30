@@ -187,6 +187,7 @@ function panelRoot(root: RootRecord, source: SnapshotSource, tasks: PanelEntry[]
   const tasksAsSeen = root.tasks.map(task =>
     task.endedAt || source.isAlive(task.pid, task.pidIdentity) ? task : { ...task, endedAt: task.seenAt ?? task.startedAt },
   );
+  const runningTasks = tasksAsSeen.filter(task => !task.endedAt).length;
   const runningMs = rootRunningMs({ ...root, tasks: tasksAsSeen }, rootNow(root), () => true);
   return {
     rootHandle: root.rootHandle,
@@ -197,7 +198,8 @@ function panelRoot(root: RootRecord, source: SnapshotSource, tasks: PanelEntry[]
     graceMs: rootGraceMinutes(root) * 60_000,
     calls: root.calls,
     maxCalls: root.limits.maxCalls,
-    running: tasksAsSeen.some(task => !task.endedAt),
+    running: runningTasks > 0,
+    runningTasks,
     tasks,
   };
 }

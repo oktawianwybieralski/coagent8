@@ -324,3 +324,49 @@ test('coagent8 session history as a program hides a credential that a terminal s
   assert.equal(events[0].text, 'CSI sk-***[REDACTED]***');
   assert.equal(events.at(-1).text, 'no key \x1b[32mgreen\x1b[0m', 'a sequence that splits nothing stays in the JSON');
 });
+
+test('coagent8 session cancel tells a usage error from a refusal and an ended task, and creates no database (#243)', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8 session-cli-cancel-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const run = async (...args) => {
+    const out = sink();
+    const err = sink();
+    return { code: await runSessionCli(['cancel', ...args], out.stream, err.stream), out: out.text(), err: err.text() };
+  };
+  const { openWriter, taskRecord } = require('../helpers/panel-data.cjs');
+  const dataDir = path.join(dir, 'data');
+  const writer = await openWriter(dataDir);
+  const ended = await writer.task(taskRecord());
+  writer.close();
+  const { taskHandle } = ended;
+
+  for (const args of [
+    [],
+    ['task_x'],
+    [taskHandle, taskHandle],
+    [taskHandle, '--data-dir'],
+    [taskHandle, '--data-dir', '--json'],
+    [taskHandle, '--json=1'],
+    [taskHandle, '--force'],
+  ]) {
+    const { code, out, err } = await run(...args);
+    assert.deepEqual([code, out], [2, ''], args.join(' '));
+    assert.match(err, /Usage: coagent8 session cancel/);
+  }
+  assert.equal((await run('--help')).code, 0);
+
+  const text = await run(taskHandle, '--data-dir', dataDir);
+  assert.deepEqual([text.code, text.err], [0, '']);
+  assert.match(text.out, /already ended \(completed\); nothing to cancel\.\nState: completed/);
+  const json = JSON.parse((await run(taskHandle, `--data-dir=${dataDir}`, '--json')).out);
+  assert.deepEqual([json.cancelled, json.state, json.taskHandle], [false, 'completed', taskHandle]);
+  const unknown = JSON.parse((await run(`task_${'0'.repeat(32)}`, '--data-dir', dataDir, '--json')).out);
+  assert.deepEqual([unknown.cancelled, 'state' in unknown], [false, false]);
+
+  const noRoot = await run(`root_${'0'.repeat(32)}`, '--data-dir', dataDir);
+  assert.deepEqual([noRoot.code, noRoot.out], [1, '']);
+  assert.match(noRoot.err, /^Error: No root/);
+  const missing = path.join(dir, 'missing');
+  assert.equal((await run(taskHandle, '--data-dir', missing)).code, 1);
+  assert.equal(fs.existsSync(missing), false);
+});

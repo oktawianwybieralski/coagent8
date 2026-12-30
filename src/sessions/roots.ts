@@ -36,7 +36,7 @@ import { redactDiagnostic } from '../security/redaction.js';
 import { ownProcessIdentity } from './activity.js';
 import { hostClockElapsedMs, readHostClock, type HostClockReading } from './host-clock.js';
 import { isRootHandle } from './identity.js';
-import { DamagedRecordError, type StoredEntry } from './record-store.js';
+import { DamagedRecordError, type StateStore, type StoredEntry } from './record-store.js';
 import { eachRecord, sweepRecords } from './record-sweep.js';
 import { askNow, recordedProcessAlive, updateRecord, type ProcessAnswers } from './record-update.js';
 import { isRootShaped, type RootRecord, type RootTask } from './root-record.js';
@@ -60,8 +60,8 @@ function assertRootHandle(handle: string): void {
  * The root `read` gives, or null when there is none.
  * @throws {@link DamagedRecordError}, and what `read` throws when the store cannot be used.
  */
-function toRoot(handle: string, read: () => unknown): RootRecord | null {
-  const what = () => `root record ${state().roots.place(handle).name}`;
+function toRoot(handle: string, read: () => unknown, store = state()): RootRecord | null {
+  const what = () => `root record ${store.roots.place(handle).name}`;
   let record: unknown;
   try {
     record = read();
@@ -76,12 +76,14 @@ function toRoot(handle: string, read: () => unknown): RootRecord | null {
 
 /**
  * Reads a root.
+ * @param store - Where it is kept (default: the open state of this process's data directory).
  * @returns The record, or null when this data directory has none.
  * @throws `INPUT_LIMIT` for a malformed handle, `PROTOCOL_ERROR` for a record that is damaged.
  */
-export function readRoot(handle: string): RootRecord | null {
+export function readRoot(handle: string, store?: StateStore): RootRecord | null {
   assertRootHandle(handle);
-  return toRoot(handle, () => state().roots.read(handle));
+  const { roots } = store ?? state();
+  return toRoot(handle, () => roots.read(handle), store);
 }
 
 /** Whether the server process of a task lives; only that process can stop or end the task. */
@@ -144,6 +146,7 @@ export interface RootTaskElapsed {
  * @param change - Gets the record, now on the root's timeline in epoch milliseconds, and the answers
  * about the processes of its unfinished tasks; it runs once and refuses by throwing.
  * @param measured - A running task's measured time, which the timeline does not fall behind.
+ * @param store - An open state to change instead of that of this process's data directory.
  * @throws What `change` throws, after the time counted until then is stored; and what {@link updateRecord}
  * throws.
  */
@@ -151,13 +154,14 @@ async function updateRoot<T>(
   handle: string,
   change: (record: RootRecord, now: number, answers: ProcessAnswers) => T,
   measured?: RootTaskElapsed,
+  store?: StateStore,
 ): Promise<T> {
   assertRootHandle(handle);
   // No wait when it is open: the questions are then asked before anything else can run.
-  if (!isStateOpen()) await openState();
+  if (!store && !isStateOpen()) await openState();
   return updateRecord<RootRecord | null, RootRecord, T>({
-    place: state().roots.place(handle),
-    read: () => readRoot(handle),
+    place: (store ?? state()).roots.place(handle),
+    read: () => readRoot(handle, store),
     processes: (record, answers) => void (record && runningTasks(record, answers)),
     change: (record, answers) => {
       if (!record) throw new ToolError('SESSION_INVALID', `No root ${handle} in this data directory.`);
@@ -486,11 +490,13 @@ export function bindRootTask(
  * Charges one more backend turn of a running task, such as a fix round or a review;
  * records any extra session handles opened by the task so continuations keep the root, and lets
  * a continued session's turn use the grace minutes.
- * @throws `ROOT_LIMIT` at a limit, `ABORTED` for a cancelled root.
+ * @throws `ROOT_LIMIT` at a limit, `ABORTED` for a cancelled root or a task whose cancel was requested.
  */
 export function reserveRootCall(handle: string, taskHandle?: string, sessionHandle?: string): Promise<void> {
   return updateRoot(handle, (record, now, answers) => {
     const task = taskHandle ? record.tasks.findLast(entry => entry.taskHandle === taskHandle) : undefined;
+    // The task's server may not have looked at the root since the request.
+    if (task?.cancelRequestedAt) throw new ToolError('ABORTED', `Task ${taskHandle} was cancelled.`);
     assertUsable(record, now, answers, Boolean(task?.continuation));
     charge(record);
     if (sessionHandle && task && !taskHasSession(task, sessionHandle)) {
@@ -547,14 +553,58 @@ export function refundRootTask(handle: string, taskHandle: string, elapsedMs?: n
 
 /**
  * Marks a root cancelled: no reservation succeeds from here on. Stopping its workers is the caller's.
+ * @param store - An open state to change instead of that of this process's data directory.
  * @returns The record.
  * @throws `SESSION_INVALID` without such a root.
  */
-export function cancelRoot(handle: string): Promise<RootRecord> {
-  return updateRoot(handle, record => {
-    record.state = 'cancelled';
-    return record;
-  });
+export function cancelRoot(handle: string, store?: StateStore): Promise<RootRecord> {
+  return updateRoot(
+    handle,
+    record => {
+      record.state = 'cancelled';
+      return record;
+    },
+    undefined,
+    store,
+  );
+}
+
+/**
+ * Asks the server that runs a task to cancel it, by a mark in the task's entry of its root. The mark belongs to
+ * that run: a later entry of the same handle or a later process with the same PID does not have it.
+ * @param task - The task and the server its record names.
+ * @param store - An open state to change instead of that of this process's data directory.
+ * @returns `ended` when that run had left the root, `missing` when the root never held it; nothing is asked then.
+ * @throws `SESSION_INVALID` without such a root.
+ */
+export function requestTaskCancel(
+  handle: string,
+  { taskHandle, serverPid, serverIdentity }: { taskHandle: string; serverPid: number; serverIdentity?: string },
+  store?: StateStore,
+): Promise<'requested' | 'ended' | 'missing'> {
+  return updateRoot(
+    handle,
+    (record, now) => {
+      const entry = record.tasks.findLast(
+        task =>
+          task.taskHandle === taskHandle &&
+          task.pid === serverPid &&
+          (!task.pidIdentity || !serverIdentity || task.pidIdentity === serverIdentity),
+      );
+      if (!entry) return 'missing';
+      if (entry.endedAt) return 'ended';
+      entry.cancelRequestedAt ??= new Date(now).toISOString();
+      return 'requested';
+    },
+    undefined,
+    store,
+  );
+}
+
+/** Whether a task's own server has to stop it: its root is cancelled, or its latest entry there has a request. */
+export function isTaskCancelRequested(root: RootRecord, taskHandle: string): boolean {
+  if (root.state === 'cancelled') return true;
+  return Boolean(root.tasks.findLast(task => task.taskHandle === taskHandle)?.cancelRequestedAt);
 }
 
 /** Removes a root that no task used; the time of refunded reservations goes with it. */

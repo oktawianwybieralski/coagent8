@@ -6,6 +6,7 @@
 import os from 'node:os';
 import { redactDiagnostic } from '../security/redaction.js';
 import { isRootHandle } from '../sessions/identity.js';
+import { createPanelCancel } from './cancel.js';
 import { panelDataDirs } from './data-dirs.js';
 import { createPanelReader } from './reader.js';
 import { streamSnapshots } from './stream.js';
@@ -14,7 +15,8 @@ import { renderPlain } from './view.js';
 
 const USAGE = `Usage: coagent8 top [--root <handle>] [--all] [--data-dir <dir>] [--json] [--once]
   Shows the agents that run and those that ended in the last 10 minutes, of the current workspace
-  inside one and of all otherwise. It only reads.
+  inside one and of all otherwise. It only reads, except that c on the screen cancels the selected task
+  or root after a question; coagent8 session cancel does that without the screen.
   --root <handle>   the tasks of one root
   --all             also entries that ended earlier
   --data-dir <dir>  only this data directory; without it the one of coagent8_DIR, when that is set
@@ -92,5 +94,5 @@ export async function runTopCli(args: string[], streams: TopStreams = process, e
     }
   }
   if (json) return streamSnapshots({ input: stdin, output: stdout, errors: stderr, reader });
-  return runPanel({ input: stdin, output: stdout, errors: stderr, reader });
+  return runPanel({ input: stdin, output: stdout, errors: stderr, reader, cancel: createPanelCancel(reader) });
 }

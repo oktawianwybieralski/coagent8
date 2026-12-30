@@ -1,6 +1,6 @@
 /**
  * `coagent8 session`: command-line inspection of workspace sessions and history (`CLI-FIRST-001d`).
- * Supports `session list` and `session history <handle>` with full workspace isolation,
+ * Supports `session list` and `session history <handle>` with full workspace isolation, and `session cancel <handle>`,
  * human-readable Markdown text or JSON output, and strict argument/error exit codes.
  *
  * @packageDocumentation
@@ -9,6 +9,7 @@
 import { redactDiagnostic, redactHomePath, redactPublicData, redactShownText } from '../security/redaction.js';
 import { truncateToByteLength } from '../execution/runtime/stream.js';
 import { resolveWorkspacePath } from '../workspace/workspace.js';
+import { runCancelCli } from './cancel-cli.js';
 import { listSessions } from './session.js';
 import { openState } from './state.js';
 import { getTurnMapping, sessionHistory } from './history/index.js';
@@ -17,9 +18,10 @@ import type { ConversationEvent } from '../contracts/index.js';
 
 const SESSION_OUTPUT_MAX_BYTES = 512 * 1024;
 
-const USAGE = `Usage: coagent8 session <list|history> [options]
+const USAGE = `Usage: coagent8 session <list|history|cancel> [options]
   coagent8 session list [--json]
-  coagent8 session history <handle> [--cursor <cursor>] [--limit <limit>] [--json]`;
+  coagent8 session history <handle> [--cursor <cursor>] [--limit <limit>] [--json]
+  coagent8 session cancel <task_handle|root_handle> [--data-dir <dir>] [--json]`;
 
 const LIST_USAGE = 'Usage: coagent8 session list [--json]';
 
@@ -135,6 +137,8 @@ export async function runSessionCli(
     out.write(`${USAGE}\n`);
     return 0;
   }
+
+  if (subcmd === 'cancel') return runCancelCli(subArgs, out, err, signal);
 
   if (subcmd === 'list') {
     let json = false;

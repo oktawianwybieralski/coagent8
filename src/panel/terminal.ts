@@ -6,6 +6,7 @@
 import { emitKeypressEvents } from 'node:readline';
 import type { PanelSnapshot } from '../contracts/panel.js';
 import { redactDiagnostic } from '../security/redaction.js';
+import type { CancelTarget, PanelCancel } from './cancel.js';
 import { pressKey, type Key } from './keys.js';
 import type { PanelReader } from './reader.js';
 import { initialState, render } from './view.js';
@@ -26,6 +27,8 @@ export interface PanelTerminal {
   output: PanelOutput;
   errors: { write(text: string): unknown };
   reader: PanelReader;
+  /** Carries a confirmed cancel out. */
+  cancel: PanelCancel;
   /** Where signals and uncaught errors arrive. */
   host?: NodeJS.EventEmitter;
   /** Milliseconds between two looks at the data. */
@@ -33,7 +36,7 @@ export interface PanelTerminal {
 }
 
 /** Shows the panel until it is left. Resolves to the exit code, with the terminal as it was. */
-export function runPanel({ input, output, errors, reader, host = process, interval = 1000 }: PanelTerminal): Promise<number> {
+export function runPanel({ input, output, errors, reader, cancel, host = process, interval = 1000 }: PanelTerminal): Promise<number> {
   return new Promise(resolve => {
     let snapshot: PanelSnapshot | undefined;
     let takenAt = 0;
@@ -46,6 +49,9 @@ export function runPanel({ input, output, errors, reader, host = process, interv
     /** Which opening of a history is shown, so that a page asked for an earlier one is dropped. */
     let opening = 0;
     let timer: NodeJS.Timeout | undefined;
+    /** The cancel that runs; leaving the panel ends its wait, and a request being stored is completed. */
+    let cancelling: Promise<void> | undefined;
+    const leaving = new AbortController();
     const listeners: [NodeJS.EventEmitter, string, (...args: any[]) => void][] = [];
     const listen = (source: NodeJS.EventEmitter, event: string, listener: (...args: any[]) => void) => {
       source.on(event, listener);
@@ -77,7 +83,9 @@ export function runPanel({ input, output, errors, reader, host = process, interv
       for (const stream of [input, output]) stream.on('error', () => {});
       reader.close();
       if (error !== undefined) errors.write(`coagent8 top: ${redactDiagnostic((error as Error)?.message ?? error)}\n`);
-      resolve(code);
+      leaving.abort();
+      if (cancelling) void cancelling.finally(() => resolve(code));
+      else resolve(code);
     }
     const fail = (error: unknown) => finish(1, error);
 
@@ -138,6 +146,19 @@ export function runPanel({ input, output, errors, reader, host = process, interv
         .catch(fail);
     }
 
+    function cancelTarget(target: CancelTarget): void {
+      cancelling = cancel(target, leaving.signal)
+        .catch((err: Error) => `The cancel failed: ${redactDiagnostic(err.message)}`)
+        .then(notice => {
+          cancelling = undefined;
+          if (done) return;
+          state = { ...state, cancelling: null, notice };
+          look();
+          paint();
+        })
+        .catch(fail);
+    }
+
     function enter(): void {
       entered = true;
       input.setRawMode?.(true);
@@ -151,6 +172,7 @@ export function runPanel({ input, output, errors, reader, host = process, interv
           if (outcome.quit) return finish(0);
           if (outcome.read) read(outcome.read);
           paint();
+          if (outcome.cancel) cancelTarget(outcome.cancel);
         } catch (err) {
           fail(err);
         }
