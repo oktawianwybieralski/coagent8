@@ -222,16 +222,16 @@ const TOOL_REASON_SCAN_CHARS = 16 * 1024;
  * The reason of a failed tool call as events and the history keep it (#227): the first line of
  * what the CLI reports, redacted, at most 300 bytes.
  * @remarks Only the first line, because what follows can be the output of the tool; a blank first
- * line therefore gives no reason. Terminal sequences are removed before the redaction, so they
- * cannot split a credential (#526).
+ * line therefore gives no reason. The line is taken from the input as it is, because a terminal
+ * sequence that spans a line break would join a later line to it. Its terminal sequences are
+ * removed before the redaction, so they cannot split a credential (#526).
  * @param value - Text the CLI reports for the failure; anything but a string gives no reason.
  * @returns The reason, or undefined when the first line has no text.
  */
 export function toolFailureReason(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
-  let line = stripTerminalSequences(value)
+  let line = stripTerminalSequences(value.split(/[\r\n\u2028\u2029]/, 1)[0])
     .replace(/[\x80-\x9f]/g, '')
-    .split(/[\r\n\u2028\u2029]/, 1)[0]
     .replace(/\s+/g, ' ')
     .trim();
   if (!line) return undefined;

@@ -518,6 +518,13 @@ test('stripTerminalSequences strips CSI, OSC 52, and control sequences while pre
   assert.ok(cleaned.includes('\n\t'));
 });
 
+test('a terminal sequence cannot bring a later line into the reason of a failed tool (#227)', () => {
+  const { toolFailureReason } = require('../../src/security/redaction.ts');
+  assert.equal(toolFailureReason('\x1b]title\n\x07private-output'), undefined);
+  assert.equal(toolFailureReason('\x1b]title\nprivate-output'), undefined, 'never terminated');
+  assert.equal(toolFailureReason('failed\x1b]title\n\x07private-output'), 'failed');
+});
+
 test('the reason of a failed tool with a private key header is one bounded line with nothing of the key (#227)', () => {
   const { toolFailureReason } = require('../../src/security/redaction.ts');
   const header = `-----BEGIN RSA ${'PRIVATE'} KEY-----`;

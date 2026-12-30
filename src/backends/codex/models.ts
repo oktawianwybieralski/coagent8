@@ -276,11 +276,11 @@ export async function readCodexWebSearch(command: string, context?: BackendReadC
     const config = record(record(result)?.config);
     return config ? (config.web_search === 'disabled' ? 'disabled' : 'enabled') : undefined;
   };
-  // The setting is optional, so a server that does not answer must not use up the caller's budget.
+  // The setting is optional: at most half of the caller's time, so that a silent server leaves the rest to finish.
   const timeoutMs = Math.min(
     MODEL_LIST_TIMEOUT_MS,
-    context?.timeoutMs ?? MODEL_LIST_TIMEOUT_MS,
-    context?.budget?.remainingExecutionMs() ?? MODEL_LIST_TIMEOUT_MS,
+    (context?.timeoutMs ?? Infinity) / 2,
+    (context?.budget?.remainingExecutionMs() ?? Infinity) / 2,
   );
   return requestOnce(
     command,

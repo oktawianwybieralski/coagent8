@@ -1239,6 +1239,26 @@ for (const [mode, what] of [
   });
 }
 
+test('doctor keeps time to finish when config/read hangs and the budget is below the read limit (#227)', async t => {
+  const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
+  const saved = process.env.CODEX_FIXTURE_MODE;
+  t.after(() => {
+    if (saved === undefined) delete process.env.CODEX_FIXTURE_MODE;
+    else process.env.CODEX_FIXTURE_MODE = saved;
+  });
+  await saveConfig({ defaultBackend: null, routing: { strategy: 'fixed', allowedBackends: ['codex'] }, backends: { codex: {} } });
+  process.env.CODEX_FIXTURE_MODE = 'hang-config';
+  // Below the read's own limit of 10 s, and half of it is far more than the fixture's other reads take.
+  const budget = createExecutionBudget({ totalBudgetMs: 9_500, teardownAllowanceMs: 500 });
+  try {
+    const report = await runDoctor({ backend: 'codex', quota: false, budget });
+    assert.equal(report.codexWebSearch, undefined);
+    assert.ok(report.backends.codex.models.length, 'the rest of the report is there');
+  } finally {
+    budget.dispose();
+  }
+});
+
 test('a cancel by the caller during the Codex web search read ends doctor (#227)', async t => {
   const saved = adapterRegistry.codex.webSearchSetting;
   t.after(() => {
