@@ -274,6 +274,19 @@ test('stored texts are redacted and lose terminal sequences', async t => {
   assert.doesNotMatch(JSON.stringify(entry), /\\u001b|\\u009b|abcdefghij/);
 });
 
+test('the reason of a failed tool call shows without its terminal sequences (#227)', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  writeActivity(dataDir);
+  const task = await writer.task(runningTask({ workspace, sessionHandle: sessionHandle() }));
+  // A color code inside a key, built from parts, at a place where the line of progress would cut the key.
+  const key = ['sk', 'a1B2c3D4e5'.repeat(3)].join('-');
+  const reason = `${'word '.repeat(36)}${key.slice(0, 12)}\x1b[31m${key.slice(12)}`;
+  await writer.history(task.sessionHandle, workspace, [{ type: 'tool_finished', toolId: 't1', name: 'shell', success: false, reason }]);
+
+  const [entry] = (await reader.snapshot()).tasks;
+  assert.equal(entry.progress, `tool finished: shell (error: ${'word '.repeat(36)}sk-***[REDACTED]***)`);
+});
+
 test('a credential split by a terminal sequence or control character is redacted, not joined again', async t => {
   const { dataDir, workspace, writer, reader } = await setup(t);
   writeActivity(dataDir);

@@ -24,7 +24,7 @@ import { jobHelperPath, jobHelperProblem } from '../execution/job-helper.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { isPriceListStale, readPrices, type PriceList } from '../models/prices.js';
 import { decideConsent, type ConsentBasis, type GovernanceSettings } from '../models/governance.js';
-import type { AdapterProbeResult, BackendQuota, CatalogModel, InheritedTools, QuotaReport } from '../backends/types.js';
+import type { AdapterProbeResult, BackendQuota, CatalogModel, InheritedTools, QuotaReport, WebSearchSetting } from '../backends/types.js';
 import { adapterRegistry } from '../backends/registry.js';
 import { createPhaseTracker, type PhaseTracker } from '../execution/runtime/timing.js';
 import { createExecutionBudget } from '../execution/runtime/budget.js';
@@ -152,6 +152,19 @@ async function readDoctorProjects(
   return { projects, errors };
 }
 
+/**
+ * The Codex web search setting, or undefined (reported as unknown) when it cannot be read: it only
+ * words one line, so its failure must not lose the report. A cancel by the caller is passed on.
+ */
+async function readDoctorWebSearch(context: BackendReadContext, cancelled: () => boolean): Promise<WebSearchSetting | undefined> {
+  try {
+    return await adapterRegistry.codex.webSearchSetting?.(context);
+  } catch (err) {
+    if (cancelled()) throw err;
+    return undefined;
+  }
+}
+
 /** Formats configured turn timeout and event-stream line limits for doctor recommendations (`#246`, `#341`). */
 function formatLimitsNote(limits: ExecutionLimits): string {
   const eventLine = limits.maxEventLineMiB === null ? 'off' : `${limits.maxEventLineMiB} MiB`;
@@ -241,6 +254,11 @@ export interface DoctorReport {
    * configuration can differ, so every agy turn checks again in its own directory before it starts.
    */
   agyProfile?: { path: string; checkedFrom: string; state: 'verified' | 'refused' | 'unverified' | 'not_created' };
+  /**
+   * What a turn of each installed backend can reach: web search, network and MCP servers (#227).
+   * For Codex it follows the configuration that applies in this process's directory.
+   */
+  turnReach?: Partial<Record<ProviderId, string>>;
   /** Optional call-level execution trace measuring diagnostic phases. */
   trace?: ExecutionTrace;
 }
@@ -357,10 +375,11 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     let inherited: (InheritedTools | undefined)[];
     let prices: Awaited<ReturnType<typeof readPrices>>;
     let projectResult: Awaited<ReturnType<typeof readDoctorProjects>>;
+    let webSearch: WebSearchSetting | undefined;
     // Read before the adapter: a read-only doctor never creates CoAgent8's agy profile (#224).
     const agyProfileExisted = usesAgyProfile() && agyProfileExists();
     try {
-      const [c, cats, inh, proj] = await Promise.all([
+      const [c, cats, inh, proj, web] = await Promise.all([
         inspectQuotas(true, probes, {
           nativeQuota: options.quota !== false,
           only: selected,
@@ -375,7 +394,11 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         ),
         Promise.all(selected.map(id => (probes[id]!.installed ? adapterRegistry[id].inheritedTools?.(readContext) : undefined))),
         readDoctorProjects(config, readContext),
+        selected.includes('codex') && probes.codex!.installed
+          ? readDoctorWebSearch(readContext, () => budget.isCallerAborted() || Boolean(options.signal?.aborted))
+          : undefined,
       ]);
+      webSearch = web;
       cached = c;
       catalogs = cats;
       inherited = inh;
@@ -664,6 +687,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       ...(projectResult.projects ? { projects: projectResult.projects } : {}),
       inheritedTools,
       ...(agyProfile ? { agyProfile } : {}),
+      turnReach: Object.fromEntries(selected.filter(id => probes[id]!.installed).map(id => [id, turnReach(id, webSearch, agyProfile)])),
       trace,
     };
   } finally {
@@ -757,25 +781,43 @@ function formatCandidates(rows: ModelCandidate[], limit: number): string {
   return `  models, USD per million output tokens, date added to the price list: ${shown.join(', ')}${more}${shared ? `; reasoning_effort ${efforts}` : ''}`;
 }
 
-/** What a turn can reach beyond the workspace (#130); every turn runs on the host (#211). */
-const TURN_REACH: Record<ProviderId, string> = {
-  codex: 'commands and network on the host, no MCP servers in a turn',
-  claude: 'commands, web and network on the host, no MCP servers in a turn',
-  agy: 'commands, network and its own MCP servers on the host in a turn',
+/**
+ * What a turn can reach beyond the workspace (#130); every turn runs on the host (#211). Claude
+ * Code turns get `WebSearch` and `WebFetch` and an empty MCP configuration; CoAgent8 turns off none
+ * of agy's own tools.
+ */
+const TURN_REACH: Record<Exclude<ProviderId, 'codex'>, string> = {
+  claude: 'commands, web search, web fetch and network on the host, no MCP servers in a turn',
+  agy: 'commands, web search, network and your agy MCP servers and plugins on the host in a turn',
 };
 
-/** {@link TURN_REACH}, for agy as its verified profile allows (#224). */
-function turnReach(id: ProviderId, report: DoctorReport): string {
-  if (id !== 'agy' || !report.agyProfile) return TURN_REACH[id];
-  const { state, checkedFrom } = report.agyProfile;
+/** Codex turns get its web search unless the user's configuration disables it (#227). */
+function codexReach(setting: WebSearchSetting | undefined): string {
+  const noServers = 'no MCP servers in a turn';
+  const directory = redactDiagnostic(process.cwd());
+  if (setting === 'disabled')
+    return `commands and network on the host, no web search (web_search is disabled in the Codex configuration read from ${directory}), ${noServers}`;
+  const source =
+    setting === 'enabled'
+      ? `not disabled in the Codex configuration read from ${directory}`
+      : 'unless web_search is disabled in the Codex configuration';
+  return `commands, web search (${source}) and network on the host, ${noServers}`;
+}
+
+/** {@link TURN_REACH}, for Codex as its configuration and for agy as its verified profile allow (#224). */
+function turnReach(id: ProviderId, webSearch: WebSearchSetting | undefined, agyProfile: DoctorReport['agyProfile']): string {
+  if (id === 'codex') return codexReach(webSearch);
+  if (id !== 'agy' || !agyProfile) return TURN_REACH[id];
+  const { state, checkedFrom } = agyProfile;
   const recheck = 'every turn checks again in its own directory';
+  const reach = 'commands, web search and network on the host, no MCP servers or plugins of yours';
   return state === 'verified'
-    ? `commands and network on the host, no MCP servers or plugins of yours (CoAgent8 agy profile, none as checked from ${checkedFrom}; ${recheck})`
+    ? `${reach} (CoAgent8 agy profile, none as checked from ${checkedFrom}; ${recheck})`
     : state === 'refused'
       ? `turns refused: CoAgent8 agy profile has MCP servers or plugins as checked from ${checkedFrom}`
       : state === 'not_created'
-        ? 'CoAgent8 agy profile not created yet; the first agy turn creates and verifies it'
-        : `CoAgent8 agy profile not verified from ${checkedFrom}; ${recheck}`;
+        ? `CoAgent8 agy profile not created yet; the first agy turn creates and verifies it (${reach})`
+        : `CoAgent8 agy profile not verified from ${checkedFrom}; ${recheck} (${reach})`;
 }
 
 function formatQuota(quota: DoctorQuota | undefined): string {
@@ -866,7 +908,7 @@ export function formatDoctorSummary(report: DoctorReport): string {
         ? ` - last turn ${readiness.lastSuccess.at.slice(0, 16).replace('T', ' ')} UTC on ${readiness.lastSuccess.model}`
         : '';
       lines.push(
-        `${id}: ${state} - ${probe.version || 'unknown version'}${formatDefault(report.defaultModels?.[id])} - ${formatQuota(report.quotas[id])}${lastTurn} - ${turnReach(id, report)}`,
+        `${id}: ${state} - ${probe.version || 'unknown version'}${formatDefault(report.defaultModels?.[id])} - ${formatQuota(report.quotas[id])}${lastTurn} - ${report.turnReach?.[id]}`,
       );
       if (rows(id).length) lines.push(formatCandidates(rows(id), limits[id]!));
       const unlisted = formatUnlisted({

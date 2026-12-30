@@ -204,8 +204,9 @@ function readRecords(store: StateStore): { records: SourceRecords; damaged: numb
 export function quotable(event: PaginatedHistoryEvent): PaginatedHistoryEvent {
   switch (event.type) {
     case 'tool_started':
-    case 'tool_finished':
       return { ...event, name: plainText(event.name) };
+    case 'tool_finished':
+      return { ...event, name: plainText(event.name), ...(event.reason ? { reason: plainText(event.reason) } : {}) };
     case 'status':
     case 'warning':
       return { ...event, message: plainText(event.message) };
