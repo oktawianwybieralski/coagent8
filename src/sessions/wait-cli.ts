@@ -9,7 +9,7 @@
  * @packageDocumentation
  */
 import { errorCodeOf } from '../contracts/error.js';
-import { getDataDir } from '../paths.js';
+import { getDataDir, readDataDirArgument } from '../paths.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { areTasksOnTheWay } from './migration/intent.js';
 import { isInOldFolders, readLegacyTask } from './migration/legacy-task.js';
@@ -72,13 +72,16 @@ export async function runWaitCli(
   let timeoutMs = DEFAULT_TIMEOUT_MS;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if ((arg === '--data-dir' || arg === '--notes-dir' || arg === '--timeout-ms') && args[i + 1] === undefined) {
+    const dataDir = readDataDirArgument(args, i);
+    const isValueMissing = dataDir ? !dataDir.value : (arg === '--notes-dir' || arg === '--timeout-ms') && args[i + 1] === undefined;
+    if (isValueMissing) {
       err.write(`${USAGE}\n`);
       return 2;
     }
-    if (arg === '--data-dir') {
+    if (dataDir) {
       // The waiter reads the server's data directory, whatever environment the client's shell passes.
-      process.env.coagent8_DIR = args[++i];
+      process.env.coagent8_DIR = dataDir.value;
+      i = dataDir.end;
     } else if (arg === '--notes-dir') {
       process.env.coagent8_END_NOTES_DIR = args[++i];
     } else if (arg === '--timeout-ms') {

@@ -1,15 +1,5 @@
 /** Adds up the token counts a backend reported in parts. @packageDocumentation */
-import type { TokenUsage } from '../contracts/index.js';
-
-const COUNTS = [
-  'inputTokens',
-  'cachedInputTokens',
-  'cacheWriteInputTokens',
-  'cacheWriteLongInputTokens',
-  'outputTokens',
-  'reasoningTokens',
-  'totalTokens',
-] as const;
+import { TOKEN_COUNTS, type TokenUsage } from '../contracts/index.js';
 
 /**
  * The usage of a part that ended early and reported no counts. It tells {@link sumUsage} to
@@ -19,7 +9,7 @@ export const ENDED_EARLY: Readonly<TokenUsage> = Object.freeze({ source: 'provid
 
 /** The usage as a result states it: none when it holds no count. */
 export function reportedUsage(usage: TokenUsage | undefined): TokenUsage | undefined {
-  return usage && COUNTS.some(field => usage[field] !== undefined) ? usage : undefined;
+  return usage && TOKEN_COUNTS.some(field => usage[field] !== undefined) ? usage : undefined;
 }
 
 /**
@@ -37,7 +27,7 @@ export function sumUsage(parts: readonly (TokenUsage | undefined)[]): TokenUsage
   const incomplete = reported.some(part => part.incomplete);
   if (!incomplete && reported.length < parts.length) return undefined;
   const sum: TokenUsage = { source: 'provider' };
-  for (const field of COUNTS) {
+  for (const field of TOKEN_COUNTS) {
     const values = reported.flatMap(part => part[field] ?? []);
     if (values.length === 0 || (!incomplete && values.length < reported.length)) continue;
     sum[field] = values.reduce((total, value) => total + value, 0);
@@ -60,5 +50,5 @@ function reportsLess(result: TokenUsage | undefined, parts: TokenUsage): boolean
  */
 export function failedResultUsage(result: TokenUsage | undefined, parts: TokenUsage | undefined): TokenUsage | undefined {
   if (parts && reportsLess(result, parts)) return parts;
-  return result && COUNTS.some(field => (result[field] ?? 0) > 0) ? result : ENDED_EARLY;
+  return result && TOKEN_COUNTS.some(field => (result[field] ?? 0) > 0) ? result : ENDED_EARLY;
 }

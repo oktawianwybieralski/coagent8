@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BRAND } from '../brand.js';
+import { getDataDir } from '../paths.js';
 import { DATABASE_FILE } from '../storage/database.js';
 import { canonicalPath } from '../workspace/identity.js';
 
@@ -35,7 +36,8 @@ function extensionDataDirs(home: string, env: NodeJS.ProcessEnv): string[] {
  * @param named - The directories of `--data-dir`.
  */
 export function panelDataDirs(named?: string | string[], home = os.homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
-  const only = [named || env.coagent8_DIR || []].flat();
+  const given = [named || []].flat();
+  const only = given.length || !env.coagent8_DIR ? given : [getDataDir(env, home)];
   // The first name of a directory stays, so that a later look does not take it for another one.
   const found = new Map<string, string>();
   const add = (dir: string) => {
@@ -44,7 +46,7 @@ export function panelDataDirs(named?: string | string[], home = os.homedir(), en
   };
   for (const dir of only) add(path.resolve(dir));
   if (only.length) return [...found.values()];
-  add(path.join(home, '.coagent8'));
+  add(getDataDir(env, home));
   for (const dir of extensionDataDirs(home, env)) {
     if (fs.existsSync(path.join(dir, DATABASE_FILE))) add(dir);
   }

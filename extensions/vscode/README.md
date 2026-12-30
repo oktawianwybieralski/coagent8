@@ -114,9 +114,10 @@ The **CoAgent8** icon in the activity bar opens a list of the agents that work
 in this workspace and those that ended in the last 10 minutes: roots with their
 task trees, tasks without a root, synchronous calls and warnings about the data.
 It reads the extension's data and `~/.coagent8` of the command line clients (or
-`coagent8_DIR`, when set). Hover over a line for model, effort, time, usage,
-estimated cost and progress. You can drag the view to either side bar or the
-panel; VS Code 1.106 and newer has a secondary side bar that suits it.
+`coagent8_DIR`, when set). A folder without a database yet gives no warning.
+Hover over a line for model, effort, time, usage, estimated cost and progress.
+You can drag the view to either side bar or the panel; VS Code 1.106 and newer
+has a secondary side bar that suits it.
 
 - The view's title bar refreshes it, filters it, switches between this workspace
   and all, and shows older finished tasks. These choices and the collapsed lines

@@ -30,6 +30,20 @@ export interface TokenUsage {
   incomplete?: true;
 }
 
+/** Typed by {@link TokenUsage}, so that a count added there and not here is a type error. */
+const COUNT_NAMES: Record<Exclude<keyof TokenUsage, 'source' | 'incomplete'>, true> = {
+  inputTokens: true,
+  cachedInputTokens: true,
+  cacheWriteInputTokens: true,
+  cacheWriteLongInputTokens: true,
+  outputTokens: true,
+  reasoningTokens: true,
+  totalTokens: true,
+};
+
+/** The names of the counts of a {@link TokenUsage}. */
+export const TOKEN_COUNTS = Object.keys(COUNT_NAMES) as readonly (keyof typeof COUNT_NAMES)[];
+
 export type TerminalStatus = 'completed' | 'failed' | 'cancelled' | 'timed_out';
 
 /**

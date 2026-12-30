@@ -3,8 +3,8 @@
  *
  * @packageDocumentation
  */
-import os from 'node:os';
 import path from 'node:path';
+import { expandHome, readDataDirArgument } from '../paths.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { isRootHandle } from '../sessions/identity.js';
 import { createPanelCancel } from './cancel.js';
@@ -52,16 +52,19 @@ function parseArguments(args: string[]): TopArguments | string {
   const parsed: TopArguments = { dataDirs: [], workspaces: [], allWorkspaces: false, all: false, json: false, once: false };
   for (let i = 0; i < args.length; i++) {
     const [flag, inline] = args[i]!.split(/=(.*)/s, 2) as [string, string | undefined];
-    if ((flag === '--all' || flag === '--json' || flag === '--once') && inline === undefined) {
+    const dataDir = readDataDirArgument(args, i);
+    if (dataDir) {
+      if (!dataDir.value) return `Missing value for argument '${flag}'.`;
+      parsed.dataDirs.push(dataDir.value);
+      i = dataDir.end;
+    } else if ((flag === '--all' || flag === '--json' || flag === '--once') && inline === undefined) {
       parsed[flag.slice(2) as 'all' | 'json' | 'once'] = true;
     } else if (flag === '--all-workspaces' && inline === undefined) {
       parsed.allWorkspaces = true;
-    } else if (flag === '--root' || flag === '--data-dir' || flag === '--workspace') {
+    } else if (flag === '--root' || flag === '--workspace') {
       const value = inline ?? args[++i];
       if (!value || (inline === undefined && value.startsWith('--'))) return `Missing value for argument '${flag}'.`;
-      const dir = () => value.replace(/^~(?=$|[\\/])/, () => os.homedir());
-      if (flag === '--data-dir') parsed.dataDirs.push(dir());
-      else if (flag === '--workspace') parsed.workspaces.push(path.resolve(dir()));
+      if (flag === '--workspace') parsed.workspaces.push(path.resolve(expandHome(value)));
       else if (isRootHandle(value)) parsed.root = value;
       else return `Invalid root handle '${redactDiagnostic(value, 64)}'.`;
     } else return `Unknown argument '${redactDiagnostic(args[i], 64)}'.`;

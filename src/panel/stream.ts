@@ -9,7 +9,7 @@ import type { PanelReader } from './reader.js';
 import { SIGNAL_EXIT_CODES } from './terminal.js';
 
 /** How long at most no line is written, so that a reader can tell the panel from a hung one. */
-export const HEARTBEAT_MS = 10_000;
+const HEARTBEAT_MS = 10_000;
 
 /** A snapshot without what changes by the passing of time alone. */
 const content = (snapshot: PanelSnapshot) =>

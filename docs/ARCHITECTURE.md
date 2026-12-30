@@ -414,6 +414,16 @@ counts stay, marked incomplete. A successful `result` without `usage` leaves the
 incomplete sum. agy's input and total leave out `cache_read_tokens`, so both get them
 added, as input counts cached tokens for every backend.
 
+Usage during a turn (#203), from native turns of several steps:
+
+| Backend | Reported during the turn | Complete |
+| --- | --- | --- |
+| Claude Code 2.1.357, 2026-12-23 | For each model call: input at `message_start`, output at `message_delta` | Main conversation only; a small internal call and an interrupted call are missing |
+| agy 1.6.3, 2026-12-23 | For each model call, in `step_update` | No: subagents are missing (#200) |
+| Codex 0.180.0, 2026-12-30 | `thread/tokenUsage/updated` after each response and its tool calls; the four `last` counts added up to the final `total`, and `turn/completed` carried no usage | The watched thread only |
+
+These counts are only added up: CoAgent8 does not limit what a turn spends (#400).
+
 - Only an exact match from a list younger than seven days meets a limit. Unknown,
   approximate (including context variants such as [1m]) and stale prices never do;
   several exact entries count at their highest price. A constrained call reads a
@@ -529,7 +539,7 @@ post-turn session update under its turn lease, while a failed fresh turn leaves 
 unchanged; backends that accept `cwd` per turn (Codex) resume their thread in the new directory
 and still persist the new `snapshotName`. The name is stored whenever the thread id is, also for a stopped turn. Short-lived pin refs in
 the user's repository (`refs/coagent8/review/<rootHash8>/<name>/head` and, when a base exists,
-`refs/coagent8/review/<rootHash8>/<name>/base`) are created create-only (`update-ref --no-deref <ref> <sha> ""`)
+`refs/coagent8/review/<rootHash8>/<name>/base`) are created create-only in one transaction (`update-ref --no-deref --stdin`)
 and deleted with their expected SHA (`update-ref --no-deref -d <ref> <sha>`) to protect the
 borrowed commits from garbage collection for the review's duration; nothing is registered in
 `git worktree list`, and no repository worktree lock, per-repository lock, or `git worktree prune`
@@ -567,7 +577,7 @@ execution time can still be checked; a cancellation ends it (#460). The snapshot
 the workspace alone, and nothing stops a change until #215, but after every turn the server checks
 (`snapshotChanged`) that the snapshot still shows the reviewed commit with unchanged local Git
 configuration (`.git/config`), no index flags (streamed line by line from
-`git -c core.quotePath=true ls-files -v` so large indexes are not cut at the 4 MiB buffer bound,
+`git -c core.quotePath=true ls-files -v --stage` so large indexes are not cut at the 4 MiB buffer bound,
 #345), no tracked file changed, and no new or modified `.gitattributes`, `info/attributes`, or
 snapshot-owned `core.attributesFile` (configuration and attribute files read with a 1 MiB cap,
 failing closed on symlinks, non-files, oversized files, or any error other than `ENOENT`, with
@@ -758,6 +768,16 @@ block readiness.
 The gate itself does not prove the model's PASS claim, comprehensive scope or
 release artifact hashes; only `checks` the server ran before the turn (REVIEW-003,
 above) are server-observed evidence. Independent evidence is still required.
+
+**Git starts (#492).** A start of Git costs 32 to 46 ms on a quiet Windows computer and up to
+230 ms on a busy one, more than most reads of a small review. So one collection asks each question
+once (`createGitAnswers`), independent reads start together (`settleReads`, which waits for all of
+them, so none outlives a failure), and the settings of a snapshot copy are written to its new
+`.git/config` in one write. A review of one small file started Git 75 times for uncommitted changes, 90 for
+staged ones and 41 for a commit; it is 51, 52 and 31 now, and a test holds these bounds. These
+repeats stay on purpose: the collection after a turn and after each server check, the reads of the
+copy after the turn, the filter search in the workspace and again in the copy before its checkout,
+and the check that the new copy lies inside its allocation.
 
 Git stdout: 4 MiB per command, except the index listings (entry modes, stages and flags),
 which are read line by line at any size (#345, #375); composed snapshot: 3 MiB; each untracked
@@ -1312,7 +1332,9 @@ anything.
 goes away. It holds the data directories with their warnings, the roots with their tasks as trees, the tasks without a
 readable root and the synchronous turns that run. An entry has its kind and id, data directory, session, role,
 backend, model, effort, state, workspace, times, last progress line, usage and estimated cost; `null` means the
-records do not say, shown as `unavailable`. A root has its running time, limit, grace, calls and the number of its running tasks, also of
+records do not say. On a terminal the list shows `-` for a missing effort, cost or elapsed time and, where it is wide enough for the
+model column, `unavailable` for a missing model; the details of the selected entry show `unavailable` for model,
+effort, usage, cost and progress. A root has its running time, limit, grace, calls and the number of its running tasks, also of
 those the view leaves out. Stored texts are
 redacted and lose terminal sequences before they enter the snapshot.
 
@@ -1332,8 +1354,8 @@ as `interrupted`, without storing that.
 (`turnRun`, bound to the turn's token), so that keeping them adds no wait before the start, and for a task into the
 task record (`turnEffort`). When a task ends, its record keeps the token
 counts and the list-price estimate with its source (`usage`, `cost`), computed as the result text computes it. They
-are those of the result the record holds: a result without them removes those of an earlier one. Records without
-these fields show `unavailable`.
+are those of the result the record holds: a result without them removes those of an earlier one. The panel
+shows the fields that a record lacks as said under "Snapshot".
 
 **A task's present turn.** A later turn can use another session (a loop review), which only the root records
 (`sessionHandles`). Of the task's session and those, the one that runs a turn of the task's server with a `turnRun`
@@ -1388,6 +1410,7 @@ its input, which ends it, as the end of the extension host does. One that ends b
 doubled up to 60 s, and from 1 s again after it ran for 30 s. Times advance with each line, at least every 10 s; the view
 has no timer of its own for them. A version it does not know ends the reading with a message. Scope, filter and collapsed
 ids are kept in the workspace state. A cancel runs `coagent8 session cancel --json`. There is no history in the view.
+It shows no warning of kind `missing`: a data directory without a database yet is no fault there (#548).
 
 The view is contributed to the activity bar, not to `viewsContainers.secondarySidebar`, from the source of
 `viewsExtensionPoint.ts` in [microsoft/vscode](https://github.com/microsoft/vscode/blob/1.106.0/src/vs/workbench/api/browser/viewsExtensionPoint.ts):
@@ -1873,9 +1896,11 @@ Loaded lazily from `setup.cjs` (`src/integrations/setup-cli.ts`):
 ### Invocation examples
 
 ```bash
-# Display root help (TTY terminal)
-coagent8
+# Display root help
 coagent8 --help
+
+# Open the live panel (TTY terminal)
+coagent8
 
 # Query version
 coagent8 --version
@@ -2451,7 +2476,7 @@ Node (`spawn EPERM`, 2026-10-21) and ran PowerShell in ConstrainedLanguage mode 
 Without a sandbox neither applies.
 
 **Known limitations.** Claude's `Bash` and agy write wherever the user's account
-can. On Windows, `delegate` requires the job helper, so a cancelled or timed-out
+can. On Windows, `delegate`, like every role, requires the job helper, so a cancelled or timed-out
 worker's descendants end with it. Checks are
 reported by the worker, not observed by the server (`COAGENT-004b`).
 
@@ -2892,8 +2917,10 @@ consult, review and delegate require the helper and start the processes of a tur
 Without it they fail with `SANDBOX_UNAVAILABLE`, also when it disappears before a later launch or
 backend read of the call: every launch repeats the check (`withRequiredJobHelper`), and a backend read that had a launch
 refused, or ends without the helper, fails in place of being remembered. `doctor` reports it (`windowsJobHelper`).
-One function words every such message (`jobHelperProblem`): an antivirus program may have removed
-or blocked the file, and the way to get it back, which depends on where the bundle that lacks it lies.
+One function words the message about a missing or changed helper (`jobHelperProblem`): an antivirus program may have
+removed or blocked the file, and the way to get it back, which depends on where the bundle that lacks it lies. Making a
+runtime copy has a check of its own: when the helper there does not equal the one beside its source after the copy,
+`setup` and `repair` fail with `Owned Windows job helper verification failed.`
 `setup` and `repair` judge the helper beside the runtime copy they selected, not the one beside
 their own package, and by the digest that copy's bundle carries: a kept copy can be another build,
 and the VS Code extension's own code embeds no digest. For a pinned copy the

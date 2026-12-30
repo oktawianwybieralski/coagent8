@@ -5,7 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { collectGitScope, snapshotId, type GitScopeInfo } from '../workspace/git.js';
+import { collectGitScope, createGitAnswers, snapshotId, type GitScopeInfo } from '../workspace/git.js';
 import type { ReviewGateContext } from './gate.js';
 import type { TimingTracer, BackendReadContext } from '../contracts/execution.js';
 
@@ -58,13 +58,19 @@ export async function collectReviewInput(
 
   const span = tracer?.startPhase('git_collection');
   try {
-    const info = await collectGitScope(scope, cwd, signal, context);
+    // Staged changes and the work tree around them are one state, so a question both ask has one answer.
+    const answers = createGitAnswers(cwd, signal, context);
+    const info = await collectGitScope(scope, cwd, signal, context, answers);
     // A committed scope is its commits, read in a snapshot of them: the work tree beside it is no
     // part of the reviewed state (#281). Staged changes are reviewed with the work tree around them.
     const working =
-      info.type === 'uncommitted' ? info : info.type === 'staged' ? await collectGitScope('uncommitted', cwd, signal, context) : undefined;
-    const identity = await snapshotId(info, cwd, signal, context);
-    const workingIdentity = working ? await snapshotId(working, cwd, signal, context) : undefined;
+      info.type === 'uncommitted'
+        ? info
+        : info.type === 'staged'
+          ? await collectGitScope('uncommitted', cwd, signal, context, answers)
+          : undefined;
+    const identity = await snapshotId(info, cwd, signal, context, answers);
+    const workingIdentity = working ? await snapshotId(working, cwd, signal, context, answers) : undefined;
     const digest = createHash('sha256')
       .update(
         JSON.stringify({
