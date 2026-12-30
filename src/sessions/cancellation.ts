@@ -26,6 +26,8 @@ export interface CancelResult {
   message: string;
   /** How a task stands that has no record to read a state from (#507). */
   state?: 'starting' | 'not_started';
+  /** The other server process that took the session's turn after the stop in this one; `message` does not tell of it (#507). */
+  turnTakenBy?: number;
 }
 
 /** Where the records are, and what bounds the wait for the end. */
@@ -87,6 +89,15 @@ export function observedCancel<T extends CancelResult>(
   return { cancelled: false, message: `${subject} was not cancelled: ${ends}.` };
 }
 
+/**
+ * What to add to the final message of a cancel: the turn that goes on in another server, or nothing. It is separate,
+ * because {@link observedCancel} and {@link observedTaskCancel} can replace the message.
+ */
+export const turnTakenNotice = ({ turnTakenBy }: CancelResult): string =>
+  turnTakenBy
+    ? ` Another CoAgent8 server process (PID ${turnTakenBy}) has started a turn in the session since the stop in this server, which goes on.`
+    : '';
+
 /** The answer for a task that had ended before the cancel, while its record does not say so yet. */
 const endNotStored = (taskHandle: string): CancelResult => ({
   cancelled: false,
@@ -104,23 +115,36 @@ export function observedTaskCancel(result: CancelResult, taskHandle: string, sta
   return observedCancel(reached, `Task '${taskHandle}'`, [{ taskHandle, state }]);
 }
 
+/** Stores the request in the root; a root that is gone, also since the caller saw it, holds no task (#507). */
+async function requestInRoot(rootHandle: string, task: DelegationTask | StartingTask, store: StateStore) {
+  try {
+    return await requestTaskCancel(rootHandle, task, store);
+  } catch (err) {
+    if (err instanceof ToolError && err.code === 'SESSION_INVALID') return 'missing';
+    throw err;
+  }
+}
+
 /**
  * Asks the live server that runs or starts a task to cancel it, and waits for the end.
  * @param task - Its record, `running`, of another process, or its reservation there.
  * @returns What was observed. A server of a version without such requests does not answer one. `not_started` follows
  * the end of the reservation; the continuation claim and the `request_id` can be held for a moment after it.
  * @throws `SESSION_BUSY` when no root record holds the running task, so that its server cannot be asked; and
- * what a damaged root or the store throws.
+ * what a damaged root, a damaged record of a task that no root holds, or the store throws.
  */
 export async function cancelTaskOfOtherServer(task: DelegationTask | StartingTask, options: CancelOptions = {}): Promise<CancelResult> {
   const { store = state() } = options;
   const { taskHandle, rootHandle, serverPid } = task;
   const wasStarting = 'starting' in task;
-  const held = rootHandle !== undefined && readRoot(rootHandle, store) !== null;
-  const request = held ? await requestTaskCancel(rootHandle, task, store) : 'missing';
+  const request = rootHandle === undefined ? 'missing' : await requestInRoot(rootHandle, task, store);
   if (request === 'missing') {
+    // The caller's look is older than that at the root: the task can have got its record, and ended, since.
+    const recorded = readTask(taskHandle, () => store.tasks.read(taskHandle));
     // A start that ended leaves its root.
-    if (wasStarting) return startEnded(taskHandle);
+    if (wasStarting && !recorded) return startEnded(taskHandle);
+    const nothing = recorded && nothingToCancel(taskHandle, recorded);
+    if (nothing) return nothing;
     throw new ToolError(
       'SESSION_BUSY',
       `Cannot cancel task '${taskHandle}': actively running in another CoAgent8 server process (PID ${serverPid}), and no root record holds it, through which that server is asked. Cancel it in the client that started it.`,

@@ -2749,8 +2749,8 @@ holds the handle and one is damaged, the answer is `PROTOCOL_ERROR` instead of n
 **Cancel of a session with a turn of another server (#507).** A session is idle between two turns of a task, such as while
 a review runs its checks again for a message, so another server can take a turn in it. A cancel by `session_handle` is
 then refused with `SESSION_BUSY` before anything is stopped: no wait lies between the look at the owner of the turn and the
-abort. Another process can still take the turn after the abort; the answer then says that this server's work was
-cancelled, names that process and lists the state of each task.
+abort. Another process can still take the turn after the abort; the answer then says whether this server's work was
+cancelled or its task ended otherwise first, names that process in either case and lists the state of each task.
 
 **Native runs (Windows, 2026-11-05, real Codex, Claude Code and agy through the built server over MCP stdio).** On each backend: two workers ran at once on disjoint scopes and wrote their files, an overlapping start was refused, and cancelling the root ended two running workers as `cancelled`. Claude ran below a price limit, as this client shows no form. POSIX is not run.
 

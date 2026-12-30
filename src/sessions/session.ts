@@ -619,12 +619,15 @@ const turnOfOtherServer = (s: SessionRecord) =>
  * owns the turn lease, not the backend CLI child process. If `activePid` belongs
  * to another live CoAgent8 server process, cancellation is refused rather than
  * signalling a foreign process, and before anything of this process is stopped (#507). A
- * process that takes the turn only after that stop is named in the answer instead.
+ * process that takes the turn only after that stop is given as `turnTakenBy` instead.
  *
  * A cancellation whose end was not observed within the wait releases nothing: the turn may still run.
- * @returns What was cancelled; `timedOut` when the wait ran out.
+ * @returns What was cancelled; `timedOut` when the wait ran out. `message` does not tell of `turnTakenBy`.
  */
-export async function cancelSession(handle: string, workspace?: string): Promise<{ cancelled: boolean; message: string; timedOut?: true }> {
+export async function cancelSession(
+  handle: string,
+  workspace?: string,
+): Promise<{ cancelled: boolean; message: string; timedOut?: true; turnTakenBy?: number }> {
   const sanitized = sanitizeHandle(handle);
   if (!sanitized) throw new ToolError('INPUT_LIMIT', `Invalid session handle: '${handle}'.`);
 
@@ -690,10 +693,7 @@ export async function cancelSession(handle: string, workspace?: string): Promise
   }
 
   if (takenBy) {
-    return {
-      cancelled: true,
-      message: `Session '${sanitized}' execution in this server cancelled; another CoAgent8 server process (PID ${takenBy}) has started a turn in the session since, which goes on.`,
-    };
+    return { cancelled: true, message: `Session '${sanitized}' execution in this server cancelled.`, turnTakenBy: takenBy };
   }
   return outcome === 'settled' || locked.data
     ? { cancelled: true, message: `Session '${sanitized}' execution cancelled and resources released.` }

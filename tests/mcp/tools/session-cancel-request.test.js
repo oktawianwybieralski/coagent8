@@ -27,7 +27,7 @@ const {
 } = require('../../../src/sessions/roots.ts');
 const { createSession } = require('../../../src/sessions/session.ts');
 const { readTask } = require('../../../src/sessions/tasks.ts');
-const { editRecord, rootRecord, storeRecord, storedRecord, taskRecord } = require('../../helpers/records.cjs');
+const { editRecord, removeRecord, rootRecord, storeRecord, storedRecord, taskRecord } = require('../../helpers/records.cjs');
 const { HANG_LIMIT_MS, until } = require('../../helpers/wait.cjs');
 const { finishedTask } = require('../../helpers/task-case.cjs');
 
@@ -253,6 +253,30 @@ for (const [when, look, options] of [
       assert.match(answer.message, message);
     });
   }
+}
+
+for (const [name, state, expected] of [
+  ['without a record is not started', undefined, [true, 'not_started', /did not start: its start ended before the first turn/]],
+  ['with a record that ended is told by its state', 'completed', [false, undefined, /already ended \(completed\); nothing to cancel/]],
+]) {
+  test(`a start whose root is removed between the look for it and the request ${name} (#507)`, async t => {
+    const { roots } = require('../../../src/sessions/state.ts').state();
+    const { place } = roots;
+    const { taskHandle, rootHandle } = foreignStart();
+    const starting = findStartingTask(taskHandle);
+    // The place is asked for just before the change of the root, after every earlier look at it.
+    t.mock.method(roots, 'place', handle => {
+      if (handle === rootHandle && storedRecord(rootHandle)) {
+        if (state) storeRecord(taskHandle, taskRecord({ taskHandle, rootHandle, serverPid: other.pid, state }));
+        removeRecord(rootHandle);
+      }
+      return place(handle);
+    });
+    const answer = await cancelTaskOfOtherServer(starting, SOON);
+    assert.equal(storedRecord(rootHandle), null, 'the root was removed during the cancel');
+    assert.deepEqual([answer.cancelled, answer.state], expected.slice(0, 2), answer.message);
+    assert.match(answer.message, expected[2]);
+  });
 }
 
 test('a stored request prevents the first turn before the server looked at its root (#507)', async () => {

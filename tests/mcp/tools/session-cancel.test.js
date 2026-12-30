@@ -471,31 +471,45 @@ test('a cancel whose start does not end within the wait says so, and the root ag
   assert.equal(readTask(handle), null);
 });
 
-test('a session cancel names a turn that another server took after this one stopped its task (#507)', async t => {
-  const { sessionHandle, taskHandle, end } = await startTask(workspaceDir('taken'), 'cancelled', { hangs: true });
-  const other = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
-  const gone = new Promise(resolve => other.once('exit', resolve));
-  t.after(() => {
-    other.stdin.end();
-    return gone;
+for (const { status, cancelled, message, listed } of [
+  { status: 'cancelled', cancelled: true, message: () => 'execution in this server cancelled\\.' },
+  { status: 'completed', cancelled: false, message: task => `was not cancelled: ${task} ended as completed\\.` },
+  { status: 'failed', cancelled: false, message: task => `was not cancelled: ${task} ended as failed\\.` },
+  // The task whose turn goes on is known already: it was between two turns when the cancel listed the tasks.
+  { status: 'completed', cancelled: false, message: task => `was not cancelled: ${task} ended as completed\\.`, listed: true },
+]) {
+  test(`a session cancel names a turn that another server took after the task of this one ended as ${status}${listed ? ', with its task listed' : ''} (#507)`, async t => {
+    const workspace = workspaceDir('taken');
+    const { sessionHandle, taskHandle, end } = await startTask(workspace, status, { hangs: true });
+    const other = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+    const gone = new Promise(resolve => other.once('exit', resolve));
+    t.after(() => {
+      other.stdin.end();
+      return gone;
+    });
+    await new Promise((resolve, reject) => other.once('spawn', resolve).once('error', reject));
+    const foreign = listed && (await writeTaskRecord(workspace, sessionHandle, { serverPid: other.pid, serverIdentity: undefined }));
+    setExecutionCanceller(async () => {
+      await end();
+      editRecord(sessionHandle, record => Object.assign(record, { state: 'running', activePid: other.pid, turnToken: randomUUID() }));
+      return 'settled';
+    });
+    try {
+      const { structuredContent, content } = await handleSession({ action: 'cancel', session_handle: sessionHandle });
+      assert.match(structuredContent.message, new RegExp(`${message(taskHandle)} Another .*\\(PID ${other.pid}\\) .* goes on\\.$`));
+      assert.ok(content[0].text.startsWith(`> CoAgent8: ${structuredContent.message}\n`), content[0].text);
+      assert.equal(structuredContent.cancelled, cancelled);
+      assert.equal(structuredContent.state, 'running');
+      assert.deepEqual(structuredContent.tasks, [
+        { taskHandle, state: status },
+        ...(foreign ? [{ taskHandle: foreign, state: 'running' }] : []),
+      ]);
+      assert.equal(storedRecord(sessionHandle).activePid, other.pid, 'its turn is not released');
+    } finally {
+      composeExecutionCancellation();
+    }
   });
-  await new Promise((resolve, reject) => other.once('spawn', resolve).once('error', reject));
-  setExecutionCanceller(async () => {
-    await end();
-    editRecord(sessionHandle, record => Object.assign(record, { state: 'running', activePid: other.pid, turnToken: randomUUID() }));
-    return 'settled';
-  });
-  try {
-    const { structuredContent } = await handleSession({ action: 'cancel', session_handle: sessionHandle });
-    assert.equal(structuredContent.cancelled, true);
-    assert.equal(structuredContent.state, 'running');
-    assert.deepEqual(structuredContent.tasks, [{ taskHandle, state: 'cancelled' }]);
-    assert.match(structuredContent.message, new RegExp(`in this server cancelled; another .*\\(PID ${other.pid}\\) .* goes on`));
-    assert.equal(storedRecord(sessionHandle).activePid, other.pid, 'its turn is not released');
-  } finally {
-    composeExecutionCancellation();
-  }
-});
+}
 
 test('a session cancel whose wait ran out reports its running task after one wait and keeps the turn (#495)', async t => {
   composeExecutionCancellation();
