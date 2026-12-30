@@ -30,7 +30,6 @@ const { createHistoryWriter } = require('../../src/sessions/history/index.ts');
 const { getSession } = require('../../src/sessions/session.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
 const { holdRecord } = require('../helpers/records.cjs');
-const { HANG_LIMIT_MS, until } = require('../helpers/wait.cjs');
 
 const originalRegistry = {
   codex: adapterRegistry.codex,
@@ -290,17 +289,24 @@ test('a cancellation between the session lock and the CLI start is cancelled', a
 });
 
 /**
- * Runs a turn while another process holds the session store, and calls `stop` once the turn waits for it.
+ * Runs a turn while another process holds the session store, and calls `stop` at its first attempt to change it.
  * The call has to end with the error `code` before the store is free, without a start of the CLI.
  */
 async function endsUnderHeldStore(code, stop) {
   let executeCalled = false;
+  let isStopped = false;
   let release;
+  let now = 1000;
+  const clock = () => now;
+  const caller = new AbortController();
   adapterRegistry.codex = {
     id: 'codex',
     name: 'fixture',
     probe: async () => {
-      release ??= await holdRecord();
+      release ??= await holdRecord(() => {
+        isStopped = true;
+        stop({ endBudget: () => (now += 120000), cancel: () => caller.abort() });
+      });
       return { installed: true, executionSupported: true, config: { defaultModel: 'gpt-5' } };
     },
     execute: async () => {
@@ -313,28 +319,14 @@ async function endsUnderHeldStore(code, stop) {
     routing: { strategy: 'fixed', allowedBackends: ['codex'] },
     governance: { models: { allow: ['gpt-5'] } },
   });
-  let now = 1000;
-  const clock = () => now;
-  const caller = new AbortController();
-  const budget = createExecutionBudget({ totalBudgetMs: 600_000, teardownAllowanceMs: 1000, parentSignal: caller.signal, clock });
+  const budget = createExecutionBudget({ totalBudgetMs: 60000, teardownAllowanceMs: 1000, parentSignal: caller.signal, clock });
   try {
-    const ended = assert.rejects(executeTask('prompt', 'public', { backend: 'codex' }, tempDir, caller.signal, null, { budget, clock }), {
-      code,
-    });
-    await Promise.race([
-      ended.then(() => assert.fail('the turn ended before it waited for the store')),
-      until(
-        () => release?.isAwaited(),
-        HANG_LIMIT_MS,
-        () => 'the wait for the store',
-      ),
-    ]);
-    stop({ endBudget: () => (now += 1_200_000), cancel: () => caller.abort() });
-    await ended;
+    await assert.rejects(executeTask('prompt', 'public', { backend: 'codex' }, tempDir, caller.signal, null, { budget, clock }), { code });
   } finally {
     await release?.();
     budget.dispose();
   }
+  assert.equal(isStopped, true, 'the turn met the held store');
   assert.equal(executeCalled, false, 'the CLI must not start');
 }
 

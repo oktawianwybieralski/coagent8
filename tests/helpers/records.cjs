@@ -158,17 +158,21 @@ function ageRecord(handle, date) {
 
 /**
  * Keeps every change of a record out, as another server that changes one does.
+ * @param onAwaited - Called once, at the first attempt of the code under test to change a record.
  * @returns Ends that; until then this helper alone can change records. Its `isAwaited()` tells
  * whether a change made by the code under test waits for the end.
  */
-async function holdRecord() {
+async function holdRecord(onAwaited) {
   const connection = new DatabaseSync(path.join(process.env.coagent8_DIR, DATABASE_FILE), { timeout: 5000 });
   connection.exec('BEGIN IMMEDIATE');
   holder = connection;
   const { exec } = DatabaseSync.prototype;
   let isAwaited = false;
   DatabaseSync.prototype.exec = function (sql) {
-    if (sql === 'BEGIN IMMEDIATE') isAwaited = true;
+    if (sql === 'BEGIN IMMEDIATE' && !isAwaited) {
+      isAwaited = true;
+      onAwaited?.();
+    }
     return exec.call(this, sql);
   };
   const release = async () => {
