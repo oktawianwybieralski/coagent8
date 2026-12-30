@@ -29,6 +29,8 @@ const { saveConfig } = require('../../src/config.ts');
 const { createHistoryWriter } = require('../../src/sessions/history/index.ts');
 const { getSession } = require('../../src/sessions/session.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
+const { holdRecord } = require('../helpers/records.cjs');
+const { setTimeout: delay } = require('node:timers/promises');
 
 const originalRegistry = {
   codex: adapterRegistry.codex,
@@ -285,4 +287,58 @@ test('a cancellation between the session lock and the CLI start is cancelled', a
   assert.equal(outcome.isError, true);
   assert.equal(outcome.result.error.code, 'ABORTED');
   assert.equal(outcome.result.status, 'cancelled');
+});
+
+/**
+ * Runs a turn whose session store another process holds from just after the session lock on, ends the turn
+ * `endAfterMs` later and lets the store go after that.
+ * @returns For each start of the CLI, whether the turn was already over then.
+ */
+async function startsUnderHeldStore({ totalBudgetMs, cancelAfterMs, releaseAfterMs }) {
+  const startedWhenOver = [];
+  const caller = new AbortController();
+  let budget;
+  adapterRegistry.codex = {
+    id: 'codex',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'gpt-5' } }),
+    execute: async () => {
+      startedWhenOver.push(caller.signal.aborted || budget.isExecutionExpired());
+      return { status: 'completed', isError: false, output: 'Done.', truncated: false, continuationAvailable: false };
+    },
+  };
+  await saveConfig({
+    defaultBackend: 'codex',
+    routing: { strategy: 'fixed', allowedBackends: ['codex'] },
+    governance: { models: { allow: ['gpt-5'] } },
+  });
+  budget = createExecutionBudget({ totalBudgetMs, teardownAllowanceMs: 1000, parentSignal: caller.signal });
+  let released;
+  try {
+    await executeTask('prompt', 'public', { backend: 'codex' }, tempDir, caller.signal, null, {
+      budget,
+      // A writer without a store of its own, so that only the session records meet the held one.
+      createHistoryWriter: () => {
+        const held = holdRecord();
+        if (cancelAfterMs) setTimeout(() => caller.abort(), cancelAfterMs);
+        released = delay(releaseAfterMs()).then(async () => (await held)());
+        return { accept() {}, flush: async () => {} };
+      },
+    });
+  } finally {
+    await released;
+    budget.dispose();
+  }
+  return startedWhenOver;
+}
+
+test('a held session store does not make the CLI start after a cancellation', async () => {
+  const starts = await startsUnderHeldStore({ totalBudgetMs: 60_000, cancelAfterMs: 200, releaseAfterMs: () => 800 });
+  assert.ok(!starts.includes(true), `the CLI started after the cancellation: ${starts}`);
+});
+
+test('a held session store does not make the CLI start after the deadline', async () => {
+  // Held past the 4 s the turn has for execution.
+  const starts = await startsUnderHeldStore({ totalBudgetMs: 5000, releaseAfterMs: () => 4500 });
+  assert.ok(!starts.includes(true), `the CLI started after the deadline: ${starts}`);
 });

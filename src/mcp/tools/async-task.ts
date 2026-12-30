@@ -7,12 +7,12 @@ import { ToolError, type TaskExecutionResult, type TaskRole } from '../../contra
 import { DEFAULT_MODES, type ExecutionMode } from '../../execution/task.js';
 import { getDataDir, getRuntimePath } from '../../paths.js';
 import { sessionContinuation } from '../../sessions/continue-arguments.js';
-import type { DelegationTask } from '../../sessions/task-record.js';
+import type { DelegationTask, FormattedTaskOutcome } from '../../sessions/task-record.js';
 import { findRootOfSession } from '../../sessions/roots.js';
 import { getSession, unavailableSessionState } from '../../sessions/session.js';
 import { endNotesPath, isTaskFinished, readTask, wayOn } from '../../sessions/tasks.js';
 import { canonicalPath } from '../../workspace/identity.js';
-import { formatExecutionResult, TIMEOUT_BOUND_LABELS } from '../result.js';
+import { estimatedCost, formatExecutionResult, TIMEOUT_BOUND_LABELS } from '../result.js';
 
 /** Clients observed to start a new agent turn when a background command exits (`DELEGATE-001a`). */
 const BACKGROUND_WAKE_CLIENTS = /^claude-code/i;
@@ -100,11 +100,19 @@ export function assertSessionTakesMode(mode: ExecutionMode, role: TaskRole, sess
 }
 
 /**
- * Formats a {@link TaskExecutionResult} into the text/error pair persisted on a {@link DelegationTask}.
+ * Formats a {@link TaskExecutionResult} into what a {@link DelegationTask} keeps of it: the text and
+ * error flag, and the turn's usage with its estimated cost as numbers.
  */
-export function formatTaskOutcome(outcome: TaskExecutionResult): { text: string; isError: boolean } {
+export function formatTaskOutcome(outcome: TaskExecutionResult): FormattedTaskOutcome {
   const formatted = formatExecutionResult(outcome);
-  return { text: formatted.content.map(part => part.text).join('\n'), isError: Boolean(formatted.isError) };
+  const { usage } = outcome.result;
+  const cost = estimatedCost(usage, outcome.listPrice);
+  return {
+    text: formatted.content.map(part => part.text).join('\n'),
+    isError: Boolean(formatted.isError),
+    ...(usage ? { usage } : {}),
+    ...(cost ? { cost } : {}),
+  };
 }
 
 /**

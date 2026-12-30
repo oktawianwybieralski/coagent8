@@ -45,6 +45,7 @@ export interface CliDependencies {
   ) => Promise<number>;
   runIssueCli?: (args: string[], out?: NodeJS.WritableStream, err?: NodeJS.WritableStream, signal?: AbortSignal) => Promise<number>;
   loadSetupCli?: () => Promise<{ runSetupCli(args: string[]): Promise<boolean> }>;
+  runTopCli?: (args: string[]) => Promise<number>;
 }
 
 /** Matches flag names commonly used for passing credentials or sensitive values. */
@@ -90,7 +91,7 @@ export function formatRootHelp(): string {
     'Usage:',
     '  coagent8 [command] [options]',
     '  coagent8 mcp                     Start the standard MCP stdio JSON-RPC server',
-    '  coagent8                         Interactive help in terminal, or legacy MCP over stdio pipe',
+    '  coagent8                         Live panel of agents in a terminal, or legacy MCP over stdio pipe',
     '',
     'Commands:',
     '  mcp                              Start the standard MCP JSON-RPC server over stdio',
@@ -102,6 +103,8 @@ export function formatRootHelp(): string {
     '  session history <handle> [--cursor <cursor>] [--limit <limit>] [--json]',
     '                                   Inspect paginated session turn history',
     '  wait <task_handle> [--data-dir <dir>] [--timeout-ms <ms>]  Wait for a task and print its result',
+    '  top [--root <handle>] [--all] [--data-dir <dir>] [--json] [--once]',
+    '                                   Show running and just finished agents live',
     '  issue [--title <t>] [text...]    Open the GitHub bug report form filled in with the text and environment',
     '  setup [--clients=...]            Register CoAgent8 with native CLI hosts',
     '  repair [--clients=...]           Restore missing or corrupted host registrations',
@@ -140,6 +143,15 @@ export function formatMcpHelp(): string {
     'diagnostics and operational logging use stderr.',
     '',
   ].join('\n');
+}
+
+/**
+ * Runs the live panel. Its modules are part of the bundle and are evaluated at this call only; the
+ * specifier is a literal so that static analysis can tell what is loaded.
+ */
+async function runTop(args: string[]): Promise<number> {
+  const panel: typeof import('./panel/top-cli.js') = require('./panel/top-cli.js');
+  return await panel.runTopCli(args);
 }
 
 const RUNTIME_LEASE_SYMBOL = Symbol.for('coagent8.runtimeLease');
@@ -255,6 +267,8 @@ export async function runCli(
   // 3. Bare invocation (Option D)
   if (args.length === 0) {
     if (isTty) {
+      // A dumb terminal cannot draw the panel (owner note 2026-11-27, #243).
+      if (process.env.TERM !== 'dumb') return await (deps.runTopCli ?? runTop)([]);
       streams.stdout.write(formatRootHelp());
       return 0;
     }
@@ -312,6 +326,8 @@ export async function runCli(
       closeState();
     });
   }
+
+  if (cmd === 'top') return await (deps.runTopCli ?? runTop)(rest);
 
   // Blocks until a delegation finishes; a client runs it as a background command.
   if (cmd === 'wait') {

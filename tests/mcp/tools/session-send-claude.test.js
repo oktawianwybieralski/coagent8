@@ -7,7 +7,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
-const { ASK_FIRST, callOutOfTime, changedRepo, finishedTask, useTaskDirectory, withEnvironment } = require('../../helpers/task-case.cjs');
+const {
+  ASK_FIRST,
+  callOutOfTime,
+  changedRepo,
+  finishedTask,
+  turnRead,
+  useTaskDirectory,
+  withEnvironment,
+} = require('../../helpers/task-case.cjs');
 
 // #330 step 3: `session` action `send` to a running Claude Code turn.
 
@@ -90,6 +98,9 @@ async function withHeldTask(mode, run, { role = 'delegate', args = {}, options =
     const task = started.structuredContent.taskHandle;
     try {
       await hold.reached();
+      // The turn takes messages once the server read the prompt's replay, which the CLI sends before the tool call
+      // or the answer text that the history shows.
+      await turnRead(task, ['tool_started', 'assistant_message']);
       await run({
         repo,
         task,
@@ -263,7 +274,7 @@ test('a time limit drops an accepted message the model did not hear and names it
 
 test('an exit of the CLI after it accepted a message fails the task and names the message', () =>
   withHeldTask('exit', async ({ task, send, starts, heard }) => {
-    await send('LOST_CLI');
+    assert.equal(await send('LOST_CLI'), 'steered');
     const done = await finishedTask(task);
     assert.equal(done.state, 'failed');
     assert.equal(done.messages, undefined);
