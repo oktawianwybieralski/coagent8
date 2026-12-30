@@ -46,6 +46,13 @@ test('every command of the root help is covered', t => {
   assert.deepEqual([...new Set([...listed].map(match => match[1]))].sort(), [...COMMANDS].sort());
 });
 
+test('the notes of the root help say which commands write at once and how a preview is applied (#510)', t => {
+  const notes = createProfile(t).run(['--help']).stdout.split('Notes:')[1].replace(/\s+/g, ' ');
+  assert.match(notes, /setup, repair, runtime pin\|rollback\|unpin\|prune and data export --to-0\.8 write at once\./);
+  assert.match(notes, /cleanup, skills install\|uninstall\|enable\|disable and data migrate show a preview first/);
+  assert.match(notes, /cleanup and skills with --apply=<preview token>, data migrate with --apply\./);
+});
+
 for (const command of COMMANDS) {
   test(`coagent8 ${command} --help and -h print the usage, exit 0 and write nothing`, t => {
     const profile = createProfile(t);

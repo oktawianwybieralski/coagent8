@@ -1741,8 +1741,8 @@ Argument parsing rules:
 - Flags are case-sensitive.
 - For scalar flags repeated on the command line, the last occurrence takes precedence;
   `setup`, `repair`, `status`, `cleanup`, `skills` and `runtime` refuse a repeated flag.
-- The double dash (`--`) terminates option parsing; subsequent arguments are treated
-  as positional arguments.
+- In `models`, `doctor`, `issue`, `session list` and `session history` the double dash (`--`) terminates
+  option parsing; subsequent arguments are treated as positional arguments. Every other command refuses it.
 
 ### Command inventory
 
