@@ -159,6 +159,26 @@ test('the workspace of the start directory limits the entries, and --root limits
   assert.deepEqual(await read({ cwd: other, root: record.rootHandle }), [there.taskHandle]);
 });
 
+test('a named directory stands for the recorded workspace around it, and without a record for itself', async t => {
+  const { dir, dataDir, workspace, writer } = await setup(t);
+  writeActivity(dataDir);
+  const task = await writer.task(runningTask({ workspace }));
+  const below = path.join(workspace, 'below');
+  const unrecorded = path.join(dir, 'unrecorded');
+  for (const made of [below, unrecorded]) fs.mkdirSync(made);
+  const read = async named => {
+    const reader = createPanelReader({ dataDirs: [dataDir], workspaces: [named] });
+    t.after(() => reader.close());
+    const snapshot = await reader.snapshot();
+    return { workspace: snapshot.workspace, ids: entriesOf(snapshot).map(entry => entry.id) };
+  };
+
+  assert.deepEqual((await read(below)).ids, [task.taskHandle]);
+  const alone = await read(unrecorded);
+  assert.notEqual(alone.workspace, null);
+  assert.deepEqual(alone.ids, []);
+});
+
 test('a record of the home directory does not make it the workspace of everything below', async t => {
   const { dir, dataDir, workspace, writer } = await setup(t);
   writeActivity(dataDir);
