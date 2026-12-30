@@ -55,11 +55,16 @@ Text the user typed with this command names the target or the review focus.
    commands itself. Even then, only the server's `checks` are evidence. Pass
    typecheck and tests in `checks` (such as `npm test`): the server runs them on
    exactly the reviewed change before the turn, gives the reviewer their
-   results, and a failure blocks. They run with the user's rights, outside any
+   results, asks it whether they exercise the change, and a failure blocks. They run with the user's rights, outside any
    sandbox, so the user approves each on a form or lists it in `allowedChecks`;
    you cannot approve them. Without `checks`, run them yourself and report their
    results separately. A repeated review with `checks` runs again; step 7 says when one
    without them does not.
+   The server also flags edits of tests (skip markers, removed assertions, deleted test
+   files, CI, runner configuration, fixtures, snapshots) for the reviewer to judge; a READY
+   names their number. Pass that on: the flags inform and never block. When the result warns that
+   test edits could not be scanned (a change too large, a file no longer readable), pass that on
+   too: nothing was flagged.
 7. Fix the findings you accept, then review again. Pass the `session_handle`
    from the footer and list the earlier findings and your dispositions in a few
    lines of `task` (not the transcript), because a reviewer may not
