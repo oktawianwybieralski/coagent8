@@ -106,6 +106,8 @@ export interface ReviewGateContext {
   unreviewedBinaryFiles?: number;
   /** The change's file listing was cut at Git's output bound, so binary files may not all be counted. */
   binaryListCut?: boolean;
+  /** Edits of tests the review request flagged (#325): a READY names their number; they never block. */
+  testEditFlags?: number;
   invalidatedReason?: string;
   requiredFiles?: readonly string[];
   observedDenials?: readonly { path?: string; operation?: string; reason?: string }[];
@@ -367,11 +369,13 @@ export function evaluateStateEnvelopeGate(
       : notRunChecks.length
         ? [`${notRunChecks.join(' and ')} not run`]
         : [];
+    const flagged = context?.testEditFlags ?? 0;
     const caveats = [
       ...checkCaveat,
       ...serverCheckCaveat,
       ...(binaries ? [`${binaries} binary ${binaries === 1 ? 'file' : 'files'} not reviewed`] : []),
       ...(context?.binaryListCut ? ['binary files of this change may not all be listed'] : []),
+      ...(flagged ? [`${flagged} test ${flagged === 1 ? 'edit' : 'edits'} flagged`] : []),
     ];
     return {
       verdict: 'READY',

@@ -342,6 +342,13 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   before the turn, and a check that does not pass blocks the verdict. The
   checks run with your account and execute the code under review. A check runs only with
   your approval: list it in `allowedChecks` of the configuration, or approve it on the form.
+  The reviewing agent is asked whether the checks exercise the change.
+- CoAgent8 flags edits that may weaken tests: added skip markers, removed assertions, deleted
+  test files, and changed CI, test runner configuration, fixtures and snapshots. The reviewing
+  agent has to say for each whether it is justified, and a READY names their number. The flags
+  never block by themselves. They are a pattern match of the diff, which can miss an edit
+  ([limits](docs/ARCHITECTURE.md#tester-review-and-test-edit-flags)). A change too large to
+  scan, or a file that can no longer be read, gives a warning and no flags.
 - The reviewing agent answers in a fixed format: coverage, verdict,
   findings as `[P1|P2|P3] file:line`, and the checks it ran; CoAgent8 adds
   the snapshot and terminator.
