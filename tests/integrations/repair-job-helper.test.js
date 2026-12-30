@@ -168,6 +168,17 @@ test('a pinned copy without a helper is named as pinned, and unpin then repair g
   assert.doesNotMatch(repaired.stderr, WARNING);
 });
 
+test('repair from the pinned copy itself, which lost its helper, names the pin', { skip }, () => {
+  const install = installation();
+  const { version } = require('../../package.json');
+  const pinned = install.runtime('pin', install.digest, `--version=${version}`);
+  assert.equal(pinned.status, 0, pinned.stderr);
+  fs.rmSync(install.runtimeHelper);
+  const result = install.run(install.runtimeBundle, 'repair');
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /This runtime copy is pinned.*`npx -y coagent8 runtime unpin`/);
+});
+
 test('a pinned copy of another build with a good helper of its own is no failure', { skip }, () => {
   const install = installation();
   pinAgainstAnotherBuild(install);

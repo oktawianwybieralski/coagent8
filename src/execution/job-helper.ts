@@ -138,7 +138,7 @@ function jobHelperReinstall(moduleDir: string, pinned?: 'current' | 'dev'): stri
  * What every message about an unavailable helper says: the cause and what the user can do.
  * @param what - What happened to the file, as far as it is known.
  * @param moduleDir - Directory of the running bundle or source module.
- * @param pinned - The namespace whose pin keeps a runtime copy selected over the package in use.
+ * @param pinned - The namespace whose pin selects the runtime copy.
  * @returns Whole sentences.
  */
 export function jobHelperProblem(what = 'is missing or was changed', moduleDir: string = __dirname, pinned?: 'current' | 'dev'): string {
