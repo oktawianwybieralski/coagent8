@@ -461,12 +461,21 @@ test('a line with a value of a wrong type in a nested field keeps the last tree 
     { usage: { ...tokens, inputTokens: { toString: null } } },
     { usage: { ...tokens, outputTokens: '2' } },
     { usage: { ...tokens, incomplete: 'no' } },
+    { usage: { ...tokens, incomplete: false } },
+    { usage: { ...tokens, source: 'estimate' } },
+    { usage: { inputTokens: 1, outputTokens: 2 } },
+    ...['cachedInputTokens', 'cacheWriteInputTokens', 'cacheWriteLongInputTokens', 'reasoningTokens', 'totalTokens'].map(field => ({
+      usage: { ...tokens, [field]: '3' },
+    })),
     { usage: [] },
   ]) {
     await view.send(snapshot({ sources: sources(), tasks: [entry(TASK, overrides)] }));
     assert.deepEqual(view.lines(), before, JSON.stringify(overrides));
     assert.match(view.view.message, /could not be read/);
   }
+  // What the runtime writes for a turn whose counts are a lower bound.
+  await view.send(snapshot({ sources: sources(), tasks: [entry(TASK, { usage: { ...tokens, totalTokens: 3, incomplete: true } })] }));
+  assert.equal(view.view.message, undefined);
   // A field that a newer runtime adds is no reason to refuse a line.
   await view.send(snapshot({ sources: sources(), tasks: [entry(TASK, { usage: { ...tokens, added: 'text' } })] }));
   assert.equal(view.view.message, undefined);

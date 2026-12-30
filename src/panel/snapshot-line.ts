@@ -3,6 +3,7 @@
  *
  * @packageDocumentation
  */
+import type { TokenUsage } from '../contracts/conversation.js';
 import { PANEL_SNAPSHOT_VERSION, type PanelSnapshot } from '../contracts/panel.js';
 
 /** Most entries a line may hold; its length the reading program bounds before. */
@@ -40,7 +41,19 @@ const shape =
 
 const warning = shape({ kind: text, message: text });
 const source = shape({ dataDir: text, warnings: listOf(warning) });
-const usage = orNull(shape({ inputTokens: optional(amount), outputTokens: optional(amount), incomplete: optional(flag) }));
+/** Typed by the contract, so that a field added there and not checked here is a type error. */
+const USAGE_FIELDS: Record<keyof TokenUsage, Check> = {
+  source: value => value === ('provider' satisfies TokenUsage['source']),
+  inputTokens: optional(amount),
+  cachedInputTokens: optional(amount),
+  cacheWriteInputTokens: optional(amount),
+  cacheWriteLongInputTokens: optional(amount),
+  outputTokens: optional(amount),
+  reasoningTokens: optional(amount),
+  totalTokens: optional(amount),
+  incomplete: optional(value => value === true),
+};
+const usage = orNull(shape(USAGE_FIELDS));
 const cost = orNull(shape({ usd: amount, source: text }));
 
 /** A check of entries that counts them across a whole line. */

@@ -424,16 +424,16 @@ of each root, and synchronous calls while they run. Run it in a terminal; a bare
   `--json` prints the result as JSON.
 - Inside a Git work tree, or a workspace that has records, it shows that
   workspace, elsewhere all. That is chosen when it starts: in a folder without
-  Git and without records yet it shows all. `--root <handle>` shows one root, `--all` also older
-  entries.
+  Git and without records yet it shows all. `--root <handle>` shows one root (not
+  with `--workspace`), `--all` also older entries.
 - It reads `~/.coagent8` and the data of the VS Code extension, also one that a
   first server creates while the panel runs, and names them. `--data-dir <dir>`
   reads one directory only, which a portable VS Code, another `--user-data-dir`
   or another editor needs. When `coagent8_DIR` is set, as inside a turn of an
   agent, it reads only that directory; `--data-dir` wins over it.
 - `--workspace <dir>` (more than once for several) shows those workspaces
-  instead of the current one, `--all-workspaces` all of them; `--data-dir` can
-  also be given more than once.
+  instead of the current one, each as a panel started there would,
+  `--all-workspaces` all of them; `--data-dir` can also be given more than once.
 - The VS Code extension shows the same list in its **CoAgent8** view
   ([extension README](extensions/vscode/README.md#agents-view)).
 - `--once` prints the state once. `--json` prints one snapshot per line on each

@@ -197,4 +197,9 @@ test('--data-dir can be named more than once; --workspace and --all-workspaces c
   assert.deepEqual(read('--workspace', elsewhere, '--workspace', dir, '--all').ids.length, 2);
   const both = run('--once', '--workspace', dir, '--all-workspaces');
   assert.equal(both.status, 2);
+  const handle = `root_${'0'.repeat(32)}`;
+  const narrowed = run('--once', '--root', handle, '--workspace', dir);
+  assert.equal(narrowed.status, 2, narrowed.stderr);
+  assert.match(narrowed.stderr, /'--root' and '--workspace' exclude each other/);
+  assert.equal(run('--once', '--root', handle, '--all-workspaces').status, 0);
 });

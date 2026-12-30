@@ -1347,10 +1347,12 @@ those of the VS Code extension set it, for their server. Without either: `~/.coa
 extension in VS Code and VS Code Server (stable and Insiders) that has a database, looked for again at each refresh. A
 portable installation, another `--user-data-dir` or another editor needs `--data-dir`.
 
-**Scope.** `--workspace` (repeatable) names the workspaces, `--all-workspaces` all; without either, inside a Git work tree, or a recorded workspace, that workspace is shown; otherwise all. It is chosen once, at the first
-read: a later record does not narrow a view of all, which would take entries off the screen.
-`--root` shows one root wherever it works. A finished entry stays for 10 minutes, with `--all` for good; a parent of a
-shown entry is shown with it.
+**Scope.** `--workspace` (repeatable) names directories, `--all-workspaces` all; without either, the current directory
+is taken. A directory stands for its Git work tree, else the nearest recorded workspace that contains it (not the home
+or a root directory). Without either of those, a named directory stays itself and the current one means all. The scope
+is chosen once, at the first read: a later record does not narrow a view of all, which would take entries off the
+screen. `--root` shows one root wherever it works and excludes `--workspace`. A finished entry stays for 10 minutes,
+with `--all` for good; a parent of a shown entry is shown with it.
 
 **Views.** On a terminal the panel uses the alternate screen, writes each changed frame at once without clearing the
 screen in between (a terminal that does not keep up gets the latest frame later), and restores the terminal on quit,
@@ -1772,7 +1774,7 @@ Argument parsing rules:
   `cancelled`, `message` and the task's `state` or the root's `ended`, `running` and `interrupted`. Exit code 0 also when no
   end was observed or nothing was left to cancel, 1 for a refusal, 2 for a usage error, 130 after Ctrl+C, which ends only
   the wait.
-- `coagent8 top [--root <handle>] [--all] [--workspace <dir> | --all-workspaces] [--data-dir <dir>] [--json] [--once]`:
+- `coagent8 top [--root <handle> [--all-workspaces] | --workspace <dir> | --all-workspaces] [--all] [--data-dir <dir>] [--json] [--once]`:
   The [live panel](#live-panel). `--json` emits snapshots as lines of JSON.
 
 #### Management and integration commands

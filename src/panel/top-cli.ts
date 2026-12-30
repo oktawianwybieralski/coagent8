@@ -14,12 +14,12 @@ import { redactedText } from './text.js';
 import { runPanel, type PanelInput, type PanelOutput } from './terminal.js';
 import { renderPlain } from './view.js';
 
-const USAGE = `Usage: coagent8 top [--root <handle>] [--all] [--workspace <dir> | --all-workspaces] [--data-dir <dir>]
-  [--json] [--once]
+const USAGE = `Usage: coagent8 top [--root <handle> [--all-workspaces] | --workspace <dir> | --all-workspaces] [--all]
+  [--data-dir <dir>] [--json] [--once]
   Shows the agents that run and those that ended in the last 10 minutes, of the current workspace
   inside one and of all otherwise. It only reads, except that c on the screen cancels the selected task
   or root after a question; coagent8 session cancel does that without the screen.
-  --root <handle>   the tasks of one root
+  --root <handle>   the tasks of one root, wherever it works; not with --workspace
   --all             also entries that ended earlier
   --workspace <dir> this workspace instead of the current one; can be given more than once
   --all-workspaces  the agents of every workspace
@@ -67,6 +67,7 @@ function parseArguments(args: string[]): TopArguments | string {
     } else return `Unknown argument '${redactedText(args[i], 64)}'.`;
   }
   if (parsed.allWorkspaces && parsed.workspaces.length) return "'--workspace' and '--all-workspaces' exclude each other.";
+  if (parsed.root && parsed.workspaces.length) return "'--root' and '--workspace' exclude each other.";
   return parsed;
 }
 

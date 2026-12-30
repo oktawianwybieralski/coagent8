@@ -110,23 +110,29 @@ export function createPanelReader({ dataDirs, root, all, cwd, workspaces, now = 
   }
   let scope: PanelScope | undefined;
 
+  /**
+   * The workspace a panel started in `dir` shows: its Git work tree, else the nearest recorded workspace that
+   * contains it.
+   */
+  function workspaceAround(dir: string): string | undefined {
+    const top = gitTop(dir);
+    if (top) return canonicalPath(top);
+    const here = canonicalPath(dir);
+    const home = canonicalPath(os.homedir());
+    const recorded = sources
+      .flatMap(source => [...source.records().tasks.map(({ task }) => task), ...source.records().sessions])
+      .flatMap(record => recordedPath(record.workspace))
+      // A record of the home or a root directory would take in every project below it.
+      .filter(candidate => isSameOrInside(here, candidate) && path.dirname(candidate) !== candidate && candidate !== home);
+    return recorded.sort((a, b) => b.length - a.length)[0];
+  }
+
   /** Chosen once, so that the panel does not change what it shows while it runs. */
   function chooseScope(): PanelScope {
-    if (workspaces?.length) return { workspace: workspaces.map(dir => canonicalPath(gitTop(dir) ?? dir)), root, all };
-    let workspace: string | undefined;
+    // A directory that was named stays the choice without either: it never widens to all.
+    if (workspaces?.length) return { workspace: workspaces.map(dir => workspaceAround(dir) ?? canonicalPath(dir)), root, all };
     // A root names its tasks itself.
-    if (cwd && !root) {
-      const here = canonicalPath(cwd);
-      const home = canonicalPath(os.homedir());
-      const top = gitTop(cwd);
-      const recorded = sources
-        .flatMap(source => [...source.records().tasks.map(({ task }) => task), ...source.records().sessions])
-        .flatMap(record => recordedPath(record.workspace))
-        // A record of the home or a root directory would take in every project below it.
-        .filter(candidate => isSameOrInside(here, candidate) && path.dirname(candidate) !== candidate && candidate !== home);
-      workspace = top ? canonicalPath(top) : recorded.sort((a, b) => b.length - a.length)[0];
-    }
-    return { workspace, root, all };
+    return { workspace: cwd && !root ? workspaceAround(cwd) : undefined, root, all };
   }
 
   /** One page more before what a cursor holds. */
