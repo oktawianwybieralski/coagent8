@@ -7,15 +7,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { PanelEntry, PanelSnapshot } from '../contracts/panel.js';
-import { redactPublicContent } from '../security/redaction.js';
+import { redactShownText } from '../security/redaction.js';
 import { isListedServerAlive } from '../sessions/activity.js';
 import { getTurnMapping, sessionHistory, sessionHistoryBefore } from '../sessions/history/reader.js';
 import type { PaginatedHistoryEvent } from '../sessions/history/types.js';
 import { formatSessionHistoryText } from '../sessions/session-cli.js';
 import { canonicalPath, isSameOrInside } from '../workspace/identity.js';
 import { buildSnapshot, panelText, type PanelScope } from './snapshot.js';
-import { createDataSource, quotable, type PanelDataSource } from './source.js';
-import { plainText } from './text.js';
+import { createDataSource, type PanelDataSource } from './source.js';
 
 /** Events of one page of a history. */
 const HISTORY_PAGE = 50;
@@ -77,15 +76,14 @@ function gitTop(cwd: string): string | undefined {
 }
 
 function historyLines(handle: string, events: PaginatedHistoryEvent[], turns: Map<string, number>): string[] {
-  // Each text is made plain on its own: an unfinished terminal sequence must not take the later events with
-  // it. The parts of a message are joined by now, and no page note belongs between them.
-  const plain = events.map(event =>
-    event.type === 'user_message' || event.type === 'assistant_message'
-      ? { ...event, text: plainText(event.text), fragment: undefined }
-      : quotable(event),
+  // Each text on its own: one stored with an unfinished terminal sequence must not take the later events with it.
+  // The parts of a message are joined by now, and no page note belongs between them.
+  const shown = events.map((event): PaginatedHistoryEvent =>
+    JSON.parse(JSON.stringify({ ...event, fragment: undefined }), (_key, value) =>
+      typeof value === 'string' ? redactShownText(value) : value,
+    ),
   );
-  const text = formatSessionHistoryText(panelText(handle), { events: plain }, turns);
-  return redactPublicContent(plainText(text)).split(/\r?\n/);
+  return redactShownText(formatSessionHistoryText(panelText(handle), { events: shown }, turns)).split(/\r?\n/);
 }
 
 /** Puts an older page before the events held, joining the parts of a message that was split between them. */

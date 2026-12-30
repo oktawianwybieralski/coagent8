@@ -133,21 +133,45 @@ export function redactCredentialFormats(text: string): string {
 export const redactSecrets = redactCredentialFormats;
 
 /**
+ * A JSON.stringify replacer that removes terminal sequences from strings and property names. Of
+ * two names that become equal, one is kept with its value.
+ */
+function strippingReplacer(): (key: string, entry: unknown) => unknown {
+  // One copy for each object, so that JSON.stringify still recognizes a circular value.
+  const copies = new WeakMap<object, object>();
+  return (_key, entry) => {
+    if (typeof entry === 'string') return stripTerminalSequences(entry);
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+    // An object with clean names stays itself: a copy would not be a boxed primitive any more.
+    if (Object.keys(entry).every(name => stripTerminalSequences(name) === name)) return entry;
+    let copy = copies.get(entry);
+    if (!copy) {
+      copy = Object.fromEntries(Object.entries(entry).map(([name, item]) => [stripTerminalSequences(name), item]));
+      copies.set(entry, copy);
+    }
+    return copy;
+  };
+}
+
+/**
  * Diagnostic, stderr, error, and bug report redaction.
  * In addition to high-confidence credential formats, filters keyword=value rules
  * (token=, password:, auth=) and redacts the local user home directory.
  *
+ * @remarks Terminal sequences are removed first: one inside a credential hides it from the patterns,
+ * and removing it afterwards would join the parts again (#526).
  * @param value - Diagnostic message, Error, or structured object to redact.
  * @param budget - Maximum byte length for the returned diagnostic string (default 4096).
  * @returns Bounded, redacted diagnostic string.
  */
 export function redactDiagnostic(value: unknown, budget = 4096): string {
   let input: string;
-  if (typeof value === 'string') input = value;
-  else if (value instanceof Error) input = value.message;
+  if (typeof value === 'string') input = stripTerminalSequences(value);
+  else if (value instanceof Error) input = stripTerminalSequences(value.message);
   else {
     try {
-      input = JSON.stringify(value) ?? 'Unknown execution error.';
+      // Stripped before they are written as JSON, which turns a control character into plain ones.
+      input = JSON.stringify(value, strippingReplacer()) ?? 'Unknown execution error.';
     } catch {
       input = 'Unserializable execution error.';
     }
@@ -184,31 +208,42 @@ export function redactDiagnostic(value: unknown, budget = 4096): string {
   // 3. User home directory redaction
   text = redactHomePath(text);
 
-  return truncateToByteLength(stripTerminalSequences(text), budget);
+  return truncateToByteLength(text, budget);
 }
 
 /**
  * Strips ANSI escape codes and terminal control sequences (including CSI,
- * OSC clipboard/title commands, and non-printable control characters) from
+ * OSC clipboard/title commands, and the C0 and C1 control characters) from
  * text destined for human-readable terminal display, preserving standard formatting
  * (newlines, carriage returns, tabs) and ordinary text/code.
  *
+ * @remarks Its result holds nothing that a second call would remove. It redacts nothing, and text
+ * that was redacted before it can come out with a credential joined again (#526).
  * @param text - Untrusted input text to sanitize.
  * @returns Clean text safe for direct terminal output.
  */
 export function stripTerminalSequences(text: string): string {
   if (!text) return text;
-  // 1. Operating System Command (OSC) sequences (e.g. OSC 52 clipboard commands)
-  let cleaned = text.replace(/(?:\x1b\]|\u009d)[\s\S]*?(?:\x07|\x1b\\|\u009c|$)/g, '');
+  // 1. Control characters that neither begin nor end a sequence. A terminal goes on with the
+  // sequence around one, so they go first. Kept: \t, \n, \r and what the next steps need.
+  let cleaned = text.replace(/[\x00-\x06\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x8f\x91-\x97\x99\x9a]/g, '');
+  // BEL ends a string, but does not stop an escape from beginning one.
+  cleaned = cleaned.replace(/\x1b\x07+(?=[\]PX^_])/g, '\x1b');
 
-  // 2. Control Sequence Introducer (CSI) sequences (colors, cursor movements, screen clearing)
-  cleaned = cleaned.replace(/(?:\x1b\[|\u009b)[0-?]*[ -/]*[@-~]/g, '');
+  // 2. Operating System Command (OSC, e.g. OSC 52 clipboard commands), DCS, SOS, PM and APC strings
+  cleaned = cleaned.replace(/(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[\s\S]*?(?:\x07|\x1b\\|\x9c|$)/g, '');
 
-  // 3. Other escape sequences (DCS, PM, APC, charset shifts, cursor save/restore)
-  cleaned = cleaned.replace(/\x1b(?:[PX^_][\s\S]*?(?:\x07|\x1b\\|\u009c|$)|[ -/]*[@-~])/g, '');
+  // 3. The ends of such strings that ended none
+  cleaned = cleaned.replace(/[\x07\x9c]/g, '');
 
-  // 4. Any remaining dangerous C0 control codes (excluding \t, \n, \r)
-  cleaned = cleaned.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+  // 4. Control Sequence Introducer (CSI) sequences (colors, cursor movements, screen clearing)
+  cleaned = cleaned.replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, '');
+
+  // 5. Other escape sequences (charset shifts, cursor save/restore)
+  cleaned = cleaned.replace(/\x1b[ -/]*[@-~]/g, '');
+
+  // 6. What began no complete sequence
+  cleaned = cleaned.replace(/[\x1b\x9b]/g, '');
 
   return cleaned;
 }
@@ -224,14 +259,13 @@ const TOOL_REASON_SCAN_CHARS = 16 * 1024;
  * @remarks Only the first line, because what follows can be the output of the tool; a blank first
  * line therefore gives no reason. The line is taken from the input as it is, because a terminal
  * sequence that spans a line break would join a later line to it. Its terminal sequences are
- * removed before the redaction, so they cannot split a credential (#526).
+ * removed before its white space is joined and the line is cut, so that neither falls inside a credential.
  * @param value - Text the CLI reports for the failure; anything but a string gives no reason.
  * @returns The reason, or undefined when the first line has no text.
  */
 export function toolFailureReason(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   let line = stripTerminalSequences(value.split(/[\r\n\u2028\u2029]/, 1)[0])
-    .replace(/[\x80-\x9f]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
   if (!line) return undefined;
@@ -272,6 +306,8 @@ export function redactHomePath(text: string): string {
  * for public conversation content, model answers, and session records,
  * preserving ordinary code and keyword assignments without truncation.
  *
+ * @remarks Keeps terminal sequences, and does not recognize a credential that one splits;
+ * {@link redactShownText} does.
  * @param text - Public text or Markdown to sanitize.
  * @returns Sanitized public text.
  */
@@ -280,15 +316,33 @@ export function redactPublicContent(text: string): string {
 }
 
 /**
+ * Public text as a person is shown it: without terminal sequences, then redacted like
+ * {@link redactPublicContent}. In this order, because removing a sequence afterwards would join
+ * the parts of a credential it splits (#526).
+ *
+ * @param text - Public text or Markdown to show.
+ * @returns Sanitized text, safe for direct terminal output.
+ */
+export function redactShownText(text: string): string {
+  return redactPublicContent(stripTerminalSequences(text));
+}
+
+/**
  * Recursively sanitizes strings in an object, array, or primitive for public output.
  * Redacts high-confidence credential formats and user home paths without keyword
  * rewriting or byte truncation.
  *
+ * @remarks A string keeps its terminal sequences, unless one of them hides a credential or a home
+ * path from the redaction: then it is returned without any (#526).
  * @param value - Value to recursively sanitize.
  * @returns Sanitized value of the same structure.
  */
 export function redactPublicData<T>(value: T): T {
-  if (typeof value === 'string') return redactPublicContent(value) as unknown as T;
+  if (typeof value === 'string') {
+    const redacted = redactPublicContent(value);
+    const shown = redactShownText(value);
+    return (stripTerminalSequences(redacted) === shown ? redacted : shown) as unknown as T;
+  }
   if (Array.isArray(value)) return value.map(v => redactPublicData(v)) as unknown as T;
   if (value !== null && typeof value === 'object') {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactPublicData(v)])) as unknown as T;

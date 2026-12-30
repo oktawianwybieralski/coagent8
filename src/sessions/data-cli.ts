@@ -7,7 +7,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { getDataDir } from '../paths.js';
-import { redactDiagnostic, redactHomePath, stripTerminalSequences } from '../security/redaction.js';
+import { redactDiagnostic, redactShownText } from '../security/redaction.js';
 import { DATABASE_FILE, hasDatabase } from '../storage/database.js';
 import { getSessionsDir } from './activity.js';
 import { hasRetiredDatabase } from './migration/backups.js';
@@ -194,7 +194,7 @@ export async function runDataCli(
     err.write(`${command} ${USAGE}\n`);
     return 2;
   }
-  const print = (lines: string[]) => void out.write(`${stripTerminalSequences(redactHomePath(lines.join('\n')))}\n`);
+  const print = (lines: string[]) => void out.write(`${redactShownText(lines.join('\n'))}\n`);
   const fail = (error: unknown) => void err.write(`Error: ${redactDiagnostic(error)}\n`);
 
   const dataDir = path.resolve(command.dataDir ?? getDataDir());

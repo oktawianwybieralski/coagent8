@@ -3,10 +3,10 @@
  *
  * @packageDocumentation
  */
+import { redactDiagnostic } from '../security/redaction.js';
 import { cancelInDataDir } from '../sessions/cancellation.js';
 import { cancelProgress, cancelQuestion, cancelRefusal, type PanelSelection } from './cancel-words.js';
 import type { PanelReader } from './reader.js';
-import { redactedText } from './text.js';
 
 export { cancelProgress, cancelQuestion, cancelRefusal, type PanelSelection };
 
@@ -30,6 +30,6 @@ export function createPanelCancel(reader: PanelReader): PanelCancel {
   return async ({ dataDir, handle }, signal) => {
     const dir = reader.dataDirOf(dataDir);
     if (!dir) throw new Error(`The data directory ${dataDir} cannot be told from the others; use --data-dir.`);
-    return redactedText((await cancelInDataDir(dir, handle, { signal })).message);
+    return redactDiagnostic((await cancelInDataDir(dir, handle, { signal })).message);
   };
 }
