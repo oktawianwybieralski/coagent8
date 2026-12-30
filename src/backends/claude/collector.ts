@@ -4,13 +4,15 @@ import { StreamReducer } from '../../execution/stream-reducer.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { ToolError, validEventIdentifier, type AdapterEvent, type ExecutionError, type TokenUsage } from '../../contracts/index.js';
 import type { TerminalExecutionResult } from '../types.js';
-import { classifyClaudeFailure } from './errors.js';
+import { classifyClaudeFailure, type ClaudeFailureEvidence } from './errors.js';
+import type { ClaudeMessageEvents } from './steering.js';
 import { failedResultUsage, reportedUsage, sumUsage } from '../token-usage.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 
 /**
  * Event types emitted by `claude -p --output-format stream-json --verbose` (observed with 2.1.289).
  * `tool_progress` (2.1.332) reports a running tool's elapsed time; tool events already show the activity.
+ * `command_lifecycle` (2.1.289, undocumented) follows each user message that has a `uuid`.
  */
 const KNOWN_TYPES = new Set([
   'system',
@@ -21,11 +23,13 @@ const KNOWN_TYPES = new Set([
   'rate_limit_event',
   'control_response',
   'tool_progress',
+  'command_lifecycle',
 ]);
 /**
  * `system` subtypes the collector understands; others produce one warning each.
  * `permission_denied` (2.1.300) repeats a denial that the denied tool's result already reports.
  * `thinking_tokens` and `compact_boundary` (2.1.332) are internal progress/compaction markers.
+ * `ui_invalidate` (2.1.289) tells a client with an interface to draw it again.
  * The task subtypes (2.1.332) describe background tasks, such as a Bash command run in the background.
  */
 const KNOWN_SYSTEM_SUBTYPES = new Set([
@@ -39,6 +43,7 @@ const KNOWN_SYSTEM_SUBTYPES = new Set([
   'task_updated',
   'task_notification',
   'background_tasks_changed',
+  'ui_invalidate',
 ]);
 /** Upper bound of a task description or summary quoted in a status or warning. */
 const MAX_TASK_TEXT = 160;
@@ -59,6 +64,8 @@ export interface ClaudeStreamCollectorOptions {
   /** Whether the CLI runs `--resume`, so pre-answer notification turns must be buffered until `result`. */
   resumed?: boolean;
   onEvent?: (event: AdapterEvent) => void;
+  /** Follows the messages added to the turn; without it no second `result` of the client's own messages is accepted. */
+  messages?: ClaudeMessageEvents;
   maxTotalMessageBytes?: number;
   maxMessages?: number;
 }
@@ -68,6 +75,9 @@ function record(value: unknown): Record<string, unknown> | null {
 }
 function fail(code: 'PROTOCOL_ERROR' | 'SANDBOX_UNAVAILABLE', message: string): never {
   throw new ToolError(code, message);
+}
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
 }
 function isTaskSubtype(subtype: unknown): boolean {
   return typeof subtype === 'string' && (subtype.startsWith('task_') || subtype === 'background_tasks_changed');
@@ -139,7 +149,7 @@ function parseCallUsage({ start, delta }: CallUsage): TokenUsage | undefined {
  * @returns A line collector whose snapshot is used directly by the production adapter.
  * @throws `SANDBOX_UNAVAILABLE` when `system/init` reports a tool, MCP server or
  * permission mode other than requested; `PROTOCOL_ERROR` on malformed
- * known events, a mismatched session ID or a second result without `origin`.
+ * known events, a mismatched session ID or a second result without `origin` that lists no unanswered added message.
  * @remarks
  * Thinking blocks, tool inputs and tool results are discarded. Unknown event
  * types and `system` subtypes are tolerated with one warning per type. Answer
@@ -156,8 +166,10 @@ function parseCallUsage({ start, delta }: CallUsage): TokenUsage | undefined {
  * A notification `result` with `is_error` keeps the delivered answer and warns with the task
  * and error; an unexpected `origin.kind` warns once and behaves like a notification. A
  * notification `result` that arrives before the prompt turn's own result belongs to an earlier
- * turn (#233), so it is skipped and named in a warning; a second `result` without `origin`
- * fails with `PROTOCOL_ERROR`.
+ * turn (#233), so it is skipped and named in a warning. A second `result` without `origin`
+ * fails with `PROTOCOL_ERROR`, unless it lists an added message that had no `result`
+ * ({@link ClaudeMessageEvents.hasUnanswered}): then its text joins the answer in the same way, and
+ * the first failure among these results is the turn's.
  */
 export function createClaudeStreamCollector(options: ClaudeStreamCollectorOptions) {
   const reducer = new StreamReducer({
@@ -215,11 +227,13 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
   let answerBytes = 0;
   let answerTruncated = false;
   let bufferedMessagesTruncated = false;
-  let latestResultMessage: string | null = null;
   let streamedBytes = 0;
-  let category: string | null = null;
-  let rateLimitResetsAt: number | null = null;
-  let resultFields: { isError: boolean; subtype: string | null; apiErrorStatus: number | null; errors: string[] } | null = null;
+  // What the events of the current turn say about a failure, before its `result`.
+  let evidence: Pick<ClaudeFailureEvidence, 'category' | 'rateLimitResetsAt'> = {};
+  // The first failure among the results of the client's own messages.
+  let failure: ExecutionError | undefined;
+  // The CLI works on an added message after a result: what was answered before stays apart.
+  let furtherTurn = false;
   // `stop_reason` of the result event (Claude Code stream-json), e.g. `end_turn` or `max_tokens`.
   let stopReason: string | null = null;
   let countedResults = 0;
@@ -282,8 +296,10 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
   }
   function acceptSystem(event: Record<string, unknown>) {
     const subtype = typeof event.subtype === 'string' ? event.subtype : '';
-    if (subtype === 'init') acceptInit(event);
-    else if (subtype === 'status') {
+    if (subtype === 'init') {
+      acceptInit(event);
+      options.messages?.turnStarted(strings(event.capabilities));
+    } else if (subtype === 'status') {
       if (event.status === 'requesting') emit({ type: 'status', message: 'Requesting model response...' });
     } else if (subtype === 'api_retry') {
       emit({
@@ -351,7 +367,7 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
     if (!message || !Array.isArray(message.content) || !validEventIdentifier(message.id))
       fail('PROTOCOL_ERROR', 'Invalid Claude Code assistant event.');
     const id = message.id as string;
-    if (typeof event.error === 'string') category = event.error;
+    if (typeof event.error === 'string') evidence.category = event.error;
     // API error notices are diagnostics carried in the result, not model answers.
     const publicText = event.is_api_error_message !== true;
     for (const value of message.content) {
@@ -399,6 +415,15 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
   }
   function acceptUser(event: Record<string, unknown>) {
     ensureInitialized();
+    if (event.isReplay === true) {
+      if (typeof event.uuid !== 'string') return;
+      if (terminal && options.messages?.hasUnanswered([event.uuid])) {
+        furtherTurn = true;
+        latestMessageId = null;
+      }
+      options.messages?.replayed(event.uuid);
+      return;
+    }
     const message = record(event.message);
     if (!message || !Array.isArray(message.content)) return;
     for (const value of message.content) {
@@ -486,6 +511,12 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
       }
     }
   }
+  /** Classifies a failed `result` at once and drops the evidence of its turn, which says nothing about the next one. */
+  function settleTurn(isError: boolean, result: ClaudeFailureEvidence): ExecutionError | undefined {
+    const settled = isError ? classifyClaudeFailure({ ...evidence, ...result }) : undefined;
+    evidence = {};
+    return settled;
+  }
   function acceptResult(event: Record<string, unknown>) {
     const origin = record(event.origin);
     if (origin && origin.kind !== 'task-notification') {
@@ -499,13 +530,14 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
       clearPendingBuffer();
       calls.clear();
       streamedBytes = 0;
-      category = null;
-      rateLimitResetsAt = null;
+      evidence = {};
       const summary = (runId && summaries.get(runId)) || taskText(event.result) || runId || 'unnamed task';
       emit({ type: 'warning', message: redactDiagnostic(`Skipped notification result from an earlier background task: ${summary}`, 512) });
       return;
     }
-    if (!origin && terminal) fail('PROTOCOL_ERROR', 'Claude Code emitted a second result event.');
+    const listed = strings(event.user_message_uuids);
+    if (!origin && terminal && !options.messages?.hasUnanswered(listed))
+      fail('PROTOCOL_ERROR', 'Claude Code emitted a second result event.');
     if (typeof event.session_id === 'string' && event.session_id.toLowerCase() !== options.expectedSessionId.toLowerCase()) {
       fail('PROTOCOL_ERROR', 'Claude Code result reported an unexpected session ID.');
     }
@@ -539,7 +571,7 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
       fail('SANDBOX_UNAVAILABLE', 'Claude Code completed successfully without its initialization.');
     }
     const resultMessage = typeof event.result === 'string' ? event.result : null;
-    const errors = Array.isArray(event.errors) ? event.errors.filter((entry): entry is string => typeof entry === 'string') : [];
+    const errors = strings(event.errors);
     const subtype = typeof event.subtype === 'string' ? event.subtype : null;
     const apiErrorStatus = typeof event.api_error_status === 'number' ? event.api_error_status : null;
     const reported = parseResultUsage(event.usage);
@@ -547,6 +579,7 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
     usage = countedResults === 0 ? counted : sumUsage([usage, counted]);
     countedResults += 1;
     calls.clear();
+    const turnFailure = settleTurn(isError, { apiErrorStatus, subtype, errors, message: resultMessage });
     if (origin) {
       const taskId = runId ? runTaskIds.get(runId) : undefined;
       if (runId) runTaskIds.delete(runId);
@@ -555,27 +588,23 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
         const first = pendingTaskTurns.values().next().value;
         if (first !== undefined) pendingTaskTurns.delete(first);
       }
-      if (isError) {
+      if (turnFailure) {
         const taskName = (runId && summaries.get(runId)) || runId || 'unnamed task';
-        const failure = classifyClaudeFailure({ category, apiErrorStatus, subtype, errors, message: resultMessage, rateLimitResetsAt });
-        category = null;
-        rateLimitResetsAt = null;
         emit({
           type: 'warning',
-          message: redactDiagnostic(`Background task notification failed (${taskName}): ${failure.message}`, 512),
+          message: redactDiagnostic(`Background task notification failed (${taskName}): ${turnFailure.message}`, 512),
         });
       } else {
-        category = null;
         if (resultMessage !== null) appendAnswerPart(resultMessage);
         if (typeof event.stop_reason === 'string' && stopReason !== 'max_tokens') stopReason = event.stop_reason;
       }
     } else {
-      if (!isError) category = null;
-      resultFields = { isError, subtype, apiErrorStatus, errors };
-      latestResultMessage = resultMessage;
-      if (resultMessage !== null) appendAnswerPart(resultMessage);
-      stopReason = typeof event.stop_reason === 'string' ? event.stop_reason : null;
+      failure ??= turnFailure;
+      if (resultMessage !== null && !isError) appendAnswerPart(resultMessage);
+      if (stopReason !== 'max_tokens') stopReason = typeof event.stop_reason === 'string' ? event.stop_reason : null;
     }
+    if (!isError) furtherTurn = false;
+    options.messages?.turnEnded(listed);
     const denials = Array.isArray(event.permission_denials)
       ? event.permission_denials.map(entry => record(entry)?.tool_name).filter(validEventIdentifier)
       : [];
@@ -604,10 +633,11 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
     else if (event.type === 'result') acceptResult(event);
     else if (event.type === 'rate_limit_event') {
       const info = record(event.rate_limit_info);
-      if (info?.status === 'rejected' && typeof info.resetsAt === 'number') rateLimitResetsAt = info.resetsAt;
+      if (info?.status === 'rejected' && typeof info.resetsAt === 'number') evidence.rateLimitResetsAt = info.resetsAt;
     } else if (event.type === 'control_response') {
       // Acknowledges an interrupt; the turn still ends with its own `result`.
       const response = record(event.response);
+      options.messages?.dropped(strings(record(response?.response)?.cancelled));
       if (response?.subtype !== 'success') warnOnce('control_response', 'Claude Code rejected an interrupt request.');
     } else if (!KNOWN_TYPES.has(event.type)) warnOnce(event.type, `Ignoring unknown Claude Code event type '${event.type.slice(0, 64)}'.`);
   }
@@ -615,18 +645,9 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
     const output = answerText;
     const pendingTruncated = Boolean(pendingReducer?.isTruncated()) || pendingStreamTruncatedIds.size > 0;
     const truncated = answerTruncated || reducer.isTruncated() || bufferedMessagesTruncated || pendingTruncated;
-    const error: ExecutionError | undefined = resultFields?.isError
-      ? classifyClaudeFailure({
-          category,
-          apiErrorStatus: resultFields.apiErrorStatus,
-          subtype: resultFields.subtype,
-          errors: resultFields.errors,
-          message: latestResultMessage,
-          rateLimitResetsAt,
-        })
-      : truncated
-        ? { code: 'BUFFER_LIMIT', message: 'Claude Code public output exceeded the byte budget.', retryable: false }
-        : undefined;
+    const error: ExecutionError | undefined =
+      failure ??
+      (truncated ? { code: 'BUFFER_LIMIT', message: 'Claude Code public output exceeded the byte budget.', retryable: false } : undefined);
     const hasPendingText =
       [...pendingStreamed.values()].some(text => text.trim().length > 0) || (pendingReducer?.getMessageMap().size ?? 0) > 0;
     const unreported = callUsage();
@@ -639,7 +660,7 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
       truncated,
       lengthLimited: stopReason === null ? undefined : stopReason === 'max_tokens',
       error,
-      output: resultFields?.isError || !sessionId ? '' : output,
+      output: sessionId ? output : '',
       hasAssistantMessage: reducer.getMessageMap().size > 0 || streamingText.trim().length > 0 || hasPendingText,
     };
   }
@@ -649,7 +670,12 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
    * bounded by the public byte budget. Empty when there is neither text nor a running task.
    */
   function partialProgress(): string {
-    const completed = latestMessageId === null ? answerText : (reducer.getMessageMap().get(latestMessageId) ?? answerText);
+    if (!furtherTurn) return partialText(answerText);
+    // The answer before the added message is complete, so only what follows it is partial.
+    return truncateToByteLength([answerText, partialText('')].filter(Boolean).join('\n\n'), reducer.maxTotalBytes);
+  }
+  function partialText(answered: string): string {
+    const completed = latestMessageId === null ? answered : (reducer.getMessageMap().get(latestMessageId) ?? answered);
     const latest = streamingText.trim() ? streamingText : completed;
     let text = latest.trim() ? latest : '';
     let notice = PARTIAL_PROGRESS_NOTICE;

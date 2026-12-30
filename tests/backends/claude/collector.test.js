@@ -546,3 +546,233 @@ test('Claude collector drops usage when any counted result omits it and bounds c
   assert.equal(resumedTruncated.snapshot().truncated, true, 'pending truncation survives flush on prompt result');
   assert.equal(resumedTruncated.snapshot().error?.code, 'BUFFER_LIMIT');
 });
+
+/** What the collector reports about messages, with `expected` of them still without a result. */
+function followed(expected) {
+  const calls = [];
+  const note = name => value => calls.push([name, value]);
+  const messages = {
+    turnStarted: capabilities => calls.push(['started', capabilities.includes('interrupt_cancel_queued_v1')]),
+    replayed: note('replayed'),
+    turnEnded(answered) {
+      calls.push(['ended', answered]);
+      expected = expected.filter(uuid => !answered.includes(uuid));
+    },
+    dropped(uuids) {
+      calls.push(['dropped', uuids]);
+      expected = expected.filter(uuid => !uuids.includes(uuid));
+    },
+    hasUnanswered: uuids => uuids.some(uuid => expected.includes(uuid)),
+  };
+  return { calls, messages };
+}
+const { PARTIAL_PROGRESS_NOTICE } = require('../../../src/backends/claude/collector.ts');
+const uuidOf = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const HOST_TOOLS = ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash', 'WebFetch', 'WebSearch'];
+const messageUuid = events =>
+  events
+    .filter(event => event.command_uuid)
+    .map(event => event.command_uuid)
+    .find(uuid => uuid !== uuidOf(1));
+
+test('#330: a recorded turn that took a message in a tool call repeats it and ends with one result', () => {
+  const events = recording('steered-tool');
+  const added = messageUuid(events);
+  const { calls, messages } = followed([added]);
+  const { snapshot, seen } = collect(events, { allowedTools: HOST_TOOLS, messages });
+  assert.equal(snapshot.error, undefined);
+  assert.equal(snapshot.output, 'ANSWER WITH MESSAGE');
+  assert.deepEqual(calls, [
+    ['started', true],
+    ['replayed', uuidOf(1)],
+    ['replayed', added],
+    ['ended', [uuidOf(1), added]],
+  ]);
+  assert.deepEqual(
+    seen.filter(event => event.type === 'warning'),
+    [],
+  );
+});
+
+test('#330: a recorded second result of an added message joins answers and usage; without a message it is refused', () => {
+  const events = recording('steered-late');
+  const added = messageUuid(events);
+  const { calls, messages } = followed([added]);
+  const { snapshot, seen } = collect(events, { allowedTools: HOST_TOOLS, messages });
+  assert.equal(snapshot.error, undefined);
+  assert.equal(snapshot.output, 'FIRST ANSWER\n\nSECOND ANSWER');
+  assert.equal(snapshot.usage.outputTokens, 161 + 6);
+  assert.equal(snapshot.usage.inputTokens, 2 + 9143 + 4 + 176 + 9142);
+  assert.deepEqual(
+    calls.filter(([name]) => name === 'ended'),
+    [
+      ['ended', [uuidOf(1)]],
+      ['ended', [added]],
+    ],
+  );
+  assert.deepEqual(
+    seen.filter(event => event.type === 'warning'),
+    [],
+  );
+  assert.throws(() => collect(events, { allowedTools: HOST_TOOLS }), { code: 'PROTOCOL_ERROR' });
+  assert.throws(
+    () =>
+      collect([...events, events.findLast(event => event.type === 'result')], {
+        allowedTools: HOST_TOOLS,
+        messages: followed([added]).messages,
+      }),
+    {
+      code: 'PROTOCOL_ERROR',
+    },
+  );
+});
+
+test('#330: a recorded interrupt with cancel_queued drops the waiting message', () => {
+  const events = recording('steered-interrupt');
+  const [dropped] = events.find(event => event.type === 'control_response').response.response.cancelled;
+  const { calls, messages } = followed([dropped]);
+  const { snapshot } = collect(events, { allowedTools: HOST_TOOLS, messages });
+  assert.ok(snapshot.error);
+  assert.ok(calls.some(([name, uuids]) => name === 'dropped' && uuids.includes(dropped)));
+  assert.ok(!calls.some(([name, uuid]) => name === 'replayed' && uuid === dropped));
+  assert.equal(messages.hasUnanswered([dropped]), false);
+});
+
+test('#330: the first failure stays, and the answer before an interrupted message is not marked partial', () => {
+  const events = recording('steered-late');
+  const added = messageUuid(events);
+  const first = events.findIndex(event => event.type === 'result');
+  const failed = events.map((event, at) =>
+    at === first ? { ...event, is_error: true, api_error_status: 400, result: 'API Error: 400' } : event,
+  );
+  const { snapshot } = collect(failed, { allowedTools: HOST_TOOLS, messages: followed([added]).messages });
+  assert.ok(snapshot.error);
+  assert.equal(snapshot.output, 'SECOND ANSWER');
+
+  const collector = createClaudeStreamCollector({
+    expectedSessionId: SESSION,
+    allowedTools: HOST_TOOLS,
+    messages: followed([added]).messages,
+  });
+  const start = events.findLastIndex(event => event.event?.type === 'message_start');
+  for (const event of events.slice(0, start + 1)) collector.line(JSON.stringify(event));
+  assert.equal(collector.partialProgress(), 'FIRST ANSWER');
+  collector.line(
+    JSON.stringify({
+      type: 'stream_event',
+      session_id: SESSION,
+      parent_tool_use_id: null,
+      event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'SEC' } },
+    }),
+  );
+  assert.equal(collector.partialProgress(), `FIRST ANSWER\n\n${PARTIAL_PROGRESS_NOTICE}\n\nSEC`);
+});
+
+test('#330: a result that lists no waiting message is refused while one waits, and adds neither text nor usage', () => {
+  const events = recording('steered-late');
+  const added = messageUuid(events);
+  const first = events.findIndex(event => event.type === 'result');
+  const init = events.findIndex((event, at) => at > first && event.subtype === 'init');
+  const { user_message_uuids: _, ...unlisted } = events[first];
+  // At once, and after an `init`, which also starts a notification turn.
+  for (const end of [first, init])
+    for (const extra of [events[first], unlisted]) {
+      const { calls, messages } = followed([added]);
+      const collector = createClaudeStreamCollector({ expectedSessionId: SESSION, allowedTools: HOST_TOOLS, messages });
+      for (const event of events.slice(0, end + 1)) collector.line(JSON.stringify(event));
+      const before = collector.snapshot();
+      assert.throws(() => collector.line(JSON.stringify(extra)), { code: 'PROTOCOL_ERROR' });
+      assert.equal(collector.snapshot().output, 'FIRST ANSWER');
+      assert.deepEqual(collector.snapshot().usage, before.usage);
+      assert.equal(calls.filter(([name]) => name === 'ended').length, 1);
+    }
+});
+
+test('#330: a notification turn between a result and the turn of a waiting message changes neither', () => {
+  const events = recording('steered-late');
+  const added = messageUuid(events);
+  const first = events.findIndex(event => event.type === 'result');
+  const init = events.find(event => event.subtype === 'init');
+  const notification = { ...events[first], result: 'NOTIFIED', origin: { kind: 'task-notification' }, user_message_uuids: [] };
+  const { messages } = followed([added]);
+  const { snapshot } = collect([...events.slice(0, first + 1), init, notification, ...events.slice(first + 1)], {
+    allowedTools: HOST_TOOLS,
+    messages,
+  });
+  assert.equal(snapshot.error, undefined);
+  assert.equal(snapshot.output, 'FIRST ANSWER\n\nNOTIFIED\n\nSECOND ANSWER');
+});
+
+const LIMIT_RESET = 1791242400;
+const RESET_TEXT = new Date(LIMIT_RESET * 1000).toISOString();
+const rejectedLimit = { type: 'rate_limit_event', session_id: SESSION, rate_limit_info: { status: 'rejected', resetsAt: LIMIT_RESET } };
+const errorNotice = (id, error) => ({
+  type: 'assistant',
+  session_id: SESSION,
+  error,
+  is_api_error_message: true,
+  message: { id, role: 'assistant', content: [{ type: 'text', text: 'API error notice' }] },
+});
+/** The recorded two turns, with `evidence` just before each result and `change` applied to that result. */
+function twoTurns([first, second]) {
+  const events = recording('steered-late');
+  const { messages } = followed([messageUuid(events)]);
+  const turns = [first, second];
+  const changed = events.flatMap(event => {
+    if (event.type !== 'result') return [event];
+    const { evidence = [], change = {} } = turns.shift();
+    return [...evidence, { ...event, ...change }];
+  });
+  return collect(changed, { allowedTools: HOST_TOOLS, messages });
+}
+const LIMITED = { is_error: true, api_error_status: 429, result: 'Usage limit reached' };
+
+test('#330: a 429 result keeps its code and reset time when the next turn reports another category and succeeds', () => {
+  const { snapshot } = twoTurns([
+    { evidence: [rejectedLimit], change: LIMITED },
+    { evidence: [errorNotice('msg_second_error', 'invalid_request')] },
+  ]);
+  assert.equal(snapshot.error.code, 'RATE_LIMITED');
+  assert.equal(snapshot.error.retryable, true);
+  assert.equal(snapshot.error.resetsAt, RESET_TEXT);
+  assert.match(snapshot.error.message, /^Usage limit reached/);
+  assert.equal(snapshot.output, 'SECOND ANSWER');
+});
+
+test('#330: the first of two failed results is reported from its own evidence', () => {
+  const { snapshot } = twoTurns([
+    { evidence: [rejectedLimit], change: LIMITED },
+    {
+      evidence: [errorNotice('msg_second_error', 'invalid_request')],
+      change: { is_error: true, api_error_status: 400, result: 'Second failure' },
+    },
+  ]);
+  assert.equal(snapshot.error.code, 'RATE_LIMITED');
+  assert.equal(snapshot.error.resetsAt, RESET_TEXT);
+  assert.match(snapshot.error.message, /^Usage limit reached/);
+});
+
+test('#330: a limit event of a turn that succeeded gives no reset time to a later failure', () => {
+  const { snapshot } = twoTurns([{ evidence: [rejectedLimit] }, { change: LIMITED }]);
+  assert.equal(snapshot.error.code, 'RATE_LIMITED');
+  assert.equal(snapshot.error.resetsAt, undefined);
+  assert.equal(snapshot.error.message, 'Usage limit reached');
+});
+
+test('#330: a failed result and a failed notification after it are each classified from their own turn', () => {
+  const events = recording('success-partial');
+  const failedPrompt = [
+    ...events.slice(0, -1),
+    rejectedLimit,
+    errorNotice('msg_limited', 'rate_limit'),
+    { ...events.at(-1), is_error: true, result: 'Usage limit reached' },
+  ];
+  const turn = notificationTurn('run-1', 'Notification failed');
+  const failedTurn = [...turn.slice(0, -1), { ...turn.at(-1), is_error: true }];
+  const { snapshot, seen } = collect([...failedPrompt, ...failedTurn]);
+  const warnings = seen.filter(event => event.type === 'warning').map(event => event.message);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Notification failed$/, 'the reset time of the prompt result is not its evidence');
+  assert.equal(snapshot.error.code, 'RATE_LIMITED');
+  assert.equal(snapshot.error.resetsAt, RESET_TEXT);
+});

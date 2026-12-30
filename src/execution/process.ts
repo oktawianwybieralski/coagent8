@@ -398,6 +398,8 @@ export interface StdinSession {
   start(channel: StdinChannel, input: string): void;
   /** Asks the CLI to end its current turn. Called at most once per run. */
   interrupt(channel: StdinChannel): void;
+  /** Whether the CLI may start or go on with a turn although stdin is closed; a stop then waits for nothing. */
+  hasPendingTurn?(): boolean;
 }
 
 /**
@@ -490,7 +492,8 @@ export function abortOutcome(signal: AbortSignal | null | undefined, cancelled: 
  * Without a session, stdin receives `stdinInput` and is closed, and a stop forces
  * termination immediately. With a session, a stop first calls `session.interrupt` and
  * keeps delivering output so the session can observe the terminal event; the root is
- * stopped only when it has not exited within `interruptGraceMs`.
+ * stopped only when it has not exited within `interruptGraceMs`, or at once when stdin is
+ * closed and the session reports a pending turn.
  */
 export function runCommand(command: string, args: string[], options: RunCommandOptions = {}): Promise<RunCommandResult> {
   if (shuttingDown) return Promise.resolve(refusal('ABORTED', 'Server shutdown has stopped subprocess admission.'));
@@ -600,8 +603,12 @@ export function runCommand(command: string, args: string[], options: RunCommandO
         return;
       }
       graceTimer = setTimeout(forceStop, grace);
-      // A session that already closed stdin is ending its CLI; it only needs the grace period.
-      if (stdinClosed) return;
+      // A session that already closed stdin is ending its CLI, which only needs the grace period, unless
+      // it still has a turn to run: no interrupt reaches that one.
+      if (stdinClosed) {
+        if (session.hasPendingTurn?.()) forceStop();
+        return;
+      }
       try {
         session.interrupt(channel);
       } catch {
