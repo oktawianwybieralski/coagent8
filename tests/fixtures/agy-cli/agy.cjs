@@ -720,12 +720,25 @@ function run() {
     return;
   }
 
+  // `acceptance`: a review request gets a READY envelope, as the Claude and Codex fixtures give one.
+  const notRunByReviewer = prompt.includes('CHECKS: not run by the reviewer');
+  const review =
+    mode === 'acceptance' && (notRunByReviewer || prompt.includes('CHECKS: typecheck=<PASS|FAIL|NOT_RUN>'))
+      ? [
+          'REVIEW: 1',
+          'COVERAGE: COMPLETE',
+          'VERDICT: READY',
+          'Reviewed: fixture review of the diff.',
+          notRunByReviewer ? 'CHECKS: not run by the reviewer' : 'CHECKS: typecheck=NOT_RUN; tests=NOT_RUN',
+          'END_REVIEW',
+        ].join('\n')
+      : null;
   send({
     event: 'result',
     result: {
       ...(sid ? { conversation_id: sid } : {}),
       status: 'SUCCESS',
-      response: 'Final **Markdown**\n```js\nconst value = 42;\n```',
+      response: review ?? 'Final **Markdown**\n```js\nconst value = 42;\n```',
       duration_seconds: 1.2,
       num_turns: 1,
       usage: { input_tokens: 5, output_tokens: 9, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 14 },
