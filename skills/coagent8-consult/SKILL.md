@@ -30,7 +30,8 @@ the conversation.
    async consult, also one that stopped at a rate limit, goes on with `session`
    (`action: "send"`, its `task_handle` and a short `message`) while its record holds
    the `task`; otherwise the refusal says what to call. The same `send` reaches a
-   running async consult: Codex takes the message in its turn, the others as the next turn.
+   running async consult: Codex and Claude Code take the message in the running
+   turn when they can, otherwise it runs as the next turn.
 5. **Waiting.** `consult` runs in the background: it returns `task_handle`,
    `session_handle`, `budget`, `wakeup` and `wait_argv` once the turn starts
    (default 60 minutes / cap 4 hours `timeout_ms`, configurable under `limits` in

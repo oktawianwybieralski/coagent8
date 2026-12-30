@@ -56,8 +56,8 @@ the user's authority; the delegated agent never does.
    instructions while the task runs, or to resume an ended task (including
    `rate_limited`), call `session` with `action: "send"`, the `task_handle` and
    a short `message`: on a running task in this server the message joins the
-   running turn (Codex) or runs as the next turn in the same session, while the
-   same wait continues; on an ended
+   running turn (Codex, Claude Code) or runs as the next turn in the same
+   session, while the same wait continues; on an ended
    task it keeps the original scope, checks, loop, model, effort and root
    without restating the task, and seeds a fresh session if the earlier one
    cannot be continued. (You can also pass `session_handle` to `delegate` directly; a

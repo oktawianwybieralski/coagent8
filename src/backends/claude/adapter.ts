@@ -14,6 +14,7 @@ import { trackLaunch, type Launch } from '../launch.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 import { createClaudeStreamCollector } from './collector.js';
+import { createClaudeSteering } from './steering.js';
 import { parseClaudeUsage } from './usage.js';
 import {
   DEFAULT_PROBE_TIMEOUT_MS,
@@ -496,6 +497,8 @@ export async function listModels(probe?: AdapterProbeResult, context?: BackendRe
  * waits within the turn's deadline and returns the latest result once the CLI exits. A
  * turn that times out or is cancelled returns its latest public text marked as partial
  * progress together with any background tasks still running (#231).
+ * With `onSteerable` the turn also takes messages ({@link createClaudeSteering}); the turn the CLI
+ * starts for one that came too late for this turn is part of the same result.
  */
 export async function executeClaude(prompt: string, options: ExecutionOptions = {}): Promise<TerminalExecutionResult> {
   return trackLaunch(launch => runClaudeTurn(prompt, options, launch));
@@ -583,31 +586,43 @@ async function runClaudeTurn(prompt: string, options: ExecutionOptions, launch: 
       message: redactDiagnostic(`Ignoring unsupported Claude reasoning effort '${effort.slice(0, 32)}'.`),
     });
   args.push(resumeId ? '--resume' : '--session-id', sessionId);
+  let channel: StdinChannel | undefined;
+  const closeWhenDone = () => {
+    if (collector.canCloseStdin() && !steering?.isWaiting()) channel?.close();
+  };
+  // Only then, since the CLI repeats the whole prompt too, as one line of its stream.
+  const steering = options.onSteerable ? createClaudeSteering({ onSteerable: options.onSteerable, onIdle: closeWhenDone }) : undefined;
+  if (steering) args.push('--replay-user-messages');
   const collector = createClaudeStreamCollector({
     expectedSessionId: sessionId,
     allowedTools: tools,
     resumed: Boolean(resumeId),
     onEvent: options.onEvent,
+    messages: steering?.events,
   });
-  let channel: StdinChannel | undefined;
   const session: StdinSession = {
     start(opened, input) {
       channel = opened;
-      opened.send({ type: 'user', message: { role: 'user', content: input } });
+      steering?.open(opened);
+      opened.send({ type: 'user', ...(steering ? { uuid: steering.promptUuid } : {}), message: { role: 'user', content: input } });
     },
     // Claude answers with a `control_response` and ends the turn with an error `result`.
     interrupt(opened) {
-      opened.send({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'interrupt' } });
+      steering?.interrupt();
+      // Without `cancel_queued` the CLI would go on with a waiting message after the interrupt.
+      const request = { subtype: 'interrupt', ...(steering ? { cancel_queued: true } : {}) };
+      opened.send({ type: 'control_request', request_id: randomUUID(), request });
     },
+    hasPendingTurn: () => Boolean(steering?.hasPendingTurn()),
   };
-  // stdin is closed only once the prompt result and every pending task-notification turn
-  // have completed with no tasks still running: Claude 2.1.289 did not exit on EOF mid-turn,
-  // and keeping stdin open through notification turns lets cancellation/deadlines interrupt them.
+  // stdin is closed only once the prompt result and every pending task-notification turn have
+  // completed with no tasks still running and no added message waiting for its turn: Claude 2.1.289
+  // did not exit on EOF mid-turn, and an open stdin lets cancellation/deadlines interrupt those turns.
   const onStdoutLine = (line: string) => {
     try {
       collector.line(line);
     } finally {
-      if (collector.canCloseStdin()) channel?.close();
+      closeWhenDone();
     }
   };
   let result: Awaited<ReturnType<typeof runCommand>>;
@@ -629,6 +644,7 @@ async function runClaudeTurn(prompt: string, options: ExecutionOptions, launch: 
       }),
     );
   } finally {
+    steering?.end();
     for (const artifact of turnArtifacts) {
       fs.rmSync(artifact, { force: true });
     }
