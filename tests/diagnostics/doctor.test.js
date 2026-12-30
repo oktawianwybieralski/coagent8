@@ -1199,6 +1199,60 @@ test('#254/#263: runDoctor reports not_responding within budget when fixture CLI
   }
 });
 
+for (const [mode, what] of [
+  ['hang-config', 'never answers'],
+  ['exit-config', 'ends the process'],
+]) {
+  test(`doctor reports the Codex web search as unknown when config/read ${what} (#227)`, async t => {
+    const { formatDoctorSummary } = require('../../src/diagnostics/doctor.ts');
+    const { createExecutionBudget } = require('../../src/execution/runtime/budget.ts');
+    const saved = { mode: process.env.CODEX_FIXTURE_MODE, pid: process.env.CODEX_FIXTURE_CONFIG_PID };
+    const pidFile = path.join(tempDir, `${mode}.pid`);
+    t.after(() => {
+      for (const [name, value] of [
+        ['CODEX_FIXTURE_MODE', saved.mode],
+        ['CODEX_FIXTURE_CONFIG_PID', saved.pid],
+      ]) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    });
+    await saveConfig({ defaultBackend: null, routing: { strategy: 'fixed', allowedBackends: ['codex'] }, backends: { codex: {} } });
+    process.env.CODEX_FIXTURE_MODE = mode;
+    process.env.CODEX_FIXTURE_CONFIG_PID = pidFile;
+    // Far more than the read's own limit: only that limit lets a silent server be reported in time.
+    const budget = createExecutionBudget({ totalBudgetMs: 45_000 });
+    const started = Date.now();
+    try {
+      const report = await runDoctor({ backend: 'codex', quota: false, budget });
+      assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`);
+      assert.equal(report.codexWebSearch, undefined);
+      assert.ok(report.backends.codex.models.length, 'the rest of the report is there');
+      assert.match(formatDoctorSummary(report), /web search \(unless web_search is disabled in the Codex configuration\)/);
+      if (mode === 'hang-config') {
+        const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+        assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'no process is left');
+      }
+    } finally {
+      budget.dispose();
+    }
+  });
+}
+
+test('a cancel by the caller during the Codex web search read ends doctor (#227)', async t => {
+  const saved = adapterRegistry.codex.webSearchSetting;
+  t.after(() => {
+    adapterRegistry.codex.webSearchSetting = saved;
+  });
+  await saveConfig({ defaultBackend: null, routing: { strategy: 'fixed', allowedBackends: ['codex'] }, backends: { codex: {} } });
+  const controller = new AbortController();
+  adapterRegistry.codex.webSearchSetting = async () => {
+    controller.abort();
+    throw new Error('read cancelled');
+  };
+  await assert.rejects(runDoctor({ backend: 'codex', quota: false, signal: controller.signal }));
+});
+
 test('#295: doctor reports running runtime build (version and 8-char bundle digest) in report, summary, and MCP tool', async t => {
   const { createHash } = require('node:crypto');
   const { formatDoctorSummary } = require('../../src/diagnostics/doctor.ts');

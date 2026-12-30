@@ -722,6 +722,7 @@ test('the reason of a failed tool is stored bounded and redacted; a record witho
     success: false,
     reason: `\u001b[31mbad ${key.slice(0, 10)}\u001b[0m${key.slice(10)}\nprivate-second-line`,
   });
+  writer.accept({ type: 'tool_finished', toolId: 'blank', name: 'mcpToolCall', success: false, reason: '\nprivate-second-line' });
   writer.accept({ type: 'tool_finished', toolId: 'long', name: 'mcpToolCall', success: false, reason: 'word '.repeat(5000) });
   writer.accept({ type: 'tool_finished', toolId: 'ok', name: 'mcpToolCall', success: true, reason: 'private-on-success' });
   assert.throws(
@@ -732,6 +733,7 @@ test('the reason of a failed tool is stored bounded and redacted; a record witho
   const { events } = await sessionHistory(sess.sessionHandle, tempDir, undefined, 100);
   const byId = Object.fromEntries(events.map(e => [e.toolId, e]));
   assert.equal('reason' in byId.old, false);
+  assert.equal('reason' in byId.blank, false);
   assert.equal(byId.split.reason, 'bad sk-***[REDACTED]***');
   assert.ok(Buffer.byteLength(byId.long.reason) <= 300);
   assert.equal('reason' in byId.ok, false);

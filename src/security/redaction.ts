@@ -221,22 +221,25 @@ const TOOL_REASON_SCAN_CHARS = 16 * 1024;
 /**
  * The reason of a failed tool call as events and the history keep it (#227): the first line of
  * what the CLI reports, redacted, at most 300 bytes.
- * @remarks Only the first line, because what follows can be the output of the tool. Terminal
- * sequences are removed before the redaction, so they cannot split a credential (#526).
+ * @remarks Only the first line, because what follows can be the output of the tool; a blank first
+ * line therefore gives no reason. Terminal sequences are removed before the redaction, so they
+ * cannot split a credential (#526).
  * @param value - Text the CLI reports for the failure; anything but a string gives no reason.
- * @returns The reason, or undefined when there is no text.
+ * @returns The reason, or undefined when the first line has no text.
  */
 export function toolFailureReason(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   let line = stripTerminalSequences(value)
     .replace(/[\x80-\x9f]/g, '')
-    .split(/[\r\n\u2028\u2029]+/)
-    .map(part => part.replace(/\s+/g, ' ').trim())
-    .find(Boolean);
+    .split(/[\r\n\u2028\u2029]/, 1)[0]
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!line) return undefined;
   // A cut inside a word could leave the start of a credential, which no rule recognizes.
   if (line.length > TOOL_REASON_SCAN_CHARS) line = line.slice(0, Math.max(0, line.lastIndexOf(' ', TOOL_REASON_SCAN_CHARS)));
-  return redactDiagnostic(line, TOOL_REASON_MAX_BYTES) || undefined;
+  // A redaction can put a block of several lines in place of one, so the bound comes after it is one line again.
+  const redacted = redactDiagnostic(line, Number.MAX_SAFE_INTEGER).replace(/\s+/g, ' ').trim();
+  return truncateToByteLength(redacted, TOOL_REASON_MAX_BYTES) || undefined;
 }
 
 /**

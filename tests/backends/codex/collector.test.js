@@ -248,6 +248,13 @@ test('each Codex tool item type is decided by the fields it has (#227)', () => {
   assert.deepEqual(finished({ type: 'someNewItem', status: 'failed' }), []);
 });
 
+test('an error with a blank first line gives the status of the Codex tool, not the line after it (#227)', () => {
+  for (const message of ['\nprivate command output', ' \r\nprivate command output']) {
+    const [event] = finished({ type: 'mcpToolCall', status: 'failed', error: { message } });
+    assert.equal(event.reason, 'status failed', JSON.stringify(message));
+  }
+});
+
 test('the reason of a failed Codex tool is one bounded, redacted line, also for a split credential (#227, #526)', () => {
   const key = `sk-${'a1B2'.repeat(8)}`;
   const split = `${key.slice(0, 10)}\u001b[0m${key.slice(10)}`;

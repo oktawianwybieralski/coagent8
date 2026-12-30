@@ -796,4 +796,8 @@ test('Claude collector keeps one bounded, redacted line as the reason of a faile
   assert.equal(blocks.reason, 'denied sk-***[REDACTED]***');
   assert.ok(Buffer.byteLength(failed('word '.repeat(5000)).reason) <= 300);
   assert.equal(failed('').reason, undefined);
+  assert.equal(failed('\nprivate-output').reason, undefined);
+  assert.equal(failed('<tool_use_error>\nprivate-output</tool_use_error>').reason, undefined);
+  const texts = ['', 'private-output'].map(text => ({ type: 'text', text }));
+  assert.equal(failed(texts).reason, undefined);
 });

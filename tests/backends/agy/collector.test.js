@@ -32,6 +32,7 @@ test('agy collector keeps what a failed step says as one bounded, redacted line 
   );
   assert.ok(Buffer.byteLength(failed('word '.repeat(5000)).reason) <= 300);
   assert.equal(failed(undefined).reason, 'step state ERROR');
+  assert.equal(failed('\nprivate command output').reason, 'step state ERROR');
   assert.equal(collect(step('ACTIVE'), step('DONE'))[0].reason, undefined);
 });
 
@@ -52,4 +53,5 @@ test('agy collector keeps the reason of a failed tool_result of the earlier prot
   const failed = extra => collect(use, { type: 'tool_result', tool_id: 't1', status: 'error', ...extra })[0].reason;
   assert.equal(failed({ error: { message: 'file not found' } }), 'file not found');
   assert.equal(failed({}), 'status error');
+  assert.equal(failed({ error: '\nprivate command output' }), 'status error');
 });

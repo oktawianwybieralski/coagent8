@@ -152,6 +152,19 @@ async function readDoctorProjects(
   return { projects, errors };
 }
 
+/**
+ * The Codex web search setting, or undefined (reported as unknown) when it cannot be read: it only
+ * words one line, so its failure must not lose the report. A cancel by the caller is passed on.
+ */
+async function readDoctorWebSearch(context: BackendReadContext, cancelled: () => boolean): Promise<WebSearchSetting | undefined> {
+  try {
+    return await adapterRegistry.codex.webSearchSetting?.(context);
+  } catch (err) {
+    if (cancelled()) throw err;
+    return undefined;
+  }
+}
+
 /** Formats configured turn timeout and event-stream line limits for doctor recommendations (`#246`, `#341`). */
 function formatLimitsNote(limits: ExecutionLimits): string {
   const eventLine = limits.maxEventLineMiB === null ? 'off' : `${limits.maxEventLineMiB} MiB`;
@@ -381,7 +394,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         ),
         Promise.all(selected.map(id => (probes[id]!.installed ? adapterRegistry[id].inheritedTools?.(readContext) : undefined))),
         readDoctorProjects(config, readContext),
-        selected.includes('codex') && probes.codex!.installed ? adapterRegistry.codex.webSearchSetting?.(readContext) : undefined,
+        selected.includes('codex') && probes.codex!.installed
+          ? readDoctorWebSearch(readContext, () => budget.isCallerAborted() || Boolean(options.signal?.aborted))
+          : undefined,
       ]);
       codexWebSearch = web;
       cached = c;

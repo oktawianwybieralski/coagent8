@@ -148,8 +148,9 @@ function parseCallUsage({ start, delta }: CallUsage): TokenUsage | undefined {
  * command the exit code, never the output below it (#227).
  */
 function failureReason(content: unknown): string | undefined {
+  // A blank first text block is a blank first line: the text of a later block is not taken in its place.
   const text = Array.isArray(content)
-    ? content.map(block => record(block)?.text).find((value): value is string => typeof value === 'string' && value.trim() !== '')
+    ? content.map(block => record(block)?.text).find((value): value is string => typeof value === 'string')
     : content;
   return toolFailureReason(typeof text === 'string' ? text.replace(/<\/?tool_use_error>/g, '') : text);
 }

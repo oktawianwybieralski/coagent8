@@ -262,7 +262,7 @@ async function requestOnce<T>(
  * included, sets `web_search = "disabled"`. Nothing else of the `config/read` answer is kept.
  * @param command - The Codex executable.
  * @param context - Optional cancellation and deadline context (`EXEC-001-T08c`).
- * @returns The setting, or undefined when the server does not answer `config/read`.
+ * @returns The setting, or undefined when the server does not answer `config/read` in time.
  */
 export async function readCodexWebSearch(command: string, context?: BackendReadContext): Promise<WebSearchSetting | undefined> {
   const abortSignal = context?.abortSignal ?? context?.budget?.executionSignal;
@@ -276,5 +276,19 @@ export async function readCodexWebSearch(command: string, context?: BackendReadC
     const config = record(record(result)?.config);
     return config ? (config.web_search === 'disabled' ? 'disabled' : 'enabled') : undefined;
   };
-  return requestOnce(command, 'config/read', { cwd: process.cwd() }, parse, abortSignal, context, 'Codex configuration read');
+  // The setting is optional, so a server that does not answer must not use up the caller's budget.
+  const timeoutMs = Math.min(
+    MODEL_LIST_TIMEOUT_MS,
+    context?.timeoutMs ?? MODEL_LIST_TIMEOUT_MS,
+    context?.budget?.remainingExecutionMs() ?? MODEL_LIST_TIMEOUT_MS,
+  );
+  return requestOnce(
+    command,
+    'config/read',
+    { cwd: process.cwd() },
+    parse,
+    abortSignal,
+    { ...context, timeoutMs },
+    'Codex configuration read',
+  );
 }

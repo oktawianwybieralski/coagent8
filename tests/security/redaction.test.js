@@ -517,3 +517,15 @@ test('stripTerminalSequences strips CSI, OSC 52, and control sequences while pre
   assert.ok(!cleaned.includes('\x1b'));
   assert.ok(cleaned.includes('\n\t'));
 });
+
+test('the reason of a failed tool with a private key header is one bounded line with nothing of the key (#227)', () => {
+  const { toolFailureReason } = require('../../src/security/redaction.ts');
+  const header = `-----BEGIN RSA ${'PRIVATE'} KEY-----`;
+  const reason = toolFailureReason(`cannot load ${header} MIIEfixtureKeyBody`);
+  assert.match(reason, /^cannot load .*\*\*\*\[REDACTED\]\*\*\*/);
+  assert.doesNotMatch(reason, /[\r\n]|MIIE|fixtureKeyBody/);
+  assert.equal(toolFailureReason(reason), reason, 'the history redacts it again');
+  const long = toolFailureReason(`${'\u00e9'.repeat(140)} ${header} MIIEfixtureKeyBody`);
+  assert.ok(Buffer.byteLength(long) <= 300, String(Buffer.byteLength(long)));
+  assert.doesNotMatch(long, /[\r\n]|MIIE/);
+});
