@@ -54,7 +54,7 @@ flowchart LR
 | src/security/, src/contracts/ | Answer/diagnostic redaction and shared event/error/result contracts |
 | src/storage/ | File leases, locks of the operating system, atomic writes, bounded file reads and the SQLite database |
 | src/diagnostics/ | Doctor and sanitized issue reports |
-| src/panel/ | The [live panel](#live-panel) of agents: reads stored records, shows them and changes nothing |
+| src/panel/ | The [live panel](#live-panel) of agents: reads stored records and shows them; its only change is a cancel confirmed on its screen |
 | src/integrations/, extensions/vscode/ | Optional registration, backups/rollback, owned runtime and editor UI |
 
 ### Names define responsibility
@@ -1295,13 +1295,15 @@ decision); the module does not detect it, so a warning is up to its callers.
 ## Live panel
 
 `coagent8 top`, and a bare `coagent8` in a terminal, show the agents of the data directories (#243, owner plan
-2026-12-28). `src/panel/` reads the records and shows them. It cannot cancel anything.
+2026-12-28). `src/panel/` reads the records and shows them. Only a cancel that was confirmed on the screen changes
+anything.
 
 **Snapshot.** `PanelSnapshot` (`src/contracts/panel.ts`) has a `version`, raised when a field changes its meaning or
 goes away. It holds the data directories with their warnings, the roots with their tasks as trees, the tasks without a
 readable root and the synchronous turns that run. An entry has its kind and id, data directory, session, role,
 backend, model, effort, state, workspace, times, last progress line, usage and estimated cost; `null` means the
-records do not say, shown as `unavailable`. A root has its running time, limit, grace and calls. Stored texts are
+records do not say, shown as `unavailable`. A root has its running time, limit, grace, calls and the number of its running tasks, also of
+those the view leaves out. Stored texts are
 redacted and lose terminal sequences before they enter the snapshot.
 
 **Reading.** The database is opened as an inspection (read-only, no writer lock, no schema step, no migration), and as
@@ -1348,6 +1350,16 @@ writes one snapshot per line when something other than the passing of time chang
 when stdin closes, so that a program that shows the panel runs one process. `--once` prints one state and ends.
 Without a terminal (or with `TERM=dumb`) and without either option the command ends with exit code 2 and serves no
 MCP. The history of an entry comes from the history reader, 50 events per page.
+
+**Cancel (PR 2 of #243).** `c` on the screen asks whether to cancel the selected task or root and names it: role, backend
+and short handle, or for a root the number of its running tasks. The headings of roots can be selected for it. `y` acts, on
+what the list holds by then; every other key goes back, and Ctrl+C leaves. A synchronous turn, an ended task and a
+cancelled root without a running task are answered without a question. The cancel opens the database of the entry's own data
+directory for writing, for that call only, and never creates one; on Windows and macOS it can start the program that reads a
+process identity, which holds the screen up for that moment. The view goes on while the cancel waits, and then shows the
+observed result in the words of the `cancel` tool (`src/sessions/cancellation.ts`). A history does not show that result: one
+that arrives while a history is open stays until the list has shown it. Leaving the panel ends the wait, not
+the request. `--json` and `--once` take no input: a program that shows snapshots cancels with `coagent8 session cancel`.
 
 ## Processes and backend profiles
 
@@ -1724,6 +1736,12 @@ Argument parsing rules:
   `--limit` (1 to 100, default 20). Rejects invalid handles or unknown cursors with
   errors matching MCP `session`. Default output is human text; `--json` emits paginated
   turn records.
+- `coagent8 session cancel <task_handle|root_handle> [--data-dir <dir>] [--json]`:
+  Cancels as `session` with `action: cancel` does, without a question, a task or root of any server of the data directory
+  (default: that of `coagent8_DIR`, else `~/.coagent8`). It prints what was observed, with `--json` as one object with
+  `cancelled`, `message` and the task's `state` or the root's `ended`, `running` and `interrupted`. Exit code 0 also when no
+  end was observed or nothing was left to cancel, 1 for a refusal, 2 for a usage error, 130 after Ctrl+C, which ends only
+  the wait.
 - `coagent8 top [--root <handle>] [--all] [--data-dir <dir>] [--json] [--once]`:
   The [live panel](#live-panel). `--json` emits snapshots as lines of JSON.
 - `coagent8 wait <task_handle> [--data-dir <dir>] [--notes-dir <dir>] [--timeout-ms <ms>]`:
@@ -2704,6 +2722,18 @@ whose server died, whose processes normally end some seconds after it on POSIX (
 and, as `not_started`, a reservation that the cancel stopped before its turn, which is refunded and leaves the
 root. A task that had left the root before, but whose final state is not stored yet, is waited for and not reported.
 
+**Cancel of one task of another server (#243).** `session` with `action: cancel` and a `task_handle` writes the time into
+the task's entry of its root (`cancelRequestedAt`), in the same kind of transaction. The owner finds it at the look it takes
+at the root every second and aborts the task as its own cancel does; a further turn is refused from the moment the request
+is stored (`reserveRootCall`), so no queued message, fix round or review starts. The cancel waits up to 15 seconds and
+answers with the state it observed; the words follow that state, also when the task ended after the wait. The mark belongs to one run: the entry is chosen by the process the task record names, a
+second request changes nothing, and a later entry of the same handle, a continuation or another process with that PID does not
+have it. A task that had left the root is not asked. An owner of an older version ignores the mark: the answer is then
+`cancelled: true` with `running`, not confirmed, and names the root cancel, which such a server does read. Without a root
+record that holds the task its server cannot be asked, and the cancel is refused with `SESSION_BUSY`; a damaged root is
+`PROTOCOL_ERROR`. A reservation without a task record yet is not found by its handle; only a cancel of its root stops it. A
+`session_handle` whose turn runs in another server stays refused.
+
 **Native runs (Windows, 2026-11-05, real Codex, Claude Code and agy through the built server over MCP stdio).** On each backend: two workers ran at once on disjoint scopes and wrote their files, an overlapping start was refused, and cancelling the root ended two running workers as `cancelled`. Claude ran below a price limit, as this client shows no form. POSIX is not run.
 
 **Not covered.** A worker calling CoAgent8 stays refused. Published
@@ -2797,7 +2827,9 @@ One function words every such message (`jobHelperProblem`): an antivirus program
 or blocked the file, and the way to get it back, which depends on where the bundle that lacks it lies.
 `setup` and `repair` judge the helper beside the runtime copy they selected, not the one beside
 their own package, and by the digest that copy's bundle carries: a kept copy can be another build,
-and the VS Code extension's own code embeds no digest. Without a usable helper every result carries
+and the VS Code extension's own code embeds no digest. For a pinned copy of another build the
+message says to restore the file, or to unpin and repair with a newer version: repair keeps a
+pinned copy, and without the pin one that is not older than its package. Without a usable helper every result carries
 `jobHelperWarning` with that message. Registrations and skills are written all the same. The CLI
 prints the warning, `repair` exits with code 1 and `setup` keeps its exit code; the extension shows
 it in the notice about the chats it added or updated.

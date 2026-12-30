@@ -50,6 +50,8 @@ export interface PanelRoot {
   maxCalls: number;
   /** Whether a task of it runs, so that its running time goes on. */
   running: boolean;
+  /** How many of its tasks run, also those that the snapshot leaves out. */
+  runningTasks: number;
   tasks: PanelEntry[];
 }
 

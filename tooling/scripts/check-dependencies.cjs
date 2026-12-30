@@ -239,7 +239,8 @@ const BOUNDARY_RULES = [
       'root',
       'extensions',
     ],
-    reason: 'panel/ only reads what agents stored and shows it; it must not import execution, models, backends, transport or setup.',
+    reason:
+      'panel/ shows what agents stored and cancels through the records of src/sessions; it must not import execution, models, backends, transport or setup.',
   },
   {
     from: '*',
