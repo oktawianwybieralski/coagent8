@@ -2001,21 +2001,22 @@ test('a failed filter search ends the snapshot only after the search beside it e
   fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
   const scope = await collectGitScope('uncommitted', dir);
   const binDir = path.join(tempDir, 'failed-search-bin');
-  const failed = path.join(binDir, 'failed.txt');
   const ended = path.join(binDir, 'ended.txt');
   makeGitWrapper(binDir, realGit =>
     [
       "const { spawnSync } = require('node:child_process');",
       "const fs = require('node:fs');",
+      // The files lie beside this script, so no path is written into its code.
+      "const file = name => require('node:path').join(__dirname, name);",
       'const args = process.argv.slice(2);',
       "if (args[0] === 'grep' && args.includes('--untracked')) {",
-      `  fs.writeFileSync(${JSON.stringify(failed)}, '1');`,
+      "  fs.writeFileSync(file('failed.txt'), '1');",
       '  process.exit(2);',
       "} else if (args[0] === 'grep' && args.includes('--cached')) {",
       '  const timer = setInterval(() => {',
-      `    if (!fs.existsSync(${JSON.stringify(failed)})) return;`,
+      "    if (!fs.existsSync(file('failed.txt'))) return;",
       '    clearInterval(timer);',
-      `    setTimeout(() => { fs.writeFileSync(${JSON.stringify(ended)}, '1'); process.exit(1); }, 1500);`,
+      "    setTimeout(() => { fs.writeFileSync(file('ended.txt'), '1'); process.exit(1); }, 1500);",
       '  }, 20);',
       `} else process.exit(spawnSync(${JSON.stringify(realGit)}, args, { stdio: 'inherit', windowsHide: true }).status ?? 1);`,
     ].join('\n'),
