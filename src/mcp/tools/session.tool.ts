@@ -727,7 +727,7 @@ export async function handleSessionHistory(
     } else if (e.type === 'tool_started') {
       sections.push(`*Tool \`${e.name}\` started (${e.timestamp})*`);
     } else if (e.type === 'tool_finished') {
-      sections.push(`*Tool \`${e.name}\` finished (${e.success ? 'success' : 'error'})*`);
+      sections.push(`*Tool \`${e.name}\` finished (${e.success ? 'success' : e.reason ? `error: ${e.reason}` : 'error'})*`);
     } else if (e.type === 'status') {
       sections.push(`*Status: ${e.message}*`);
     } else if (e.type === 'turn_finished') {
