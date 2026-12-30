@@ -185,8 +185,11 @@ function isRootClosed(task: DelegationTask): boolean {
   }
 }
 
-/** How a caller goes on from a task: a message to the task `send`, else a new call with `again`. */
-export type WayOn = { send: string } | { again: string };
+/**
+ * How a caller goes on from a task: a message to the task `send`, else a new call with `again`. With `later`,
+ * that task is being continued right now, so it takes the message only in a moment.
+ */
+export type WayOn = { send: string; later?: true } | { again: string };
 
 /**
  * Every advice about a task is written from this answer, so that no text names a call that is refused. It
@@ -207,8 +210,8 @@ export function wayOn(task: DelegationTask): WayOn {
     } catch {
       return broken;
     }
-    // A claim that is still held has its record in a moment; a new call would do the same work twice.
-    if (!successor) return last.continuedByPid === undefined ? broken : { send: next };
+    // A claim still held: its start records the successor or gives the claim back, and either way `last` answers right.
+    if (!successor) return last.continuedByPid === undefined ? broken : { send: last.taskHandle, later: true };
     last = successor;
   }
   const closed = isRootClosed(last);
@@ -228,8 +231,18 @@ export function wayOn(task: DelegationTask): WayOn {
 /** The refusal of a message to a task that `successor` continues; its notices say the same words. */
 export function continuedError(task: DelegationTask, successor: string): ToolError {
   const way = wayOn(task);
-  const next = 'send' in way ? `send to ${way.send}` : `call ${task.role ?? 'delegate'} again with ${way.again}`;
-  return new ToolError('SESSION_BUSY', `Task ${task.taskHandle} was already continued by ${successor}; ${next} instead.`);
+  const continued = `Task ${task.taskHandle} was already continued by ${successor}`;
+  let text: string;
+  if ('again' in way) text = `${continued}; call ${task.role ?? 'delegate'} again with ${way.again} instead.`;
+  else if (!way.later) text = `${continued}; send to ${way.send} instead.`;
+  else {
+    const state =
+      way.send === task.taskHandle
+        ? `Task ${task.taskHandle} is being continued by ${successor} right now`
+        : `${continued}, which is being continued right now`;
+    text = `${state}; send to ${way.send} again in a moment.`;
+  }
+  return new ToolError('SESSION_BUSY', text);
 }
 
 /**

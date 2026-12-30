@@ -30,6 +30,10 @@ const { findRootOfTask, readRoot, reserveRootCall } = require('../../../src/sess
 const { acquireSessionTurn, closeSession, createSession, releaseSessionTurn, updateSession } = require('../../../src/sessions/session.ts');
 const { removeRecord, storeRecord, storedRecord } = require('../../helpers/records.cjs');
 const {
+  claimTaskContinuation,
+  createTaskHandle,
+  releaseTaskContinuation,
+  writeTask,
   MAX_STORED_TASK_CHAIN_BYTES,
   MAX_TASK_MESSAGES,
   endNotesPath,
@@ -623,6 +627,33 @@ test('a running task whose chain, with what waits, is full takes no message', as
   const running = { ...tasks[0], state: 'running', messages: Array(MAX_TASK_MESSAGES - 1).fill('m') };
   assert.ok('send' in wayOn(running));
   assert.ok('again' in wayOn({ ...running, queuedMessages: ['m'] }));
+});
+
+test('a task that is being continued is named itself, and takes the message after that start failed', async t => {
+  const { send, tasks } = await chainOf(t, 'consult', 1);
+  const [a] = tasks;
+  const successor = createTaskHandle();
+  await claimTaskContinuation(a.taskHandle, successor);
+  const text = `Task ${a.taskHandle} is being continued by ${successor} right now; send to ${a.taskHandle} again in a moment.`;
+  for (const advice of await adviceOf(send, a)) assert.ok(advice.includes(text), advice);
+
+  await releaseTaskContinuation(a.taskHandle, successor);
+  assert.equal((await finishedTask(started(await send(a.taskHandle)).taskHandle)).state, 'completed');
+});
+
+test('a continuation of the last task that has no record yet names that task, and its record once written', async t => {
+  const { send, tasks } = await chainOf(t, 'consult', 2);
+  const [a, b] = tasks;
+  const successor = createTaskHandle();
+  await claimTaskContinuation(b.taskHandle, successor);
+  const waiting = `Task ${a.taskHandle} was already continued by ${b.taskHandle}, which is being continued right now; send to ${b.taskHandle} again in a moment.`;
+  for (const advice of await adviceOf(send, a)) assert.ok(advice.includes(waiting), advice);
+
+  const { continuedBy: _by, continuedByPid: _pid, continuedByIdentity: _identity, ...record } = readTask(b.taskHandle);
+  await writeTask({ ...record, taskHandle: successor, continues: b.taskHandle });
+  // B completed, so it has no notice that advises.
+  const [, refused] = await adviceOf(send, b);
+  assert.ok(refused.includes(continuedBy(b, { taskHandle: successor }, `send to ${successor}`)), refused);
 });
 
 /** Runs the wait command of a start answer with the source of this checkout; `kill` ends it early. */

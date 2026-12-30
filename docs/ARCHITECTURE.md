@@ -2316,7 +2316,8 @@ synchronous call and the answer of a repeated review) is written from one answer
 (`src/sessions/tasks.ts`): a message to the task or to the last of its continuations, else a new call
 that names only what a session still knows. It follows the continuations by handle, at most
 `MAX_TASK_MESSAGES` of them; a cycle or a successor that is damaged or gone gives a call with the full
-request, and a successor whose claim is held but not yet recorded is named. Nothing under a cancelled
+request, and while a claim is held whose successor is not yet recorded, the claimed task is named, for a
+message a moment later. Nothing under a cancelled
 root is named. A refused `send` still says by which task it was continued.
 
 `session` with `action: "send"` accepts running and ended tasks of every role. A
