@@ -680,7 +680,7 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
     let candidateVersion = options.version ?? extractRuntimeVersion(options.runtimeSource) ?? BRAND.SERVER_VERSION;
     let pointerMessage: string | undefined;
     let selectedRuntime: string | undefined;
-    let pinnedOver: RuntimeNamespace | undefined;
+    let pinnedCopyOf: RuntimeNamespace | undefined;
     const cleanupWarnings: string[] = [];
     const pending = (client: SetupClient): SetupStatus => ({
       client,
@@ -747,7 +747,10 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
         throw new Error(redactDiagnostic([reason, ...changed, ...notReplaced].join(' '), 1024), { cause: error });
       });
       selectedRuntime = installed.runtimePath;
-      if (installed.action === 'pinned-blocked') pinnedOver = installed.namespace;
+      // A noop on a pinned copy is the same build now, but the next version it is repaired from is not.
+      if (installed.action === 'pinned-blocked' || (installed.action === 'noop' && installed.incumbent?.pinned)) {
+        pinnedCopyOf = installed.namespace;
+      }
       if (installed.action === 'kept-incumbent' || installed.action === 'downgrade-blocked' || installed.action === 'pinned-blocked') {
         pointerMessage = installed.message;
       }
@@ -788,7 +791,7 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
         }
       }
       if (process.platform === 'win32' && selectedRuntime && !hasUsableJobHelper(selectedRuntime)) {
-        const problem = jobHelperProblem(undefined, path.dirname(selectedRuntime), pinnedOver);
+        const problem = jobHelperProblem(undefined, path.dirname(selectedRuntime), pinnedCopyOf);
         for (const result of results) {
           result.jobHelperWarning = `${problem} Until it is back, consult, review and delegate refuse to run.`;
         }

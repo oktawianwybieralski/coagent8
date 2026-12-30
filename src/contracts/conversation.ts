@@ -48,7 +48,8 @@ export type ConversationPayload =
   | { type: 'assistant_delta'; messageId: string; text: string }
   | { type: 'assistant_message'; messageId: string; text: string }
   | { type: 'tool_started'; toolId: string; name: string }
-  | { type: 'tool_finished'; toolId: string; name: string; success: boolean }
+  /** `reason` says why a call failed: one bounded, redacted line, never the tool's whole output (#227). */
+  | { type: 'tool_finished'; toolId: string; name: string; success: boolean; reason?: string }
   | { type: 'status'; message: string }
   /** A `priority` warning keeps its place when a result's warnings are capped; history does not store the flag. */
   | { type: 'warning'; message: string; priority?: true }

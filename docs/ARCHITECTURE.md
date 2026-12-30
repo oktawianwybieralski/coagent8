@@ -450,7 +450,10 @@ is the single owner for doctor, execution and the planned CLI models command.
 
 doctor defaults to scope models: the model view from cached probes, catalogs and
 prices (runModelReport). It reads no quota, records nothing and refreshes only an
-expired cache. scope health runs runDoctor: it forces backend/catalog refresh,
+expired cache. scope health runs runDoctor: it states per backend whether a turn has web search,
+network and MCP servers (for Codex it reads `web_search` from app-server `config/read` in its own
+directory and keeps nothing else of the answer; the read has its own limit of at most 10 s, and one
+that fails or runs out of it is reported as unknown), forces backend/catalog refresh,
 reads quota, records an absent default and reads a day-old price list again. Where `migration.json`
 exists, it also has a short section `data`: the data directory, its state, the counts, the findings by reason (without claims, locks, temporary files and the size cache) with the first ten names, the other
 sessions folders that were read, a warning when the variable names one that exists and was not, and the backups with their paths, and with a last day when they go by themselves (`src/sessions/migration/data-summary.ts`). It opens no
@@ -1148,7 +1151,7 @@ execution/answer; coagent8_HISTORY=off suppresses new archives only. Session acq
 and turn leases remain required; lease release failure is SESSION_INVALID.
 Post-turn metadata failure preserves output but disables continuation.
 
-Private reasoning/raw tool stdout/stderr are excluded. Bounds: 10 MiB per session,
+Private reasoning/raw tool stdout/stderr are excluded. A failed tool call keeps only its short `reason`. Bounds: 10 MiB per session,
 100 MiB accounted global archive, 100 events/240 KiB per history page (`from: "start"` forward or `"end"` backward); UTF-8-safe
 fragments and revision-bound cursors (HISTORY_CHANGED on intervening writes).
 Both limits hold before a write. To make room, whole histories are removed, the oldest first, but never
@@ -1164,6 +1167,13 @@ interval, and what the redaction held back at the end of a streamed message.
 
 A finish of a tool ends every start of its id in the turn, and of the starts without a finish the latest one is the
 running tool. No tool runs in a turn that has a `turn_finished`, whatever was stored after it.
+
+A Codex tool item with a status field succeeded only as `completed`; `webSearch` has none and is
+finished when it completes. A failed finish can carry `reason` (#227): one line of at most 300 bytes,
+terminal sequences removed and then redacted (`toolFailureReason`). It is the first line of a text;
+a blank first line gives none. Codex gives the error, else the status and exit code; Claude Code the
+first line of the `tool_result`; agy what its step says (else that the step failed), a recognized
+denial without the denied command. A record without the field reads as before.
 
 The functions below exist for the tools of #388; no tool uses the last three yet.
 
@@ -1349,7 +1359,13 @@ end or close of input, close of output, `SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGTERM`
 writes one snapshot per line when something other than the passing of time changed, and at least every 10 s, and ends
 when stdin closes, so that a program that shows the panel runs one process. `--once` prints one state and ends.
 Without a terminal (or with `TERM=dumb`) and without either option the command ends with exit code 2 and serves no
-MCP. The history of an entry comes from the history reader, 50 events per page.
+MCP. The history of an entry comes from the history reader, 50 events per page. A running turn gives its history a
+new revision with each batch, which a cursor does not survive, so the panel keeps the events it has read and reads on
+before the oldest one (`paginateBefore` in `history/page.ts`). Before that place no event comes or goes; the text of
+a message can still grow or be replaced, so a message held in part is read again from its end when the held bytes are
+no longer where they were. The place names the turn too, which tells a history that was removed or begun anew; the
+panel says so and keeps what it has read. What it holds is formatted as one text, each event made plain and the whole
+then redacted. The view does not follow events stored after its opening.
 
 **Cancel (PR 2 of #243).** `c` on the screen asks whether to cancel the selected task or root and names it: role, backend
 and short handle, or for a root the number of its running tasks. The headings of roots can be selected for it. `y` acts, on
@@ -2828,7 +2844,7 @@ One function words every such message (`jobHelperProblem`): an antivirus program
 or blocked the file, and the way to get it back, which depends on where the bundle that lacks it lies.
 `setup` and `repair` judge the helper beside the runtime copy they selected, not the one beside
 their own package, and by the digest that copy's bundle carries: a kept copy can be another build,
-and the VS Code extension's own code embeds no digest. For a pinned copy of another build the
+and the VS Code extension's own code embeds no digest. For a pinned copy the
 message says to restore the file, or to unpin and repair with a newer version: repair keeps a
 pinned copy, and without the pin one that is not older than its package. Without a usable helper every result carries
 `jobHelperWarning` with that message. Registrations and skills are written all the same. The CLI

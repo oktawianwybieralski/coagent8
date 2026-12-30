@@ -201,11 +201,12 @@ function readRecords(store: StateStore): { records: SourceRecords; damaged: numb
  * An event with the texts its progress line quotes made plain: that line is redacted and then cut, so a
  * credential joined only by the strip would be left in part. A message stays, as its size is told.
  */
-function quotable(event: PaginatedHistoryEvent): PaginatedHistoryEvent {
+export function quotable(event: PaginatedHistoryEvent): PaginatedHistoryEvent {
   switch (event.type) {
     case 'tool_started':
-    case 'tool_finished':
       return { ...event, name: plainText(event.name) };
+    case 'tool_finished':
+      return { ...event, name: plainText(event.name), ...(event.reason ? { reason: plainText(event.reason) } : {}) };
     case 'status':
     case 'warning':
       return { ...event, message: plainText(event.message) };
