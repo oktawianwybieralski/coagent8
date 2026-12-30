@@ -456,7 +456,9 @@ result with the `session` tool or repeat the command with the new version.
 of a task (60 minutes). A script that reads the answer from the call needs
 `mode: "sync"`. A session of a background task cannot go on with `mode: "sync"`: leave
 `mode` out, or send a message to the task with `session` and `action: "send"`. The record
-of a background task keeps the text of its request, also with `coagent8_HISTORY=off`.
+of a background task keeps the text of its request, also with `coagent8_HISTORY=off`,
+except that a `consult` or `delegate` that continues a session does not keep a text over the
+stored bounds, and its result warns.
 
 **Look first, or do it yourself.**
 

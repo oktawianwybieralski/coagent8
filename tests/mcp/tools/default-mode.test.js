@@ -524,6 +524,21 @@ for (const role of ROLES) {
   });
 }
 
+test('a continued consult whose texts delete_history removed is still refused with its continuation', async t => {
+  const chain = await chainOf(t, 'consult', 2);
+  const [a, b] = chain.tasks;
+  assert.equal(b.sessionHandle, a.sessionHandle);
+  const closed = await chain.call('session', { action: 'close', session_handle: a.sessionHandle, delete_history: true }, chain.repo);
+  assert.notEqual(closed.isError, true, closed.content[0].text);
+  assert.equal(holdsTaskRequest(readTask(a.taskHandle)), false);
+
+  const before = turnCount();
+  await assertNewCallNamed(chain, 'consult', a, b);
+  // The named call ran the only turn: neither refused advice started one.
+  assert.equal(turnCount(), before + 1);
+  assert.equal(readTask(a.taskHandle).continuedBy, b.taskHandle);
+});
+
 test('a chain whose last task has a closed session and no task text names a new call', async t => {
   const chain = await chainOf(t, 'delegate', 2);
   const [a, b] = chain.tasks;

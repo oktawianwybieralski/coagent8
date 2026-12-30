@@ -249,6 +249,12 @@ export async function handleSendTaskMessage(
   }
   if (repeated) return accepted(prev, 'queued');
 
+  // Before the request and the bounds of the chain: a continued task is left, whatever its record still holds.
+  const activeSuccessor = activeContinuationOf(prev);
+  if (activeSuccessor && activeSuccessor !== idempotentHandle) {
+    throw continuedError(prev, activeSuccessor);
+  }
+
   if (!holdsTaskRequest(prev)) {
     const way = wayOn(prev);
     let next: string;
@@ -261,12 +267,6 @@ export async function handleSendTaskMessage(
   }
 
   const earlierMessages = Array.isArray(prev.messages) ? prev.messages : [];
-  // Before the bounds of the chain: a continued task is left whatever its room.
-  const activeSuccessor = activeContinuationOf(prev);
-  if (activeSuccessor && activeSuccessor !== idempotentHandle) {
-    throw continuedError(prev, activeSuccessor);
-  }
-
   const refusal = taskMessageRefusal(prev.originalTask, earlierMessages, message);
   if (refusal) throw new ToolError('INPUT_LIMIT', refusal);
 
