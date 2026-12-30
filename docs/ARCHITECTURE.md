@@ -1310,7 +1310,13 @@ end or close of input, close of output, `SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGTERM`
 writes one snapshot per line when something other than the passing of time changed, and at least every 10 s, and ends
 when stdin closes, so that a program that shows the panel runs one process. `--once` prints one state and ends.
 Without a terminal (or with `TERM=dumb`) and without either option the command ends with exit code 2 and serves no
-MCP. The history of an entry comes from the history reader, 50 events per page.
+MCP. The history of an entry comes from the history reader, 50 events per page. A running turn gives its history a
+new revision with each batch, which a cursor does not survive, so the panel keeps the events it has read and reads on
+before the oldest one (`paginateBefore` in `history/page.ts`). Before that place no event comes or goes; the text of
+a message can still grow or be replaced, so a message held in part is read again from its end when the held bytes are
+no longer where they were. The place names the turn too, which tells a history that was removed or begun anew; the
+panel says so and keeps what it has read. What it holds is formatted as one text, each event made plain and the whole
+then redacted. The view does not follow events stored after its opening.
 
 **Cancel (PR 2 of #243).** `c` on the screen asks whether to cancel the selected task or root and names it: role, backend
 and short handle, or for a root the number of its running tasks. The headings of roots can be selected for it. `y` acts, on
