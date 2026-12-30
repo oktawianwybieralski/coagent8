@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
-const { changedRepo, finishedTask, useTaskDirectory, withEnvironment } = require('../../helpers/task-case.cjs');
+const { changedRepo, finishedTask, turnRead, useTaskDirectory, withEnvironment } = require('../../helpers/task-case.cjs');
 
 // #494: `session` action `send` to a consult or a review that is still running.
 
@@ -88,7 +88,7 @@ test('a running consult on Codex takes the message in its turn', async () => {
     [held.turn],
     async ran => {
       const task = await start('consult', repo);
-      await held.started();
+      await turnRead(task);
       const sent = await send(task, repo, 'And option B?');
       assert.equal(sent.structuredContent.delivery, 'steered');
       assert.equal(sent.structuredContent.taskHandle, task);
@@ -177,7 +177,7 @@ test('a message to a running review is not steered: it starts a round on the tre
     [first.turn, second.turn],
     async ran => {
       const task = await start('review', repo);
-      await first.started();
+      await turnRead(task);
       const sent = await send(task, repo, 'The constant is meant to be 2.');
       assert.equal(sent.structuredContent.delivery, 'queued');
       assert.match(sent.content[0].text, /new round of this review/);

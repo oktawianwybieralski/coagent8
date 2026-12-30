@@ -95,6 +95,9 @@ async function withHeldTask(mode, run, { role = 'delegate', args = {}, options =
         task,
         release: hold.release,
         log,
+        /** Waits until the CLI has read these messages: `steered` only says that the server wrote them to its stdin. */
+        read: (...texts) =>
+          until(() => texts.every(text => log().some(entry => entry.stdin?.message.content === text)), 'the CLI to read the messages'),
         starts: () => log().filter(entry => entry.start),
         /** How many model requests got a user message with this text. */
         heard: text => log().filter(entry => entry.texts?.some(sent => sent.includes(text))).length,
@@ -116,11 +119,12 @@ for (const role of ['delegate', 'consult']) {
   test(`messages during a tool call join the running ${role} turn in order, once each`, () =>
     withHeldTask(
       'tool',
-      async ({ task, send, release, log, starts, heard, messages }) => {
+      async ({ task, send, release, read, log, starts, heard, messages }) => {
         const [one, two] = await Promise.all([send('/usage JOIN_ONE', 'once'), send('JOIN_TWO')]);
         assert.deepEqual([one, two], ['steered', 'steered']);
         assert.equal(await send('/usage JOIN_ONE', 'once'), 'steered');
         assert.deepEqual(readTask(task).queuedMessages, ['/usage JOIN_ONE', 'JOIN_TWO'], 'accepted is not delivered');
+        await read('/usage JOIN_ONE', 'JOIN_TWO');
         release();
         const done = await finishedTask(task);
         assert.equal(done.state, 'completed', done.result.text);
@@ -351,8 +355,9 @@ test('a result the CLI repeats while a message waits fails the turn', () =>
   }));
 
 test('an accepted message the CLI drops without a word runs once, as the next turn', () =>
-  withHeldTask('drop', async ({ task, send, release, starts, heard }) => {
+  withHeldTask('drop', async ({ task, send, release, read, starts, heard }) => {
     assert.equal(await send('DROPPED'), 'steered');
+    await read('DROPPED');
     release();
     const done = await finishedTask(task);
     assert.equal(done.state, 'completed', done.result.text);

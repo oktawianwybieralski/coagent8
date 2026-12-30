@@ -974,6 +974,8 @@ imported as well.
 
 - It is noted in `others` by its real path before the first folder is moved, so a run without the variable reads it too. When an interrupted
   migration still has to read a noted folder that cannot be reached, it is refused. A folder that the variable names and that does not exist is no error.
+- While its own data directory moves it, nothing is at its place for a moment. A noted folder is therefore looked for again for up to 2 s before it counts as one
+  that cannot be reached. One that was away right before the publication refuses it, also when it is back: the import can have read it as empty.
 - A live holder of a session in a folder that is to be read refuses the migration, before it begins and right before the publication. There is no wait for a quiet moment.
 - When a fence stands there, it is the folder of another data directory, and its backup is read. Without that backup a migration that has to read it is refused: the sessions are only in the database of that directory, which has to be exported first.
 - It is read once. A later migration, after an export, reads the three folders of the data directory and other folders that are not noted yet, so a session that

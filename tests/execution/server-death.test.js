@@ -6,7 +6,7 @@ const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { connect } = require('../helpers/stdio.cjs');
-const { until } = require('../helpers/wait.cjs');
+const { HANG_LIMIT_MS, until } = require('../helpers/wait.cjs');
 const { runCommand } = require('../../src/execution/process.ts');
 const { guardedCommand, guardedStartFailure } = require('../../src/execution/runtime/server-death-guard.ts');
 const { isProcessAlive, isProcessGroupAlive } = require('../../src/sessions/activity.ts');
@@ -16,7 +16,7 @@ const { isProcessAlive, isProcessGroupAlive } = require('../../src/sessions/acti
 
 const skip = process.platform === 'win32' ? 'POSIX process groups; on Windows the job helper ends the tree' : false;
 const FIXTURES = path.resolve(__dirname, '../fixtures');
-/** These CLIs end within seconds of SIGTERM; the rest is room for a loaded CI machine. */
+/** These CLIs end within seconds of SIGTERM; stays under the 50 s after which the guard kills anyway. */
 const GONE_WITHIN_MS = 15_000;
 
 const BACKENDS = {
@@ -44,7 +44,6 @@ async function startServer(t, backend, env = {}) {
   git('commit', '-qm', 'base');
   fs.writeFileSync(path.join(repo, 'a', 'file.txt'), 'two\n');
   const c = connect(process.execPath, ['--require', 'tsx/cjs', path.resolve(__dirname, '../../src/index.ts')], {
-    timeoutMs: 60_000,
     env: {
       ...process.env,
       ...fixtureEnv,
@@ -84,12 +83,12 @@ async function startServer(t, backend, env = {}) {
     turns: count =>
       until(
         () => turns().length >= count && turns(),
-        60_000,
+        HANG_LIMIT_MS,
         () => `${count} turns, got ${turns().length}: ${c.getStderr()}`,
       ),
     async kill() {
       c.proc.kill('SIGKILL');
-      await c.waitForExit(5000);
+      await c.waitForExit();
     },
   };
 }
@@ -147,7 +146,7 @@ describe('server death', { concurrency: 4 }, () => {
     assert.ok(isProcessAlive(turn.pid), 'the CLI still runs');
     await until(
       () => beatOf(turn) > whileStopped,
-      5000,
+      HANG_LIMIT_MS,
       () => 'the descendant still writes',
     );
   });
@@ -184,7 +183,7 @@ describe('server death', { concurrency: 4 }, () => {
     const before = beatOf(turn);
     await until(
       () => beatOf(turn) > before,
-      5000,
+      HANG_LIMIT_MS,
       () => 'the descendant outside the group still writes',
     );
   });
@@ -318,7 +317,7 @@ test('the setup check leaves no CLI behind when its process is killed (#186)', {
     if (group() && isProcessGroupAlive(group())) process.kill(-group(), 'SIGKILL');
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  await until(group, 30_000, () => 'the CLI starts');
+  await until(group, HANG_LIMIT_MS, () => 'the CLI starts');
   owner.kill('SIGKILL');
   await until(
     () => !isProcessGroupAlive(group()),
@@ -341,7 +340,7 @@ test('a CLI that ignores SIGTERM lives until the limit of the guard and is kille
   proc.stdout.on('data', chunk => (output += chunk));
   await until(
     () => output.includes('ready'),
-    30_000,
+    HANG_LIMIT_MS,
     () => 'the CLI starts',
   );
   // What the system does with the pipe of a dead server.

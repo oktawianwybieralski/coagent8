@@ -1,6 +1,7 @@
 'use strict';
 
 require('../../helpers/open-state.cjs');
+const { turnRead } = require('../../helpers/task-case.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');
@@ -919,7 +920,7 @@ test('messages join a running Codex turn in order, once each, without another tu
   process.env.CODEX_FIXTURE_STEER = 'accept';
   const started = await handleDelegate(REQUEST, repo, null, null, approve);
   const taskHandle = started.structuredContent.taskHandle;
-  await hold.waitStarted();
+  await turnRead(taskHandle);
   const send = (message, request_id) => handleSession({ action: 'send', task_handle: taskHandle, message, request_id }, repo, approve);
   const [one, two] = await Promise.all([send('JOIN_ONE', 'join-1'), send('JOIN_TWO')]);
   assert.equal(one.structuredContent.delivery, 'steered');
@@ -957,7 +958,7 @@ for (const [steer, delivery] of [
     ]);
     process.env.CODEX_FIXTURE_STEER = steer;
     const taskHandle = (await handleDelegate(REQUEST, repo, null, null, approve)).structuredContent.taskHandle;
-    await hold.waitStarted();
+    await turnRead(taskHandle);
     const sent = await handleSession({ action: 'send', task_handle: taskHandle, message: 'TOO_LATE' }, repo, approve);
     assert.equal(sent.structuredContent.delivery, delivery);
     assert.deepEqual(readTask(taskHandle).queuedMessages, ['TOO_LATE']);
@@ -977,8 +978,9 @@ test('a turn that is cancelled names the message it accepted but never took', as
   setupTurnScript([{ reply: 'FIRST_ANSWER', holdFile: hold.holdFile, startedFile: hold.startedFile }]);
   process.env.CODEX_FIXTURE_STEER = 'undelivered';
   const taskHandle = (await handleDelegate(REQUEST, repo, null, null, approve)).structuredContent.taskHandle;
-  await hold.waitStarted();
-  await handleSession({ action: 'send', task_handle: taskHandle, message: 'NEVER_TAKEN' }, repo, approve);
+  await turnRead(taskHandle);
+  const sent = await handleSession({ action: 'send', task_handle: taskHandle, message: 'NEVER_TAKEN' }, repo, approve);
+  assert.equal(sent.structuredContent.delivery, 'steered');
   await handleCancelSession({ task_handle: taskHandle }, repo);
   const done = await finished(taskHandle);
   assert.equal(done.state, 'cancelled');
@@ -1021,7 +1023,7 @@ test('in a loop a message joins the worker turn and reaches the review; one sent
     });
     taskHandle = (await handleDelegate({ ...REQUEST, loop: true, checks: [PASS_CHECK] }, repo, null, null, approve)).structuredContent
       .taskHandle;
-    await hold.waitStarted();
+    await turnRead(taskHandle);
     const sent = await handleSession({ action: 'send', task_handle: taskHandle, message: 'DURING_WORK' }, repo, approve);
     assert.equal(sent.structuredContent.delivery, 'steered');
     hold.release();
@@ -1057,7 +1059,7 @@ test('a refused message is never overtaken by a later one, and an unanswered one
   setupTurnScript([{ reply: 'FIRST_ANSWER', holdFile: hold.holdFile, startedFile: hold.startedFile }, { reply: 'SECOND_ANSWER' }]);
   process.env.CODEX_FIXTURE_STEER = 'silent';
   const taskHandle = (await handleDelegate(REQUEST, repo, null, null, approve)).structuredContent.taskHandle;
-  await hold.waitStarted();
+  await turnRead(taskHandle);
   const sending = handleSession({ action: 'send', task_handle: taskHandle, message: 'UNANSWERED' }, repo, approve);
   await waitFor(() => readTask(taskHandle).queuedMessages?.length, 'the message to be accepted');
   await delay(200);
