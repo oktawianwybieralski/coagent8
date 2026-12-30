@@ -647,6 +647,43 @@ The reviewer maps them to typecheck and tests; a kind none of them covers stays 
 with checks is never answered from an earlier verdict, and the work tree is checked again after
 them, also for staged and revision scopes.
 
+### Tester review and test edit flags
+
+A tester review is a `review` with `checks` (#325). Its contract is detection, not protection, since
+turns run on the host (#208):
+
+- Asked: the reviewer says whether the checks exercise the change, with or without a flag below.
+
+- Told: the reviewer is told to leave the workspace as it found it.
+- Observed: the server compares the reviewed state after each check and after the turn; a change of it
+  refuses the turn or blocks READY.
+- Not observed: ignored files, edits undone before the comparison, files outside the repository.
+
+Before the turn the server reads one more diff of the reviewed state (`git diff -U0 -M`, streamed, in
+the snapshot when there is one) and flags, with path, line and rule name and never source text:
+
+| Rule | Flagged |
+| --- | --- |
+| `test-file-deleted` | a test file is deleted; a rename is no deletion |
+| `assertions-removed` | a test file lost assertion lines, with its removed and added counts, net losses first; an identical line added anywhere in the diff cancels one |
+| `skip-added` | a test file gained more markers than it lost: skip, todo, only, expected failure, assumption; a Rust marker counts in every `.rs` file |
+| `ci-changed`, `runner-config-changed` | a CI file or a test runner's own configuration file changed |
+| `fixture-changed`, `snapshot-changed` | a fixture or snapshot file that existed before changed |
+
+The patterns cover node:test, Jest, Vitest, Mocha, pytest, unittest, Go, Rust, and JUnit 4, 5 and 6,
+with the usual test paths of each. At most 50 entries are listed, then the total. The request asks the
+reviewer to say for each entry whether it is justified, an unjustified weakening being a P1 or P2.
+The gate does not read these answers: flags never block,
+and a READY names their number. A review in a session, a later round and the review of a delegate loop
+scan the same way. A scan that fails is a warning, the request says that nothing was scanned, and that
+verdict is not reused; a cancel or a timeout ends the call.
+
+Limits: it is a line match, not a parser, of the first 4 KiB of each changed line. It can flag a harmless edit, and it does not see a test
+weakened without removing an assertion line or adding a marker, a test renamed to a path no runner
+reads, Rust assertions outside `tests/`, settings in shared files such as `package.json` or
+`pyproject.toml`, a test directory or marker a project names itself, or a file that Git's attributes
+call binary.
+
 The envelope the reviewer writes (the server writes `SNAPSHOT: <snapshot>` after `REVIEW` and appends `END_REVIEW`):
 
 ~~~text

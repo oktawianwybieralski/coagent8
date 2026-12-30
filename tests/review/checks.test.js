@@ -75,6 +75,9 @@ test('passing server checks are reported, and a kind they do not cover stays not
     const prompts = stubReviewer('typecheck=NOT_RUN; tests=NOT_RUN');
     const result = readResult(await handleReview('review', { checks: [PASS] }, repo(), null, null));
     assert.match(prompts[0], /The server ran these checks on exactly this change/);
+    // The tester contract asks it with checks, also when no edit of a test was flagged.
+    assert.match(prompts[0], /^Required: say whether the checks the server ran exercise the change\.$/m);
+    assert.match(prompts[0], /^Exercised: </m);
     assert.equal(result.verdict, 'READY');
     assert.match(result.reason ?? '', /1 check passed on the server/);
     assert.match(result.reason ?? '', /typecheck and tests not run/, 'a check of unknown kind proves neither');

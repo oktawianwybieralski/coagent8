@@ -376,6 +376,8 @@ export async function runGit(
   env?: NodeJS.ProcessEnv,
   /** Receives every output line, however long the output is; the returned text stays bounded. */
   onLine?: (line: string) => void,
+  /** Longest line `onLine` takes, in bytes (512 KiB by default); a longer one fails the command. */
+  maxLineBytes?: number,
 ): Promise<string> {
   const { abortSignal, context } = normalizeSignalAndContext(abortSignalOrContext, explicitContext);
   const budgetSignal = context?.phase === 'teardown' ? context.budget?.teardownSignal : context?.budget?.executionSignal;
@@ -395,7 +397,7 @@ export async function runGit(
     abortSignal: effectiveSignal,
     timeoutMs: effectiveTimeout,
     maxBufferBytes: 4 * 1024 * 1024,
-    ...(onLine ? { onStdoutLine: onLine } : {}),
+    ...(onLine ? { onStdoutLine: onLine, ...(maxLineBytes ? { maxLineBytes } : {}) } : {}),
   });
 
   if (result.status !== 'completed') {
@@ -1066,6 +1068,68 @@ export async function collectGitScope(
     base: await mergeBase(await resolveCommit(branchName), head),
     head,
   });
+}
+
+/** Longest diff line {@link streamReviewDiff} reads; with a longer one the whole stream fails. */
+const MAX_DIFF_LINE_BYTES = 4 * 1024 * 1024;
+
+/** Where {@link streamReviewDiff} sends what it reads. */
+export interface ReviewDiffSink {
+  /** Every line of Git's diff, however long the diff is. */
+  line(line: string): void;
+  /** An untracked text file, which Git's diff of a workspace does not show. */
+  addedFile(path: string, content: string): void;
+}
+
+/**
+ * Streams the diff of a review without context lines and with renames detected, for the scan of
+ * test edits (#325). Paths are relative to the repository root.
+ * @param scope - The collected scope.
+ * @param cwd - The review snapshot, where HEAD is the reviewed state, or the workspace.
+ * @param inSnapshot - Whether `cwd` is the snapshot.
+ * @param abortSignal - Cancellation signal, combined with `context`.
+ * @param context - Read context with the call's cancellation and deadline.
+ * @param sink - Receives the diff.
+ */
+export async function streamReviewDiff(
+  scope: GitScopeInfo,
+  cwd: string,
+  inSnapshot: boolean,
+  abortSignal: AbortSignal | null | undefined,
+  context: BackendReadContext | undefined,
+  sink: ReviewDiffSink,
+): Promise<void> {
+  const comparisons = inSnapshot
+    ? [scope.base ? ['diff', scope.base, 'HEAD'] : ['show', '--format=', 'HEAD']]
+    : scope.type === 'staged'
+      ? [['diff', '--cached']]
+      : scope.base
+        ? [['diff', scope.base]]
+        : // Without a HEAD, unstaged edits of staged files are a second comparison.
+          [['diff', '--cached'], ['diff']];
+  // No setting of the user changes the form of the output, which a program reads here.
+  const options = ['-U0', '-M', '--inter-hunk-context=0', '--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short'];
+  const env = inSnapshot ? isolatedCopyGitEnv() : reviewGitEnv();
+  const git = (args: string[], onLine?: (line: string) => void) =>
+    runGit(args, cwd, abortSignal, reviewGitTimeout(context), undefined, context, env, onLine, MAX_DIFF_LINE_BYTES);
+  for (const comparison of comparisons) {
+    await git(['-c', 'core.quotePath=true', ...comparison, ...options, '--src-prefix=a/', '--dst-prefix=b/', '--', '.'], line =>
+      sink.line(line),
+    );
+  }
+  // The commit of a snapshot holds the untracked files.
+  const untracked = inSnapshot ? [] : (scope.untracked?.files ?? []);
+  if (!untracked.length) return;
+  const prefix = (await git(['rev-parse', '--show-prefix'])).trim();
+  for (const { path: file } of untracked) {
+    assertNotExpired(abortSignal, context, 'Untracked file scan');
+    const full = path.resolve(cwd, file);
+    // Collection read it as a bounded regular file; one that changed since is left to the turn's checks.
+    if ((await fs.lstat(full).catch(() => undefined))?.isFile()) {
+      const content = await readBoundedFile(full, 256 * 1024).catch(() => undefined);
+      if (content !== undefined) sink.addedFile(prefix + file, content);
+    }
+  }
 }
 
 /**
