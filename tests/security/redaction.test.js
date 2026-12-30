@@ -13,6 +13,7 @@ const {
   redactPublicContent,
   redactPublicData,
   redactSecrets,
+  redactShownText,
   stripTerminalSequences,
 } = require('../../src/security/redaction.ts');
 // Provider key prefixes are joined at run time, so the source holds no literal token that
@@ -535,4 +536,125 @@ test('the reason of a failed tool with a private key header is one bounded line 
   const long = toolFailureReason(`${'\u00e9'.repeat(140)} ${header} MIIEfixtureKeyBody`);
   assert.ok(Buffer.byteLength(long) <= 300, String(Buffer.byteLength(long)));
   assert.doesNotMatch(long, /[\r\n]|MIIE/);
+});
+
+/** Synthetic credentials of several formats, built from parts so that no scanner takes them for real ones. */
+const SPLIT_KEYS = {
+  openai: ['sk', 'a1B2c3D4e5'.repeat(3)].join('-'),
+  github: ['ghp', 'a1B2c3D4e5F6'.repeat(3)].join('_'),
+  gitlab: ['glpat', 'a1B2c3D4e5'.repeat(2)].join('-'),
+  npm: ['npm', 'a1B2c3D4e5F6'.repeat(3)].join('_'),
+  aws: ['AK', 'IA', 'Q1W2E3R4T5Y6U7I8'].join(''),
+  slack: `${SLACK_BOT}1234567890-a1B2c3D4e5F6`,
+  bearer: `Bearer ${'a1B2c3D4e5'.repeat(3)}`,
+};
+/** What a terminal acts on or ignores, so that the text around it stands together on the screen. */
+const SEPARATORS = {
+  CSI: '\x1b[31m',
+  'CSI of one character': '\u009b31m',
+  'OSC ended by BEL': '\x1b]0;a title\x07',
+  'OSC ended by ST': '\x1b]8;;https://example.com\x1b\\',
+  DCS: '\x1bP1$r0m\x1b\\',
+  'charset shift': '\x1b(B',
+  NUL: '\x00',
+  backspace: '\x08',
+  'vertical tab': '\x0b',
+  DEL: '\x7f',
+  C1: '\u0085',
+  'control character inside a CSI': '\x1b\x00[3\x081m',
+  BEL: '\x07',
+  'BEL inside a CSI': '\x1b\x07[31m',
+  'BEL inside the start of an OSC': '\x1b\x07]0;title\x07',
+  'DCS of one character': '\u0090;hidden\u009c',
+  'SOS of one character': '\u0098;hidden\u009c',
+  'PM of one character': '\u009e;hidden\u009c',
+  'APC of one character': '\u009f;hidden\u009c',
+};
+
+/** Checks that no part of a key is left on either side of its split. */
+function assertHidden(output, key, at, label) {
+  assert.match(output, /\*\*\*\[REDACTED\]\*\*\*/, label);
+  for (const part of [key.slice(at - 6, at), key.slice(at, at + 6)])
+    assert.ok(!output.includes(part), `${label}: ${JSON.stringify(output)}`);
+}
+
+test('a diagnostic hides a credential that a terminal sequence or a control character splits (#526)', () => {
+  for (const [format, key] of Object.entries(SPLIT_KEYS)) {
+    for (const [kind, separator] of Object.entries(SEPARATORS)) {
+      const label = `${format} split by ${kind}`;
+      const split = `${key.slice(0, 14)}${separator}${key.slice(14)}`;
+      const expected = redactDiagnostic(`before ${key} after`);
+      assertHidden(expected, key, 14, format);
+      assert.equal(redactDiagnostic(`before ${split} after`), expected, label);
+      assert.equal(redactDiagnostic(new Error(`before ${split} after`)), expected, `${label}, in an error`);
+      assertHidden(redactDiagnostic({ detail: [split] }), key, 14, `${label}, in an object`);
+      assertHidden(redactDiagnosticData({ detail: [split] }).detail[0], key, 14, `${label}, in data`);
+    }
+  }
+});
+
+test('a diagnostic hides a keyword value and a home path that a terminal sequence splits (#526)', () => {
+  assert.equal(redactDiagnostic('pass\x1b[1mword=hun\x1b[0mter2 end'), 'password=***[REDACTED]*** end');
+  const home = os.homedir();
+  assert.equal(redactDiagnostic(`${home.slice(0, 4)}\x1b[1m${home.slice(4)}${path.sep}x`), `~${path.sep}x`);
+});
+
+test('a diagnostic of an object hides the value of a sensitive name that a terminal sequence splits (#526)', () => {
+  const name = 'pass\u001b[1mword';
+  const top = redactDiagnostic({ [name]: 'hunter2', count: 1 });
+  assert.equal(top, '{"password":"***[REDACTED]***","count":1}');
+  const nested = redactDiagnostic({ list: [{ inner: { [name]: 'hunter2' } }] });
+  assert.equal(nested, '{"list":[{"inner":{"password":"***[REDACTED]***"}}]}');
+  const converted = redactDiagnostic({ toJSON: () => ({ [name]: 'hunter2', skipped: undefined, list: [undefined] }) });
+  assert.equal(converted, '{"password":"***[REDACTED]***","list":[null]}');
+  for (const equal of [
+    { password: 'hunter2', [name]: 'hunter3' },
+    { [name]: 'hunter2', password: 'hunter3' },
+  ])
+    assert.equal(redactDiagnostic(equal), '{"password":"***[REDACTED]***"}');
+  const circular = { [name]: 'hunter2' };
+  circular.self = circular;
+  assert.equal(redactDiagnostic(circular), 'Unserializable execution error.');
+});
+
+test('a second call of the strip changes nothing after a string control of one character (#526)', () => {
+  for (const introducer of ['\u0090', '\u0098', '\u009d', '\u009e', '\u009f']) {
+    for (const end of ['\u009c', '\x07', '\x1b\\']) {
+      const once = stripTerminalSequences(`a${introducer};hidden${end}b`);
+      assert.equal(once, 'ab', JSON.stringify(introducer + end));
+      assert.equal(stripTerminalSequences(once), once);
+    }
+    assert.equal(stripTerminalSequences(`a${introducer};never ended`), 'a', JSON.stringify(introducer));
+  }
+});
+
+test('shown text and public data hide a split credential; data keeps sequences that split none (#526)', () => {
+  for (const [format, key] of Object.entries(SPLIT_KEYS)) {
+    for (const [kind, separator] of Object.entries(SEPARATORS)) {
+      const split = `a\x1b[1mb ${key.slice(0, 14)}${separator}${key.slice(14)}\n\tconst token = 42;`;
+      const expected = `ab ${redactPublicContent(key)}\n\tconst token = 42;`;
+      assert.equal(redactShownText(split), expected, `${format} split by ${kind}`);
+      assert.deepEqual(redactPublicData({ texts: [split] }), { texts: [expected] }, `${format} split by ${kind}`);
+    }
+  }
+  assert.equal(redactPublicData('\x1b[1mbold\x1b[0m'), '\x1b[1mbold\x1b[0m');
+  assert.equal(redactPublicData(`\x1b[1m${SPLIT_KEYS.github}\x1b[0m`), '\x1b[1mghp_***[REDACTED]***\x1b[0m');
+  // The letter that ends the sequence stands right before the key, which then begins no word.
+  assert.equal(redactPublicData(`\x1b[1m${SPLIT_KEYS.openai}\x1b[0m`), 'sk-***[REDACTED]***');
+});
+
+test('text without terminal sequences is redacted as before: line breaks, tabs and written escapes stay (#526)', () => {
+  const written = 'printf "\\x1b[31mred\\u001b[0m\\033]0;t\\007"\r\n\tnext line';
+  assert.equal(redactDiagnostic(written), written);
+  assert.equal(stripTerminalSequences(written), written);
+  assert.equal(redactPublicContent(written), written);
+});
+
+test('a diagnostic of many terminal sequences takes time in proportion to its length (#526)', () => {
+  for (const piece of ['\x1b[', '\x1b]', '\x1bP', '\x1b', '\u009b1', '\x1b[1', '\x1b ', 'a\x00', '\u0090', '\u0098', '\u009e', '\u009f']) {
+    const started = process.hrtime.bigint();
+    redactDiagnostic(piece.repeat(200_000));
+    const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
+    assert.ok(elapsedMs < 2000, `redaction took ${elapsedMs.toFixed(0)} ms on ${JSON.stringify(piece)}`);
+  }
 });

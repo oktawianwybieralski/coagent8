@@ -11,7 +11,7 @@
  */
 import { ToolError } from '../contracts/error.js';
 import type { CheckResult } from '../contracts/execution.js';
-import { redactDiagnostic } from '../security/redaction.js';
+import { redactDiagnostic, stripTerminalSequences } from '../security/redaction.js';
 import { runCommand } from './process.js';
 
 /** Longest run of one check. */
@@ -115,7 +115,9 @@ export async function runCheck(command: string, cwd: string, signal: AbortSignal
   let inPrivateKey = false;
   // Each line is redacted before the window can cut it off: a secret recognized by its beginning
   // would otherwise survive when only its end stays. A key spans lines, so it is followed here.
-  const collect = (line: string) => {
+  const collect = (raw: string) => {
+    // A color code inside the header or the end of a key must not hide them (#526).
+    const line = stripTerminalSequences(raw);
     if (PRIVATE_KEY_BEGIN.test(line)) inPrivateKey = true;
     const clean = inPrivateKey ? '[REDACTED PRIVATE KEY]' : redactDiagnostic(line, CHECK_LINE_CHARS);
     if (PRIVATE_KEY_END.test(line)) inPrivateKey = false;

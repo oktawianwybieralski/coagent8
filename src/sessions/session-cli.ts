@@ -6,7 +6,7 @@
  * @packageDocumentation
  */
 
-import { redactDiagnostic, redactHomePath, redactPublicContent, redactPublicData, stripTerminalSequences } from '../security/redaction.js';
+import { redactDiagnostic, redactHomePath, redactPublicData, redactShownText } from '../security/redaction.js';
 import { truncateToByteLength } from '../execution/runtime/stream.js';
 import { resolveWorkspacePath } from '../workspace/workspace.js';
 import { runCancelCli } from './cancel-cli.js';
@@ -191,7 +191,7 @@ export async function runSessionCli(
         out.write(`${JSON.stringify(redactPublicData(sessions))}\n`);
       } else {
         const text = formatSessionListText(sessions);
-        const safeText = stripTerminalSequences(redactHomePath(text));
+        const safeText = redactShownText(text);
         out.write(`${truncateToByteLength(safeText, SESSION_OUTPUT_MAX_BYTES)}\n`);
       }
       return 0;
@@ -315,7 +315,7 @@ export async function runSessionCli(
           return 130;
         }
         const text = formatSessionHistoryText(handle, history, turnMap);
-        const safeText = stripTerminalSequences(redactPublicContent(text));
+        const safeText = redactShownText(text);
         out.write(`${truncateToByteLength(safeText, SESSION_OUTPUT_MAX_BYTES)}\n`);
       }
       return 0;

@@ -5,12 +5,12 @@
  */
 import os from 'node:os';
 import path from 'node:path';
+import { redactDiagnostic } from '../security/redaction.js';
 import { isRootHandle } from '../sessions/identity.js';
 import { createPanelCancel } from './cancel.js';
 import { panelDataDirs } from './data-dirs.js';
 import { createPanelReader } from './reader.js';
 import { streamSnapshots } from './stream.js';
-import { redactedText } from './text.js';
 import { runPanel, type PanelInput, type PanelOutput } from './terminal.js';
 import { renderPlain } from './view.js';
 
@@ -63,8 +63,8 @@ function parseArguments(args: string[]): TopArguments | string {
       if (flag === '--data-dir') parsed.dataDirs.push(dir());
       else if (flag === '--workspace') parsed.workspaces.push(path.resolve(dir()));
       else if (isRootHandle(value)) parsed.root = value;
-      else return `Invalid root handle '${redactedText(value, 64)}'.`;
-    } else return `Unknown argument '${redactedText(args[i], 64)}'.`;
+      else return `Invalid root handle '${redactDiagnostic(value, 64)}'.`;
+    } else return `Unknown argument '${redactDiagnostic(args[i], 64)}'.`;
   }
   if (parsed.allWorkspaces && parsed.workspaces.length) return "'--workspace' and '--all-workspaces' exclude each other.";
   if (parsed.root && parsed.workspaces.length) return "'--root' and '--workspace' exclude each other.";
@@ -106,7 +106,7 @@ export async function runTopCli(args: string[], streams: TopStreams = process, e
       stdout.write(json ? `${JSON.stringify(snapshot)}\n` : `${renderPlain(snapshot, stdout.columns || PLAIN_COLUMNS).join('\n')}\n`);
       return 0;
     } catch (err) {
-      stderr.write(`coagent8 top: ${redactedText((err as Error).message)}\n`);
+      stderr.write(`coagent8 top: ${redactDiagnostic((err as Error).message)}\n`);
       return 1;
     } finally {
       reader.close();
