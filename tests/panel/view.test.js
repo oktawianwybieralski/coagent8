@@ -24,6 +24,7 @@ const sample = snapshot({
       calls: 63,
       maxCalls: 64,
       running: true,
+      runningTasks: 3,
       tasks: [entry('task_parent', { children: [child] })],
     },
   ],
@@ -105,20 +106,22 @@ const DOWN = [undefined, 'down'];
 const ENTER = ['\r', 'return'];
 const ESCAPE = ['\x1b', 'escape'];
 
-test('arrows move over the entries and stop at the ends', () => {
+test('arrows move over the entries and the headings of roots and stop at the ends', () => {
   const keys = list => press(sample, initialState(), list).state.selected;
+  const rootLine = `${sample.roots[0].dataDir} ${sample.roots[0].rootHandle}`;
   const [parent, turn] = [entryKey(sample.roots[0].tasks[0]), entryKey(sample.turns[0])];
   assert.equal(keys([DOWN]), entryKey(child));
   assert.equal(keys([DOWN, DOWN, DOWN]), turn);
   assert.equal(keys([DOWN, DOWN, DOWN, UP]), entryKey(child));
-  assert.equal(keys([UP]), parent);
+  assert.equal(keys([UP]), rootLine);
+  assert.equal(keys([UP, UP, DOWN]), parent);
   assert.equal(keys([[undefined, 'end']]), turn);
   assert.equal(
     keys([
       [undefined, 'end'],
       [undefined, 'home'],
     ]),
-    parent,
+    rootLine,
   );
   assert.equal(keys([[undefined, 'pagedown']]), turn);
 });
@@ -141,7 +144,7 @@ test('/ filters as it is typed, Enter keeps the filter and Escape drops it', () 
   assert.match(render(sample, size, { ...initialState(), filter: 'zzz' }).join('\n'), /No entry matches the filter\./);
 });
 
-test('q and Ctrl+C leave from the list and the history; no key cancels anything', () => {
+test('q and Ctrl+C leave from the list and the history; a key without a meaning does nothing', () => {
   const history = press(sample, initialState(), [ENTER]).state;
   for (const state of [initialState(), history]) {
     assert.equal(press(sample, state, [['q', 'q']]).quit, true);
@@ -149,7 +152,7 @@ test('q and Ctrl+C leave from the list and the history; no key cancels anything'
   }
   const filtering = press(sample, initialState(), [['/']]).state;
   assert.equal(press(sample, filtering, [['\x03', 'c', { ctrl: true }]]).quit, true);
-  for (const text of ['c', 'x', 'd', 'k']) {
+  for (const text of ['y', 'x', 'd', 'k']) {
     const outcome = press(sample, initialState(), [[text, text]]);
     assert.deepEqual(outcome, { state: initialState() });
   }
@@ -178,4 +181,65 @@ test('Enter asks for the history, which scrolls, loads older events at its top a
   const wide = { ...loaded, history: { ...loaded.history, lines: ['x'.repeat(250)] } };
   assert.equal(render(sample, size, wide).join('').match(/x/g).length, 250 + 0);
   assert.equal(press(snapshot(), initialState(), [ENTER]).read, undefined);
+});
+
+const C = ['c', 'c'];
+const YES = ['y', 'y'];
+const screen = (view, state, at = size) => fits(render(view, at, state), at).replaceAll('\n', ' ');
+
+test('c names what it would cancel, and only y does it', () => {
+  const asked = press(sample, initialState(), [C]);
+  assert.equal(asked.cancel, undefined);
+  assert.match(screen(sample, asked.state), /Cancel delegate task parent on codex\?.*Press y to cancel, any other key to go back/);
+  assert.deepEqual(press(sample, asked.state, [YES]).cancel, { dataDir: '~/.coagent8', handle: 'task_parent' });
+  const others = [
+    ['n', 'n'],
+    ['q', 'q'],
+    C,
+    ENTER,
+    ESCAPE,
+    DOWN,
+    ['/'],
+    [undefined, undefined],
+    ['y', 'y', { meta: true }],
+    ['\x19', 'y', { ctrl: true }],
+  ];
+  for (const key of others) {
+    const { cancel, quit, read, state } = press(sample, asked.state, [key]);
+    assert.deepEqual([cancel, quit, read], [undefined, undefined, undefined], String(key));
+    assert.deepEqual(state, { ...asked.state, confirm: null });
+  }
+  assert.equal(press(sample, asked.state, [['\x03', 'c', { ctrl: true }]]).cancel, undefined);
+
+  const root = press(sample, initialState(), [UP, C]);
+  // The tasks that the view leaves out are stopped as well, so the number is that of the root.
+  assert.match(screen(sample, root.state), /Cancel root abcdef01 with 3 running task\(s\)\? No new task can start in it/);
+  assert.equal(press(sample, root.state, [YES]).cancel.handle, 'root_abcdef0123456789');
+  assert.match(screen(sample, root.state, { columns: 60, rows: 8 }), /Cancel root abcdef01.*Press y/, 'also on a short screen');
+});
+
+test('what cannot be cancelled is told and asks nothing', () => {
+  const turn = press(sample, initialState(), [[undefined, 'end'], C]).state;
+  assert.equal(turn.confirm, null);
+  assert.match(screen(sample, turn), /A synchronous turn cannot be cancelled here: only its server can stop it/);
+  const ended = press(sample, initialState(), [DOWN, C]).state;
+  assert.match(screen(sample, ended), /already ended \(completed\); nothing to cancel/);
+  assert.equal(press(sample, ended, [DOWN]).state.notice, null, 'the next key takes the text away');
+  const cancelled = { ...sample, roots: [{ ...sample.roots[0], state: 'cancelled', runningTasks: 0 }] };
+  assert.match(press(cancelled, initialState(), [UP, C]).state.notice, /already cancelled/);
+  const busy = press(sample, { ...initialState(), cancelling: 'Cancelling it' }, [C]).state;
+  assert.equal(busy.confirm, null);
+  assert.match(busy.notice, /Another cancel still waits/);
+  assert.deepEqual(press(snapshot(), initialState(), [C]), { state: initialState() });
+});
+
+test('a task that ended or left the list while the question stood is not cancelled', () => {
+  const asked = press(sample, initialState(), [C]).state;
+  const ended = snapshot({ tasks: [entry('task_parent', { state: 'completed' })] });
+  const late = press(ended, asked, [YES]);
+  assert.equal(late.cancel, undefined);
+  assert.match(late.state.notice, /already ended \(completed\)/);
+  const gone = press(snapshot(), asked, [YES]);
+  assert.equal(gone.cancel, undefined);
+  assert.match(gone.state.notice, /no longer listed; nothing was cancelled/);
 });

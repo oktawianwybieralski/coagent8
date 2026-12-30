@@ -27,7 +27,9 @@ description: List CoAgent8 sessions, read a session's history, close a session o
   to stop the running turn with its async task (the session is not closed), `task_handle` to stop one
   async task, or `root_handle` to stop every running task of that root and block
   new starts in it. Read the `state` in the answer: `running` means that no end is
-  stored yet, also with `cancelled: true`: processes may still be running.
+  stored yet, also with `cancelled: true`: processes may still be running. A
+  `task_handle` of another live server is cancelled too; if the answer says not
+  confirmed, read the task again before anything else.
 - Permission: a client's permission for `session` also covers cancel, of work of
   any role, and the turns `send` starts, including those that edit files.
 - Root: call `session` with `action: root` and the `root_handle` to see the limits,

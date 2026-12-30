@@ -15,6 +15,7 @@ import {
   observeTaskChanges,
   type ProgressChange,
 } from '../../execution/delegation.js';
+import { observedCancel, rootCancelMessage } from '../../sessions/cancellation.js';
 import { CANONICAL_TOOL_NAMES } from '../constants.js';
 import { WORKSPACE_PARAMETER } from '../schema.js';
 import {
@@ -469,18 +470,13 @@ export interface CancelledTask {
 
 /** Cancels a root and reports what its tasks did within the wait. */
 async function cancelRootHandle(rootHandle: string) {
-  const { tasks: reached, ended, running, interrupted } = await cancelRootTasks(rootHandle);
+  const cancellation = await cancelRootTasks(rootHandle);
+  const { tasks: reached, ended, running, interrupted } = cancellation;
   const tasks: CancelledTask[] = reached
     .slice(0, CANCEL_LISTED_TASKS)
     .map(({ taskHandle, entry }) => ({ taskHandle, state: rootTaskState(taskHandle, entry) }));
   const omittedTasks = reached.length - tasks.length;
-  const parts = [`Root ${rootHandle} is cancelled: ${ended.length} task(s) ended.`];
-  if (running.length) parts.push(`Still stopping: ${running.join(', ')}; read the root again shortly.`);
-  if (interrupted.length)
-    parts.push(
-      `Their server ended: on Linux and macOS their processes normally end within a minute, but one that started its own session may still run: ${interrupted.join(', ')}.`,
-    );
-  const message = parts.join(' ');
+  const message = rootCancelMessage(rootHandle, cancellation);
   const lines = [`> CoAgent8: ${message}`, ...tasks.map(task => `- ${task.taskHandle}: ${task.state}`)];
   if (omittedTasks) lines.push(`- and ${omittedTasks} more; read them with action root.`);
   return {
@@ -500,22 +496,8 @@ async function cancelRootHandle(rootHandle: string) {
 }
 
 /**
- * What a cancel may claim: a task that ended in another state before the cancel took effect was not
- * cancelled, whatever the request reached.
- */
-function observedCancel(result: { cancelled: boolean; message: string }, subject: string, tasks: CancelledTask[]) {
-  const endedOtherwise =
-    result.cancelled &&
-    tasks.length > 0 &&
-    tasks.every(({ state }) => state !== 'running' && state !== 'cancelled' && state !== 'unreadable');
-  if (!endedOtherwise) return result;
-  const ends = tasks.map(({ taskHandle, state }) => `${taskHandle} ended as ${state}`).join(', ');
-  return { cancelled: false, message: `${subject} was not cancelled: ${ends}.` };
-}
-
-/**
- * Cancels the active turn of a session or running background task owned by this CoAgent8 server
- * process (`activePid`), cancels a root, or reclaims a stale turn lease from a dead server process.
+ * Cancels the active turn of a session owned by this CoAgent8 server process (`activePid`), a running
+ * background task or a root of any server, or reclaims a stale turn lease from a dead server process.
  * The answer gives states read afterwards, a root cancel for 30 tasks at most; one can still be `running`.
  * @throws Only for a cancel that was refused, or whose state cannot be read or written; an end that
  * was not observed within the wait is an answer.

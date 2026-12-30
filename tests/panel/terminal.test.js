@@ -30,7 +30,16 @@ function harness(t, readerOverrides = {}) {
     ...readerOverrides,
   };
   const start = (options = {}) =>
-    runPanel({ input, output, errors: { write: text => errors.push(text) }, reader, host, interval: 10, ...options });
+    runPanel({
+      input,
+      output,
+      errors: { write: text => errors.push(text) },
+      reader,
+      cancel: async () => assert.fail('nothing was confirmed'),
+      host,
+      interval: 10,
+      ...options,
+    });
   const all = () => output.writes.join('');
   const shows = text =>
     until(
@@ -319,4 +328,72 @@ test('the stream ends when its output closes, and takes an error reported after 
   assert.equal(await Promise.race([run, delay(2000, 'still running')]), 0);
   assert.equal(h.reader.closed, 1);
   assert.doesNotThrow(() => h.output.emit('error', new Error('EPIPE')));
+});
+
+test('a confirmed cancel leaves the view live while it waits, then its result is shown', async t => {
+  const h = harness(t);
+  const asked = [];
+  let end;
+  const cancel = (target, signal) => {
+    asked.push({ target, signal });
+    return new Promise(resolve => (end = resolve));
+  };
+  const run = h.start({ cancel });
+  await h.shows('task_one');
+  h.input.write('c');
+  await h.shows('Press y');
+  assert.deepEqual(asked, []);
+  h.input.write('y');
+  await h.shows('waiting for its end');
+  assert.deepEqual(
+    asked.map(({ target }) => target),
+    [{ dataDir: '~/.coagent8', handle: 'task_one' }],
+  );
+  h.reader.view = snapshot({ tasks: [entry('task_one'), entry('task_later', { model: 'second' })] });
+  h.input.write('\x1b[B');
+  await h.shows('> running      delegate       codex  1m 5s    second');
+  end('the observed result');
+  await h.shows('the observed result');
+  h.input.write('q');
+  assert.equal(await run, 0);
+  restored(h);
+});
+
+test('a cancel that fails is told on the screen, redacted, and the panel goes on', async t => {
+  const h = harness(t);
+  const run = h.start({ cancel: async () => Promise.reject(new Error('refused token=hidden-value')) });
+  await h.shows('task_one');
+  h.input.write('c');
+  h.input.write('y');
+  await h.shows('The cancel failed: refused');
+  assert.doesNotMatch(h.all(), /hidden-value/);
+  h.input.write('q');
+  assert.equal(await run, 0);
+});
+
+test('leaving gives the terminal back at once, ends the wait of a cancel and lets its request be stored', async t => {
+  const h = harness(t);
+  let stored = false;
+  let store;
+  const cancel = async (_target, signal) => {
+    await new Promise(resolve => (store = resolve));
+    assert.equal(signal.aborted, true);
+    stored = true;
+    return 'not shown';
+  };
+  const run = h.start({ cancel });
+  await h.shows('task_one');
+  h.input.write('c');
+  h.input.write('y');
+  await h.shows('waiting for its end');
+  h.input.write('q');
+  await until(
+    () => h.output.writes.at(-1) === LEAVE,
+    5000,
+    () => 'the terminal given back',
+  );
+  store();
+  assert.equal(await run, 0);
+  assert.equal(stored, true);
+  restored(h);
 });

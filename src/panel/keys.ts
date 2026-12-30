@@ -4,7 +4,18 @@
  * @packageDocumentation
  */
 import type { PanelEntry, PanelSnapshot } from '../contracts/panel.js';
-import { entryKey, historyLines, panelRows, type ScreenSize, type ScreenState } from './view.js';
+import { cancelProgress, cancelRefusal, cancelTargetOf, type CancelTarget } from './cancel.js';
+import {
+  entryKey,
+  findSelection,
+  historyLines,
+  panelRows,
+  selectableRows,
+  selectedRow,
+  selectionKey,
+  type ScreenSize,
+  type ScreenState,
+} from './view.js';
 
 /** A key as `readline.emitKeypressEvents` reports it. */
 export interface Key {
@@ -18,6 +29,8 @@ export interface KeyOutcome {
   quit?: true;
   /** The history to read: of an entry, from `cursor` on for an older page. */
   read?: { entry: PanelEntry; cursor?: string };
+  /** What to cancel; only the answer to the question on the screen gives it. */
+  cancel?: CancelTarget;
 }
 
 const listed = (snapshot: PanelSnapshot, filter: string) => panelRows(snapshot, filter).flatMap(row => ('entry' in row ? [row.entry] : []));
@@ -32,14 +45,30 @@ const STEPS: Record<string, (page: number) => number> = {
 };
 
 function moved(snapshot: PanelSnapshot, state: ScreenState, step: number): ScreenState {
-  const entries = listed(snapshot, state.filter);
-  if (!entries.length) return state;
-  const at = Math.max(
-    0,
-    entries.findIndex(entry => entryKey(entry) === state.selected),
-  );
-  const next = Math.max(0, Math.min(entries.length - 1, at + step));
-  return { ...state, selected: entryKey(entries[next]!) };
+  const rows = selectableRows(panelRows(snapshot, state.filter));
+  const selected = selectedRow(rows, state.selected);
+  if (!selected) return state;
+  const next = Math.max(0, Math.min(rows.length - 1, rows.indexOf(selected) + step));
+  return { ...state, selected: selectionKey(rows[next]!) };
+}
+
+/** Asks whether to cancel the selected line, or says why it cannot be. */
+function askToCancel(snapshot: PanelSnapshot, state: ScreenState): ScreenState {
+  const selected = selectedRow(selectableRows(panelRows(snapshot, state.filter)), state.selected);
+  if (!selected) return state;
+  const notice = state.cancelling ? 'Another cancel still waits for its end.' : cancelRefusal(selected);
+  const key = selectionKey(selected);
+  return notice ? { ...state, selected: key, notice } : { ...state, selected: key, confirm: key };
+}
+
+/** The answer to the question: only `y` acts, on what the list holds by now. */
+function answerQuestion(snapshot: PanelSnapshot, state: ScreenState, text: string | undefined, key: Key): KeyOutcome {
+  const back = { ...state, confirm: null };
+  if (key.ctrl || key.meta || text?.toLowerCase() !== 'y') return { state: back };
+  const selection = findSelection(snapshot, state.confirm!);
+  const refusal = selection ? cancelRefusal(selection) : 'It is no longer listed; nothing was cancelled.';
+  if (!selection || refusal) return { state: { ...back, notice: refusal ?? null } };
+  return { state: { ...back, cancelling: cancelProgress(selection) }, cancel: cancelTargetOf(selection) };
 }
 
 function inHistory(snapshot: PanelSnapshot, state: ScreenState, key: Key, size: ScreenSize): KeyOutcome {
@@ -63,8 +92,10 @@ function inHistory(snapshot: PanelSnapshot, state: ScreenState, key: Key, size: 
  * @param text - The characters the key types, if any.
  * @returns The new state and what the caller has to do for it.
  */
-export function pressKey(snapshot: PanelSnapshot, state: ScreenState, text: string | undefined, key: Key, size: ScreenSize): KeyOutcome {
-  if (key.ctrl && key.name === 'c') return { state, quit: true };
+export function pressKey(snapshot: PanelSnapshot, before: ScreenState, text: string | undefined, key: Key, size: ScreenSize): KeyOutcome {
+  if (key.ctrl && key.name === 'c') return { state: before, quit: true };
+  if (before.confirm !== null) return answerQuestion(snapshot, before, text, key);
+  const state = before.notice === null ? before : { ...before, notice: null };
   const page = Math.max(1, size.rows - 10);
   if (state.filtering) {
     const filtered = (filter: string) => ({ state: { ...state, filter, selected: null } });
@@ -78,14 +109,15 @@ export function pressKey(snapshot: PanelSnapshot, state: ScreenState, text: stri
   }
   if (text === 'q') return { state, quit: true };
   if (state.history) return inHistory(snapshot, state, key, size);
+  if (text === 'c' && !key.meta) return { state: askToCancel(snapshot, state) };
   if (text === '/') return { state: { ...state, filtering: true } };
   if (key.name === 'escape') return { state: { ...state, filter: '' } };
   const step = STEPS[key.name ?? ''];
   if (step) return { state: moved(snapshot, state, step(page)) };
   if (key.name === 'return' || key.name === 'enter') {
-    const entries = listed(snapshot, state.filter);
-    const entry = entries.find(candidate => entryKey(candidate) === state.selected) ?? entries[0];
-    if (!entry) return { state };
+    const selected = selectedRow(selectableRows(panelRows(snapshot, state.filter)), state.selected);
+    if (!selected || !('entry' in selected)) return { state };
+    const { entry } = selected;
     const title = `History of ${entry.role ?? 'turn'} ${entry.id} (session ${entry.sessionHandle})`;
     return {
       state: {

@@ -745,12 +745,13 @@ export function readTask(handle: string, read?: () => unknown): DelegationTask |
 
 /**
  * The state of one task among several, whose report an unreadable record must not prevent.
+ * @param read - As for {@link readTask}.
  * @returns `unreadable` for a damaged record, undefined when there is none.
  * @throws `INPUT_LIMIT` for a malformed handle.
  */
-export function readTaskState(handle: string): TaskState | 'unreadable' | undefined {
+export function readTaskState(handle: string, read?: () => unknown): TaskState | 'unreadable' | undefined {
   try {
-    return readTask(handle)?.state;
+    return readTask(handle, read)?.state;
   } catch (err) {
     if (err instanceof DamagedRecordError) return 'unreadable';
     throw err;
