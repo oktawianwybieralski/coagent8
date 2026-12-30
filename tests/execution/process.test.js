@@ -426,6 +426,33 @@ test('layer 1: a session that closed stdin before failing lets the CLI exit by i
   assert.ok(Date.now() - startedAt < 9000, 'the exit did not wait for the grace period');
 });
 
+test('a session whose CLI still has a turn to run after EOF is stopped without the grace period', async () => {
+  let channel;
+  const controller = new AbortController();
+  const startedAt = Date.now();
+  const cli = "process.stdin.resume().on('end', () => console.log('eof')); console.log('ready'); setInterval(() => {}, 1000);";
+  const result = await runCommand(process.execPath, ['-e', cli], {
+    session: {
+      start(c) {
+        channel = c;
+      },
+      interrupt() {
+        throw new Error('interrupt must not be sent after EOF');
+      },
+      hasPendingTurn: () => true,
+    },
+    onStdoutLine(line) {
+      if (line === 'ready') channel.close();
+      else controller.abort();
+    },
+    abortSignal: controller.signal,
+    interruptGraceMs: 10_000,
+  });
+  assert.equal(result.status, 'cancelled');
+  assert.ok(Date.now() - startedAt < 9000, 'no wait for the grace period');
+  assert.equal(activeProcesses.size, 0);
+});
+
 test('layer 1: a session that throws on start or interrupt falls back to a forced stop', async () => {
   const startedAt = Date.now();
   const failing = await runCommand(process.execPath, ['-e', protocolCli], {
