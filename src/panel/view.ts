@@ -6,7 +6,7 @@
 import { formatDuration, formatUsd } from '../contracts/format.js';
 import type { PanelEntry, PanelRoot, PanelSnapshot } from '../contracts/panel.js';
 import { stripTerminalSequences } from '../security/redaction.js';
-import { cancelQuestion, type PanelSelection } from './cancel.js';
+import { cancelQuestion, type PanelSelection } from './cancel-words.js';
 import type { HistoryCursor } from './reader.js';
 import { shortId } from './text.js';
 
@@ -80,13 +80,13 @@ function cut(text: string, width: number): string {
 
 const column = (text: string, width: number) => cut(text, width).padEnd(width);
 
-const folderName = (workspace: string) => workspace.split(/[\\/]/).filter(Boolean).at(-1) ?? workspace;
+export const folderName = (workspace: string) => workspace.split(/[\\/]/).filter(Boolean).at(-1) ?? workspace;
 
-const elapsedText = (entry: PanelEntry) => (entry.elapsedMs === null ? '-' : formatDuration(entry.elapsedMs));
+export const elapsedText = (entry: PanelEntry) => (entry.elapsedMs === null ? '-' : formatDuration(entry.elapsedMs));
 
-const costText = (entry: PanelEntry) => (entry.cost ? `~$${formatUsd(entry.cost.usd)}` : 'unavailable');
+export const costText = (entry: PanelEntry) => (entry.cost ? `~$${formatUsd(entry.cost.usd)}` : 'unavailable');
 
-function usageText(entry: PanelEntry): string {
+export function usageText(entry: PanelEntry): string {
   const { inputTokens, outputTokens } = entry.usage ?? {};
   if (inputTokens === undefined && outputTokens === undefined) return 'unavailable';
   return `${inputTokens ?? '?'} in, ${outputTokens ?? '?'} out${entry.usage?.incomplete ? ' (incomplete)' : ''}`;
@@ -107,7 +107,7 @@ function entryRows(entries: PanelEntry[], filter: string, depth: number): PanelR
   });
 }
 
-function rootHeading(root: PanelRoot, extraMs: number): string {
+export function rootHeading(root: PanelRoot, extraMs: number): string {
   const spent = root.runningMs + (root.running ? extraMs : 0);
   const grace = root.graceMs ? ` (+${formatDuration(root.graceMs)} grace)` : '';
   return `Root ${shortId(root.rootHandle)} ${root.state}: ran ${formatDuration(spent)} of ${formatDuration(root.limitMs)}${grace}, calls ${root.calls}/${root.maxCalls}`;
@@ -119,16 +119,19 @@ function rootHeading(root: PanelRoot, extraMs: number): string {
  */
 export function panelRows(snapshot: PanelSnapshot, filter = '', extraMs = 0): PanelRow[] {
   const wanted = filter.toLowerCase();
-  const group = (heading: PanelRow, entries: PanelEntry[]): PanelRow[] => {
-    const rows = entryRows(entries, wanted, 0);
+  const group = (heading: PanelRow, entries: PanelEntry[], within = wanted): PanelRow[] => {
+    const rows = entryRows(entries, within, 0);
     return rows.length ? [heading, ...rows] : [];
   };
   return [
     ...snapshot.roots.flatMap(root => {
       const heading = { heading: rootHeading(root, extraMs), root };
-      const rows = group(heading, root.tasks);
+      // From its start only: a few letters inside a handle match by chance.
+      const isNamed = !!wanted && [root.rootHandle, shortId(root.rootHandle)].some(handle => handle.startsWith(wanted));
+      const rows = group(heading, root.tasks, isNamed ? '' : wanted);
       // A root that was asked for is told about also without a task to list.
-      return rows.length || wanted || snapshot.roots.length > 1 ? rows : [heading];
+      const isAskedFor = isNamed || (!wanted && snapshot.roots.length === 1);
+      return rows.length || !isAskedFor ? rows : [heading];
     }),
     ...group({ heading: 'Tasks without a root' }, snapshot.tasks),
     ...group({ heading: 'Synchronous turns (only their server can stop them)' }, snapshot.turns),

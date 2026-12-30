@@ -18,8 +18,8 @@ export const FINISHED_SHOWN_MS = 10 * 60 * 1000;
 
 /** What a snapshot is limited to. */
 export interface PanelScope {
-  /** Canonical path of a workspace. */
-  workspace?: string;
+  /** Canonical path of a workspace, or of several. */
+  workspace?: string | string[];
   root?: string;
   /** Keeps finished entries of any age. */
   all?: boolean;
@@ -90,14 +90,15 @@ function usageOf(usage: DelegationUsage): PanelEntry['usage'] {
 }
 type DelegationUsage = StoredTask['task']['usage'];
 
-function inWorkspace(workspace: string, scope: string | undefined): boolean {
+function inWorkspace(workspace: string, scope: PanelScope['workspace']): boolean {
   if (!scope) return true;
+  let resolved = workspace;
   try {
-    return isSameOrInside(canonicalPath(workspace), scope);
+    resolved = canonicalPath(workspace);
   } catch {
     // A workspace that cannot be resolved is compared by its text.
-    return isSameOrInside(workspace, scope);
   }
+  return [scope].flat().some(wanted => isSameOrInside(resolved, wanted));
 }
 
 interface Built {
@@ -255,7 +256,7 @@ export function buildSnapshot(sources: SnapshotSource[], scope: PanelScope, now 
   const snapshot: PanelSnapshot = {
     version: PANEL_SNAPSHOT_VERSION,
     generatedAt: new Date(now).toISOString(),
-    workspace: scope.workspace ? panelText(scope.workspace, 1024) : null,
+    workspace: scope.workspace ? panelText([scope.workspace].flat().join(', '), 1024) : null,
     sources: [],
     roots: [],
     tasks: [],

@@ -4,6 +4,7 @@
  * @packageDocumentation
  */
 import os from 'node:os';
+import path from 'node:path';
 import { isRootHandle } from '../sessions/identity.js';
 import { createPanelCancel } from './cancel.js';
 import { panelDataDirs } from './data-dirs.js';
@@ -13,13 +14,17 @@ import { redactedText } from './text.js';
 import { runPanel, type PanelInput, type PanelOutput } from './terminal.js';
 import { renderPlain } from './view.js';
 
-const USAGE = `Usage: coagent8 top [--root <handle>] [--all] [--data-dir <dir>] [--json] [--once]
+const USAGE = `Usage: coagent8 top [--root <handle> [--all-workspaces] | --workspace <dir> | --all-workspaces] [--all]
+  [--data-dir <dir>] [--json] [--once]
   Shows the agents that run and those that ended in the last 10 minutes, of the current workspace
   inside one and of all otherwise. It only reads, except that c on the screen cancels the selected task
   or root after a question; coagent8 session cancel does that without the screen.
-  --root <handle>   the tasks of one root
+  --root <handle>   the tasks of one root, wherever it works; not with --workspace
   --all             also entries that ended earlier
-  --data-dir <dir>  only this data directory; without it the one of coagent8_DIR, when that is set
+  --workspace <dir> this workspace instead of the current one; can be given more than once
+  --all-workspaces  the agents of every workspace
+  --data-dir <dir>  only this data directory, also more than once; without it the one of coagent8_DIR, when
+                    that is set
   --json            one snapshot per line on a change and as a heartbeat, until the input closes
   --once            print the state once`;
 
@@ -34,7 +39,9 @@ export interface TopStreams {
 
 interface TopArguments {
   root?: string;
-  dataDir?: string;
+  dataDirs: string[];
+  workspaces: string[];
+  allWorkspaces: boolean;
   all: boolean;
   json: boolean;
   once: boolean;
@@ -42,19 +49,25 @@ interface TopArguments {
 
 /** @returns The arguments, or what is wrong with them. */
 function parseArguments(args: string[]): TopArguments | string {
-  const parsed: TopArguments = { all: false, json: false, once: false };
+  const parsed: TopArguments = { dataDirs: [], workspaces: [], allWorkspaces: false, all: false, json: false, once: false };
   for (let i = 0; i < args.length; i++) {
     const [flag, inline] = args[i]!.split(/=(.*)/s, 2) as [string, string | undefined];
     if ((flag === '--all' || flag === '--json' || flag === '--once') && inline === undefined) {
       parsed[flag.slice(2) as 'all' | 'json' | 'once'] = true;
-    } else if (flag === '--root' || flag === '--data-dir') {
+    } else if (flag === '--all-workspaces' && inline === undefined) {
+      parsed.allWorkspaces = true;
+    } else if (flag === '--root' || flag === '--data-dir' || flag === '--workspace') {
       const value = inline ?? args[++i];
       if (!value || (inline === undefined && value.startsWith('--'))) return `Missing value for argument '${flag}'.`;
-      if (flag === '--data-dir') parsed.dataDir = value.replace(/^~(?=$|[\\/])/, () => os.homedir());
+      const dir = () => value.replace(/^~(?=$|[\\/])/, () => os.homedir());
+      if (flag === '--data-dir') parsed.dataDirs.push(dir());
+      else if (flag === '--workspace') parsed.workspaces.push(path.resolve(dir()));
       else if (isRootHandle(value)) parsed.root = value;
       else return `Invalid root handle '${redactedText(value, 64)}'.`;
     } else return `Unknown argument '${redactedText(args[i], 64)}'.`;
   }
+  if (parsed.allWorkspaces && parsed.workspaces.length) return "'--workspace' and '--all-workspaces' exclude each other.";
+  if (parsed.root && parsed.workspaces.length) return "'--root' and '--workspace' exclude each other.";
   return parsed;
 }
 
@@ -73,14 +86,20 @@ export async function runTopCli(args: string[], streams: TopStreams = process, e
     stderr.write(`${parsed}\n${USAGE}\n`);
     return 2;
   }
-  const { root, all, dataDir, json, once } = parsed;
+  const { root, all, dataDirs, workspaces, allWorkspaces, json, once } = parsed;
   if (!json && !once && (!stdin.isTTY || !stdout.isTTY || env.TERM === 'dumb')) {
     stderr.write(
       'coagent8 top needs an interactive terminal: input and output on it, and TERM other than dumb. Use --json for a stream of snapshots or --once for one.\n',
     );
     return 2;
   }
-  const reader = createPanelReader({ dataDirs: () => panelDataDirs(dataDir, undefined, env), root, all, cwd: process.cwd() });
+  const reader = createPanelReader({
+    dataDirs: () => panelDataDirs(dataDirs.length ? dataDirs : undefined, undefined, env),
+    root,
+    all,
+    cwd: allWorkspaces ? undefined : process.cwd(),
+    workspaces,
+  });
   if (once) {
     try {
       const snapshot = await reader.snapshot();

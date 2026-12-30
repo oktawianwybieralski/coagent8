@@ -131,8 +131,169 @@
         "command": "coagent8.openBugReport",
         "title": "Open Bug Report",
         "category": "CoAgent8"
+      },
+      {
+        "command": "coagent8.agents.refresh",
+        "title": "Refresh Agents",
+        "category": "CoAgent8",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "coagent8.agents.filter",
+        "title": "Filter Agents",
+        "category": "CoAgent8",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "coagent8.agents.clearFilter",
+        "title": "Clear Agent Filter",
+        "category": "CoAgent8",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "coagent8.agents.showAllWorkspaces",
+        "title": "Show Agents of All Workspaces",
+        "category": "CoAgent8",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "coagent8.agents.showThisWorkspace",
+        "title": "Show Agents of This Workspace",
+        "category": "CoAgent8",
+        "icon": "$(root-folder)"
+      },
+      {
+        "command": "coagent8.agents.showAllFinished",
+        "title": "Show All Finished Agents",
+        "category": "CoAgent8",
+        "icon": "$(history)"
+      },
+      {
+        "command": "coagent8.agents.showRecentFinished",
+        "title": "Show Recently Finished Agents Only",
+        "category": "CoAgent8",
+        "icon": "$(watch)"
+      },
+      {
+        "command": "coagent8.agents.cancel",
+        "title": "Cancel Agent Task or Root",
+        "category": "CoAgent8",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "coagent8.agents.copyHandle",
+        "title": "Copy Agent Handle",
+        "category": "CoAgent8",
+        "icon": "$(copy)"
       }
     ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "coagent8",
+          "title": "CoAgent8",
+          "icon": "$(organization)"
+        }
+      ]
+    },
+    "views": {
+      "coagent8": [
+        {
+          "id": "coagent8.agents",
+          "name": "Agents",
+          "icon": "$(organization)"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "coagent8.agents.refresh",
+          "when": "view == coagent8.agents",
+          "group": "navigation@1"
+        },
+        {
+          "command": "coagent8.agents.filter",
+          "when": "view == coagent8.agents",
+          "group": "navigation@2"
+        },
+        {
+          "command": "coagent8.agents.clearFilter",
+          "when": "view == coagent8.agents && coagent8.agents.filtered",
+          "group": "navigation@3"
+        },
+        {
+          "command": "coagent8.agents.showAllWorkspaces",
+          "when": "view == coagent8.agents && !coagent8.agents.allWorkspaces",
+          "group": "1_scope@1"
+        },
+        {
+          "command": "coagent8.agents.showThisWorkspace",
+          "when": "view == coagent8.agents && coagent8.agents.allWorkspaces",
+          "group": "1_scope@1"
+        },
+        {
+          "command": "coagent8.agents.showAllFinished",
+          "when": "view == coagent8.agents && !coagent8.agents.allFinished",
+          "group": "1_scope@2"
+        },
+        {
+          "command": "coagent8.agents.showRecentFinished",
+          "when": "view == coagent8.agents && coagent8.agents.allFinished",
+          "group": "1_scope@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "coagent8.agents.cancel",
+          "when": "view == coagent8.agents && viewItem =~ /cancellable/",
+          "group": "inline@1"
+        },
+        {
+          "command": "coagent8.agents.copyHandle",
+          "when": "view == coagent8.agents && viewItem =~ /handle/",
+          "group": "1_copy@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "coagent8.agents.refresh",
+          "when": "false"
+        },
+        {
+          "command": "coagent8.agents.filter",
+          "when": "false"
+        },
+        {
+          "command": "coagent8.agents.clearFilter",
+          "when": "false"
+        },
+        {
+          "command": "coagent8.agents.showAllWorkspaces",
+          "when": "false"
+        },
+        {
+          "command": "coagent8.agents.showThisWorkspace",
+          "when": "false"
+        },
+        {
+          "command": "coagent8.agents.showAllFinished",
+          "when": "false"
+        },
+        {
+          "command": "coagent8.agents.showRecentFinished",
+          "when": "false"
+        },
+        {
+          "command": "coagent8.agents.cancel",
+          "when": "false"
+        },
+        {
+          "command": "coagent8.agents.copyHandle",
+          "when": "false"
+        }
+      ]
+    },
     "mcpServerDefinitionProviders": [
       {
         "id": "coagent8",
