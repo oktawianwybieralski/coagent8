@@ -393,20 +393,26 @@ test('a read at once needs no wait for a writer and sees its own running transac
 test('a read at once waits a short time for the recovery of the log, and no longer', async t => {
   const database = await open(dataDirectory());
   const one = () => database.readNow(prepare => prepare('SELECT 1 AS one').get().one);
+  // Only a busy answer moves the clock: five real pauses of 1 ms take 78 ms on Windows, close to the limit (#545).
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
   let busy = 5;
   const { exec } = DatabaseSync.prototype;
   t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
     // SQLITE_BUSY_RECOVERY, which another process causes only while it reads the log after a crash.
-    if (sql === 'BEGIN DEFERRED' && busy-- > 0) {
+    if (sql === 'BEGIN DEFERRED' && busy > 0) {
+      busy--;
+      now += 10;
       throw Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 261 });
     }
     return exec.call(this, sql);
   });
   assert.equal(one(), 1);
-  busy = Infinity;
-  const started = performance.now();
+  assert.equal(now, 50, 'each busy answer is followed by another attempt');
+  now = 0;
+  busy = 50;
   assert.throws(one, LockTimeoutError);
-  assert.ok(performance.now() - started >= 100);
+  assert.equal(now, 100, 'it gives up at the limit');
   busy = 0;
   assert.equal(one(), 1);
   database.close();
