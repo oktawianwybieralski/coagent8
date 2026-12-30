@@ -406,11 +406,14 @@ of each root, and synchronous calls while they run. Run it in a terminal; a bare
   opens its history, Esc goes back, `q` or Ctrl+C leaves. The panel only reads;
   it cannot cancel an agent.
 - Inside a Git work tree, or a workspace that has records, it shows that
-  workspace, elsewhere all. `--root <handle>` shows one root, `--all` also older
+  workspace, elsewhere all. That is chosen when it starts: in a folder without
+  Git and without records yet it shows all. `--root <handle>` shows one root, `--all` also older
   entries.
-- It reads `~/.coagent8` and the data of the VS Code extension where it finds
-  them, and names them; `--data-dir <dir>` reads one directory only, which a
-  portable VS Code, another `--user-data-dir` or another editor needs.
+- It reads `~/.coagent8` and the data of the VS Code extension, also one that a
+  first server creates while the panel runs, and names them. `--data-dir <dir>`
+  reads one directory only, which a portable VS Code, another `--user-data-dir`
+  or another editor needs. When `coagent8_DIR` is set, as inside a turn of an
+  agent, it reads only that directory; `--data-dir` wins over it.
 - `--once` prints the state once. `--json` prints one snapshot per line on each
   change and at least every 10 seconds, until its input closes.
 - Model, effort and the estimated list-price cost are stored by this version on;

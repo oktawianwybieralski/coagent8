@@ -17,7 +17,7 @@ const USAGE = `Usage: coagent8 top [--root <handle>] [--all] [--data-dir <dir>] 
   inside one and of all otherwise. It only reads.
   --root <handle>   the tasks of one root
   --all             also entries that ended earlier
-  --data-dir <dir>  only this data directory
+  --data-dir <dir>  only this data directory; without it the one of coagent8_DIR, when that is set
   --json            one snapshot per line on a change and as a heartbeat, until the input closes
   --once            print the state once`;
 
@@ -78,7 +78,7 @@ export async function runTopCli(args: string[], streams: TopStreams = process, e
     );
     return 2;
   }
-  const reader = createPanelReader({ dataDirs: panelDataDirs(dataDir), root, all, cwd: process.cwd() });
+  const reader = createPanelReader({ dataDirs: () => panelDataDirs(dataDir, undefined, env), root, all, cwd: process.cwd() });
   if (once) {
     try {
       const snapshot = await reader.snapshot();

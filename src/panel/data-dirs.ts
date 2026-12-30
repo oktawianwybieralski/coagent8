@@ -7,7 +7,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BRAND } from '../brand.js';
-import { getDataDir } from '../paths.js';
 import { DATABASE_FILE } from '../storage/database.js';
 import { canonicalPath } from '../workspace/identity.js';
 
@@ -30,16 +29,21 @@ function extensionDataDirs(home: string, env: NodeJS.ProcessEnv): string[] {
 }
 
 /**
- * The named directory, or the current one followed by each other one that has a database: that of external
- * clients and that of the VS Code extension (owner plan 2026-12-28, #243).
+ * The one named directory: that of `--data-dir`, else that of `coagent8_DIR`, which a turn of an agent has so
+ * that nothing in it reads the user's data. Without either, `~/.coagent8` and each default directory of the
+ * VS Code extension that has a database by now (owner plan 2026-12-28, #243).
  * @param named - The directory of `--data-dir`.
  */
 export function panelDataDirs(named?: string, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
-  if (named) return [path.resolve(named)];
-  const current = getDataDir();
-  const found = new Map([[canonicalPath(current), current]]);
-  for (const dir of [path.join(home, '.coagent8'), ...extensionDataDirs(home, env)]) {
-    if (fs.existsSync(path.join(dir, DATABASE_FILE))) found.set(canonicalPath(dir), dir);
+  const only = named || env.coagent8_DIR;
+  if (only) return [path.resolve(only)];
+  const own = path.join(home, '.coagent8');
+  const found = new Map([[canonicalPath(own), own]]);
+  for (const dir of extensionDataDirs(home, env)) {
+    if (!fs.existsSync(path.join(dir, DATABASE_FILE))) continue;
+    // The first name of a directory stays, so that a later look does not take it for another one.
+    const key = canonicalPath(dir);
+    if (!found.has(key)) found.set(key, dir);
   }
   return [...found.values()];
 }

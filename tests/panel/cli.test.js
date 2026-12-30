@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { BRAND } = require('../../src/brand.ts');
 const { openWriter, runningTask, writeActivity } = require('../helpers/panel-data.cjs');
 
 const root = path.resolve(__dirname, '../..');
@@ -15,10 +16,11 @@ const dataDir = path.join(dir, 'data');
 const env = { ...process.env, coagent8_DIR: path.join(dir, 'own') };
 delete env.COAGENT8_DISABLE_AUTORUN;
 
-const command = args => [
+const top = args => [
   process.execPath,
-  ['--require', require.resolve('tsx/cjs', { paths: [root] }), path.join(root, 'src/index.ts'), 'top', '--data-dir', dataDir, ...args],
+  ['--require', require.resolve('tsx/cjs', { paths: [root] }), path.join(root, 'src/index.ts'), 'top', ...args],
 ];
+const command = args => top(['--data-dir', dataDir, ...args]);
 const run = (...args) => spawnSync(...command(args), { cwd: dir, env, encoding: 'utf8', windowsHide: true, timeout: 60_000 });
 
 let writer;
@@ -94,4 +96,84 @@ test('values are taken with a space or with =, and a wrong or missing one ends w
     assert.equal(res.status, 2);
     assert.match(res.stderr, message);
   }
+});
+
+/** A home directory of its own, where the default data directories are looked for. */
+function emptyHome(t) {
+  const home = fs.mkdtempSync(path.join(dir, 'home-'));
+  const environment = {
+    ...env,
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: path.join(home, 'appdata'),
+    XDG_CONFIG_HOME: path.join(home, 'config'),
+  };
+  delete environment.coagent8_DIR;
+  const writers = [];
+  t.after(() => writers.forEach(open => open.close()));
+  /** The first server of a client: a database with one running task. */
+  const serve = async dataDirectory => {
+    const server = await openWriter(dataDirectory);
+    writers.push(server);
+    writeActivity(dataDirectory);
+    return server.task(runningTask({ workspace: home }));
+  };
+  const extension = path.join(home, '.vscode-server', 'data', 'User', 'globalStorage', BRAND.EXTENSION_STORAGE_NAME);
+  return { home, environment, serve, extension, own: path.join(home, '.coagent8') };
+}
+
+test('a default data directory that a first server creates later is read without a new start', async t => {
+  const { home, environment, serve, extension } = emptyHome(t);
+  const child = spawn(...top(['--json']), { cwd: home, env: environment, windowsHide: true });
+  t.after(() => child.kill());
+  let errors = '';
+  child.stderr.on('data', chunk => (errors += chunk));
+  const lines = require('node:readline').createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const next = async () => {
+    const { value, done } = await lines.next();
+    assert.ok(!done, errors);
+    return JSON.parse(value);
+  };
+  assert.equal((await next()).sources.length, 1);
+  const task = await serve(extension);
+  // A line can show the new directory before its task is written; three heartbeats are the longest wait.
+  let shown = await next();
+  for (let line = 1; line < 3 && !shown.tasks.length; line++) shown = await next();
+  assert.equal(shown.sources.length, 2);
+  assert.deepEqual(
+    shown.tasks.map(entry => entry.id),
+    [task.taskHandle],
+  );
+  const exit = new Promise(resolve => child.once('exit', resolve));
+  child.stdin.end();
+  assert.equal(await exit, 0, errors);
+});
+
+test('coagent8_DIR names the one directory that is read, as --data-dir does, which wins over it', async t => {
+  const { home, environment, serve, extension, own } = emptyHome(t);
+  await serve(own);
+  const editor = await serve(extension);
+  const read = (variables, ...args) => {
+    const res = spawnSync(...top(['--once', '--json', ...args]), {
+      cwd: home,
+      env: { ...environment, ...variables },
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 60_000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout);
+  };
+  assert.equal(read({}).sources.length, 2);
+  // What a turn of an agent gets: a directory that holds nothing of the user.
+  const turn = { coagent8_DIR: path.join(home, 'turn') };
+  const inTurn = read(turn);
+  assert.equal(inTurn.sources.length, 1);
+  assert.deepEqual(inTurn.tasks, []);
+  const named = read(turn, '--data-dir', extension);
+  assert.equal(named.sources.length, 1);
+  assert.deepEqual(
+    named.tasks.map(entry => entry.id),
+    [editor.taskHandle],
+  );
 });

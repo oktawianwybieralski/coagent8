@@ -319,7 +319,7 @@ map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
 
 // The check of a database's place reads the platform when it runs, so the way of macOS is also run elsewhere.
 for (const platform of new Set([process.platform, 'darwin'])) {
-  test(`on ${platform} a snapshot and a history change no file and start ${platform === 'darwin' ? 'only one mount for each data directory, at the start' : 'no process'}`, async t => {
+  test(`on ${platform} a snapshot and a history change no file and start ${platform === 'darwin' ? 'only one mount for each data directory, when it is first read' : 'no process'}`, async t => {
     const { dir, dataDir, workspace, writer } = await setup(t);
     const second = path.join(dir, 'second');
     const other = await openWriter(second);
@@ -366,24 +366,25 @@ for (const platform of new Set([process.platform, 'darwin'])) {
       const snapshot = await snapshotOn(reader);
       const entry = entriesOf(snapshot).find(candidate => candidate.id === task.taskHandle);
       assert.ok((await reader.history(entry)).lines.some(line => line.includes('Reading')));
-      assert.deepEqual(
-        snapshot.sources.map(source => source.warnings),
-        [[], []],
-      );
+      assert.ok(snapshot.sources.every(source => !source.warnings.length));
       assert.deepEqual(filesOf(dir), files);
     };
     /** What was started since this was last asked. */
     const since = () => started.splice(0);
-    const atStart = platform === 'darwin' ? Array(2).fill(['execFile', '/sbin/mount']) : [];
-    const open = () => {
-      const reader = createPanelReader({ dataDirs: [dataDir, second], cwd: workspace });
+    const mounts = count => (platform === 'darwin' ? Array(count).fill(['execFile', '/sbin/mount']) : []);
+    const open = (dataDirs = [dataDir, second]) => {
+      const reader = createPanelReader({ dataDirs, cwd: workspace });
       t.after(() => reader.close());
       return reader;
     };
 
-    const served = open();
+    const dirs = [dataDir];
+    const served = open(() => dirs);
     await look(served);
-    assert.deepEqual(since(), atStart);
+    assert.deepEqual(since(), mounts(1));
+    dirs.push(second);
+    await look(served);
+    assert.deepEqual(since(), mounts(1));
     await look(served);
     assert.deepEqual(since(), []);
     served.close();
@@ -393,7 +394,7 @@ for (const platform of new Set([process.platform, 'darwin'])) {
 
     const alone = open();
     await look(alone);
-    assert.deepEqual(since(), atStart);
+    assert.deepEqual(since(), mounts(2));
     await look(alone);
     assert.deepEqual(since(), []);
 
@@ -497,7 +498,7 @@ test('the history of an entry comes from the data directory it is in, and pages 
   assert.deepEqual((await reader.history({ ...entry, id: 'task_unknown' })).lines, ['No history of this entry can be read.']);
 });
 
-test('the data directories: the current one, and each other one with a database, or the named one', t => {
+test('the data directories: the named one, else that of coagent8_DIR, else the default ones', t => {
   const home = fs.mkdtempSync(path.join(root, 'home-'));
   const env = { APPDATA: path.join(home, 'appdata'), XDG_CONFIG_HOME: path.join(home, 'config') };
   const userData =
@@ -507,17 +508,16 @@ test('the data directories: the current one, and each other one with a database,
         ? path.join(home, 'Library', 'Application Support')
         : env.XDG_CONFIG_HOME;
   const extension = path.join(userData, 'Code', 'User', 'globalStorage', BRAND.EXTENSION_STORAGE_NAME);
-  const current = path.join(home, 'current');
-  const previous = process.env.coagent8_DIR;
-  t.after(() => (process.env.coagent8_DIR = previous));
-  process.env.coagent8_DIR = current;
-  assert.deepEqual(panelDataDirs(undefined, home, env), [current]);
-  for (const dir of [path.join(home, '.coagent8'), extension]) {
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, DATABASE_FILE), '');
-  }
-  assert.deepEqual(panelDataDirs(undefined, home, env), [current, path.join(home, '.coagent8'), extension]);
-  assert.deepEqual(panelDataDirs(extension, home, env), [extension]);
+  const own = path.join(home, '.coagent8');
+  // That of external clients is read also before it exists; one of an editor only with a database.
+  assert.deepEqual(panelDataDirs(undefined, home, env), [own]);
+  fs.mkdirSync(extension, { recursive: true });
+  assert.deepEqual(panelDataDirs(undefined, home, env), [own]);
+  fs.writeFileSync(path.join(extension, DATABASE_FILE), '');
+  assert.deepEqual(panelDataDirs(undefined, home, env), [own, extension]);
+  const set = path.join(home, 'set');
+  assert.deepEqual(panelDataDirs(undefined, home, { ...env, coagent8_DIR: set }), [set]);
+  assert.deepEqual(panelDataDirs(extension, home, { ...env, coagent8_DIR: set }), [extension]);
 });
 
 test('an activity folder that cannot be read is told, and the tasks are not called dead', async t => {

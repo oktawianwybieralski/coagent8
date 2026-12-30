@@ -13,7 +13,7 @@ import { getTurnMapping, sessionHistory } from '../sessions/history/reader.js';
 import { formatSessionHistoryText } from '../sessions/session-cli.js';
 import { canonicalPath, isSameOrInside } from '../workspace/identity.js';
 import { buildSnapshot, panelText, type PanelScope } from './snapshot.js';
-import { createDataSource } from './source.js';
+import { createDataSource, type PanelDataSource } from './source.js';
 
 /** Events of one page of a history. */
 const HISTORY_PAGE = 50;
@@ -32,7 +32,8 @@ export interface PanelReader {
 }
 
 export interface PanelReaderOptions {
-  dataDirs: string[];
+  /** A function is asked at each snapshot, and a directory it names for the first time is read from then on. */
+  dataDirs: string[] | (() => string[]);
   root?: string;
   all?: boolean;
   /** The directory the panel was started in: inside a workspace, that workspace is shown; without it, all. */
@@ -59,7 +60,15 @@ function gitTop(cwd: string): string | undefined {
 }
 
 export function createPanelReader({ dataDirs, root, all, cwd, now = Date.now }: PanelReaderOptions): PanelReader {
-  const sources = dataDirs.map(createDataSource);
+  const found = new Map<string, PanelDataSource>();
+  let sources: PanelDataSource[] = [];
+  /** Adds only: a directory that is gone stays, with its warning. */
+  function findSources(): void {
+    for (const dir of typeof dataDirs === 'function' ? dataDirs() : dataDirs) {
+      if (!found.has(dir)) found.set(dir, createDataSource(dir));
+    }
+    sources = [...found.values()];
+  }
   let scope: PanelScope | undefined;
 
   /** Chosen once, so that the panel does not change what it shows while it runs. */
@@ -82,6 +91,7 @@ export function createPanelReader({ dataDirs, root, all, cwd, now = Date.now }: 
 
   return {
     async snapshot() {
+      findSources();
       for (const source of sources) await source.refresh();
       scope ??= chooseScope();
       return buildSnapshot(

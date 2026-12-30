@@ -1288,11 +1288,14 @@ bound to its token, the latest started if several, gives a running task its prog
 Without one they come from the task record. The entry keeps the task's role, id and session, so its history is that
 of the first turn's session.
 
-**Data directories.** `--data-dir` names one. Without it: the current one, and each of `~/.coagent8` and the default
-global storage of the extension in VS Code and VS Code Server (stable and Insiders) that has a database. A portable
-installation, another `--user-data-dir` or another editor needs `--data-dir`.
+**Data directories.** `--data-dir` names one, else `coagent8_DIR` does: a turn of an agent has it on a directory of
+the turn (#248), so that a panel started there reads nothing of the user. Of the registrations CoAgent8 writes, only
+those of the VS Code extension set it, for their server. Without either: `~/.coagent8`, and each default global storage of the
+extension in VS Code and VS Code Server (stable and Insiders) that has a database, looked for again at each refresh. A
+portable installation, another `--user-data-dir` or another editor needs `--data-dir`.
 
-**Scope.** Inside a Git work tree, or a recorded workspace, that workspace is shown; otherwise all. It is chosen once.
+**Scope.** Inside a Git work tree, or a recorded workspace, that workspace is shown; otherwise all. It is chosen once, at the first
+read: a later record does not narrow a view of all, which would take entries off the screen.
 `--root` shows one root wherever it works. A finished entry stays for 10 minutes, with `--all` for good; a parent of a
 shown entry is shown with it.
 
