@@ -107,11 +107,11 @@ class Migration {
     let result: MigrationResult;
     try {
       await this.#raise(fences, current, intent !== null);
-      result = await this.#import(fences, current, others);
+      result = await this.#import(fences, current);
     } catch (cause) {
       throw await this.#undo(fences, current, explained(cause, this.dataDir));
     }
-    return { ...result, others, entry: await this.#finish(current, result.entry) };
+    return { ...result, entry: await this.#finish(current, result.entry) };
   }
 
   /** Fences the folders while no old server works; as long as one does, they are put back. */
@@ -145,28 +145,34 @@ class Migration {
     }
   }
 
-  async #import(fences: Fences, intent: MigrationIntent, others: FoundSessions[]): Promise<MigrationResult> {
+  async #import(fences: Fences, intent: MigrationIntent): Promise<MigrationResult> {
     await removeUnpublishedDatabases(this.dataDir);
-    const sourcesNow = async () => ({
+    const changed = () =>
+      new ToolError('PROTOCOL_ERROR', `The old folders of "${this.dataDir}" were changed during the migration. Try again.`);
+    const sourcesNow = async (onAway?: () => void) => ({
       sessions: await fences.sessions.source(),
       delegations: await fences.delegations.source(),
       history: await fences.history.source(),
       areFenced: (await Promise.all(FOLDERS.map(name => fences[name].stands()))).every(Boolean),
-      others: await findOthers(this.dataDir, this.sessionsDir, intent),
+      others: await findOthers(this.dataDir, this.sessionsDir, intent, onAway),
     });
-    const sources = { ...(await sourcesNow()), others };
-    const { sessions, delegations, history } = sources;
-    return importLegacyState(this.dataDir, { sessions: sessions.path, delegations: delegations.path, history: history.path }, intent.id, {
+    const sources = await sourcesNow();
+    const { sessions, delegations, history, others } = sources;
+    // One that is there only now is not in the intent, so a later run would not know of it.
+    if (others.length !== intent.others.length) throw changed();
+    const folders = { sessions: sessions.path, delegations: delegations.path, history: history.path };
+    const result = await importLegacyState(this.dataDir, folders, intent.id, {
       abortSignal: this.abortSignal,
       others,
       beforePublish: async () => {
-        // A folder that is not there reads as an empty one, so this has to be the same as before.
-        if (!sources.areFenced || !isDeepStrictEqual(await sourcesNow(), sources)) {
-          throw new ToolError('PROTOCOL_ERROR', `The old folders of "${this.dataDir}" were changed during the migration. Try again.`);
-        }
+        // A folder that is not there reads as an empty one, so this has to be the same as before, and none can have been away.
+        let timesAway = 0;
+        const now = await sourcesNow(() => timesAway++);
+        if (!sources.areFenced || timesAway || !isDeepStrictEqual(now, sources)) throw changed();
         await assertNoTurns(others);
       },
     });
+    return { ...result, others };
   }
 
   async #lower(fences: Fences): Promise<void> {

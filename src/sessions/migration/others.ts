@@ -6,6 +6,7 @@
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { ToolError } from '../../contracts/error.js';
 import { canonicalPath, isSameOrInside } from '../../workspace/identity.js';
 import { backupOf, isFolder, placeAt } from './fence.js';
@@ -31,6 +32,20 @@ async function realLocation(location: string): Promise<string> {
   }
 }
 
+/** A folder that another data directory moves is at its place neither as a folder nor as a fence for a moment (#521). */
+const AWAY_MS = 2000;
+const AWAY_PAUSE_MS = 50;
+
+/** What is at the place of a folder that was away, once something is there or the time for that is over. */
+async function placeAfterMove(folder: string): ReturnType<typeof placeAt> {
+  const until = performance.now() + AWAY_MS;
+  for (;;) {
+    await delay(AWAY_PAUSE_MS);
+    const place = await placeAt(folder);
+    if (place !== 'nothing' || performance.now() >= until) return place;
+  }
+}
+
 /** Whether a sessions folder is neither the own one of the data directory nor one of the noted ones. */
 export const isUnknown = (dataDir: string, sessionsDir: string, noted: string[]): boolean =>
   ![ownFolders(dataDir).sessions, ...noted].some(folder => canonicalPath(folder) === canonicalPath(sessionsDir));
@@ -49,11 +64,17 @@ function assertOnlySessions(dataDir: string, sessionsDir: string): void {
 /**
  * The noted folders and the one that `sessionsDir` names. One that is named and does not exist is left out: 0.8 never used it.
  * A folder is read once, since the times of its files do not tell which state of a session was read.
- * @param intent - The migration that is interrupted or was exported, if any.
+ * @param intent - The migration that has begun or was exported, if any.
+ * @param onAway - Called when nothing is at the place of a noted folder that is to be read, before it is looked for again.
  * @throws ToolError that names the folder, when one that is to be read cannot be, or has its records only in the database
  * of another data directory.
  */
-export async function findOthers(dataDir: string, sessionsDir: string, intent: MigrationIntent | null): Promise<FoundSessions[]> {
+export async function findOthers(
+  dataDir: string,
+  sessionsDir: string,
+  intent: MigrationIntent | null,
+  onAway: () => void = () => {},
+): Promise<FoundSessions[]> {
   const noted = intent?.others ?? [];
   const read = intent?.state === 'intent' ? (intent.previous?.others ?? []) : noted;
   const isNew = isUnknown(dataDir, sessionsDir, noted);
@@ -65,7 +86,11 @@ export async function findOthers(dataDir: string, sessionsDir: string, intent: M
       continue;
     }
     const isPending = noted.includes(folder);
-    const place = await placeAt(folder);
+    let place = await placeAt(folder);
+    if (isPending && place === 'nothing') {
+      onAway();
+      place = await placeAfterMove(folder);
+    }
     const backup = typeof place === 'object' ? backupOf(folder, place.migration) : undefined;
     if (place === 'folder' || (backup && (await isFolder(backup)))) found.push({ folder, path: backup ?? folder });
     else if (backup) {
