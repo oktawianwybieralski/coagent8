@@ -30,6 +30,7 @@ import { redactDiagnostic } from '../security/redaction.js';
 import { withFileLock } from '../storage/lock.js';
 import { object, withStdioRpc } from './rpc.js';
 import { errorCodeOf } from '../contracts/index.js';
+import { hasUsableJobHelper, jobHelperProblem } from '../execution/job-helper.js';
 
 import { BRAND } from '../brand.js';
 import {
@@ -86,6 +87,11 @@ export interface SetupStatus extends CliReadiness {
   skills?: SkillStatus[];
   /** Non-fatal cleanup diagnostic when post-selection or post-setup runtime cleanup reported warnings. */
   cleanupWarning?: string;
+  /**
+   * Windows: why the selected runtime refuses every turn and how to get its job helper back; absent
+   * with a usable helper and after a status check.
+   */
+  jobHelperWarning?: string;
 }
 export interface SetupOptions {
   /** Explicit selections authorize setup; omitted selections reuse the saved list. */
@@ -673,6 +679,7 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
     let catalog: SkillPackage[] | null = null;
     let candidateVersion = options.version ?? extractRuntimeVersion(options.runtimeSource) ?? BRAND.SERVER_VERSION;
     let pointerMessage: string | undefined;
+    let selectedRuntime: string | undefined;
     const cleanupWarnings: string[] = [];
     const pending = (client: SetupClient): SetupStatus => ({
       client,
@@ -738,6 +745,7 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
         const reason = redactDiagnostic(error instanceof Error ? error.message : 'Setup failed.', 1023 - changed.join(' ').length);
         throw new Error(redactDiagnostic([reason, ...changed, ...notReplaced].join(' '), 1024), { cause: error });
       });
+      selectedRuntime = installed.runtimePath;
       if (installed.action === 'kept-incumbent' || installed.action === 'downgrade-blocked' || installed.action === 'pinned-blocked') {
         pointerMessage = installed.message;
       }
@@ -775,6 +783,12 @@ export async function setupClients(options: SetupOptions): Promise<SetupStatus[]
         const cleanupWarning = redactDiagnostic(cleanupWarnings.join('; '), 1024);
         for (const result of results) {
           result.cleanupWarning = cleanupWarning;
+        }
+      }
+      if (process.platform === 'win32' && selectedRuntime && !hasUsableJobHelper(selectedRuntime)) {
+        const problem = jobHelperProblem(undefined, path.dirname(selectedRuntime));
+        for (const result of results) {
+          result.jobHelperWarning = `${problem} Until it is back, consult, review and delegate refuse to run.`;
         }
       }
     }

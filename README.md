@@ -186,6 +186,8 @@ Setup installs the server to `~/.coagent8/runtime/` behind a stable launcher
 npx cache or change on future updates, and keeps a private backup of every file
 it changes. `status` checks the CLIs. `repair` checks the registrations and
 updates the ones setup wrote and you did not change; an entry you edited is kept.
+On Windows, `setup` and `repair` also warn when the runtime they select has no
+usable job helper and say how to get it back; `repair` then exits with code 1.
 `runtime status|rollback|unpin|prune` inspects, pins, or prunes runtime copies.
 `cleanup` shows what it would remove; run it again with the
 `--apply=<token>` it prints to remove the registrations and skills setup added.

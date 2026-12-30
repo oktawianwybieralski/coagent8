@@ -89,7 +89,25 @@ export function jobHelperPath(): string | undefined {
 }
 
 /**
- * The way to get the file back when it cannot be restored, which depends on where the server runs.
+ * Whether a bundle other than the running one finds a usable helper beside it. The running code's
+ * digests do not describe that bundle, and not every program that runs this code embeds any.
+ * @param bundle - The bundle file, outside a source checkout.
+ * @param arch - Processor architecture.
+ * @returns Whether the helper beside it can be read and its SHA-256 digest stands in the bundle.
+ */
+export function hasUsableJobHelper(bundle: string, arch: string = process.arch): boolean {
+  try {
+    const helper = fs.readFileSync(path.join(path.dirname(bundle), `win32-${arch}`, 'coagent8-job.exe'));
+    return fs.readFileSync(bundle, 'utf8').includes(createHash('sha256').update(helper).digest('hex'));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code) return false;
+    throw err;
+  }
+}
+
+/**
+ * The way to get the file back when it cannot be restored, which depends on where the bundle
+ * that lacks it lies.
  * @remarks Observed with npm 11.17.0 on Windows (2026-12-28): a global install of the same
  * version writes a deleted file again, a new `npx` run does not. `coagent8 repair` copies the
  * helper beside a runtime copy from the package it runs from, and nothing when that has none.
