@@ -191,6 +191,78 @@ test('two directories with one sessions folder both have the sessions, in either
   }
 });
 
+/**
+ * Migrates `two` while the migration of `one` stands between the move of the shared folder and its fence.
+ * @param isStart - The operation of `two` after which `one` begins and gets that far.
+ * @param end - Runs once `two` has looked for the folder in vain, with `one`, the process that migrates it and the answer of that.
+ */
+async function migrateDuringMove(t, { one, two }, isStart, end) {
+  const worker = await startWorker(t, WORKER);
+  const { operations } = await worker.call('migrate', createSharing().one);
+  const { n } = operations.find(({ name, target }) => name === 'link' && target.endsWith(`${path.sep}sessions`));
+  let moved;
+  let ended;
+  const restore = interceptOperations({
+    after: async operation => {
+      if (moved || !isStart(operation)) return;
+      moved = worker.call('migrate', { ...one, hangBefore: n });
+      moved.catch(() => {}); // The end of a killed one.
+      await worker.output(text => text.includes('hanging'));
+    },
+  });
+  const { lstat } = fsp;
+  // The last question of a look that finds nothing at the place.
+  const { mock } = t.mock.method(fsp, 'lstat', async (target, ...rest) => {
+    try {
+      return await lstat(target, ...rest);
+    } catch (err) {
+      if (moved && target === two.sessionsDir) ended ??= end({ one, worker, moved });
+      await ended;
+      throw err;
+    }
+  });
+  try {
+    return await migrate(two);
+  } finally {
+    mock.restore();
+    restore();
+    assert.ok(ended, 'the folder was looked for while it was away');
+  }
+}
+const resumeMove = async ({ worker, moved }) => {
+  worker.send('resume');
+  assert.equal((await moved).isNew, true);
+};
+const killAndPutBack = async ({ one, worker }) => {
+  await worker.kill();
+  const [backup] = namesIn(one.dataDir).filter(name => name.startsWith('sessions.backup-0.8-'));
+  fs.renameSync(path.join(one.dataDir, backup), one.folders.sessions);
+};
+const isNoted = ({ dataDir }) => {
+  const file = path.join(dataDir, 'migration.json');
+  return ({ name, target }) => name === 'rename' && target.endsWith(file);
+};
+const isImportBegun = ({ name, target }) => name === 'open' && target.includes(`${DATABASE_FILE}.new-`);
+
+test('a folder that another directory moves right before the import is looked for again and read from its backup', async t => {
+  const { one, two } = createSharing();
+  const { others } = await migrateDuringMove(t, { one, two }, isNoted(two), resumeMove);
+  assert.deepEqual(others, [{ folder: two.sessionsDir, path: `${two.sessionsDir}.backup-0.8-${readIntent(one.dataDir).id}` }]);
+  for (const { dataDir } of [one, two]) assert.deepEqual(handlesIn(dataDir), SESSIONS);
+});
+
+test('an import during which the folder was away is not published, also when the folder is back at its place', async t => {
+  for (const end of [resumeMove, killAndPutBack]) {
+    const { one, two } = createSharing();
+    const migration = migrateDuringMove(t, { one, two }, isImportBegun, end);
+    await assert.rejects(migration, { code: 'PROTOCOL_ERROR', message: /were changed during the migration\. Try again/ });
+    assert.equal(hasDatabase(two.dataDir), false);
+    await migrate(two);
+    await migrate(one);
+    for (const { dataDir } of [one, two]) assert.deepEqual(handlesIn(dataDir), SESSIONS);
+  }
+});
+
 test('the folder of a directory whose migration was interrupted is read from its backup, and that one still completes', async t => {
   const { one, two } = createSharing();
   const contents = contentsOf(one.folders);
@@ -373,7 +445,10 @@ test('a migration that was interrupted with the variable goes on without it, whe
       // Without the folder the sessions would be missing.
       fs.renameSync(sessionsDir, `${sessionsDir}-away`);
       const before = diskState(dataDir);
-      await assert.rejects(migrate({ dataDir }), err => err.code === 'PROTOCOL_ERROR' && err.message.includes(`"${sessionsDir}"`));
+      await assert.rejects(
+        migrate({ dataDir }),
+        err => err.code === 'PROTOCOL_ERROR' && err.message.includes(`"${sessionsDir}"`) && err.message.includes('cannot be reached'),
+      );
       assert.deepEqual([diskState(dataDir), hasDatabase(dataDir)], [before, false]);
       fs.renameSync(`${sessionsDir}-away`, sessionsDir);
       assert.deepEqual((await preview({ dataDir, sessionsDir: path.join(dataDir, 'sessions') })).others, [
