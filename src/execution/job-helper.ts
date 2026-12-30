@@ -123,8 +123,12 @@ function jobHelperReinstall(moduleDir: string, pinned?: 'current' | 'dev'): stri
   if (path.basename(parent) === 'runtime' && path.basename(path.dirname(parent)) === '.coagent8') {
     // Repair keeps a pinned copy selected, and without the pin still one that is not older than its package.
     if (pinned) {
-      const namespace = pinned === 'dev' ? ' --namespace=dev' : '';
-      return `This runtime copy is pinned, so repair from another build does not reach it: restore the file. With a newer CoAgent8 version you can instead run \`npx -y coagent8 runtime unpin${namespace}\`, then \`npx -y coagent8 repair\`.`;
+      // The published package repairs `current` only: the dev namespace takes a dev build.
+      const [newer, namespace, repair] =
+        pinned === 'dev'
+          ? ['a newer development build', ' --namespace=dev', '`repair` from that build']
+          : ['a newer CoAgent8 version', '', '`npx -y coagent8 repair`'];
+      return `This runtime copy is pinned, so repair from another build does not reach it: restore the file. With ${newer} you can instead run \`npx -y coagent8 runtime unpin${namespace}\`, then ${repair}.`;
     }
     return 'Otherwise run `npx -y coagent8 repair` and restart the client. If the file is still missing, run `npm install -g coagent8`, then `coagent8 repair`.';
   }
