@@ -6,17 +6,21 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
+const { EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
 const { promisify } = require('node:util');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const { panelDataDirs } = require('../../src/panel/data-dirs.ts');
 const { createPanelReader } = require('../../src/panel/reader.ts');
+const { runPanel } = require('../../src/panel/terminal.ts');
 const { DATABASE_FILE } = require('../../src/storage/database.ts');
 const { BRAND } = require('../../src/brand.ts');
 const { initialState, panelRows, render, renderPlain } = require('../../src/panel/view.ts');
 const { stripTerminalSequences } = require('../../src/security/redaction.ts');
 const { storeRecord } = require('../helpers/records.cjs');
 const { deadPid } = require('../helpers/dead-pid.cjs');
+const { HANG_LIMIT_MS, until } = require('../helpers/wait.cjs');
 const {
   ago,
   inRoot,
@@ -842,3 +846,139 @@ test('a root counts all its running tasks, also those of other workspaces, and a
   assert.equal(reader.dataDirOf(shown.dataDir), dataDir);
   assert.equal(reader.dataDirOf('elsewhere'), undefined);
 });
+
+/** The panel on fake terminal streams over this reader; so many rows that a frame holds a whole history. */
+function openPanel(t, reader) {
+  const input = new PassThrough();
+  input.setRawMode = () => {};
+  const output = new EventEmitter();
+  let frame = '';
+  Object.assign(output, { columns: 200, rows: 5000, write: text => (frame = text) });
+  const run = runPanel({
+    input,
+    output,
+    errors: { write: () => {} },
+    reader,
+    cancel: async () => assert.fail('nothing was confirmed'),
+    host: new EventEmitter(),
+    interval: 60_000,
+  });
+  t.after(async () => {
+    input.end();
+    await run;
+  });
+  const screen = () => stripTerminalSequences(frame).split(/\r?\n/);
+  const shows = pattern =>
+    until(
+      () => screen().some(line => pattern.test(line)),
+      HANG_LIMIT_MS,
+      () => `${pattern} on ${screen().join('\n')}`,
+    );
+  return { input, screen, shows };
+}
+
+/** A running task with the appender of its one turn. */
+async function runningTurn(t) {
+  const context = await setup(t);
+  writeActivity(context.dataDir);
+  const task = await context.writer.task(runningTask({ workspace: context.workspace, sessionHandle: sessionHandle() }));
+  const turn = { handle: task.sessionHandle, workspace: context.workspace, provider: 'codex', turnId: randomUUID() };
+  return { ...context, task, append: context.writer.store.history.appender(turn) };
+}
+
+const message = (messageId, text) => ({ type: 'assistant_message', messageId, text });
+const delta = (messageId, text) => ({ type: 'assistant_delta', messageId, text });
+const PAGE_UP = '\x1b[5~';
+
+test('the history of a running agent is read back to its start while the agent goes on', async t => {
+  const { reader, append } = await runningTurn(t);
+  await append(Array.from({ length: 120 }, (_, i) => message(`m${i}`, `line ${i};`)));
+  const panel = openPanel(t, reader);
+  await panel.shows(/turns|running/);
+  panel.input.write('\r');
+  await panel.shows(/line 119;/);
+
+  for (let page = 0; page < 2; page++) {
+    // The turn goes on: the text of its first message grows, and new events follow.
+    await append([delta('m0', ` more ${page}.`), message(`later${page}`, `stored later ${page}`)]);
+    panel.input.write(PAGE_UP);
+    await panel.shows(page ? /line 0;/ : /line 20;|HISTORY_CHANGED/);
+    assert.ok(!panel.screen().some(line => line.includes('HISTORY_CHANGED')), panel.screen().join('\n'));
+  }
+
+  const shown = panel.screen();
+  const numbers = shown.flatMap(line => (/^line (\d+);/.test(line) ? [Number(line.match(/\d+/)[0])] : []));
+  assert.deepEqual(
+    numbers,
+    Array.from({ length: 120 }, (_, i) => i),
+  );
+  assert.equal(shown.filter(line => line.startsWith('## Session History')).length, 1);
+  assert.equal(shown.filter(line => line.startsWith('### Turn')).length, 1);
+  assert.ok(!shown.some(line => line.includes('older events')));
+});
+
+/** Numbered lines that are too long for one page of a history. */
+const longText = (word, count = 3000) => Array.from({ length: count }, (_, i) => `${word} ${i}; ${'x'.repeat(90)}`).join('\n');
+const numbered = (lines, word) => lines.flatMap(line => (line.startsWith(`${word} `) ? [parseInt(line.slice(word.length + 1), 10)] : []));
+const upTo = count => Array.from({ length: count }, (_, i) => i);
+
+for (const [name, change, word, count] of [
+  ['grows', delta('long', `\n${longText('grown', 2)}`), 'part', 3000],
+  // Longer at its start, so that the bytes held so far are at other offsets.
+  ['is replaced', message('long', `A new beginning.\n${longText('part')}`), 'part', 3000],
+]) {
+  test(`a message split between two pages that ${name} is neither doubled, cut nor shifted`, async t => {
+    const { reader, task, append } = await runningTurn(t);
+    await append([message('first', 'the first line'), message('long', longText('part')), message('last', 'the last line')]);
+    const [entry] = (await reader.snapshot()).tasks;
+    assert.equal(entry.sessionHandle, task.sessionHandle);
+
+    let history = await reader.history(entry);
+    assert.ok(!history.lines.some(line => line.startsWith('part 0;')), 'the message is split');
+    await append([change]);
+    for (let pages = 0; history.olderCursor; pages++) {
+      assert.ok(pages < 20, 'the start is reached');
+      history = await reader.history(entry, history.olderCursor);
+    }
+
+    assert.deepEqual(numbered(history.lines, word), upTo(count));
+    for (const text of ['the first line', 'the last line']) assert.equal(history.lines.filter(line => line === text).length, 1);
+    assert.equal(history.lines.filter(line => line.startsWith('## ')).length, 1);
+    assert.ok(!history.lines.some(line => line.includes('continued')));
+  });
+}
+
+for (const [name, after] of [
+  ['removed', async () => {}],
+  [
+    'replaced by a new one',
+    // As the next turn of the session would, with a turn of its own.
+    ({ writer, task, workspace }) =>
+      writer.history(
+        task.sessionHandle,
+        workspace,
+        Array.from({ length: 80 }, (_, i) => message(`n${i}`, `new ${i};`)),
+      ),
+  ],
+]) {
+  test(`a history that was ${name} while it was read is told in words, and the panel goes on`, async t => {
+    const context = await runningTurn(t);
+    const { reader, writer, task, workspace, append } = context;
+    await append(Array.from({ length: 70 }, (_, i) => message(`m${i}`, `line ${i};`)));
+    const panel = openPanel(t, reader);
+    await panel.shows(/turns|running/);
+    panel.input.write('\r');
+    await panel.shows(/line 69;/);
+
+    await writer.store.history.remove(task.sessionHandle, workspace);
+    await after(context);
+    panel.input.write(PAGE_UP);
+    await panel.shows(/removed or replaced meanwhile/);
+
+    assert.deepEqual(numbered(panel.screen(), 'line'), upTo(70).slice(20), 'what was read stays');
+    assert.deepEqual(numbered(panel.screen(), 'new'), []);
+    assert.ok(!panel.screen().some(line => line.includes('scroll up')));
+    panel.input.write('\x7f');
+    await panel.shows(/Enter history/);
+  });
+}
