@@ -11,10 +11,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { PanelWarning } from '../contracts/panel.js';
+import { redactDiagnostic } from '../security/redaction.js';
 import { databaseStore } from '../sessions/database-store.js';
 import { isRootHandle, isTaskHandle } from '../sessions/identity.js';
 import { progressEvent } from '../sessions/history/progress-line.js';
-import type { PaginatedHistoryEvent } from '../sessions/history/types.js';
 import { DamagedRecordError, type StateStore, type StoredEntry } from '../sessions/record-store.js';
 import { isRootShaped, type RootRecord } from '../sessions/root-record.js';
 import { parseSession } from '../sessions/session-record.js';
@@ -24,7 +24,6 @@ import { DATABASE_FILE, openDatabase, type Database } from '../storage/database.
 import { DatabaseError } from '../storage/database-error.js';
 import { LockTimeoutError } from '../storage/lock.js';
 import { SCHEMA_STEPS } from '../storage/schema.js';
-import { plainText, redactedText } from './text.js';
 
 /** How long opening waits for another process before the next refresh tries again. */
 const OPEN_TIMEOUT_MS = 500;
@@ -197,26 +196,6 @@ function readRecords(store: StateStore): { records: SourceRecords; damaged: numb
   };
 }
 
-/**
- * An event with the texts its progress line quotes made plain: that line is redacted and then cut, so a
- * credential joined only by the strip would be left in part. A message stays, as its size is told.
- */
-function quotable(event: PaginatedHistoryEvent): PaginatedHistoryEvent {
-  switch (event.type) {
-    case 'tool_started':
-      return { ...event, name: plainText(event.name) };
-    case 'tool_finished':
-      return { ...event, name: plainText(event.name), ...(event.reason ? { reason: plainText(event.reason) } : {}) };
-    case 'status':
-    case 'warning':
-      return { ...event, message: plainText(event.message) };
-    case 'error':
-      return { ...event, error: { ...event.error, message: plainText(event.error.message) } };
-    default:
-      return event;
-  }
-}
-
 async function readProgress(store: StateStore, records: SourceRecords): Promise<void> {
   const running = new Set([
     ...records.tasks.filter(({ task }) => task.state === 'running').map(({ task }) => task.sessionHandle),
@@ -227,7 +206,7 @@ async function readProgress(store: StateStore, records: SourceRecords): Promise<
       const history = await store.history.read(handle, { direction: 'backward', offset: 0, limit: 1, messagesOnly: false });
       // A read gives one event more than asked for, in their order: the latest is the last one.
       const latest = history?.events.at(-1);
-      if (latest) records.progress.set(handle, progressEvent(quotable(latest)).text);
+      if (latest) records.progress.set(handle, progressEvent(latest).text);
     } catch (err) {
       // A history that cannot be read costs its line only; an unusable database fails the next read of the records.
       if (err instanceof LockTimeoutError) return;
@@ -243,7 +222,7 @@ function warningOf(err: DatabaseError): PanelWarning {
     corrupt: 'damaged',
     foreign: 'damaged',
   };
-  return { kind: kinds[err.failure] ?? 'unavailable', message: redactedText(err.message, 512) };
+  return { kind: kinds[err.failure] ?? 'unavailable', message: redactDiagnostic(err.message, 512) };
 }
 
 /** @param dataDir - The data directory, which need not exist. */
@@ -324,7 +303,7 @@ export function createDataSource(dataDir: string): PanelDataSource {
         drop();
         if (err instanceof DatabaseError) without(warningOf(err));
         else if ((err as NodeJS.ErrnoException).code) {
-          without({ kind: 'unavailable', message: redactedText((err as Error).message, 512) });
+          without({ kind: 'unavailable', message: redactDiagnostic((err as Error).message, 512) });
         } else throw err;
         failed = { stamp, at: performance.now() };
       }

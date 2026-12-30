@@ -5,9 +5,9 @@
  */
 import { emitKeypressEvents } from 'node:readline';
 import type { PanelSnapshot } from '../contracts/panel.js';
+import { redactDiagnostic } from '../security/redaction.js';
 import { pressKey, type Key } from './keys.js';
 import type { PanelReader } from './reader.js';
-import { redactedText } from './text.js';
 import { initialState, render } from './view.js';
 
 /** Alternate screen on, cursor off, autowrap off: a wide character is clipped instead of moving the lines. */
@@ -76,7 +76,7 @@ export function runPanel({ input, output, errors, reader, host = process, interv
       // A terminal that is gone reports the failed restore later; unheard, that ends the process.
       for (const stream of [input, output]) stream.on('error', () => {});
       reader.close();
-      if (error !== undefined) errors.write(`coagent8 top: ${redactedText((error as Error)?.message ?? error)}\n`);
+      if (error !== undefined) errors.write(`coagent8 top: ${redactDiagnostic((error as Error)?.message ?? error)}\n`);
       resolve(code);
     }
     const fail = (error: unknown) => finish(1, error);
@@ -119,7 +119,7 @@ export function runPanel({ input, output, errors, reader, host = process, interv
       const asked = opening;
       reader
         .history(wanted.entry, wanted.cursor)
-        .catch((err: Error) => ({ lines: [redactedText(err.message)], olderCursor: null }))
+        .catch((err: Error) => ({ lines: [redactDiagnostic(err.message)], olderCursor: null }))
         .then(page => {
           // Left or replaced meanwhile.
           if (done || asked !== opening || !state.history) return;

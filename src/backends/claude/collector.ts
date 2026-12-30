@@ -83,7 +83,9 @@ function isTaskSubtype(subtype: unknown): boolean {
   return typeof subtype === 'string' && (subtype.startsWith('task_') || subtype === 'background_tasks_changed');
 }
 function taskText(value: unknown): string {
-  return typeof value === 'string' ? redactDiagnostic(value.replace(/\s+/g, ' ').trim(), MAX_TASK_TEXT) : '';
+  if (typeof value !== 'string') return '';
+  // Redacted first: a control character that counts as white space would split a credential for good (#526).
+  return truncateToByteLength(redactDiagnostic(value, Number.POSITIVE_INFINITY).replace(/\s+/g, ' ').trim(), MAX_TASK_TEXT);
 }
 function count(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;

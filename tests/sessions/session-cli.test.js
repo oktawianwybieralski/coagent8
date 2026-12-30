@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { spawnSync } = require('node:child_process');
 
 const { runSessionCli } = require('../../src/sessions/session-cli.ts');
 const { createSession, getSession } = require('../../src/sessions/session.ts');
@@ -274,4 +275,52 @@ test('coagent8 session aborts with exit code 130 on signal abort', async () => {
   const histCode = await runSessionCli(['history', 'syn_sess_any'], histOut.stream, histErr.stream, acHist.signal);
   assert.equal(histCode, 130);
   assert.equal(histOut.text(), '');
+});
+
+test('coagent8 session history as a program hides a credential that a terminal sequence splits (#526)', async t => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8 session split-'));
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  const key = ['sk', 'a1B2c3D4e5'.repeat(3)].join('-');
+  const split = separator => `${key.slice(0, 14)}${separator}${key.slice(14)}`;
+  const example = 'Red is written "\\x1b[31m" in a script.';
+  const { sessionHandle } = await createSession('codex', workspace);
+  const writer = createHistoryWriter(sessionHandle, workspace, 'codex', randomUUID());
+  writer.accept({ type: 'user_message', text: `CSI ${split('\x1b[31m')}` });
+  writer.accept({ type: 'assistant_message', messageId: 'm1', text: `OSC ${split('\x1b]0;title\x07')}\n${example}` });
+  writer.accept({ type: 'assistant_message', messageId: 'm2', text: `NUL ${split('\x00')}` });
+  writer.accept({ type: 'warning', message: `Warned ${split('\x08')}` });
+  writer.accept({ type: 'user_message', text: 'no key \x1b[32mgreen\x1b[0m' });
+  await writer.flush();
+
+  const env = { ...process.env };
+  delete env.COAGENT8_DISABLE_AUTORUN;
+  const run = (...args) =>
+    spawnSync(
+      process.execPath,
+      [
+        '--require',
+        require.resolve('tsx/cjs'),
+        path.resolve(__dirname, '../../src/index.ts'),
+        'session',
+        'history',
+        sessionHandle,
+        ...args,
+      ],
+      { cwd: workspace, env, encoding: 'utf8', windowsHide: true, timeout: 60_000 },
+    );
+  const text = run();
+  assert.equal(text.status, 0, text.stderr);
+  const json = run('--json');
+  assert.equal(json.status, 0, json.stderr);
+
+  const parts = [key.slice(3, 14), key.slice(14, 25)];
+  for (const part of parts) assert.ok(!text.stdout.includes(part), text.stdout);
+  for (const kind of ['CSI', 'OSC', 'NUL', 'Warned']) assert.ok(text.stdout.includes(`${kind} sk-***[REDACTED]***`), text.stdout);
+  assert.ok(text.stdout.includes(example), 'an escape written in plain characters is no sequence');
+  assert.ok(text.stdout.includes('no key green'));
+
+  for (const part of parts) assert.ok(!json.stdout.includes(part), json.stdout);
+  const { events } = JSON.parse(json.stdout);
+  assert.equal(events[0].text, 'CSI sk-***[REDACTED]***');
+  assert.equal(events.at(-1).text, 'no key \x1b[32mgreen\x1b[0m', 'a sequence that splits nothing stays in the JSON');
 });
