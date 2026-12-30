@@ -25,6 +25,8 @@ export interface RootTask {
   /** The last time the task was seen running; its end when its server died without recording one. */
   seenAt?: string;
   endedAt?: string;
+  /** When another process asked the task's server to cancel it; the server stops the task at its next look (#243). */
+  cancelRequestedAt?: string;
 }
 
 /** The durable record of a root. */

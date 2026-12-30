@@ -57,9 +57,9 @@ jobs:
     needs: decide
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.decide.outputs.skip != 'true') }}
     runs-on: ${{ matrix.os }}
-    # A hung test must not hold a runner for six hours. The slowest Windows job took 40 minutes while
-    # the state tests ran on two stores (2026-12-26, #486), and needs less with one (#383).
-    timeout-minutes: 45
+    # A hung test must not hold a runner for six hours. Windows jobs took 26 to 44 minutes, depending on
+    # the runner, and two were cancelled at 45 with no test failed (2026-12-30, #531).
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -133,8 +133,10 @@ jobs:
       # This is not the RC safety-branch acceptance gate.
       # The coverage of the processes is merged one by one: all at once needs more memory
       # than a macOS runner gives Node.js (#479).
+      # One test file per processor of the runner. With two, the default, the Windows jobs took
+      # 45 and 49 minutes, with four 28 and 32 (2026-12-30, #531).
       - name: Run test suite with source coverage
-        run: npm run test:coverage
+        run: npm run test:coverage -- --test-concurrency=${{ runner.os == 'macOS' && 3 || 4 }}
 
       - name: Verify package bundle integrity
         run: npm pack --dry-run
