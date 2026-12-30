@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
 const { pressKey } = require('../../src/panel/keys.ts');
-const { entryKey, initialState, render, renderPlain } = require('../../src/panel/view.ts');
+const { entryKey, initialState, panelRows, render, renderPlain } = require('../../src/panel/view.ts');
 const { entry, snapshot } = require('../helpers/panel-snapshot.cjs');
 
 const child = entry('task_child', {
@@ -142,6 +142,16 @@ test('/ filters as it is typed, Enter keeps the filter and Escape drops it', () 
   const review = press(sample, initialState(), [['/'], ['r'], ['e'], ['v']]).state;
   assert.match(render(sample, size, review).join('\n'), /delegate[\s\S]*review/);
   assert.match(render(sample, size, { ...initialState(), filter: 'zzz' }).join('\n'), /No entry matches the filter\./);
+});
+
+test('a filter finds a root by the start of its handle, whole or as shown, with all its tasks', () => {
+  const other = { ...sample.roots[0], rootHandle: 'root_0123456789abcdef', tasks: [] };
+  const roots = { ...sample, roots: [sample.roots[0], other] };
+  const listed = filter => panelRows(roots, filter).map(row => row.entry?.id ?? row.heading.split(' ').slice(0, 2).join(' '));
+  for (const filter of ['root_abcdef0123456789', 'ABCDEF01']) {
+    assert.deepEqual(listed(filter), ['Root abcdef01', 'task_parent', 'task_child'], filter);
+  }
+  assert.deepEqual(listed('01234567'), ['Root 01234567'], 'a root without a task to list, not one that holds the text further on');
 });
 
 test('q and Ctrl+C leave from the list and the history; a key without a meaning does nothing', () => {

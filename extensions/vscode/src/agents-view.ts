@@ -390,7 +390,7 @@ export function createAgentsView(host: AgentsViewHost): { dispose(): Promise<voi
     const filter = await vscode.window.showInputBox({
       title: 'Filter Agents',
       value: state.filter,
-      prompt: 'Text of a handle, role, backend, model, state, workspace or progress; empty shows all',
+      prompt: 'Start of a root handle, or text of a task handle, role, backend, model, state, workspace or progress; empty shows all',
     });
     if (filter !== undefined) change({ filter }, false);
   });

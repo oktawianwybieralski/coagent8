@@ -119,16 +119,19 @@ export function rootHeading(root: PanelRoot, extraMs: number): string {
  */
 export function panelRows(snapshot: PanelSnapshot, filter = '', extraMs = 0): PanelRow[] {
   const wanted = filter.toLowerCase();
-  const group = (heading: PanelRow, entries: PanelEntry[]): PanelRow[] => {
-    const rows = entryRows(entries, wanted, 0);
+  const group = (heading: PanelRow, entries: PanelEntry[], within = wanted): PanelRow[] => {
+    const rows = entryRows(entries, within, 0);
     return rows.length ? [heading, ...rows] : [];
   };
   return [
     ...snapshot.roots.flatMap(root => {
       const heading = { heading: rootHeading(root, extraMs), root };
-      const rows = group(heading, root.tasks);
+      // From its start only: a few letters inside a handle match by chance.
+      const isNamed = !!wanted && [root.rootHandle, shortId(root.rootHandle)].some(handle => handle.startsWith(wanted));
+      const rows = group(heading, root.tasks, isNamed ? '' : wanted);
       // A root that was asked for is told about also without a task to list.
-      return rows.length || wanted || snapshot.roots.length > 1 ? rows : [heading];
+      const isAskedFor = isNamed || (!wanted && snapshot.roots.length === 1);
+      return rows.length || !isAskedFor ? rows : [heading];
     }),
     ...group({ heading: 'Tasks without a root' }, snapshot.tasks),
     ...group({ heading: 'Synchronous turns (only their server can stop them)' }, snapshot.turns),

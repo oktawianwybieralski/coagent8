@@ -434,8 +434,9 @@ of each root, and synchronous calls while they run. Run it in a terminal; a bare
   or another editor needs. When `coagent8_DIR` is set, as inside a turn of an
   agent, it reads only that directory; `--data-dir` wins over it.
 - `--workspace <dir>` (more than once for several) shows those workspaces
-  instead of the current one, each as a panel started there would,
-  `--all-workspaces` all of them; `--data-dir` can also be given more than once.
+  instead of the current one, `--all-workspaces` all of them. A directory inside
+  a Git work tree or a workspace with records stands for that workspace, any
+  other only for itself. `--data-dir` can also be given more than once.
 - The VS Code extension shows the same list in its **CoAgent8** view
   ([extension README](extensions/vscode/README.md#agents-view)).
 - `--once` prints the state once. `--json` prints one snapshot per line on each
