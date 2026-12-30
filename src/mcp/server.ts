@@ -29,7 +29,7 @@ import {
 import { getCanonicalReviewToolDefinition, handleReview } from './tools/review.tool.js';
 import { getCanonicalConsultToolDefinition, handleConsult } from './tools/consult.tool.js';
 import { getCanonicalDelegateToolDefinition, handleDelegate, type DelegateArguments } from './tools/delegate.tool.js';
-import { handleLegacyAlias, legacyAliasToolDefinitions } from './tools/legacy.js';
+import { handleLegacyAlias, isLegacyAlias, legacyAliasToolDefinitions } from './tools/legacy.js';
 import { runToolDefinition, handleRun, type RunArguments } from './tools/run.tool.js';
 import { issueToolDefinition, handleIssue } from './tools/issue.tool.js';
 import { formatExecutionResult, setResultStyle, withWorkspace } from './result.js';
@@ -58,7 +58,8 @@ import { CHECK_APPROVAL_REMEDY, type CheckApprovalPrompt } from '../execution/ch
 import { providerForClient, setCallerProvider } from '../execution/routing.js';
 import { isValidModelIdentifier } from '../models/identifier.js';
 import { resolveExecutionLimits, resolveTurnTimeout } from '../config.js';
-import { resolveExecutionMode } from './tools/async-task.js';
+import { DEPRECATED_TOOLS_MODE } from '../execution/task.js';
+import { assertSessionTakesMode, resolveExecutionMode } from './tools/async-task.js';
 import type { ToolArguments } from './arguments.js';
 import { withPresentNames } from './old-names.js';
 
@@ -473,7 +474,9 @@ export function createServer(options?: { clock?: MonotonicClock; moveBounds?: Pa
         // The issue action returns a bug report, not an execution result.
         return name === CANONICAL_TOOL_NAMES.RUN ? await handleRun(args, cwd, extra.signal, progress) : await handleSession(args, cwd);
       }
-      const mode = isSessionSend ? 'async' : resolveExecutionMode(args.mode, calledRole(name, args.action));
+      const role = calledRole(name, args.action);
+      const isDeprecated = name === CANONICAL_TOOL_NAMES.RUN || isLegacyAlias(name);
+      const mode = isSessionSend ? 'async' : resolveExecutionMode(args.mode ?? (isDeprecated ? DEPRECATED_TOOLS_MODE : undefined), role);
       // A continued task keeps the timeout it was started with, so this call's budget must not cut it (#330).
       if (isSessionSend) messaged = messagedTask(args as { task_handle?: string });
       const requestedMs = isSessionSend ? continuedTimeoutMs(messaged) : args.timeout_ms;
@@ -485,6 +488,8 @@ export function createServer(options?: { clock?: MonotonicClock; moveBounds?: Pa
       });
       const workspace = await resolveWorkspace(args.workspace_path as string | undefined);
       const cwd = workspace.path;
+      // Before the first form: the user is not asked about a call that cannot run.
+      assertSessionTakesMode(mode, role, args.session_handle, cwd);
       const readContext: BackendReadContext = {
         abortSignal: budget.executionSignal,
         budget,

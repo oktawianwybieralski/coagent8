@@ -7,6 +7,8 @@
  * server behavior, never the wording of a model's answer beyond a nonce it is asked to
  * repeat. A review's verdict is recorded, not asserted: transport smoke does not prove
  * detection of the seeded defect, and the gate semantics have their own fixture tests.
+ * Calls whose answer a scenario reads pass `mode: 'sync'`; the continuation uses the default mode and
+ * gets its answer as a client without a wake-up is told to, and the call in a closed session is refused in any mode.
  * A scenario whose precondition was not observed (a turn that ended before the backend reported
  * work, a deadline the turn beat) is NOT_RUN, never PASS. A later end before the cancel fails.
  */
@@ -192,6 +194,7 @@ async function runScenarios(options) {
           : async () => {
               const result = await call(main, 'consult', {
                 ...modelArgs,
+                mode: 'sync',
                 task: `Remember the token ${nonce}. Reply with the token only.`,
               });
               const text = resultText(result),
@@ -211,16 +214,25 @@ async function runScenarios(options) {
         !consultHandle
           ? skip('no consult session.')
           : async () => {
-              const result = await call(main, 'consult', {
+              const started = await call(main, 'consult', {
                 ...modelArgs,
                 session_handle: consultHandle,
                 task: 'Which token did I ask you to remember? Reply with the token only.',
               });
-              const text = resultText(result);
-              if (result.isError) throw new Error(`follow-up failed: ${text.slice(0, 400)}`);
+              const { waitArgv, waitEnv } = started.structuredContent ?? {};
+              if (!waitArgv) throw new Error(`the follow-up started no task: ${resultText(started).slice(0, 400)}`);
+              const waited = await runCommand(waitArgv[0], waitArgv.slice(1), {
+                cwd: workspaceA,
+                env: { ...env, ...waitEnv },
+                timeoutMs: turnMs + 60_000,
+                abortSignal: options.signal,
+              });
+              const text = waited.stdout;
+              if (waited.status !== 'completed' || waited.exitCode !== 0)
+                throw new Error(`follow-up failed: ${(text || waited.stderr || waited.error?.message || '').slice(0, 400)}`);
               if (footer(text).handle !== consultHandle) throw new Error('the follow-up continued another session.');
               if (!text.includes(nonce)) throw new Error('the follow-up does not recall the token.');
-              return { details: 'the second turn recalled the token' };
+              return { details: 'a background task in the same session recalled the token' };
             },
       );
 
@@ -286,6 +298,7 @@ async function runScenarios(options) {
           : async () => {
               const result = await call(main, 'review', {
                 ...modelArgs,
+                mode: 'sync',
                 target: 'uncommitted',
                 task: 'Check notes.md for statements that contradict each other.',
               });
@@ -314,6 +327,7 @@ async function runScenarios(options) {
               );
               const result = await call(main, 'review', {
                 ...modelArgs,
+                mode: 'sync',
                 target: 'uncommitted',
                 session_handle: reviewHandle,
                 task: 'Check notes.md for statements that contradict each other.',
@@ -337,7 +351,12 @@ async function runScenarios(options) {
         !usable
           ? skip(`${id} health did not pass.`)
           : async () => {
-              const result = await call(main, 'consult', { ...modelArgs, task: 'Reply with OK.', timeout_ms: timeoutProbeMs });
+              const result = await call(main, 'consult', {
+                ...modelArgs,
+                mode: 'sync',
+                task: 'Reply with OK.',
+                timeout_ms: timeoutProbeMs,
+              });
               const text = resultText(result);
               if (!result.isError) throw new NotRun(`the turn finished within ${timeoutProbeMs} ms.`);
               if (!/\[TIMEOUT\b/.test(text)) throw new Error(`expected a TIMEOUT error: ${text.slice(0, 300)}`);
@@ -366,6 +385,7 @@ async function runScenarios(options) {
                   'consult',
                   {
                     ...modelArgs,
+                    mode: 'sync',
                     task: `Read each of the ${READING_FILES} files in reading/ with a separate tool call, in order, then list their first lines.`,
                   },
                   {
@@ -398,7 +418,7 @@ async function runScenarios(options) {
                 );
                 if (!after || after.state !== 'idle' || after.activePid) throw new Error('the session lease was not released.');
                 await runner.close();
-                const reuse = await call(main, 'consult', { ...modelArgs, session_handle: handle, task: 'Reply with OK.' });
+                const reuse = await call(main, 'consult', { ...modelArgs, mode: 'sync', session_handle: handle, task: 'Reply with OK.' });
                 if (reuse.isError) throw new Error(`the session could not be reused: ${resultText(reuse).slice(0, 300)}`);
                 return { details: `cancelled after "${started}"; other server refused; lease released; reused from another server` };
               } finally {
@@ -435,7 +455,7 @@ async function runScenarios(options) {
                   throw new Error('a closed session accepted a turn.');
                 const kept = await historyEvents(consultHandle);
                 if (kept.error || !kept.events.length) throw new Error(`the closed session lost its history: ${kept.error || 'no events'}`);
-                const disposable = await call(main, 'consult', { ...modelArgs, task: 'Reply with OK.' });
+                const disposable = await call(main, 'consult', { ...modelArgs, mode: 'sync', task: 'Reply with OK.' });
                 const handle = footer(resultText(disposable)).handle;
                 if (disposable.isError || !handle) throw new Error('could not create a disposable session.');
                 const before = await historyEvents(handle);

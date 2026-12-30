@@ -64,9 +64,9 @@ test.after(() => {
 });
 
 const forms = {
-  'model approval': { name: 'consult', arguments: { task: 'Question?', model: 'asked-model' } },
-  'host execution consent': { name: 'consult', arguments: { task: 'Question?' }, needsHostConsent: true },
-  'checks of a review': { name: 'review', arguments: { checks: ['node check.js'] } },
+  'model approval': { name: 'consult', arguments: { mode: 'sync', task: 'Question?', model: 'asked-model' } },
+  'host execution consent': { name: 'consult', arguments: { mode: 'sync', task: 'Question?' }, needsHostConsent: true },
+  'checks of a review': { name: 'review', arguments: { mode: 'sync', checks: ['node check.js'] } },
   'checks of a delegation': {
     name: 'delegate',
     arguments: { task: 'Change it', backend: 'agy', loop: true, checks: ['node check.js'], mode: 'sync' },

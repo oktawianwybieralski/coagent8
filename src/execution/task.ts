@@ -47,10 +47,16 @@ export type ExecutionMode = 'async' | 'sync';
 
 /** The mode of a call that names none, by role. */
 export const DEFAULT_MODES: Readonly<Record<TaskRole, ExecutionMode>> = Object.freeze({
-  consult: 'sync',
-  review: 'sync',
+  consult: 'async',
+  review: 'async',
   delegate: 'async',
 });
+
+/**
+ * The mode of a call of `run`, `analyze`, `debug` or `implement` that names none, whatever its role: these
+ * deprecated tools were published to answer with the result (#505).
+ */
+export const DEPRECATED_TOOLS_MODE: ExecutionMode = 'sync';
 
 /** Options a caller passes to a turn of a role, without those the role fixes. */
 export type RoleTaskOptions = Omit<TaskOptions, RunnerOptions>;
