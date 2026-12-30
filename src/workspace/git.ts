@@ -441,11 +441,14 @@ export async function runGit(
  * fails, so no Git process outlives the call, and the failure it throws does not depend on timing.
  * @param reads - The started reads.
  * @returns Their answers, in the same order.
- * @throws The failure of the first failed read in the order given.
+ * @throws The first cancellation or time limit in the order given, since it ends the whole call,
+ * otherwise the first failure in that order.
  */
 export async function settleReads<T extends readonly unknown[]>(reads: T): Promise<{ -readonly [K in keyof T]: Awaited<T[K]> }> {
   const settled = await Promise.allSettled(reads);
-  for (const read of settled) if (read.status === 'rejected') throw read.reason;
+  const failures = settled.filter(read => read.status === 'rejected').map(read => read.reason as unknown);
+  const stop = failures.find(err => err instanceof ToolError && (err.code === 'ABORTED' || err.code === 'TIMEOUT'));
+  if (failures.length) throw stop ?? failures[0];
   return settled.map(read => (read as PromiseFulfilledResult<unknown>).value) as { -readonly [K in keyof T]: Awaited<T[K]> };
 }
 

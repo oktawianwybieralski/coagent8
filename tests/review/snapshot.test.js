@@ -29,7 +29,8 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync, spawn } = require('node:child_process');
+const childProcess = require('node:child_process');
+const { execFileSync, spawn } = childProcess;
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-snapshot-'));
 process.env.coagent8_DIR = path.join(tempDir, 'data');
@@ -1993,6 +1994,104 @@ test('the snapshot commit stands on the collected base when HEAD moved since (#4
     assert.equal(git('rev-parse', `${snapshot.commit}^`), scope.base);
     assert.equal(read(snapshot, 'a.txt'), 'two\n');
   });
+});
+
+test('a failed filter search ends the snapshot only after the search beside it ended (#492)', async () => {
+  const { dir } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
+  const scope = await collectGitScope('uncommitted', dir);
+  const binDir = path.join(tempDir, 'failed-search-bin');
+  const failed = path.join(binDir, 'failed.txt');
+  const ended = path.join(binDir, 'ended.txt');
+  makeGitWrapper(binDir, realGit =>
+    [
+      "const { spawnSync } = require('node:child_process');",
+      "const fs = require('node:fs');",
+      'const args = process.argv.slice(2);',
+      "if (args[0] === 'grep' && args.includes('--untracked')) {",
+      `  fs.writeFileSync(${JSON.stringify(failed)}, '1');`,
+      '  process.exit(2);',
+      "} else if (args[0] === 'grep' && args.includes('--cached')) {",
+      '  const timer = setInterval(() => {',
+      `    if (!fs.existsSync(${JSON.stringify(failed)})) return;`,
+      '    clearInterval(timer);',
+      `    setTimeout(() => { fs.writeFileSync(${JSON.stringify(ended)}, '1'); process.exit(1); }, 1500);`,
+      '  }, 20);',
+      `} else process.exit(spawnSync(${JSON.stringify(realGit)}, args, { stdio: 'inherit', windowsHide: true }).status ?? 1);`,
+    ].join('\n'),
+  );
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const savedPath = process.env[pathKey];
+  try {
+    process.env[pathKey] = `${binDir}${path.delimiter}${savedPath || ''}`;
+    await withReviewSnapshot(scope, dir, undefined, async (snapshot, skipped) => {
+      assert.equal(snapshot, undefined);
+      assert.match(skipped, /the snapshot could not be prepared: Git exited with code 2/);
+      assert.equal(fs.existsSync(ended), true, 'the other search has ended');
+    });
+    await whenStaleCleanupIdle();
+  } finally {
+    process.env[pathKey] = savedPath;
+  }
+});
+
+test('a pin that exists already stays as it is, no other pin is created and the snapshot is given up (#492)', async t => {
+  // The sweep of orphaned pins would race with the pin planted here: without a listing it finds none.
+  t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    if (args.includes('for-each-ref')) throw new Error('no listing in this test');
+    return spawn(command, args, options);
+  });
+  for (const taken of ['head', 'base']) {
+    const { dir, git } = repo();
+    const other = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
+    git('commit', '-qam', 'second');
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'three\n');
+    const key = crypto.createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, 12);
+    const allocations = () => fs.readdirSync(snapshotRoot()).filter(name => name.startsWith(`${key}-`));
+
+    for (const target of ['uncommitted', 'HEAD']) {
+      const scope = await collectGitScope(target, dir);
+      // An object that neither pin of this review would hold.
+      const foreign = git('commit-tree', `${other}^{tree}`, '-m', `foreign ${target}`);
+      let ref;
+      // Asked for the owner record, once the name is allocated and before its pins are created.
+      const processes = {
+        ...PROCESSES,
+        ownProcessIdentity: () => {
+          const [name] = allocations();
+          ref = `refs/coagent8/review/${snapshotRootKey()}/${name}/${taken}`;
+          git('update-ref', ref, foreign);
+          return ownProcessIdentity();
+        },
+      };
+      let skippedReason;
+      const review = withSnapshot(scope, dir, undefined, processes, async (snapshot, skipped) => {
+        assert.equal(snapshot, undefined);
+        skippedReason = skipped;
+      });
+      if (target === 'uncommitted') {
+        await review;
+        assert.match(skippedReason, /the snapshot could not be prepared: .*cannot lock ref/s);
+      } else {
+        await assert.rejects(review, err => {
+          assert.ok(err instanceof ToolError, String(err));
+          assert.equal(err.code, 'POLICY_DENIED');
+          assert.match(err.message, /cannot lock ref.*No model turn started/s);
+          return true;
+        });
+        assert.equal(skippedReason, undefined, 'a commit is not reviewed in the workspace');
+      }
+      await whenStaleCleanupIdle();
+      assert.equal(
+        git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/coagent8/review/'),
+        `${ref} ${foreign}`,
+        `${taken}, ${target}: only the pin of the other owner exists`,
+      );
+      assert.deepEqual(allocations(), [], 'the allocation directory is removed');
+      git('update-ref', '-d', ref);
+    }
+  }
 });
 
 test('Codex follow-up in a new snapshot resumes the same thread and updates snapshotName; Claude starts fresh', async () => {

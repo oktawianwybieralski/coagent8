@@ -770,14 +770,14 @@ async function materialize(
   }
 
   // Check filters against the exact attribute sources the clone will use before checkout runs.
-  const [cloneSystemAttributes, cloneGlobalAttributes, cloneCommittedFilter] = await Promise.all([
+  const [cloneSystemAttributes, cloneGlobalAttributes, cloneCommittedFilter] = await settleReads([
     copyGit(['var', 'GIT_ATTR_SYSTEM'], repoDir),
     copyGit(['var', 'GIT_ATTR_GLOBAL'], repoDir),
     copyGit(['grep', '-l', '-I', '-e', 'filter=', commit, '--', ':(top,glob)**/.gitattributes'], repoDir).catch((err: unknown) => {
       if ((err as Error).message === 'Git exited with code 1') return '';
       throw err;
     }),
-  ]);
+  ] as const);
   if (
     Boolean(cloneCommittedFilter.trim()) ||
     hasFilterAttribute([cloneInfoAttributes, cloneSystemAttributes, cloneGlobalAttributes], repoDir)
@@ -847,7 +847,7 @@ async function namesFilter(
       : type === 'staged'
         ? [grep(['--cached'])]
         : [grep([], revision ?? 'HEAD')];
-  if ((await Promise.all(searches)).some(found => found.trim())) return true;
+  if ((await settleReads(searches)).some(found => found.trim())) return true;
   return hasFilterAttribute(attributeFiles, workspace);
 }
 

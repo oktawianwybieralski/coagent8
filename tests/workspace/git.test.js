@@ -472,6 +472,21 @@ test('settleReads waits for every read and throws the first failure in the order
   assert.deepEqual(await settleReads([Promise.resolve(1), 'known']), [1, 'known']);
 });
 
+test('settleReads throws a cancellation or a time limit before another failure (#492)', async () => {
+  const failed = () => Promise.reject(new Error('Git exited with code 128'));
+  for (const code of ['ABORTED', 'TIMEOUT']) {
+    const stopped = () => Promise.reject(new ToolError(code, 'stopped'));
+    for (const reads of [
+      [failed(), stopped()],
+      [stopped(), failed()],
+    ]) {
+      await assert.rejects(settleReads(reads), err => err instanceof ToolError && err.code === code);
+    }
+  }
+  // Another refusal does not end the call, so the order decides.
+  await assert.rejects(settleReads([failed(), Promise.reject(new ToolError('INPUT_LIMIT', 'too large'))]), /code 128/);
+});
+
 test('one collection asks Git each question once and a later one asks again (#492)', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-git-answers-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
