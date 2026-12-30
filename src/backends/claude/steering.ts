@@ -24,7 +24,7 @@ const CANCEL_QUEUED_CAPABILITY = 'interrupt_cancel_queued_v1';
  * hooks. Such a hook can also drop a message without a word, so the wait has to end. Closing stdin then loses
  * nothing: the CLI still runs what it holds. An interrupt instead would end that turn with a failed `result`.
  */
-export const FURTHER_TURN_START_MS = 5_000;
+const FURTHER_TURN_START_MS = 5_000;
 
 /** What the stream of a turn says about the messages added to it. */
 export interface ClaudeMessageEvents {
@@ -48,7 +48,7 @@ export interface ClaudeSteeringOptions {
   onSteerable: (steer: SteerTurn) => void;
   /** Told when nothing more is waited for, so that stdin may close. */
   onIdle: () => void;
-  /** Replaces {@link FURTHER_TURN_START_MS}. */
+  /** Milliseconds to wait for the turn of a message no turn took, in place of the default. */
   startWaitMs?: number;
 }
 

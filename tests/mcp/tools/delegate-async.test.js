@@ -325,6 +325,41 @@ test('coagent8 wait prints the result and exits by state, and a timed-out wait l
   assert.equal(await runWaitCli(['../../secret'], stream(), stream()), 2, 'a handle is no path');
 });
 
+test('coagent8 wait reads --data-dir in both forms, with ~ as the home folder', async () => {
+  const dataDir = process.env.coagent8_DIR;
+  const task = {
+    schemaVersion: 1,
+    taskHandle: createTaskHandle(),
+    state: 'completed',
+    workspace: tempDir,
+    sessionHandle: 'syn_sess_x',
+    backend: 'codex',
+    model: MODEL,
+    serverPid: process.pid,
+    startedAt: new Date().toISOString(),
+    result: { text: 'FOUND', isError: false },
+  };
+  await writeTask(task);
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  try {
+    process.env.HOME = process.env.USERPROFILE = tempDir;
+    for (const flag of [['--data-dir=~/data'], ['--data-dir', '~/data'], [`--data-dir=${dataDir}`]]) {
+      process.env.coagent8_DIR = path.join(tempDir, 'elsewhere');
+      const out = stream();
+      assert.equal(await runWaitCli([task.taskHandle, ...flag], out, stream()), 0, flag.join(' '));
+      assert.match(out.text(), /FOUND/);
+    }
+    for (const flag of [['--data-dir='], ['--data-dir'], ['--data-dir', '--timeout-ms']])
+      assert.equal(await runWaitCli([task.taskHandle, ...flag], stream(), stream()), 2, flag.join(' '));
+  } finally {
+    process.env.coagent8_DIR = dataDir;
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
 test('a wait command starts this runtime with the store of this server', () => {
   const { argv } = waitCommand('task_' + '0'.repeat(32));
   assert.equal(argv[0], process.execPath);

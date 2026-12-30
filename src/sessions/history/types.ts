@@ -7,7 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { redactDiagnostic, redactCredentialFormats, toolFailureReason } from '../../security/index.js';
 import type { AdapterEvent, ConversationEvent, ProviderId } from '../../contracts/index.js';
-import { validEventIdentifier, PROVIDERS, ERROR_CODES } from '../../contracts/index.js';
+import { validEventIdentifier, PROVIDERS, ERROR_CODES, TOKEN_COUNTS } from '../../contracts/index.js';
 import type { TokenUsage } from '../../contracts/index.js';
 
 /** Maximum of what is accounted for the history of one session when a turn adds to it (10 MiB). */
@@ -144,16 +144,6 @@ export function validateStoredEvent(e: ConversationEvent, handle: string): void 
     throw new Error('Invalid history event metadata.');
 }
 
-const USAGE_COUNTS = [
-  'inputTokens',
-  'cachedInputTokens',
-  'cacheWriteInputTokens',
-  'cacheWriteLongInputTokens',
-  'outputTokens',
-  'reasoningTokens',
-  'totalTokens',
-] as const;
-
 /** Whether a value is a {@link TokenUsage} with only known non-negative integer counts and flags. */
 function validUsage(value: unknown): value is TokenUsage {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -163,7 +153,7 @@ function validUsage(value: unknown): value is TokenUsage {
     key =>
       key === 'source' ||
       (key === 'incomplete' && usage[key] === true) ||
-      ((USAGE_COUNTS as readonly string[]).includes(key) && Number.isSafeInteger(usage[key]) && (usage[key] as number) >= 0),
+      ((TOKEN_COUNTS as readonly string[]).includes(key) && Number.isSafeInteger(usage[key]) && (usage[key] as number) >= 0),
   );
 }
 

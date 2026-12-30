@@ -20,10 +20,43 @@ import path from 'node:path';
 /**
  * Resolves the root data directory for CoAgent8 state, caches, and default configuration.
  *
+ * @param env - The environment whose `coagent8_DIR` names the directory.
+ * @param home - The home folder that holds the default one.
  * @returns Absolute canonical path to the active CoAgent8 data directory.
  */
-export function getDataDir(): string {
-  return path.resolve(process.env.coagent8_DIR || path.join(os.homedir(), '.coagent8'));
+export function getDataDir(env: NodeJS.ProcessEnv = process.env, home?: string): string {
+  return path.resolve(env.coagent8_DIR || path.join(home ?? os.homedir(), '.coagent8'));
+}
+
+/**
+ * Replaces a leading `~` with the home folder: printed paths show it so, and no shell replaces it inside quotes.
+ *
+ * @returns The path; one without a leading `~` as it was given.
+ */
+export function expandHome(value: string): string {
+  return value.replace(/^~(?=$|[\\/])/, () => os.homedir());
+}
+
+/** What stands at the place of a `--data-dir` flag. */
+export interface DataDirArgument {
+  /** The directory with a leading `~` expanded; undefined when none follows, also when another flag does. */
+  value: string | undefined;
+  /** The index of the last argument that belongs to the flag. */
+  end: number;
+}
+
+/**
+ * Reads `--data-dir <dir>` or `--data-dir=<dir>` at a place of the arguments of a command.
+ *
+ * @returns Nothing when another argument stands there.
+ */
+export function readDataDirArgument(args: readonly string[], index: number): DataDirArgument | undefined {
+  const match = /^--data-dir(?:=(.*))?$/s.exec(args[index]!);
+  if (!match) return undefined;
+  const inline = match[1];
+  const end = inline === undefined ? index + 1 : index;
+  const given = inline ?? args[end];
+  return { value: given && (inline || !given.startsWith('--')) ? expandHome(given) : undefined, end };
 }
 
 /**

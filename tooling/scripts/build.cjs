@@ -61,7 +61,7 @@ function stageJobHelpers() {
   }
   if (process.platform === 'win32' && !digests[process.arch]) {
     console.error(
-      'No job helper staged for this machine: on Windows, delegate refuses to run from this package. See .github/CONTRIBUTING.md.',
+      'No job helper staged for this machine: on Windows, consult, review and delegate refuse to run from this package. See .github/CONTRIBUTING.md.',
     );
   }
   return digests;

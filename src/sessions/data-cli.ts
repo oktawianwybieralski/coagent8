@@ -4,9 +4,8 @@
  * @packageDocumentation
  */
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { getDataDir } from '../paths.js';
+import { getDataDir, readDataDirArgument } from '../paths.js';
 import { redactDiagnostic, redactShownText } from '../security/redaction.js';
 import { DATABASE_FILE, hasDatabase } from '../storage/database.js';
 import { getSessionsDir } from './activity.js';
@@ -43,12 +42,12 @@ function parse([name, ...rest]: string[]): Command | string {
   const command: Command = { name, isApplied: false };
   for (let index = 0; index < rest.length; index++) {
     const arg = rest[index]!;
+    const dataDir = readDataDirArgument(rest, index);
     if (arg === consent) command.isApplied = true;
-    else if (arg === '--data-dir' || arg.startsWith('--data-dir=')) {
-      const value = arg === '--data-dir' ? rest[++index] : arg.slice('--data-dir='.length);
-      if (!value || (arg === '--data-dir' && value.startsWith('--'))) return "Missing value for argument '--data-dir'.";
-      // The texts show the home folder like this, and no shell replaces it inside quotes.
-      command.dataDir = value.replace(/^~(?=$|[\\/])/, () => os.homedir());
+    else if (dataDir) {
+      if (!dataDir.value) return "Missing value for argument '--data-dir'.";
+      command.dataDir = dataDir.value;
+      index = dataDir.end;
     } else return `Unknown argument '${redactDiagnostic(arg, 64)}'.`;
   }
   if (name === 'export' && !command.isApplied) return 'Missing --to-0.8.';
