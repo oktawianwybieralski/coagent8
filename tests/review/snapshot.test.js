@@ -1962,6 +1962,39 @@ test('snapshot copies diff.<driver>.binary (and not textconv/command) so NUL-byt
   });
 });
 
+test('the copy keeps settings whose driver name or value needs quoting in a configuration file (#492)', async () => {
+  const { dir, git } = repo();
+  const drivers = ['Upper.Dot', 'quote"back\\slash', 'close]hash#', ' spaced '];
+  for (const name of drivers) git('config', `diff.${name}.binary`, 'false');
+  git('config', 'core.symlinks', 'false');
+  // Git ignores a line ending it does not know, so this setting can hold any text.
+  git('config', 'core.eol', 'a "b" \\ ; # c\n\td ');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
+
+  await inSnapshot(dir, 'uncommitted', async (snapshot, skipped) => {
+    assert.ok(snapshot, skipped);
+    const kept = key => execFileSync('git', ['config', '--local', '-z', '--get', key], { cwd: snapshot.path, encoding: 'utf8' });
+    for (const name of drivers) assert.equal(kept(`diff.${name}.binary`), 'false\0', name);
+    assert.equal(kept('core.eol'), 'a "b" \\ ; # c\n\td \0');
+    assert.equal(kept('core.symlinks'), 'false\0', 'the setting of the workspace wins over what git init found');
+    assert.equal(kept('core.longpaths'), 'true\0');
+    assert.equal(canonicalPath(kept('core.attributesfile').slice(0, -1)), canonicalPath(path.join(path.dirname(snapshot.path), 'attrs')));
+  });
+});
+
+test('the snapshot commit stands on the collected base when HEAD moved since (#492)', async () => {
+  const { dir, git } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
+  const scope = await collectGitScope('uncommitted', dir);
+  git('commit', '-q', '--allow-empty', '-m', 'meanwhile');
+  assert.notEqual(git('rev-parse', 'HEAD'), scope.base);
+  await withReviewSnapshot(scope, dir, undefined, async (snapshot, skipped) => {
+    assert.ok(snapshot, skipped);
+    assert.equal(git('rev-parse', `${snapshot.commit}^`), scope.base);
+    assert.equal(read(snapshot, 'a.txt'), 'two\n');
+  });
+});
+
 test('Codex follow-up in a new snapshot resumes the same thread and updates snapshotName; Claude starts fresh', async () => {
   const { adapterRegistry } = require('../../src/backends/registry.ts');
   const { saveConfig } = require('../../src/config.ts');

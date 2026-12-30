@@ -26,7 +26,7 @@
  * commands so source and copy always see identical commits and patches. Short-lived pin refs in
  * the user's repository (`refs/coagent8/review/<rootHash8>/<name>/head` and, when a base exists,
  * `refs/coagent8/review/<rootHash8>/<name>/base`) are created create-only
- * (`update-ref --no-deref <ref> <sha> ""`) and deleted with their expected SHA
+ * in one transaction (`update-ref --no-deref --stdin`) and deleted with their expected SHA
  * (`update-ref --no-deref -d <ref> <sha>`). Cleanup deletes pin refs then the allocation directory
  * within one monotonic teardown deadline (continuing slow removals in the background); failures are
  * logged, not thrown. Best-effort stale cleanup starts in the background at the start of a review
@@ -49,6 +49,7 @@ import {
   reviewGitEnv,
   reviewGitTimeout,
   runGit,
+  settleReads,
   type GitScopeInfo,
 } from '../workspace/git.js';
 import { canonicalPath } from '../workspace/identity.js';
@@ -65,8 +66,8 @@ export const SNAPSHOT_MAX_UNTRACKED_TOTAL_BYTES = 3 * 1024 * 1024;
 export const SNAPSHOT_OWNER_FILE = '.coagent8-owner.json';
 
 const SNAPSHOT_REF_PREFIX = 'refs/coagent8/review/';
-const CHECKOUT_CONFIG_PATTERN = '^core\\.(autocrlf|eol|symlinks|ignorecase)$';
-const DIFF_BINARY_CONFIG_PATTERN = '^diff\\..*\\.binary$';
+/** The settings a copy keeps: how files are checked out, and `diff.<driver>.binary`, never textconv or command. */
+const COPIED_CONFIG_PATTERN = '^(core\\.(autocrlf|eol|symlinks|ignorecase)|diff\\..*\\.binary)$';
 const MAX_WATCHED_FILE_BYTES = 1024 * 1024;
 const LSTAT_CONCURRENCY = 64;
 const STALE_UNOWNED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -186,12 +187,14 @@ async function patchDirectories(
   commits: readonly string[],
 ): Promise<string[]> {
   const dirs = new Set<string>(['']);
-  for (const commit of commits) {
-    await eachLine(['-c', 'core.quotePath=true', 'ls-tree', '-r', '-d', '--full-tree', commit], line => {
-      // `<mode> <type> <object>\t<path>`; a submodule (type `commit`) has attributes of its own.
-      if (line.startsWith('040000 ')) dirs.add(line.slice(line.indexOf('\t') + 1));
-    });
-  }
+  await settleReads(
+    commits.map(commit =>
+      eachLine(['-c', 'core.quotePath=true', 'ls-tree', '-r', '-d', '--full-tree', commit], line => {
+        // `<mode> <type> <object>\t<path>`; a submodule (type `commit`) has attributes of its own.
+        if (line.startsWith('040000 ')) dirs.add(line.slice(line.indexOf('\t') + 1));
+      }),
+    ),
+  );
   return [...dirs];
 }
 
@@ -216,24 +219,27 @@ export async function snapshotChanged(snapshot: ReviewSnapshot, context?: Backen
   }
   const copyEnv = isolatedCopyGitEnv();
   const git = (args: string[]) => runGit(args, snapshot.path, context, reviewGitTimeout(context), undefined, undefined, copyEnv);
-  const head = (await git(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
-  if (head !== snapshot.commit) return 'The reviewer moved the snapshot off the reviewed commit';
-  // Index flags would hide an edit from status: a snapshot is made without any, so one is a change.
-  if (await hasIndexFlags(snapshot.path, undefined, context, copyEnv)) {
-    return 'The reviewer set index flags in the snapshot of the reviewed state';
-  }
-  const status = await git(['status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=none']);
-  if (status.length > 0) return 'The reviewer changed files in the snapshot of the reviewed state';
   // A new `.gitattributes`, or a modified `info/attributes` or `core.attributesFile`, alters how Git
   // reads the patch: any one that Git does not ignore, and an ignored one that applies to the patch.
   const attrPathspec =
     process.platform === 'win32' || process.platform === 'darwin' ? ':(top,glob,icase)**/.gitattributes' : ':(top,glob)**/.gitattributes';
-  const untrackedAttrs = await git(['ls-files', '--others', '--exclude-standard', '-z', '--', attrPathspec]);
+  const [where, flagged, status, untrackedAttrs] = await settleReads([
+    git(['rev-parse', '--git-dir', '--verify', 'HEAD^{commit}']),
+    hasIndexFlags(snapshot.path, undefined, context, copyEnv),
+    git(['status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=none']),
+    git(['ls-files', '--others', '--exclude-standard', '-z', '--', attrPathspec]),
+  ] as const);
+  const [gitDir = '', head = ''] = where.split(/\r?\n/).map(line => line.trim());
+  if (head !== snapshot.commit) return 'The reviewer moved the snapshot off the reviewed commit';
+  // Index flags would hide an edit from status: a snapshot is made without any, so one is a change.
+  if (flagged) {
+    return 'The reviewer set index flags in the snapshot of the reviewed state';
+  }
+  if (status.length > 0) return 'The reviewer changed files in the snapshot of the reviewed state';
   const attributes = await partitionAttributeDirs(snapshot.path, snapshot.attributeFreeDirs, context);
   if (untrackedAttrs.length > 0 || attributes.holding.length > 0 || attributes.unreadable.length > 0) {
     return 'The reviewer changed attributes in the snapshot of the reviewed state';
   }
-  const gitDir = (await git(['rev-parse', '--git-dir'])).trim();
   const currentInfo = readFileDigest(path.resolve(snapshot.path, gitDir, 'info', 'attributes'));
   const expectedInfoDigest = snapshot.infoAttributesDigest === undefined ? null : snapshot.infoAttributesDigest;
   if (!currentInfo.ok || currentInfo.digest !== expectedInfoDigest) {
@@ -474,8 +480,8 @@ async function runInSnapshot<T>(
   processes: ProcessLiveness,
   fn: (snapshot: ReviewSnapshot | undefined, skipped?: string) => Promise<T>,
 ): Promise<T> {
-  const git = (args: string[], env?: NodeJS.ProcessEnv, cwd = workspace) =>
-    runGit(args, cwd, context, reviewGitTimeout(context), undefined, undefined, reviewGitEnv(env));
+  const git = (args: string[], env?: NodeJS.ProcessEnv, input?: string) =>
+    runGit(args, workspace, context, reviewGitTimeout(context), undefined, undefined, reviewGitEnv(env), undefined, undefined, input);
   const copyGit = (args: string[], cwd: string) =>
     runGit(args, cwd, context, reviewGitTimeout(context), undefined, undefined, isolatedCopyGitEnv());
   // A listing cut at the output bound is no inventory: whatever it would miss could not be checked.
@@ -533,24 +539,43 @@ async function runInSnapshot<T>(
   }
 }
 
-/** Parses `git config --get-regexp -z` into effective `key -> value` entries (last wins). */
-function parseConfigEntries(raw: string, lowercaseKey: boolean): Map<string, string> {
+/**
+ * Parses `git config --get-regexp -z` into effective `key -> value` entries (last wins). Git
+ * prints a key in lower case except its subsection, which is case-sensitive.
+ */
+function parseConfigEntries(raw: string): Map<string, string> {
   const settings = new Map<string, string>();
   for (const entry of raw.split('\0')) {
     if (!entry) continue;
     const nl = entry.indexOf('\n');
-    const rawKey = nl === -1 ? entry : entry.slice(0, nl);
-    const key = lowercaseKey ? rawKey.toLowerCase() : rawKey;
-    settings.set(key, nl === -1 ? 'true' : entry.slice(nl + 1));
+    settings.set(nl === -1 ? entry : entry.slice(0, nl), nl === -1 ? 'true' : entry.slice(nl + 1));
   }
   return settings;
+}
+
+/**
+ * Settings as text of a Git configuration file, so that one write replaces one `git config` per
+ * setting (#492). Quoting follows git-config(1), "Syntax".
+ * @param settings - Values by key, `<section>.<name>` or `<section>.<subsection>.<name>`.
+ */
+function formatConfig(settings: ReadonlyMap<string, string>): string {
+  const escape = (text: string) => text.replace(/[\\"]/g, '\\$&');
+  let text = '';
+  for (const [key, value] of settings) {
+    const first = key.indexOf('.');
+    const last = key.lastIndexOf('.');
+    const subsection = last > first ? ` "${escape(key.slice(first + 1, last))}"` : '';
+    const quoted = escape(value).replace(/\n/g, '\\n').replace(/\t/g, '\\t');
+    text += `[${key.slice(0, first)}${subsection}]\n\t${key.slice(last + 1)} = "${quoted}"\n`;
+  }
+  return text;
 }
 
 /** Builds the snapshot, or says why it cannot be built; throws on a Git failure. */
 async function materialize(
   info: GitScopeInfo,
   workspace: string,
-  git: (args: string[], env?: NodeJS.ProcessEnv, cwd?: string) => Promise<string>,
+  git: (args: string[], env?: NodeJS.ProcessEnv, input?: string) => Promise<string>,
   copyGit: (args: string[], cwd: string) => Promise<string>,
   list: (args: string[]) => Promise<string>,
   eachLine: (args: string[], onLine: (line: string) => void) => Promise<unknown>,
@@ -566,31 +591,31 @@ async function materialize(
     return '';
   };
   // Independent reads at once: each Git start costs time, on Windows most of all.
-  const [
-    where,
-    topLevelRaw,
-    untracked,
-    head,
-    targetCommit,
-    systemAttributes,
-    globalAttributes,
-    checkoutConfigRaw,
-    diffBinaryConfigRaw,
-    objectFormatRaw,
-  ] = await Promise.all([
-    git(['rev-parse', '--git-dir', '--show-prefix', '--git-path', 'info/attributes', '--git-path', 'objects', '--git-path', 'shallow']),
+  const [where, topLevelRaw, untracked, targetCommit, systemAttributes, globalAttributes, copiedConfigRaw] = await settleReads([
+    git([
+      'rev-parse',
+      '--git-dir',
+      '--show-prefix',
+      '--git-path',
+      'info/attributes',
+      '--git-path',
+      'objects',
+      '--git-path',
+      'shallow',
+      '--show-object-format',
+    ]),
+    // Alone, because it fails in a repository without a work tree.
     git(['rev-parse', '--show-toplevel']).catch(ignoreMissing),
     info.type === 'uncommitted' ? list(['ls-files', '--others', '--exclude-standard', '-z', '--', ':(top)']) : none,
-    revision ? none : git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).catch(ignoreMissing),
-    revision ? git(['rev-parse', '--verify', `${revision}^{commit}`]) : none,
+    // The collection resolved the reviewed commit to its full id.
+    revision && revision !== info.head ? git(['rev-parse', '--verify', `${revision}^{commit}`]) : (info.head ?? ''),
     // Where Git itself reads system and global attributes, whatever this installation configured.
     git(['var', 'GIT_ATTR_SYSTEM']),
     git(['var', 'GIT_ATTR_GLOBAL']),
-    git(['config', '--get-regexp', '-z', CHECKOUT_CONFIG_PATTERN]).catch(ignoreMissing),
-    git(['config', '--get-regexp', '-z', DIFF_BINARY_CONFIG_PATTERN]).catch(ignoreMissing),
-    git(['rev-parse', '--show-object-format']).catch(ignoreMissing),
-  ]);
-  const [gitDirLine = '', prefixLine = '', infoAttributesLine = '', objectsDirLine = '', shallowFileLine = ''] = where.split(/\r?\n/);
+    git(['config', '--get-regexp', '-z', COPIED_CONFIG_PATTERN]).catch(ignoreMissing),
+  ] as const);
+  const [gitDirLine = '', prefixLine = '', infoAttributesLine = '', objectsDirLine = '', shallowFileLine = '', objectFormatLine = ''] =
+    where.split(/\r?\n/);
   const gitDir = path.resolve(workspace, gitDirLine.trim());
   const topLevelLine = topLevelRaw.replace(/\r?\n$/, '');
   const sourceRoot = topLevelLine ? path.resolve(workspace, topLevelLine) : undefined;
@@ -622,8 +647,10 @@ async function materialize(
       const env = { GIT_INDEX_FILE: temporary };
       if (info.type === 'uncommitted') await git(['-c', 'core.autocrlf=false', 'add', '-A', '--', ':(top)'], env);
       const tree = (await git(['write-tree'], env)).trim();
-      const parent = head.trim();
-      commit = (await git(['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', 'CoAgent8 review snapshot'], COMMIT_ENV)).trim();
+      // The base the reviewer compares with, also when HEAD moved since the collection.
+      commit = (
+        await git(['commit-tree', tree, ...(info.base ? ['-p', info.base] : []), '-m', 'CoAgent8 review snapshot'], COMMIT_ENV)
+      ).trim();
     } finally {
       fs.rmSync(temporary, { force: true });
     }
@@ -669,13 +696,13 @@ async function materialize(
     throw new Error('could not allocate a fresh snapshot directory');
   }
 
-  // Pin reviewed commits create-only in the user's repository so GC cannot prune borrowed objects.
-  await git(['update-ref', '--no-deref', state.headRef, commit, '']);
+  // Pin reviewed commits create-only in the user's repository so GC cannot prune borrowed objects:
+  // one transaction creates both pins or none.
+  const pins = [`create ${state.headRef} ${commit}\n`];
+  if (state.baseRef && info.base) pins.push(`create ${state.baseRef} ${info.base}\n`);
+  await git(['update-ref', '--no-deref', '--stdin'], undefined, pins.join(''));
   state.headSha = commit;
-  if (state.baseRef && info.base) {
-    await git(['update-ref', '--no-deref', state.baseRef, info.base, '']);
-    state.baseSha = info.base;
-  }
+  if (state.baseRef && info.base) state.baseSha = info.base;
 
   // Empty template, hooks, and snapshot-owned attributes file created exclusively inside the allocation directory.
   const templateDir = path.join(state.allocDir, 'tpl');
@@ -695,14 +722,10 @@ async function materialize(
     throw new Error('snapshot attributes file could not be verified');
   }
 
-  const checkoutSettings = parseConfigEntries(checkoutConfigRaw, true);
-  // Preserve diff.<driver>.binary (subsection case-sensitive), never textconv/command.
-  for (const [setting, value] of parseConfigEntries(diffBinaryConfigRaw, false)) {
-    checkoutSettings.set(setting, value);
-  }
+  const checkoutSettings = parseConfigEntries(copiedConfigRaw);
   checkoutSettings.set('core.attributesfile', attrsFile);
   checkoutSettings.set('core.longpaths', 'true');
-  const objectFormat = objectFormatRaw.trim();
+  const objectFormat = objectFormatLine.trim();
   // Initialize directly instead of `git clone --shared`, which falls back to a non-local fetch
   // without alternates in shallow repositories and would miss unreachable snapshot commits.
   await copyGit(
@@ -732,9 +755,8 @@ async function materialize(
   if (sourceShallowFile && fs.statSync(sourceShallowFile, { throwIfNoEntry: false })?.isFile()) {
     fs.copyFileSync(sourceShallowFile, path.join(cloneGitDir, 'shallow'));
   }
-  for (const [setting, value] of checkoutSettings.entries()) {
-    await copyGit(['config', '--local', setting, value], repoDir);
-  }
+  // After the settings `git init` wrote: the last value of a setting counts.
+  fs.appendFileSync(path.join(cloneGitDir, 'config'), formatConfig(checkoutSettings));
 
   const sourceInfoAttributes = infoAttributesLine.trim() ? path.resolve(workspace, infoAttributesLine.trim()) : '';
   const cloneInfoAttributes = path.join(cloneGitDir, 'info', 'attributes');

@@ -282,11 +282,13 @@ export async function executeReview(
    * scope only needs the work tree to still match them; working changes are collected again.
    */
   const unchanged = async (readContext: BackendReadContext | undefined = reviewReadContext) => {
+    let current = scopeInfo;
     if (!committed) {
       const after = await collectReviewInput(args.target, workspaceCwd, abortSignal, tracker, readContext);
       if (after.context.expectedSnapshot !== context.expectedSnapshot) return false;
+      current = after.info;
     }
-    return assertReviewWorkspace(scopeInfo, workspaceCwd, abortSignal, readContext).then(
+    return assertReviewWorkspace(current, workspaceCwd, abortSignal, readContext).then(
       () => true,
       (err: unknown) => {
         if (err instanceof ToolError && err.code === 'POLICY_DENIED') return false;

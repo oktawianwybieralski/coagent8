@@ -529,7 +529,7 @@ post-turn session update under its turn lease, while a failed fresh turn leaves 
 unchanged; backends that accept `cwd` per turn (Codex) resume their thread in the new directory
 and still persist the new `snapshotName`. The name is stored whenever the thread id is, also for a stopped turn. Short-lived pin refs in
 the user's repository (`refs/coagent8/review/<rootHash8>/<name>/head` and, when a base exists,
-`refs/coagent8/review/<rootHash8>/<name>/base`) are created create-only (`update-ref --no-deref <ref> <sha> ""`)
+`refs/coagent8/review/<rootHash8>/<name>/base`) are created create-only in one transaction (`update-ref --no-deref --stdin`)
 and deleted with their expected SHA (`update-ref --no-deref -d <ref> <sha>`) to protect the
 borrowed commits from garbage collection for the review's duration; nothing is registered in
 `git worktree list`, and no repository worktree lock, per-repository lock, or `git worktree prune`
@@ -567,7 +567,7 @@ execution time can still be checked; a cancellation ends it (#460). The snapshot
 the workspace alone, and nothing stops a change until #215, but after every turn the server checks
 (`snapshotChanged`) that the snapshot still shows the reviewed commit with unchanged local Git
 configuration (`.git/config`), no index flags (streamed line by line from
-`git -c core.quotePath=true ls-files -v` so large indexes are not cut at the 4 MiB buffer bound,
+`git -c core.quotePath=true ls-files -v --stage` so large indexes are not cut at the 4 MiB buffer bound,
 #345), no tracked file changed, and no new or modified `.gitattributes`, `info/attributes`, or
 snapshot-owned `core.attributesFile` (configuration and attribute files read with a 1 MiB cap,
 failing closed on symlinks, non-files, oversized files, or any error other than `ENOENT`, with
@@ -758,6 +758,16 @@ block readiness.
 The gate itself does not prove the model's PASS claim, comprehensive scope or
 release artifact hashes; only `checks` the server ran before the turn (REVIEW-003,
 above) are server-observed evidence. Independent evidence is still required.
+
+**Git starts (#492).** A start of Git costs 32 to 46 ms on a quiet Windows computer and up to
+230 ms on a busy one, more than most reads of a small review. So one collection asks each question
+once (`createGitAnswers`), independent reads start together (`settleReads`, which waits for all of
+them, so none outlives a failure), and the settings of a snapshot copy are written to its new
+`.git/config` in one write. A review of one small file started Git 75 times for uncommitted changes, 90 for
+staged ones and 41 for a commit; it is 51, 52 and 31 now, and a test holds these bounds. These
+repeats stay on purpose: the collection after a turn and after each server check, the reads of the
+copy after the turn, the filter search in the workspace and again in the copy before its checkout,
+and the check that the new copy lies inside its allocation.
 
 Git stdout: 4 MiB per command, except the index listings (entry modes, stages and flags),
 which are read line by line at any size (#345, #375); composed snapshot: 3 MiB; each untracked
