@@ -564,6 +564,7 @@ const SEPARATORS = {
   'control character inside a CSI': '\x1b\x00[3\x081m',
   BEL: '\x07',
   'BEL inside a CSI': '\x1b\x07[31m',
+  'BEL inside the start of an OSC': '\x1b\x07]0;title\x07',
   'DCS of one character': '\u0090;hidden\u009c',
   'SOS of one character': '\u0098;hidden\u009c',
   'PM of one character': '\u009e;hidden\u009c',

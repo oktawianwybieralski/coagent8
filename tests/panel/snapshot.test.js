@@ -287,6 +287,28 @@ test('the reason of a failed tool call shows without its terminal sequences (#22
   assert.equal(entry.progress, `tool finished: shell (error: ${'word '.repeat(36)}sk-***[REDACTED]***)`);
 });
 
+test('an event of an older version with an unfinished terminal sequence does not take the later ones with it (#526)', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  writeActivity(dataDir);
+  const task = await writer.task(runningTask({ workspace, sessionHandle: sessionHandle() }));
+  await writer.history(task.sessionHandle, workspace, [
+    { type: 'warning', message: 'stored before' },
+    { type: 'assistant_message', messageId: 'm', text: 'the later answer\x1b]0;title' },
+    { type: 'warning', message: 'the last one' },
+  ]);
+  // This version removes such a sequence before it stores a warning.
+  const connection = new DatabaseSync(path.join(dataDir, DATABASE_FILE));
+  const { changes } = connection
+    .prepare("UPDATE history_events SET body = replace(body, 'stored before', ?)")
+    .run('stored before\\u001b]0;title');
+  connection.close();
+  assert.ok(changes > 0);
+  const [entry] = (await reader.snapshot()).tasks;
+  const { lines } = await reader.history(entry);
+  for (const line of ['> Warning: stored before', 'the later answer', '> Warning: the last one'])
+    assert.ok(lines.includes(line), lines.join('\n'));
+});
+
 test('a credential split by a terminal sequence or control character is redacted, not joined again', async t => {
   const { dataDir, workspace, writer, reader } = await setup(t);
   writeActivity(dataDir);

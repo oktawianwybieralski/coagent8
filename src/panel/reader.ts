@@ -74,12 +74,12 @@ function gitTop(cwd: string): string | undefined {
 }
 
 function historyLines(handle: string, events: PaginatedHistoryEvent[], turns: Map<string, number>): string[] {
-  // Each message on its own: one stored with an unfinished terminal sequence must not take the later events with
-  // it. Its parts are joined by now, and no page note belongs between them.
-  const shown = events.map(event =>
-    event.type === 'user_message' || event.type === 'assistant_message'
-      ? { ...event, text: redactShownText(event.text), fragment: undefined }
-      : event,
+  // Each text on its own: one stored with an unfinished terminal sequence must not take the later events with it.
+  // The parts of a message are joined by now, and no page note belongs between them.
+  const shown = events.map((event): PaginatedHistoryEvent =>
+    JSON.parse(JSON.stringify({ ...event, fragment: undefined }), (_key, value) =>
+      typeof value === 'string' ? redactShownText(value) : value,
+    ),
   );
   return redactShownText(formatSessionHistoryText(panelText(handle), { events: shown }, turns)).split(/\r?\n/);
 }

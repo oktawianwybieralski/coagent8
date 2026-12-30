@@ -227,6 +227,8 @@ export function stripTerminalSequences(text: string): string {
   // 1. Control characters that neither begin nor end a sequence. A terminal goes on with the
   // sequence around one, so they go first. Kept: \t, \n, \r and what the next steps need.
   let cleaned = text.replace(/[\x00-\x06\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x8f\x91-\x97\x99\x9a]/g, '');
+  // BEL ends a string, but does not stop an escape from beginning one.
+  cleaned = cleaned.replace(/\x1b\x07+(?=[\]PX^_])/g, '\x1b');
 
   // 2. Operating System Command (OSC, e.g. OSC 52 clipboard commands), DCS, SOS, PM and APC strings
   cleaned = cleaned.replace(/(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[\s\S]*?(?:\x07|\x1b\\|\x9c|$)/g, '');
