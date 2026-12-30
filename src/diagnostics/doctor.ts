@@ -255,10 +255,10 @@ export interface DoctorReport {
    */
   agyProfile?: { path: string; checkedFrom: string; state: 'verified' | 'refused' | 'unverified' | 'not_created' };
   /**
-   * Whether the Codex configuration that applies in this process's directory leaves web search
-   * on (#227); absent when Codex is not installed or could not say.
+   * What a turn of each installed backend can reach: web search, network and MCP servers (#227).
+   * For Codex it follows the configuration that applies in this process's directory.
    */
-  codexWebSearch?: WebSearchSetting;
+  turnReach?: Partial<Record<ProviderId, string>>;
   /** Optional call-level execution trace measuring diagnostic phases. */
   trace?: ExecutionTrace;
 }
@@ -375,7 +375,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     let inherited: (InheritedTools | undefined)[];
     let prices: Awaited<ReturnType<typeof readPrices>>;
     let projectResult: Awaited<ReturnType<typeof readDoctorProjects>>;
-    let codexWebSearch: WebSearchSetting | undefined;
+    let webSearch: WebSearchSetting | undefined;
     // Read before the adapter: a read-only doctor never creates CoAgent8's agy profile (#224).
     const agyProfileExisted = usesAgyProfile() && agyProfileExists();
     try {
@@ -398,7 +398,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
           ? readDoctorWebSearch(readContext, () => budget.isCallerAborted() || Boolean(options.signal?.aborted))
           : undefined,
       ]);
-      codexWebSearch = web;
+      webSearch = web;
       cached = c;
       catalogs = cats;
       inherited = inh;
@@ -687,7 +687,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       ...(projectResult.projects ? { projects: projectResult.projects } : {}),
       inheritedTools,
       ...(agyProfile ? { agyProfile } : {}),
-      ...(codexWebSearch ? { codexWebSearch } : {}),
+      turnReach: Object.fromEntries(selected.filter(id => probes[id]!.installed).map(id => [id, turnReach(id, webSearch, agyProfile)])),
       trace,
     };
   } finally {
@@ -794,20 +794,21 @@ const TURN_REACH: Record<Exclude<ProviderId, 'codex'>, string> = {
 /** Codex turns get its web search unless the user's configuration disables it (#227). */
 function codexReach(setting: WebSearchSetting | undefined): string {
   const noServers = 'no MCP servers in a turn';
+  const directory = redactDiagnostic(process.cwd());
   if (setting === 'disabled')
-    return `commands and network on the host, no web search (web_search is disabled in the Codex configuration read from ${process.cwd()}), ${noServers}`;
+    return `commands and network on the host, no web search (web_search is disabled in the Codex configuration read from ${directory}), ${noServers}`;
   const source =
     setting === 'enabled'
-      ? `not disabled in the Codex configuration read from ${process.cwd()}`
+      ? `not disabled in the Codex configuration read from ${directory}`
       : 'unless web_search is disabled in the Codex configuration';
   return `commands, web search (${source}) and network on the host, ${noServers}`;
 }
 
 /** {@link TURN_REACH}, for Codex as its configuration and for agy as its verified profile allow (#224). */
-function turnReach(id: ProviderId, report: DoctorReport): string {
-  if (id === 'codex') return codexReach(report.codexWebSearch);
-  if (id !== 'agy' || !report.agyProfile) return TURN_REACH[id];
-  const { state, checkedFrom } = report.agyProfile;
+function turnReach(id: ProviderId, webSearch: WebSearchSetting | undefined, agyProfile: DoctorReport['agyProfile']): string {
+  if (id === 'codex') return codexReach(webSearch);
+  if (id !== 'agy' || !agyProfile) return TURN_REACH[id];
+  const { state, checkedFrom } = agyProfile;
   const recheck = 'every turn checks again in its own directory';
   const reach = 'commands, web search and network on the host, no MCP servers or plugins of yours';
   return state === 'verified'
@@ -907,7 +908,7 @@ export function formatDoctorSummary(report: DoctorReport): string {
         ? ` - last turn ${readiness.lastSuccess.at.slice(0, 16).replace('T', ' ')} UTC on ${readiness.lastSuccess.model}`
         : '';
       lines.push(
-        `${id}: ${state} - ${probe.version || 'unknown version'}${formatDefault(report.defaultModels?.[id])} - ${formatQuota(report.quotas[id])}${lastTurn} - ${turnReach(id, report)}`,
+        `${id}: ${state} - ${probe.version || 'unknown version'}${formatDefault(report.defaultModels?.[id])} - ${formatQuota(report.quotas[id])}${lastTurn} - ${report.turnReach?.[id]}`,
       );
       if (rows(id).length) lines.push(formatCandidates(rows(id), limits[id]!));
       const unlisted = formatUnlisted({

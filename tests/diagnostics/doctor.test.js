@@ -333,7 +333,9 @@ test('doctor states web search, network and MCP servers of a turn for each backe
   const claude = 'commands, web search, web fetch and network on the host, no MCP servers in a turn';
   for (const platform of ['linux', 'darwin', 'win32']) {
     const { report, summary } = await doctorWithAgyTools(platform, none, 'enabled');
-    assert.equal(report.codexWebSearch, 'enabled');
+    for (const id of ['codex', 'claude', 'agy']) {
+      assert.ok(reach(summary, id).endsWith(` - ${report.turnReach[id]}`), summary);
+    }
     assert.ok(
       reach(summary, 'codex').endsWith(
         `commands, web search (not disabled in the Codex configuration read from ${process.cwd()}) and network on the host, no MCP servers in a turn`,
@@ -349,7 +351,6 @@ test('doctor states web search, network and MCP servers of a turn for each backe
     );
   }
   const disabled = await doctorWithAgyTools('linux', none, 'disabled');
-  assert.equal(disabled.report.codexWebSearch, 'disabled');
   assert.ok(
     reach(disabled.summary, 'codex').endsWith(
       `commands and network on the host, no web search (web_search is disabled in the Codex configuration read from ${process.cwd()}), no MCP servers in a turn`,
@@ -357,13 +358,38 @@ test('doctor states web search, network and MCP servers of a turn for each backe
     disabled.summary,
   );
   const unread = await doctorWithAgyTools('linux', none, undefined);
-  assert.equal('codexWebSearch' in unread.report, false);
   assert.ok(
     reach(unread.summary, 'codex').endsWith(
       'commands, web search (unless web_search is disabled in the Codex configuration) and network on the host, no MCP servers in a turn',
     ),
     unread.summary,
   );
+});
+
+test('the full health report of the doctor tool names the reach of each selected backend (#227)', async t => {
+  const { handleDoctor } = require('../../src/mcp/tools/doctor.tool.ts');
+  const original = { ...adapterRegistry };
+  t.after(() => Object.assign(adapterRegistry, original));
+  for (const id of ['codex', 'claude', 'agy']) {
+    adapterRegistry[id] = {
+      ...original[id],
+      inspectQuota: async () => undefined,
+      listModels: undefined,
+      webSearchSetting: id === 'codex' ? async () => 'disabled' : undefined,
+      observeModel: id === 'claude' ? async requested => requested : undefined,
+      inheritedTools: undefined,
+      probe: async () => ({ installed: true, executionSupported: true, authStatus: 'authenticated', version: 'v' }),
+    };
+  }
+
+  const { structuredContent } = await handleDoctor({ scope: 'health', detail: 'full' });
+  assert.deepEqual(Object.keys(structuredContent.turnReach).sort(), ['agy', 'claude', 'codex']);
+  assert.match(structuredContent.turnReach.codex, /^commands and network on the host, no web search .*, no MCP servers in a turn$/);
+  assert.match(structuredContent.turnReach.claude, /web search, web fetch and network on the host, no MCP servers in a turn$/);
+  assert.match(structuredContent.turnReach.agy, /web search/);
+
+  const only = await handleDoctor({ scope: 'health', detail: 'full', backend: 'claude' });
+  assert.deepEqual(Object.keys(only.structuredContent.turnReach), ['claude']);
 });
 
 test('doctor reports the verified CoAgent8 agy profile on Windows (#224)', async () => {
@@ -1226,7 +1252,7 @@ for (const [mode, what] of [
     try {
       const report = await runDoctor({ backend: 'codex', quota: false, budget });
       assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`);
-      assert.equal(report.codexWebSearch, undefined);
+      assert.match(report.turnReach.codex, /web search \(unless web_search is disabled/);
       assert.ok(report.backends.codex.models.length, 'the rest of the report is there');
       assert.match(formatDoctorSummary(report), /web search \(unless web_search is disabled in the Codex configuration\)/);
       if (mode === 'hang-config') {
@@ -1252,7 +1278,7 @@ test('doctor keeps time to finish when config/read hangs and the budget is below
   const budget = createExecutionBudget({ totalBudgetMs: 9_500, teardownAllowanceMs: 500 });
   try {
     const report = await runDoctor({ backend: 'codex', quota: false, budget });
-    assert.equal(report.codexWebSearch, undefined);
+    assert.match(report.turnReach.codex, /web search \(unless web_search is disabled/);
     assert.ok(report.backends.codex.models.length, 'the rest of the report is there');
   } finally {
     budget.dispose();
