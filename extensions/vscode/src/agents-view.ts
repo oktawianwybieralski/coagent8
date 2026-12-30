@@ -120,16 +120,21 @@ function entryNode(entry: PanelEntry, withFolder: boolean): AgentNode {
 
 /** The list of the terminal view as a tree: its headings are the top nodes, its depths the levels. */
 function treeOf(snapshot: PanelSnapshot, filter: string, withFolder: boolean): AgentNode[] {
+  // `missing` gets no node: in this view a data directory that is not used yet is no fault (#548).
   const nodes: AgentNode[] = snapshot.sources.flatMap(source =>
-    source.warnings.map((warning, index) => ({
-      id: `warning:${source.dataDir} ${index} ${warning.kind}`,
-      label: `Warning (${warning.kind})`,
-      description: warning.message,
-      tooltip: `${source.dataDir}\n${warning.message}`,
-      icon: 'warning',
-      context: '',
-      children: [],
-    })),
+    source.warnings.flatMap((warning, index) =>
+      warning.kind === 'missing'
+        ? []
+        : {
+            id: `warning:${source.dataDir} ${index} ${warning.kind}`,
+            label: `Warning (${warning.kind})`,
+            description: warning.message,
+            tooltip: `${source.dataDir}\n${warning.message}`,
+            icon: 'warning',
+            context: '',
+            children: [],
+          },
+    ),
   );
   const parents: AgentNode[] = [];
   for (const row of panelRows(snapshot, filter)) {
