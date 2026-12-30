@@ -16,7 +16,7 @@ process.env.coagent8_END_NOTES_DIR = path.join(tempDir, 'notes');
 
 const { startBackgroundTask, stopActiveDelegations } = require('../../../src/execution/delegation.ts');
 const { handleSession } = require('../../../src/mcp/tools/session.tool.ts');
-const { cancelStoredRoot, cancelTaskOfOtherServer } = require('../../../src/sessions/cancellation.ts');
+const { cancelInDataDir, cancelStoredRoot, cancelTaskOfOtherServer } = require('../../../src/sessions/cancellation.ts');
 const { createRoot, isTaskCancelRequested, readRoot, requestTaskCancel, reserveRootCall } = require('../../../src/sessions/roots.ts');
 const { createSession } = require('../../../src/sessions/session.ts');
 const { readTask } = require('../../../src/sessions/tasks.ts');
@@ -249,4 +249,61 @@ test('a wait that is ended early keeps the request, for a task and for a root', 
   assert.ok(storedRecord(task.rootHandle).tasks[0].cancelRequestedAt);
   assert.deepEqual((await cancelStoredRoot(task.rootHandle, { signal })).running, [task.taskHandle]);
   assert.equal(storedRecord(task.rootHandle).state, 'cancelled');
+});
+
+/** Ends a task between the last look of the wait of a cancel and what is read after it. */
+function endsAfterTheWait(t, end) {
+  const now = performance.now.bind(performance);
+  let calls = 0;
+  t.mock.method(performance, 'now', () => {
+    // Of the wait: the first call sets its deadline, the second one follows the first look.
+    const caller = new Error().stack.split('\n').find(frame => /[\\/]src[\\/]/.test(frame));
+    if (!caller?.includes('at lookUntil ') || ++calls !== 2) return now();
+    end();
+    return Infinity;
+  });
+}
+
+/** Stores the end of a task in the order a server does: it leaves its root, then its final state. */
+function endStored({ taskHandle, rootHandle, startedAt }, state) {
+  editRecord(rootHandle, record => (record.tasks[0].endedAt = startedAt));
+  editRecord(taskHandle, record => Object.assign(record, { state, finishedAt: startedAt }));
+}
+
+test('a task that ends after the wait and before the last read is answered by the state given', async t => {
+  const task = foreignTask();
+  endsAfterTheWait(t, () => endStored(task, 'cancelled'));
+  const { structuredContent } = await handleSession({ action: 'cancel', task_handle: task.taskHandle });
+  assert.deepEqual(
+    [structuredContent.cancelled, structuredContent.state, structuredContent.message],
+    [true, 'cancelled', `Task '${task.taskHandle}' execution cancelled and final state stored.`],
+  );
+});
+
+test('a cancel in a named data directory is answered by the state it gives, read after the wait', async t => {
+  const task = foreignTask();
+  endsAfterTheWait(t, () => endStored(task, 'cancelled'));
+  const requested = await cancelInDataDir(process.env.coagent8_DIR, task.taskHandle);
+  assert.deepEqual(
+    [requested.cancelled, requested.state, requested.message],
+    [true, 'cancelled', `Task '${task.taskHandle}' execution cancelled and final state stored.`],
+  );
+  t.mock.restoreAll();
+
+  // It had left its root before the cancel, and its final state was not stored during the wait.
+  const leaving = foreignTask({ entry: { endedAt: new Date().toISOString() } });
+  endsAfterTheWait(t, () =>
+    editRecord(leaving.taskHandle, record => Object.assign(record, { state: 'completed', finishedAt: record.startedAt })),
+  );
+  const ended = await cancelInDataDir(process.env.coagent8_DIR, leaving.taskHandle);
+  assert.deepEqual([ended.cancelled, ended.state], [false, 'completed']);
+  assert.match(ended.message, /already ended \(completed\); nothing to cancel/);
+});
+
+test('a root cancel lists a task as still stopping with the state it had then, not a later one', async t => {
+  const task = foreignTask();
+  endsAfterTheWait(t, () => endStored(task, 'cancelled'));
+  const { structuredContent } = await handleSession({ action: 'cancel', root_handle: task.rootHandle });
+  assert.deepEqual(structuredContent.running, [task.taskHandle]);
+  assert.deepEqual(structuredContent.tasks, [{ taskHandle: task.taskHandle, state: 'running' }]);
 });

@@ -1318,7 +1318,8 @@ what the list holds by then; every other key goes back, and Ctrl+C leaves. A syn
 cancelled root without a running task are answered without a question. The cancel opens the database of the entry's own data
 directory for writing, for that call only, and never creates one; on Windows and macOS it can start the program that reads a
 process identity, which holds the screen up for that moment. The view goes on while the cancel waits, and then shows the
-observed result in the words of the `cancel` tool (`src/sessions/cancellation.ts`). Leaving the panel ends the wait, not
+observed result in the words of the `cancel` tool (`src/sessions/cancellation.ts`). A history does not show that result: one
+that arrives while a history is open stays until the list has shown it. Leaving the panel ends the wait, not
 the request. `--json` and `--once` take no input: a program that shows snapshots cancels with `coagent8 session cancel`.
 
 ## Processes and backend profiles
@@ -2655,7 +2656,7 @@ root. A task that had left the root before, but whose final state is not stored 
 the task's entry of its root (`cancelRequestedAt`), in the same kind of transaction. The owner finds it at the look it takes
 at the root every second and aborts the task as its own cancel does; a further turn is refused from the moment the request
 is stored (`reserveRootCall`), so no queued message, fix round or review starts. The cancel waits up to 15 seconds and
-answers with the state it observed. The mark belongs to one run: the entry is chosen by the process the task record names, a
+answers with the state it observed; the words follow that state, also when the task ended after the wait. The mark belongs to one run: the entry is chosen by the process the task record names, a
 second request changes nothing, and a later entry of the same handle, a continuation or another process with that PID does not
 have it. A task that had left the root is not asked. An owner of an older version ignores the mark: the answer is then
 `cancelled: true` with `running`, not confirmed, and names the root cancel, which such a server does read. Without a root

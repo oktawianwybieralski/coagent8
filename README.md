@@ -406,7 +406,8 @@ of each root, and synchronous calls while they run. Run it in a terminal; a bare
   opens its history, Esc goes back, `q` or Ctrl+C leaves.
 - `c` cancels the selected task or root, also one that another client's server
   runs. The panel first names what it would stop; only `y` does it, any other key
-  goes back. It then shows what came of it: cancelled, ended first, or not
+  goes back. It then shows what came of it, once back in the list when a
+  history is open: cancelled, ended first, or not
   confirmed, for example by a server of an older version. A synchronous call can
   only be cancelled in its client. Nothing else in the panel changes anything.
 - `coagent8 session cancel <task_handle|root_handle>` does the same without the

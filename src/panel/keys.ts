@@ -64,7 +64,7 @@ function askToCancel(snapshot: PanelSnapshot, state: ScreenState): ScreenState {
 /** The answer to the question: only `y` acts, on what the list holds by now. */
 function answerQuestion(snapshot: PanelSnapshot, state: ScreenState, text: string | undefined, key: Key): KeyOutcome {
   const back = { ...state, confirm: null };
-  if (key.ctrl || key.meta || text?.toLowerCase() !== 'y') return { state: back };
+  if (key.ctrl || key.meta || text !== 'y') return { state: back };
   const selection = findSelection(snapshot, state.confirm!);
   const refusal = selection ? cancelRefusal(selection) : 'It is no longer listed; nothing was cancelled.';
   if (!selection || refusal) return { state: { ...back, notice: refusal ?? null } };
@@ -95,7 +95,8 @@ function inHistory(snapshot: PanelSnapshot, state: ScreenState, key: Key, size: 
 export function pressKey(snapshot: PanelSnapshot, before: ScreenState, text: string | undefined, key: Key, size: ScreenSize): KeyOutcome {
   if (key.ctrl && key.name === 'c') return { state: before, quit: true };
   if (before.confirm !== null) return answerQuestion(snapshot, before, text, key);
-  const state = before.notice === null ? before : { ...before, notice: null };
+  // A history does not show the notice, so there it stays until the list has shown it.
+  const state = before.notice === null || before.history ? before : { ...before, notice: null };
   const page = Math.max(1, size.rows - 10);
   if (state.filtering) {
     const filtered = (filter: string) => ({ state: { ...state, filter, selected: null } });
