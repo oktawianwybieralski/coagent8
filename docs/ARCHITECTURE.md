@@ -1702,7 +1702,7 @@ The root parser recognizes the following global flags:
 Argument parsing rules:
 - Options accepting values support both space-separated (`--flag value`) and
   equals-separated (`--flag=value`) syntax, except that `setup`, `repair`, `status`,
-  `cleanup`, `skills` and `runtime` take only the equals form and `wait` only the space form.
+  `cleanup`, `skills` and `runtime` take only the equals form, and `wait` and `issue` only the space form.
 - Flags are case-sensitive.
 - For scalar flags repeated on the command line, the last occurrence takes precedence;
   `setup`, `repair`, `status`, `cleanup`, `skills` and `runtime` refuse a repeated flag.
@@ -1749,7 +1749,8 @@ Argument parsing rules:
   stopped or times out leaves the worker running. Exit code 0 when the worker completed, 1 when it
   failed, stopped at a provider's limit, was cancelled or the wait timed out, 2 for a usage error.
 - `coagent8 issue [--title <text>] [--open] [--no-open] [--json] [what happened...]`:
-  Prints a sanitized bug report and the URL of the GitHub form filled in with it. It never submits
+  Prints a sanitized bug report and the URL of the GitHub form filled in with it; for a report too long for
+  a URL the form gets a shortened text or none, and the output says to paste the report. It never submits
   the report, and opens the browser only with `--open` or after a confirmation on a terminal.
 
 #### Management and integration commands
