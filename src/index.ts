@@ -127,7 +127,9 @@ export function formatRootHelp(): string {
     '  --json                           Output structured JSON where supported',
     '',
     'Notes:',
-    '  Changes to setup/cleanup/skills are previews; apply with --apply=<preview token>.',
+    '  setup, repair, runtime pin|rollback|unpin|prune and data export --to-0.8 write at once.',
+    '  cleanup, skills install|uninstall|enable|disable and data migrate show a preview first:',
+    '  apply cleanup and skills with --apply=<preview token>, data migrate with --apply.',
     '  npm uninstall runs no cleanup: run cleanup first.',
     '',
   ].join('\n');
@@ -246,6 +248,8 @@ async function ensureDirectRuntimeLease(): Promise<void> {
  * @param streams - Standard I/O streams.
  * @param deps - Injected execution dependencies.
  * @returns Process exit code: 0 for success, 2 for a syntax or usage error, another one for a failure or an interruption.
+ * A wrong argument of `setup`, `repair`, `status`, `cleanup`, `skills` or `runtime` ends with 1 instead, since
+ * scripts may read the code (#510).
  */
 export async function runCli(
   args: string[] = process.argv.slice(2),

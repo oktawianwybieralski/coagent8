@@ -1677,7 +1677,8 @@ Bare invocation and transport routing follow owner decision Option D
 (2026-10-13, Codex consultation `syn_sess_dbbaad3b7fd79cadbb8e15dc`):
 
 1. **Recognized commands and root flags** (`--help`, `--version`, `models`,
-   `doctor`, `session`, `top`, `setup`, `repair`, `status`, `cleanup`, `skills`, `mcp`):
+   `doctor`, `session`, `top`, `wait`, `issue`, `setup`, `repair`, `status`, `cleanup`, `skills`,
+   `runtime`, `data`, `mcp`):
    Dispatched immediately, independent of stream or TTY state.
 2. **Zero arguments (bare `coagent8`)**:
    - When both `process.stdin.isTTY === true` and `process.stdout.isTTY === true`:
@@ -1742,15 +1743,18 @@ The root parser recognizes the following global flags:
 - `--version`, `-v`: displays the current package version and exits with code 0.
 - `--json`: requests machine-readable JSON output on stdout for commands that support
   structured reporting (`models`, `doctor`, `session`, `issue`). `setup`, `repair`, `status`,
-  `cleanup` and `skills` always print JSON and refuse the flag.
+  `cleanup`, `skills` and `runtime` always print JSON and refuse the flag.
 
 Argument parsing rules:
 - Options accepting values support both space-separated (`--flag value`) and
-  equals-separated (`--flag=value`) syntax.
+  equals-separated (`--flag=value`) syntax, except that `setup`, `repair`, `status`,
+  `cleanup`, `skills` and `runtime` take only the equals form, and `wait` and `issue` only the space form.
 - Flags are case-sensitive.
-- For scalar flags repeated on the command line, the last occurrence takes precedence.
-- The double dash (`--`) terminates option parsing; subsequent arguments are treated
-  as positional arguments.
+- For scalar flags repeated on the command line, the last occurrence takes precedence;
+  `setup`, `repair`, `status`, `cleanup`, `skills` and `runtime` refuse a repeated flag.
+- The double dash (`--`) terminates option parsing in `issue`, where the words of the description follow it, and in
+  `session history`, where the session handle does. `models`, `doctor` and `session list` take it but no argument
+  after it. Every other command refuses it.
 
 ### Command inventory
 
@@ -1787,6 +1791,14 @@ Argument parsing rules:
   the wait.
 - `coagent8 top [--root <handle> [--all-workspaces] | --workspace <dir> | --all-workspaces] [--all] [--data-dir <dir>] [--json] [--once]`:
   The [live panel](#live-panel). `--json` emits snapshots as lines of JSON.
+- `coagent8 wait <task_handle> [--data-dir <dir>] [--notes-dir <dir>] [--timeout-ms <ms>]`:
+  Waits until a delegated task finishes and prints its result. It only reads, so a wait that is
+  stopped or times out leaves the worker running. Exit code 0 when the worker completed, 1 when it
+  failed, stopped at a provider's limit, was cancelled or the wait timed out, 2 for a usage error.
+- `coagent8 issue [--title <text>] [--open] [--no-open] [--json] [what happened...]`:
+  Prints a sanitized bug report and the URL of the GitHub form filled in with it; for a report too long for
+  a URL the form gets a shortened text or none, and the output says to paste the report. It never submits
+  the report, and opens the browser only with `--open` or after a confirmation on a terminal.
 
 #### Management and integration commands
 
@@ -1806,6 +1818,12 @@ Loaded lazily from `setup.cjs` (`src/integrations/setup-cli.ts`):
   Manages client skills. Status takes only `--clients`. Mutations produce preview tokens
   that must be applied with `--apply=<token>`. Applying a mutation preview requires
   targeting exactly one client.
+- `coagent8 runtime status|unpin [--namespace=current|dev]`,
+  `coagent8 runtime pin|rollback <sha256> [--version=<version>] [--reason=<text>] [--namespace=current|dev]`,
+  `coagent8 runtime prune`:
+  Inspects the owned runtime copies, pins one, clears the pin or removes the unreferenced copies.
+  Every action but `status` writes at once, without a preview. An argument that the action does not
+  take is refused before anything changes.
 - `coagent8 data migrate [--apply] [--data-dir=<path>]`:
   Shows what the [migration](#migration-of-the-08-files) would do, and changes nothing, not even by a lock file. `--apply` runs it, also
   after an export, and prints the report. Exit code 0 also for a preview that could go on, 1 for a refusal.
@@ -1827,8 +1845,8 @@ Loaded lazily from `setup.cjs` (`src/integrations/setup-cli.ts`):
 | Exit code | Meaning | Conditions |
 | --- | --- | --- |
 | `0` | Success | Command completed successfully; `--help` or `--version` executed; clean MCP shutdown. |
-| `1` | Operational failure / domain refusal | Business logic refusal or unfulfilled prerequisite: `status` reports no ready clients; `cleanup` has blocked/conflicting items; skill action encounters conflicts; review evaluates to BLOCKED. |
-| `2` | Syntax or usage error | Invalid arguments, unknown command or option, missing required argument (e.g. missing `<handle>` for `session history`), malformed flag syntax. |
+| `1` | Operational failure / domain refusal | Business logic refusal or unfulfilled prerequisite: `status` reports no ready clients; `cleanup` has blocked/conflicting items; skill action encounters conflicts; review evaluates to BLOCKED. Also a wrong argument of `setup`, `repair`, `status`, `cleanup`, `skills` or `runtime`. |
+| `2` | Syntax or usage error | Invalid arguments, unknown command or option, missing required argument (e.g. missing `<handle>` for `session history`), malformed flag syntax. `setup`, `repair`, `status`, `cleanup`, `skills` and `runtime` exit with 1 instead. |
 | `130` | Interrupted by user | Received SIGINT (Ctrl+C). Guaranteed process teardown and file lock cleanup complete before exit. |
 
 ### Output streams, redaction and buffer bounds
