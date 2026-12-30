@@ -133,6 +133,27 @@ export function redactCredentialFormats(text: string): string {
 export const redactSecrets = redactCredentialFormats;
 
 /**
+ * A JSON.stringify replacer that removes terminal sequences from strings and property names. Of
+ * two names that become equal, one is kept with its value.
+ */
+function strippingReplacer(): (key: string, entry: unknown) => unknown {
+  // One copy for each object, so that JSON.stringify still recognizes a circular value.
+  const copies = new WeakMap<object, object>();
+  return (_key, entry) => {
+    if (typeof entry === 'string') return stripTerminalSequences(entry);
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+    // An object with clean names stays itself: a copy would not be a boxed primitive any more.
+    if (Object.keys(entry).every(name => stripTerminalSequences(name) === name)) return entry;
+    let copy = copies.get(entry);
+    if (!copy) {
+      copy = Object.fromEntries(Object.entries(entry).map(([name, item]) => [stripTerminalSequences(name), item]));
+      copies.set(entry, copy);
+    }
+    return copy;
+  };
+}
+
+/**
  * Diagnostic, stderr, error, and bug report redaction.
  * In addition to high-confidence credential formats, filters keyword=value rules
  * (token=, password:, auth=) and redacts the local user home directory.
@@ -150,9 +171,7 @@ export function redactDiagnostic(value: unknown, budget = 4096): string {
   else {
     try {
       // Stripped before they are written as JSON, which turns a control character into plain ones.
-      input =
-        JSON.stringify(value, (_key, entry) => (typeof entry === 'string' ? stripTerminalSequences(entry) : entry)) ??
-        'Unknown execution error.';
+      input = JSON.stringify(value, strippingReplacer()) ?? 'Unknown execution error.';
     } catch {
       input = 'Unserializable execution error.';
     }
@@ -207,10 +226,10 @@ export function stripTerminalSequences(text: string): string {
   if (!text) return text;
   // 1. Control characters that neither begin nor end a sequence. A terminal goes on with the
   // sequence around one, so they go first. Kept: \t, \n, \r and what the next steps need.
-  let cleaned = text.replace(/[\x00-\x06\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x9a\x9e\x9f]/g, '');
+  let cleaned = text.replace(/[\x00-\x06\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x8f\x91-\x97\x99\x9a]/g, '');
 
   // 2. Operating System Command (OSC, e.g. OSC 52 clipboard commands), DCS, SOS, PM and APC strings
-  cleaned = cleaned.replace(/(?:\x1b[\]PX^_]|\x9d)[\s\S]*?(?:\x07|\x1b\\|\x9c|$)/g, '');
+  cleaned = cleaned.replace(/(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[\s\S]*?(?:\x07|\x1b\\|\x9c|$)/g, '');
 
   // 3. The ends of such strings that ended none
   cleaned = cleaned.replace(/[\x07\x9c]/g, '');
