@@ -16,12 +16,11 @@ require('tsx/cjs');
 const prettier = require('prettier');
 const { createTestEnvironment } = require('../../helpers/environment.cjs');
 const { connect } = require('../../helpers/stdio.cjs');
-const { until } = require('../../helpers/wait.cjs');
+const { HANG_LIMIT_MS, until } = require('../../helpers/wait.cjs');
 const { packDataSet } = require('../../helpers/migration-data.cjs');
 
 const VERSIONS = ['0.8.3', '0.8.4'];
 const FOLDERS = ['sessions', 'delegations', 'delegations/roots', 'history'];
-const WAIT_MS = 60_000;
 
 function install(version, directory, env) {
   const npm = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
@@ -49,7 +48,7 @@ function createWorkspace(directory, env) {
 
 /** A published server with its tools as functions; a refused call throws. */
 function connectServer(bundle, { env, workspace }) {
-  const connection = connect(process.execPath, [bundle, 'mcp'], { env, cwd: workspace, timeoutMs: WAIT_MS });
+  const connection = connect(process.execPath, [bundle, 'mcp'], { env, cwd: workspace });
   return {
     async initialize() {
       await connection.request('initialize', {
@@ -68,7 +67,7 @@ function connectServer(bundle, { env, workspace }) {
     },
     async end() {
       connection.proc.stdin.end();
-      await connection.waitForExit(WAIT_MS);
+      await connection.waitForExit();
     },
     /** Ends it with everything it started, as a crash would; also one that has ended. */
     kill: () => connection.cleanup(),
@@ -100,7 +99,7 @@ async function recordCalls(start, { env, root }) {
         const text = read(file('delegations', `${task}.json`));
         return text && JSON.parse(text).state !== 'running';
       },
-      WAIT_MS,
+      HANG_LIMIT_MS,
       () => `the end of ${task}`,
     );
   const isStreamStored = session => read(file('history', `${session}.jsonl`)).includes('"tool_finished"');
@@ -136,7 +135,7 @@ async function recordCalls(start, { env, root }) {
   const hanging = await server.call('delegate', { task: 'A task that is cancelled', backend: 'codex', mode: 'async' });
   await until(
     () => isStreamStored(handleIn(hanging, 'syn_sess')),
-    WAIT_MS,
+    HANG_LIMIT_MS,
     () => 'the running task',
   );
   await server.call('cancel', { task_handle: handleIn(hanging, 'task') }, { mayFail: true });
@@ -148,7 +147,7 @@ async function recordCalls(start, { env, root }) {
   const interrupted = await server.call('consult', { proposal: 'A cancelled question', backend: 'claude', mode: 'async' });
   await until(
     () => fs.existsSync(ready),
-    WAIT_MS,
+    HANG_LIMIT_MS,
     () => 'the turn to cancel',
   );
   await server.call('cancel', { task_handle: handleIn(interrupted, 'task') }, { mayFail: true });
@@ -163,7 +162,7 @@ async function recordCalls(start, { env, root }) {
     () =>
       read(file('history', `${killed}.jsonl`)).includes('The answer that the crash cut.') &&
       modified(file('history', `${killed}.jsonl`)) > modified(file('history', `${killed}.json`)),
-    WAIT_MS,
+    HANG_LIMIT_MS,
     () => 'the log ahead of its snapshot',
   );
   // Longer than the interval of the writer, so that no write is cut.

@@ -7,7 +7,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
-const { ASK_FIRST, callOutOfTime, changedRepo, finishedTask, useTaskDirectory, withEnvironment } = require('../../helpers/task-case.cjs');
+const {
+  ASK_FIRST,
+  callOutOfTime,
+  changedRepo,
+  finishedTask,
+  turnRead,
+  useTaskDirectory,
+  withEnvironment,
+} = require('../../helpers/task-case.cjs');
 
 // #330 step 3: `session` action `send` to a running Claude Code turn.
 
@@ -90,11 +98,17 @@ async function withHeldTask(mode, run, { role = 'delegate', args = {}, options =
     const task = started.structuredContent.taskHandle;
     try {
       await hold.reached();
+      // The turn takes messages once the server read the prompt's replay, which the CLI sends before the tool call
+      // or the answer text that the history shows.
+      await turnRead(task, ['tool_started', 'assistant_message']);
       await run({
         repo,
         task,
         release: hold.release,
         log,
+        /** Waits until the CLI has read these messages: `steered` only says that the server wrote them to its stdin. */
+        read: (...texts) =>
+          until(() => texts.every(text => log().some(entry => entry.stdin?.message.content === text)), 'the CLI to read the messages'),
         starts: () => log().filter(entry => entry.start),
         /** How many model requests got a user message with this text. */
         heard: text => log().filter(entry => entry.texts?.some(sent => sent.includes(text))).length,
@@ -116,11 +130,12 @@ for (const role of ['delegate', 'consult']) {
   test(`messages during a tool call join the running ${role} turn in order, once each`, () =>
     withHeldTask(
       'tool',
-      async ({ task, send, release, log, starts, heard, messages }) => {
+      async ({ task, send, release, read, log, starts, heard, messages }) => {
         const [one, two] = await Promise.all([send('/usage JOIN_ONE', 'once'), send('JOIN_TWO')]);
         assert.deepEqual([one, two], ['steered', 'steered']);
         assert.equal(await send('/usage JOIN_ONE', 'once'), 'steered');
         assert.deepEqual(readTask(task).queuedMessages, ['/usage JOIN_ONE', 'JOIN_TWO'], 'accepted is not delivered');
+        await read('/usage JOIN_ONE', 'JOIN_TWO');
         release();
         const done = await finishedTask(task);
         assert.equal(done.state, 'completed', done.result.text);
@@ -259,7 +274,7 @@ test('a time limit drops an accepted message the model did not hear and names it
 
 test('an exit of the CLI after it accepted a message fails the task and names the message', () =>
   withHeldTask('exit', async ({ task, send, starts, heard }) => {
-    await send('LOST_CLI');
+    assert.equal(await send('LOST_CLI'), 'steered');
     const done = await finishedTask(task);
     assert.equal(done.state, 'failed');
     assert.equal(done.messages, undefined);
@@ -351,8 +366,9 @@ test('a result the CLI repeats while a message waits fails the turn', () =>
   }));
 
 test('an accepted message the CLI drops without a word runs once, as the next turn', () =>
-  withHeldTask('drop', async ({ task, send, release, starts, heard }) => {
+  withHeldTask('drop', async ({ task, send, release, read, starts, heard }) => {
     assert.equal(await send('DROPPED'), 'steered');
+    await read('DROPPED');
     release();
     const done = await finishedTask(task);
     assert.equal(done.state, 'completed', done.result.text);

@@ -325,7 +325,7 @@ function npmRun(args, cwd = root) {
           assert.equal(JSON.parse(cliHist.stdout).sessionHandle, codexHandle);
         }
         proc.stdin.end();
-        await connection.waitForExit(5000);
+        await connection.waitForExit();
         assert.ok(connection.getStderr().includes('running on stdio'));
       } finally {
         await connection.cleanup();

@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
+const { HANG_LIMIT_MS } = require('./wait.cjs');
 
 /** What a test of asynchronous tasks with the CLI fixtures starts from. */
 
@@ -43,6 +44,29 @@ async function finishedTask(handle, waitMs = 60_000) {
     const task = readTask(handle);
     if (task && task.state !== 'running') return task;
     assert.ok(Date.now() < deadline, `task ${handle} finished in time`);
+    await delay(25);
+  }
+}
+
+/**
+ * Waits until the server has read what lets a message join the running turn: the Codex fixture's answer to
+ * `turn/start`, the Claude fixture's replay of the prompt. A file of the fixture does not show it, since it can
+ * exist before the server reads that event. An event of `shown` in the session's history does: the fixture sends
+ * what it records on the same stream, later.
+ */
+async function turnRead(taskHandle, shown = ['assistant_message']) {
+  const { readTask } = require('../../src/sessions/tasks.ts');
+  const { handleSession } = require('../../src/mcp/tools/session.tool.ts');
+  const deadline = Date.now() + HANG_LIMIT_MS;
+  for (;;) {
+    const { sessionHandle, workspace } = readTask(taskHandle);
+    if (sessionHandle) {
+      const history = await handleSession({ action: 'history', session_handle: sessionHandle, limit: 100 }, workspace);
+      const types = history.structuredContent.events.map(event => event.type);
+      // After the last prompt, so that the reply of an earlier turn does not count.
+      if (shown.some(type => types.lastIndexOf(type) > types.lastIndexOf('user_message'))) return;
+    }
+    assert.ok(Date.now() < deadline, `the server read the turn of ${taskHandle} in time`);
     await delay(25);
   }
 }
@@ -110,4 +134,4 @@ async function withEnvironment(variables, run) {
   }
 }
 
-module.exports = { ASK_FIRST, ENDINGS, callOutOfTime, changedRepo, finishedTask, lastTurn, useTaskDirectory, withEnvironment };
+module.exports = { ASK_FIRST, ENDINGS, callOutOfTime, changedRepo, finishedTask, lastTurn, turnRead, useTaskDirectory, withEnvironment };

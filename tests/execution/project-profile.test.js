@@ -910,7 +910,6 @@ test('a resumed turn whose result says notLaunched keeps projectInstructionsHash
 async function startServer(t, repoDir, env = {}) {
   const server = connect(process.execPath, ['--require', 'tsx/cjs', path.resolve(__dirname, '../../src/index.ts')], {
     env: { ...process.env, ...env },
-    timeoutMs: 60_000,
   });
   t.after(() => server.cleanup());
   await server.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } });
