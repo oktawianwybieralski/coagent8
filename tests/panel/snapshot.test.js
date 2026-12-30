@@ -7,6 +7,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { promisify } = require('node:util');
+const { setTimeout: delay } = require('node:timers/promises');
 
 const { panelDataDirs } = require('../../src/panel/data-dirs.ts');
 const { createPanelReader } = require('../../src/panel/reader.ts');
@@ -350,6 +351,44 @@ devfs on /dev (devfs, local, nobrowse)
 map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
 `;
 
+/**
+ * Replaces the functions that start programs, so that only the list of mounts of macOS can be had, and
+ * the platform for the time of a snapshot.
+ * @param mount - Answers in place of the program.
+ */
+function replaceSystem(t, platform, mount) {
+  const childProcess = require('node:child_process');
+  const started = [];
+  const original = {};
+  for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
+    original[name] = childProcess[name];
+    childProcess[name] = (...args) => {
+      started.push([name, args[0]]);
+      throw new Error('A snapshot starts no process.');
+    };
+  }
+  const system = Object.getOwnPropertyDescriptor(process, 'platform');
+  mount ??= async (...args) =>
+    system.value === 'darwin' ? original.execFile[promisify.custom](...args) : { stdout: MAC_MOUNTS, stderr: '' };
+  // The promise form of `execFile` resolves to both outputs, which a plain replacement would not.
+  childProcess.execFile[promisify.custom] = async (...args) => {
+    started.push(['execFile', args[0]]);
+    if (args[0] !== '/sbin/mount') throw new Error('A snapshot starts no process.');
+    return mount(...args);
+  };
+  t.after(() => Object.assign(childProcess, original));
+  // Only for the refresh, which is what opens databases: paths that fixtures stored keep the rules of this system.
+  const snapshotOn = async reader => {
+    Object.defineProperty(process, 'platform', { ...system, value: platform });
+    try {
+      return await reader.snapshot();
+    } finally {
+      Object.defineProperty(process, 'platform', system);
+    }
+  };
+  return { started, original, snapshotOn };
+}
+
 // The check of a database's place reads the platform when it runs, so the way of macOS is also run elsewhere.
 for (const platform of new Set([process.platform, 'darwin'])) {
   test(`on ${platform} a snapshot and a history change no file and start ${platform === 'darwin' ? 'only one mount for each data directory, when it is first read' : 'no process'}`, async t => {
@@ -366,32 +405,7 @@ for (const platform of new Set([process.platform, 'darwin'])) {
     await other.task(runningTask({ workspace }));
 
     const childProcess = require('node:child_process');
-    const started = [];
-    const original = {};
-    for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
-      original[name] = childProcess[name];
-      childProcess[name] = (...args) => {
-        started.push([name, args[0]]);
-        throw new Error('A snapshot starts no process.');
-      };
-    }
-    const system = Object.getOwnPropertyDescriptor(process, 'platform');
-    // The promise form of `execFile` resolves to both outputs, which a plain replacement would not.
-    childProcess.execFile[promisify.custom] = async (...args) => {
-      started.push(['execFile', args[0]]);
-      if (args[0] !== '/sbin/mount') throw new Error('A snapshot starts no process.');
-      return system.value === 'darwin' ? original.execFile[promisify.custom](...args) : { stdout: MAC_MOUNTS, stderr: '' };
-    };
-    t.after(() => Object.assign(childProcess, original));
-    // Only for the refresh, which is what opens databases: paths that fixtures stored keep the rules of this system.
-    const snapshotOn = async reader => {
-      Object.defineProperty(process, 'platform', { ...system, value: platform });
-      try {
-        return await reader.snapshot();
-      } finally {
-        Object.defineProperty(process, 'platform', system);
-      }
-    };
+    const { started, original, snapshotOn } = replaceSystem(t, platform);
 
     /** One refresh and one history, which leave every file as it is. */
     const look = async reader => {
@@ -444,6 +458,50 @@ for (const platform of new Set([process.platform, 'darwin'])) {
     assert.deepEqual(since(), []);
   });
 }
+
+test('on darwin a database that stays busy starts one mount, not one for each refresh', async t => {
+  const { dataDir, workspace, writer } = await setup(t);
+  await writer.task(runningTask({ workspace }));
+  writer.close();
+  const holder = new DatabaseSync(path.join(dataDir, DATABASE_FILE));
+  t.after(() => holder.isOpen && holder.close());
+  holder.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN IMMEDIATE; COMMIT');
+  // Without a log the reader would open the file as immutable, which no lock holds up.
+  assert.ok(fs.existsSync(path.join(dataDir, `${DATABASE_FILE}-wal`)));
+  const { started, snapshotOn } = replaceSystem(t, 'darwin');
+  const reader = createPanelReader({ dataDirs: [dataDir], cwd: workspace });
+  t.after(() => reader.close());
+
+  for (let refresh = 0; refresh < 3; refresh++) {
+    const snapshot = await snapshotOn(reader);
+    assert.deepEqual(entriesOf(snapshot), []);
+    assert.deepEqual(snapshot.sources[0].warnings, []);
+  }
+  assert.deepEqual(started, [['execFile', '/sbin/mount']]);
+
+  holder.close();
+  assert.equal(entriesOf(await snapshotOn(reader)).length, 1);
+  assert.equal(started.length, 1);
+});
+
+test('on darwin a list of mounts that outlasts the wait is asked for again', async t => {
+  const { dataDir, workspace, writer } = await setup(t);
+  await writer.task(runningTask({ workspace }));
+  let isSlow = true;
+  const { started, snapshotOn } = replaceSystem(t, 'darwin', async () => {
+    if (!isSlow) return { stdout: MAC_MOUNTS, stderr: '' };
+    isSlow = false;
+    // Longer than the reader waits to open a database.
+    await delay(600);
+    throw new Error('mount was stopped at its time limit');
+  });
+  const reader = createPanelReader({ dataDirs: [dataDir], cwd: workspace });
+  t.after(() => reader.close());
+
+  assert.deepEqual(entriesOf(await snapshotOn(reader)), []);
+  assert.equal(entriesOf(await snapshotOn(reader)).length, 1);
+  assert.equal(started.length, 2);
+});
 
 test('a missing, older, newer or damaged database gives a warning and no entries', async t => {
   const kinds = async (dataDir, prepare) => {
