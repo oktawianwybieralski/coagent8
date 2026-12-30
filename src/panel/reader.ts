@@ -29,6 +29,8 @@ export interface PanelReader {
   snapshot(): Promise<PanelSnapshot>;
   /** A page of the history of an entry's session, the latest one without a cursor. */
   history(entry: PanelEntry, cursor?: string): Promise<HistoryLines>;
+  /** The data directory that a snapshot shows by this text; none when it could be several. */
+  dataDirOf(shown: string): string | undefined;
   close(): void;
 }
 
@@ -122,6 +124,10 @@ export function createPanelReader({ dataDirs, root, all, cwd, now = Date.now }: 
         return { lines: redactPublicContent(plainText(text)).split(/\r?\n/), olderCursor: page.nextCursor };
       }
       return { lines: ['No history of this entry can be read.'], olderCursor: null };
+    },
+    dataDirOf(shown) {
+      const named = sources.filter(source => panelText(source.dataDir, 1024) === shown);
+      return named.length === 1 ? named[0]!.dataDir : undefined;
     },
     close() {
       for (const source of sources) source.close();

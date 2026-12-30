@@ -6,6 +6,8 @@
 import { formatDuration, formatUsd } from '../contracts/format.js';
 import type { PanelEntry, PanelRoot, PanelSnapshot } from '../contracts/panel.js';
 import { stripTerminalSequences } from '../security/redaction.js';
+import { cancelQuestion, type PanelSelection } from './cancel.js';
+import { shortId } from './text.js';
 
 export interface ScreenSize {
   columns: number;
@@ -14,7 +16,7 @@ export interface ScreenSize {
 
 /** What the screen shows besides the snapshot. */
 export interface ScreenState {
-  /** {@link entryKey} of the selected entry. */
+  /** {@link selectionKey} of the selected entry or root. */
   selected: string | null;
   filter: string;
   /** Whether typing goes into the filter. */
@@ -29,17 +31,43 @@ export interface ScreenState {
     /** Lines scrolled up from the latest one. */
     offset: number;
   } | null;
+  /** {@link selectionKey} of what the screen asks to cancel. */
+  confirm: string | null;
+  /** What is told while a cancel waits for its end. */
+  cancelling: string | null;
+  /** What came of a cancel or why nothing is asked, until the next key on the list. */
+  notice: string | null;
 }
 
-export const initialState = (): ScreenState => ({ selected: null, filter: '', filtering: false, history: null });
+export const initialState = (): ScreenState => ({
+  selected: null,
+  filter: '',
+  filtering: false,
+  history: null,
+  confirm: null,
+  cancelling: null,
+  notice: null,
+});
 
 /** Width from which the table has a column for model, effort, cost, workspace and progress. */
 const WIDE_COLUMNS = 100;
 
 export const entryKey = (entry: PanelEntry) => `${entry.dataDir} ${entry.id}`;
 
-/** A heading, or an entry at a depth of its tree. */
-export type PanelRow = { heading: string } | { entry: PanelEntry; depth: number };
+export const selectionKey = (selection: PanelSelection) =>
+  'root' in selection ? `${selection.root.dataDir} ${selection.root.rootHandle}` : entryKey(selection.entry);
+
+/** A heading, that of a root with the root, or an entry at a depth of its tree. */
+export type PanelRow = { heading: string } | { heading: string; root: PanelRoot } | { entry: PanelEntry; depth: number };
+
+/** A row the arrows stop at. */
+export type SelectableRow = Exclude<PanelRow, { heading: string }> | Extract<PanelRow, { root: PanelRoot }>;
+
+export const selectableRows = (rows: PanelRow[]) => rows.filter((row): row is SelectableRow => 'entry' in row || 'root' in row);
+
+/** The row with this key, else the first entry, or the first root when there is no entry. */
+export const selectedRow = (rows: SelectableRow[], key: string | null) =>
+  rows.find(row => selectionKey(row) === key) ?? rows.find(row => 'entry' in row) ?? rows[0];
 
 /** A line that fits `width`, without anything a terminal would act on. */
 function cut(text: string, width: number): string {
@@ -49,8 +77,6 @@ function cut(text: string, width: number): string {
 }
 
 const column = (text: string, width: number) => cut(text, width).padEnd(width);
-
-const shortId = (id: string) => id.replace(/^(task|root|syn_sess)_/, '').slice(0, 8);
 
 const folderName = (workspace: string) => workspace.split(/[\\/]/).filter(Boolean).at(-1) ?? workspace;
 
@@ -91,20 +117,25 @@ function rootHeading(root: PanelRoot, extraMs: number): string {
  */
 export function panelRows(snapshot: PanelSnapshot, filter = '', extraMs = 0): PanelRow[] {
   const wanted = filter.toLowerCase();
-  const group = (heading: string, entries: PanelEntry[]): PanelRow[] => {
+  const group = (heading: PanelRow, entries: PanelEntry[]): PanelRow[] => {
     const rows = entryRows(entries, wanted, 0);
-    return rows.length ? [{ heading }, ...rows] : [];
+    return rows.length ? [heading, ...rows] : [];
   };
   return [
     ...snapshot.roots.flatMap(root => {
-      const rows = group(rootHeading(root, extraMs), root.tasks);
+      const heading = { heading: rootHeading(root, extraMs), root };
+      const rows = group(heading, root.tasks);
       // A root that was asked for is told about also without a task to list.
-      return rows.length || wanted || snapshot.roots.length > 1 ? rows : [{ heading: rootHeading(root, extraMs) }];
+      return rows.length || wanted || snapshot.roots.length > 1 ? rows : [heading];
     }),
-    ...group('Tasks without a root', snapshot.tasks),
-    ...group('Synchronous turns (only their server can stop them)', snapshot.turns),
+    ...group({ heading: 'Tasks without a root' }, snapshot.tasks),
+    ...group({ heading: 'Synchronous turns (only their server can stop them)' }, snapshot.turns),
   ];
 }
+
+/** What a key stands for in the whole list, whatever the filter; undefined when it is no longer listed. */
+export const findSelection = (snapshot: PanelSnapshot, key: string): PanelSelection | undefined =>
+  selectableRows(panelRows(snapshot)).find(row => selectionKey(row) === key);
 
 /** An entry with the time that passed since the snapshot. */
 const ticked = (entry: PanelEntry, extraMs: number): PanelEntry =>
@@ -117,8 +148,13 @@ function entryLine(entry: PanelEntry, depth: number, width: number): string {
   return `${first} ${column(entry.model ?? 'unavailable', 22)} ${column(entry.effort ?? '-', 7)} ${column(elapsedText(entry), 8)} ${column(entry.cost ? costText(entry) : '-', 9)} ${column(folderName(entry.workspace), 16)} ${entry.progress ?? ''}`;
 }
 
-/** What the lines of the list leave out about an entry. */
-function details(entry: PanelEntry): string[] {
+/** What the lines of the list leave out about an entry or a root. */
+function details(selection: PanelSelection): string[] {
+  if ('root' in selection) {
+    const { rootHandle, state, runningTasks, dataDir } = selection.root;
+    return [`root ${rootHandle} | ${state} | ${runningTasks} running task(s)`, `data ${dataDir}`];
+  }
+  const { entry } = selection;
   return [
     `${entry.kind} ${entry.id} | ${entry.role ?? 'turn'} | ${entry.backend} | model ${entry.model ?? 'unavailable'} | effort ${entry.effort ?? 'unavailable'}`,
     `${entry.state} ${elapsedText(entry)} | usage ${usageText(entry)} | cost ${costText(entry)}${entry.cost ? ` (${entry.cost.source})` : ''}`,
@@ -146,6 +182,17 @@ function wrap(line: string, width: number): string[] {
   return parts;
 }
 
+/** Breaks a text between words. */
+function wrapWords(text: string, width: number): string[] {
+  const lines = [''];
+  for (const word of text.split(' ')) {
+    const last = lines.at(-1)!;
+    if (last && last.length + 1 + word.length > width) lines.push(word);
+    else lines[lines.length - 1] = last ? `${last} ${word}` : word;
+  }
+  return lines.flatMap(line => wrap(line, width));
+}
+
 /** The lines of a history at a width. */
 export const historyLines = (lines: string[], width: number) => lines.flatMap(line => wrap(line, Math.max(1, width)));
 
@@ -171,22 +218,28 @@ export function render(snapshot: PanelSnapshot, size: ScreenSize, state: ScreenS
 
   const header = headerLines(snapshot);
   const rows = panelRows(snapshot, state.filter, extraMs);
-  const entries = rows.flatMap(row => ('entry' in row ? [row] : []));
-  const selected = entries.find(row => entryKey(row.entry) === state.selected) ?? entries[0];
-  const footer = state.filtering ? `filter: ${state.filter}_  (Enter keeps, Esc clears)` : 'arrows move, / filter, Enter history, q quit';
-  const detail = selected && height >= 14 ? ['', ...details(ticked(selected.entry, extraMs))] : [];
+  const selected = selectedRow(selectableRows(rows), state.selected);
+  const asked = state.confirm === null ? undefined : findSelection(snapshot, state.confirm);
+  const told = asked ? cancelQuestion(asked) : (state.notice ?? state.cancelling);
+  const footer = state.filtering
+    ? `filter: ${state.filter}_  (Enter keeps, Esc clears)`
+    : 'arrows move, / filter, Enter history, c cancel, q quit';
+  const about = selected && 'entry' in selected ? { entry: ticked(selected.entry, extraMs) } : selected;
+  const detail = told ? ['', ...wrapWords(told, width)] : about && height >= 14 ? ['', ...details(about)] : [];
   const body = Math.max(1, height - header.length - detail.length - 1);
   const list = rows.map(row =>
     'heading' in row
-      ? row.heading
-      : `${row.entry === selected?.entry ? '>' : ' '} ${entryLine(ticked(row.entry, extraMs), row.depth, width)}`,
+      ? `${row === selected ? '> ' : ''}${row.heading}`
+      : `${row === selected ? '>' : ' '} ${entryLine(ticked(row.entry, extraMs), row.depth, width)}`,
   );
   if (!list.length) list.push(state.filter ? 'No entry matches the filter.' : 'No agents to show. --all includes older ones.');
   // The selected entry stays in view, in the middle where the list is longer than its room.
-  const at = selected ? rows.findIndex(row => 'entry' in row && row.entry === selected.entry) : 0;
+  const at = selected ? rows.indexOf(selected) : 0;
   const top = Math.max(0, Math.min(at - Math.floor(body / 2), list.length - body));
   const shown = list.slice(top, top + body);
-  return fit([...header, ...shown, ...Array(body - shown.length).fill(''), ...detail, footer]);
+  const lines = [...header, ...shown, ...Array(body - shown.length).fill(''), ...detail, footer];
+  // On a screen that is too short, a question or an answer stays rather than the header.
+  return fit(told ? lines.slice(-height) : lines);
 }
 
 /** The whole list without a screen around it, for one look without a terminal. */

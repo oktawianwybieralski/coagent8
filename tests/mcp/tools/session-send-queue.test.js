@@ -37,7 +37,7 @@ const {
   MAX_STORED_TASK_CHAIN_BYTES,
 } = require('../../../src/sessions/tasks.ts');
 const { createSession } = require('../../../src/sessions/session.ts');
-const { readRoot } = require('../../../src/sessions/roots.ts');
+const { readRoot, requestTaskCancel } = require('../../../src/sessions/roots.ts');
 
 test.after(async () => {
   await stopActiveDelegations();
@@ -416,6 +416,48 @@ test('cancel after queueing runs nothing more and reports the queued message as 
   assert.equal(log.readLog().length, 1, 'no queued turn ran after cancel');
   assert.equal(done.messages, undefined);
   assert.match(done.result.text, /Message not delivered.*Queued before cancel/);
+});
+
+test('a cancel requested by another process runs no queued message, in a turn and in a check of the loop (#243)', async () => {
+  const requestCancel = async taskHandle => {
+    const task = readTask(taskHandle);
+    assert.equal(await requestTaskCancel(task.rootHandle, task), 'requested');
+    return finished(taskHandle);
+  };
+  const hold = createHold();
+  const inTurn = setupTurnScript([
+    { reply: 'CANCELLED_TURN_1', holdFile: hold.holdFile, startedFile: hold.startedFile },
+    { reply: 'MUST_NOT_RUN_AFTER_CANCEL' },
+  ]);
+  const repo = fixtureRepo();
+  const first = (await handleDelegate(REQUEST, repo, null, null, approve)).structuredContent.taskHandle;
+  await hold.waitStarted();
+  await handleSession({ action: 'send', task_handle: first, message: 'Queued before the request' }, repo, approve);
+  const turnEnded = await requestCancel(first);
+  assert.equal(turnEnded.state, 'cancelled');
+  assert.equal(inTurn.readLog().length, 1);
+  assert.match(turnEnded.result.text, /Message not delivered.*Queued before the request/);
+
+  const checkStarted = path.join(tempDir, `check-started-${++counter}`);
+  const file = JSON.stringify(checkStarted).replaceAll('"', "'");
+  const endless = `${node} -e "require('fs').writeFileSync(${file}, '');setInterval(()=>{},1000)"`;
+  await saveConfig({
+    defaultBackend: 'codex',
+    rootLimits: {},
+    allowedChecks: [endless],
+    routing: { strategy: 'fixed', allowedBackends: ['codex', 'agy'] },
+    governance: { models: { allow: [MODEL], ask: [], deny: [] } },
+  });
+  const inLoop = setupTurnScript([{ reply: 'LOOP_TURN_1', writes: { 'a.ts': 'export const a = 2;\n' } }, { reply: 'MUST_NOT_RUN' }]);
+  const looped = fixtureRepo();
+  const second = (await handleDelegate({ ...REQUEST, loop: true, checks: [endless] }, looped, null, null, approve)).structuredContent
+    .taskHandle;
+  await waitFor(() => fs.existsSync(checkStarted), 'the check to start');
+  await handleSession({ action: 'send', task_handle: second, message: 'Queued during the check' }, looped, approve);
+  const loopEnded = await requestCancel(second);
+  assert.equal(loopEnded.state, 'cancelled');
+  assert.equal(inLoop.readLog().length, 1, 'neither the message nor a fix round ran');
+  assert.match(loopEnded.result.text, /Message not delivered.*Queued during the check/);
 });
 
 test('repeated request_id does not queue twice while running or after ending, and a different message with the same request_id is INPUT_LIMIT', async () => {

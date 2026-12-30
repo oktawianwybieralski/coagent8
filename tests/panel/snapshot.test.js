@@ -817,3 +817,28 @@ test('a recorded workspace that cannot be resolved does not stop the panel', asy
   t.after(() => reader.close());
   assert.equal((await reader.snapshot()).tasks.length, 1);
 });
+
+test('a root counts all its running tasks, also those of other workspaces, and a shown directory is found again', async t => {
+  const { dir, dataDir, workspace, writer } = await setup(t);
+  writeActivity(dataDir);
+  const elsewhere = path.join(dir, 'elsewhere');
+  fs.mkdirSync(path.join(workspace, '.git'));
+  fs.mkdirSync(elsewhere);
+  const record = rootRecord();
+  const tasks = [
+    runningTask({ workspace }),
+    runningTask({ workspace: elsewhere }),
+    taskRecord({ workspace }),
+    runningTask({ workspace, serverPid: deadPid() }),
+  ].map(task => ({ ...task, rootHandle: record.rootHandle }));
+  record.tasks = tasks.map(task => inRoot(task));
+  for (const task of tasks) await writer.task(task);
+  await writer.root(record);
+  const reader = createPanelReader({ dataDirs: [dataDir], cwd: workspace });
+  t.after(() => reader.close());
+  const [shown] = (await reader.snapshot()).roots;
+  assert.equal(shown.runningTasks, 2);
+  assert.ok(!entriesOf({ roots: [shown], tasks: [], turns: [] }).some(entry => entry.id === tasks[1].taskHandle));
+  assert.equal(reader.dataDirOf(shown.dataDir), dataDir);
+  assert.equal(reader.dataDirOf('elsewhere'), undefined);
+});
