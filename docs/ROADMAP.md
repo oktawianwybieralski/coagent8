@@ -93,12 +93,12 @@ bug fixes. `consult`, `review` and `delegate` stay as three tools with one
 contract (#388). This replaces the single `task` tool of 2026-11-21.
 
 Owner decision 2026-12-28: `0.9.0` gets smaller. It keeps SQLite (#265), the
-common contract (#388), several accounts with their limits (#352, #353), the
-live panel (#243), wake-up of Codex and agy (#113, #114), steering of a running
-Claude turn (#330) and the bugs. Form-less consent (#154) moved to after
-`1.0.0`, and so did switching between accounts (#354), API keys as accounts
-(#376), roles as data (#321), the explore (#323) and planner (#266) roles and
-native client plugins (#151).
+common contract (#388), the live panel (#243), wake-up of Codex and agy (#113,
+#114), steering of a running Claude turn (#330) and the bugs. Form-less consent
+(#154) moved to after `1.0.0`, and so did several accounts with their limits
+(#352, #353), switching between accounts (#354), API keys as accounts (#376),
+roles as data (#321), the explore (#323) and planner (#266) roles and native
+client plugins (#151).
 
 The work is in the epic [#384](https://github.com/oktawianwybieralski/coagent8/issues/384)
 and the [`0.9.0` milestone](https://github.com/oktawianwybieralski/coagent8/milestone/3).
@@ -106,7 +106,7 @@ Its stages are, in order:
 
 1. Bugs and foundations.
 2. State in SQLite (#265).
-3. The tool contract and accounts (#388, #251).
+3. The tool contract (#388).
 4. Backends.
 5. What the user sees: the live panel and wake-up (#243, #113, #114).
 6. The release.
@@ -297,5 +297,6 @@ hold.
 
 Deferred unless justified: persistent daemon,
 arbitrary third-party skill registry, private provider hub, binary prompt
-encoding and broad UI/TUI expansion. Host execution needs the user's explicit
-consent; no role runs on the host without it.
+encoding and broad UI/TUI expansion. The terminal panel of agents is the one
+part of a TUI that is planned (owner decision 2026-11-27, #243). Host execution
+needs the user's explicit consent; no role runs on the host without it.

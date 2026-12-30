@@ -50,6 +50,7 @@ export async function getHistory(handle: string): Promise<History | null> {
  * @param cursor - Optional opaque continuation cursor from a previous page.
  * @param limit - Page size limit (1..100, default 50).
  * @param options - Optional paging edge (`start` or `end`) and filters.
+ * @param from - The history to read, for a caller with a store of its own; by default that of the open state.
  * @returns Page object containing schemaVersion, sessionHandle, revision, events array, and nextCursor.
  */
 export async function sessionHistory(
@@ -58,8 +59,9 @@ export async function sessionHistory(
   cursor?: string,
   limit = 50,
   options?: HistoryPageOptions,
+  from?: HistoryStore,
 ): Promise<HistoryPage> {
-  const store = await openHistory();
+  const store = from ?? (await openHistory());
   let range = historyPageRange(handle, undefined, limit, options);
   try {
     range = historyPageRange(handle, cursor, limit, options);
@@ -99,10 +101,11 @@ export async function exportHistory(handle: string, workspace: string): Promise<
  *
  * @param handle - Session handle to inspect.
  * @param workspace - Calling workspace path.
+ * @param from - As for {@link sessionHistory}.
  * @returns Map from turnId string to 1-based turn number.
  */
-export async function getTurnMapping(handle: string, workspace: string): Promise<Map<string, number>> {
-  const turns = await (await openHistory()).turnIds(handle);
+export async function getTurnMapping(handle: string, workspace: string, from?: HistoryStore): Promise<Map<string, number>> {
+  const turns = await (from ?? (await openHistory())).turnIds(handle);
   if (turns?.workspace !== canonicalPath(workspace)) return new Map();
   return new Map(turns.turnIds.map((turnId, index) => [turnId, index + 1]));
 }

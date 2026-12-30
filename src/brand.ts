@@ -14,4 +14,6 @@ export const BRAND = {
   SERVER_VERSION: version,
   GITHUB_OWNER: 'oktawianwybieralski',
   GITHUB_REPO: 'coagent8',
+  /** Name of the VS Code extension's folder in the editor's global storage. */
+  EXTENSION_STORAGE_NAME: 'okidev.coagent8-mcp',
 } as const;
