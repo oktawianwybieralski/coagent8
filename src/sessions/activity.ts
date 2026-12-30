@@ -9,6 +9,7 @@
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { getDataDir } from '../paths.js';
 import { readBootId } from './host-clock.js';
@@ -358,6 +359,39 @@ function* activeServers(dataDir: string): Generator<{ pid: number; storage: stri
       yield { pid: record.pid, storage: record.storage };
     }
   }
+}
+
+/** How far the clock may move between a write and the reading of the uptime without a file looking older than the boot. */
+const BOOT_MARGIN_MS = 60_000;
+
+/**
+ * Whether the server a record names works now, told without starting a program: its PID lives and the data
+ * directory holds its activity file.
+ *
+ * @remarks Where the system names a process's start in a file (Linux) the identity is compared as well. Elsewhere
+ * a file written before the boot does not count, since PIDs are reused after it. Within one boot, a file that a
+ * killed server left counts while another process has its PID.
+ * @param identity - The recorded identity; without one any file of the PID counts.
+ * @param bootedAt - When the host started, in epoch milliseconds.
+ * @returns False when the PID is free or no activity file is this server's.
+ * @throws ToolError `PROCESS_ERROR` when the activity folder cannot be read.
+ */
+export function isListedServerAlive(
+  dataDir: string,
+  pid: number,
+  identity: string | null | undefined,
+  bootedAt = Date.now() - os.uptime() * 1000,
+): boolean {
+  if (!isProcessAlive(pid)) return false;
+  if (process.platform === 'linux' && !isRecordedProcessAlive(pid, identity)) return false;
+  const dir = activityDirForDataDir(dataDir);
+  const own = identity ? `${pid}-${identityInName(identity)}.json` : undefined;
+  return listActivityFolder(dir)
+    .filter(name => (own ? name === own : name.startsWith(`${pid}-`) && name.endsWith('.json')))
+    .some(name => {
+      const written = fs.statSync(path.join(dir, name), { throwIfNoEntry: false })?.mtimeMs;
+      return written !== undefined && written >= bootedAt - BOOT_MARGIN_MS;
+    });
 }
 
 /**

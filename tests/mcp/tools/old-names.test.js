@@ -45,7 +45,8 @@ function call(name, args) {
 
 /** The prompt of a call that completed without a warning. */
 async function promptOf(name, args) {
-  const result = readResult(await call(name, args));
+  // `run` answers with the result by itself.
+  const result = readResult(await call(name, name === 'run' ? args : { mode: 'sync', ...args }));
   assert.equal(result.error, null, result.text);
   assert.deepEqual(result.warnings, []);
   return lastTurn('codex').prompt;
@@ -153,11 +154,11 @@ test('the same review under both spellings is a repeat', async () => {
   const script = path.join(tempDir, 'script.json');
   fs.writeFileSync(script, JSON.stringify([{ reply }]));
   const first = await withEnvironment({ CODEX_FIXTURE_TURN_SCRIPT: script }, async () =>
-    readResult(await call('review', { scope: 'HEAD', instructions: 'Repeat me' })),
+    readResult(await call('review', { mode: 'sync', scope: 'HEAD', instructions: 'Repeat me' })),
   );
   assert.equal(first.error, null, first.text);
   const before = turnCount();
-  const second = readResult(await call('review', { target: 'HEAD', task: 'Repeat me' }));
+  const second = readResult(await call('review', { mode: 'sync', target: 'HEAD', task: 'Repeat me' }));
   assert.match(second.answer, new RegExp(`^No model turn: .* in session ${first.sessionHandle}`));
   assert.equal(turnCount(), before);
 });

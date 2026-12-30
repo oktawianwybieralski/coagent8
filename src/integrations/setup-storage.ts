@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { parse as parseToml } from 'smol-toml';
 import { parse, parseTree, type ParseError, type Node as JsonNode } from 'jsonc-parser';
+import { BRAND } from '../brand.js';
 import { readBoundedFileSync } from '../storage/read.js';
 import { object } from './rpc.js';
 import { newerVersion } from './runtime-version.js';
@@ -266,7 +267,7 @@ export function serializeSelection(saved: Selection): string {
 /** Codex stops an MCP tool call after 60 s by default; a review can take several minutes. */
 export const CODEX_TOOL_TIMEOUT_SEC = 1800;
 /** Folder of the VS Code extension's global storage (`<publisher>.<name>`), the data directory of its registrations. */
-export const EXTENSION_STORAGE_NAME = 'okidev.coagent8-mcp';
+export const EXTENSION_STORAGE_NAME = BRAND.EXTENSION_STORAGE_NAME;
 const SETUP_ENTRY_ENV = ['coagent8_CONFIG', 'coagent8_DIR'];
 
 /** Whether a data directory is the VS Code extension's global storage, in any profile or VS Code variant. */

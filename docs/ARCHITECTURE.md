@@ -54,6 +54,7 @@ flowchart LR
 | src/security/, src/contracts/ | Answer/diagnostic redaction and shared event/error/result contracts |
 | src/storage/ | File leases, locks of the operating system, atomic writes, bounded file reads and the SQLite database |
 | src/diagnostics/ | Doctor and sanitized issue reports |
+| src/panel/ | The [live panel](#live-panel) of agents: reads stored records, shows them and changes nothing |
 | src/integrations/, extensions/vscode/ | Optional registration, backups/rollback, owned runtime and editor UI |
 
 ### Names define responsibility
@@ -87,6 +88,7 @@ and is enforced by automated verification (`tooling/scripts/check-dependencies.c
 | security/ | Credential/diagnostic redaction, including safe stream boundaries. No history store, provider selection or transport dependencies. |
 | contracts/ | Shared provider identity, errors, events and execution/catalog/policy contracts. No implementation or SDK imports; domain-local types stay with their owner. |
 | diagnostics/ | Readiness and sanitized issue evidence composed from domain services/adapters. No MCP envelopes or dependency back from execution to diagnostic presentation. |
+| panel/ | The live panel. Uses contracts, storage, security, workspace identity, sessions and, of configuration, paths.ts only; only index.ts imports it. |
 | integrations/, extensions/vscode/ | Optional installation, registrations and editor UI using shared configuration and runtime mechanisms. Core execution never imports client setup/UI. |
 
 Keep generated assets in generated/ and branding metadata in brand.ts;
@@ -122,12 +124,12 @@ consult, review and delegate take the request as `task` and share `request_id` (
 workspace), `root_handle`, `parent_task` and the execution parameters, each with one name, type and meaning
 (owner decision 2026-12-27, #505). `SHARED_PARAMETERS` in `src/mcp/schema.ts` declares them once: consult carries
 the full texts, and the other two point to it where that saves at least 30 bytes, since a client can load them without
-consult. The default mode is data of the role (`DEFAULT_MODES`) and stated
+consult. The default mode is data of the role (`DEFAULT_MODES`), `async` for all three, and stated
 in each tool's description. The old names `proposal` and `file_paths` (consult), `instructions` and
 `scope` (review) are renamed once, before validation (`src/mcp/old-names.ts`), for one release (`0.9.0`) and
 unadvertised; an old and a present name with different values are refused. No tool sets `readOnlyHint`: every turn runs
 on the host and nothing enforces reading only.
-Deprecated analyze/debug/implement and legacy run remain callable, unadvertised, as does, for one release (`0.9.0`), the tool `cancel`, which answers as `session` with `action: cancel`.
+Deprecated analyze/debug/implement and legacy run wait for the result unless the call passes `mode: "async"` (`DEPRECATED_TOOLS_MODE`). They remain callable, unadvertised, as does, for one release (`0.9.0`), the tool `cancel`, which answers as `session` with `action: cancel`.
 Implement still means advice without edits, an instruction to the agent that is not enforced. Unknown arguments are rejected; there is
 no per-call history or session_mode argument today; task records are read through `session`. Execution tools
 accept output_price_below ([price limit](#price-limit)).
@@ -137,7 +139,7 @@ Synchronous execution results are one Markdown block plus isError, without outpu
 structuredContent: answer or typed error/secured partial answer; backend, resolved
 model, duration, operation count and session state; review verdict when applicable;
 price evidence when the call set a price limit; warnings and fallback workspace. One that stopped with its
-session `ready` says to call the tool again with its `session_handle` and the arguments that call needs. An asynchronous start returns structured data with the handles. Full doctor, session list/history and cancel, and
+session `ready` says to call the tool again with its `session_handle` and the arguments that call needs. An asynchronous start returns structured data with the handles and, in `next`, the sentence of the text that says what the caller does now, since some clients show the model only one of the two. Full doctor, session list/history and cancel, and
 issue return structured data; session close is text-only.
 
 The footer duration (`durationMs` / `totalMs` in `ExecutionMeta`) reflects total elapsed
@@ -145,10 +147,10 @@ wall-clock time from root call entry through completion, including preparation, 
 collection, consent, execution, and teardown/cleanup overruns. In the event of early
 failure during tool preparation, Git collection, or cancelled consent prompts, error
 footers report actual elapsed monotonic time rather than `0.0s`. `timeout_ms` bounds the
-complete call via `ExecutionBudget`, reserving teardown allowance for cleanup: synchronous
-calls (`consult`, `review`, `delegate` with `mode: "sync"`) default to 15 minutes and cap at
-30 minutes; asynchronous tasks (`delegate` by default, `review` and `consult` with
-`mode: "async"`) default to 60 minutes and cap at 4 hours (`14,400,000` ms). Both are
+complete call via `ExecutionBudget`, reserving teardown allowance for cleanup: asynchronous
+tasks (`consult`, `review` and `delegate` by default) default to 60 minutes and cap at 4 hours
+(`14,400,000` ms); synchronous calls (`mode: "sync"`, and the deprecated tools by default)
+default to 15 minutes and cap at 30 minutes. Both are
 configurable under `limits` in `config.json`.
 Progress cannot extend a host deadline. A measured agy 1.3.1 headless host cancelled
 after 180 seconds; this is not a universal claim about IDE clients.
@@ -169,7 +171,7 @@ only at its end, so take it from `action: list` or use host request cancellation
 
 The source surface budget is 512 initialization characters and 7,700 model-visible
 tool-definition bytes (server icon excluded; owner decision 2026-10-21 for delegate,
-after 5,900 B on 2026-10-11 and 5,800 B on 2026-10-10; 7,331 used since most shared texts are
+after 5,900 B on 2026-10-11 and 5,800 B on 2026-10-10; 7,422 used since most shared texts are
 pointers, #505); Codex loads definitions with every
 request, so each byte is paid per turn there. Hosts control ToolSearch, instruction
 visibility, UI rendering and cached schemas. A skill is not required for a plain call.
@@ -1251,6 +1253,63 @@ Damage behind the header shows only when the page is read: opening does not chec
 the whole file. A directory that OneDrive or iCloud synchronizes is not refused (owner
 decision); the module does not detect it, so a warning is up to its callers.
 
+## Live panel
+
+`coagent8 top`, and a bare `coagent8` in a terminal, show the agents of the data directories (#243, owner plan
+2026-12-28). `src/panel/` reads the records and shows them. It cannot cancel anything.
+
+**Snapshot.** `PanelSnapshot` (`src/contracts/panel.ts`) has a `version`, raised when a field changes its meaning or
+goes away. It holds the data directories with their warnings, the roots with their tasks as trees, the tasks without a
+readable root and the synchronous turns that run. An entry has its kind and id, data directory, session, role,
+backend, model, effort, state, workspace, times, last progress line, usage and estimated cost; `null` means the
+records do not say, shown as `unavailable`. A root has its running time, limit, grace and calls. Stored texts are
+redacted and lose terminal sequences before they enter the snapshot.
+
+**Reading.** The database is opened as an inspection (read-only, no writer lock, no schema step, no migration), and as
+immutable when it has no `-wal` file. With one, the reader takes a place in the `-shm` index like any reader. Records
+are read again only when `PRAGMA data_version` changed; running times advance from memory. A missing, older, newer or
+damaged database gives a warning and no entries; a damaged record is left out and counted, and so is one with a field
+that holds another kind of value than the panel reads there.
+
+**Which server lives** is told from the process id in the record and the activity file of the server, never from a
+process list: nothing starts a program, except the one `mount` with which macOS opens a database. On Linux the
+process identity is compared too. Elsewhere a file from before the boot does not count, and within one boot a file
+that a killed server left counts while another process has its PID. A running task of a server that is gone is shown
+as `interrupted`, without storing that.
+
+**Records for the panel.** A turn's model and effort go into the session record with the write that takes the turn
+(`turnRun`, bound to the turn's token), so that keeping them adds no wait before the start, and for a task into the
+task record (`turnEffort`). When a task ends, its record keeps the token
+counts and the list-price estimate with its source (`usage`, `cost`), computed as the result text computes it. They
+are those of the result the record holds: a result without them removes those of an earlier one. Records without
+these fields show `unavailable`.
+
+**A task's present turn.** A later turn can use another session (a loop review), which only the root records
+(`sessionHandles`). Of the task's session and those, the one that runs a turn of the task's server with a `turnRun`
+bound to its token, the latest started if several, gives a running task its progress, backend, model and effort.
+Without one they come from the task record. The entry keeps the task's role, id and session, so its history is that
+of the first turn's session.
+
+**Data directories.** `--data-dir` names one, else `coagent8_DIR` does: a turn of an agent has it on a directory of
+the turn (#248), so that a panel started there reads nothing of the user. Of the registrations CoAgent8 writes, only
+those of the VS Code extension set it, for their server. Without either: `~/.coagent8`, and each default global storage of the
+extension in VS Code and VS Code Server (stable and Insiders) that has a database, looked for again at each refresh. A
+portable installation, another `--user-data-dir` or another editor needs `--data-dir`.
+
+**Scope.** Inside a Git work tree, or a recorded workspace, that workspace is shown; otherwise all. It is chosen once, at the first
+read: a later record does not narrow a view of all, which would take entries off the screen.
+`--root` shows one root wherever it works. A finished entry stays for 10 minutes, with `--all` for good; a parent of a
+shown entry is shown with it.
+
+**Views.** On a terminal the panel uses the alternate screen, writes each changed frame at once without clearing the
+screen in between (a terminal that does not keep up gets the latest frame later), and restores the terminal on quit,
+end or close of input, close of output, `SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGTERM`,
+`SIGBREAK` and uncaught errors; a signal ends it with 128 plus its usual number (`SIGBREAK` with 149). `--json`
+writes one snapshot per line when something other than the passing of time changed, and at least every 10 s, and ends
+when stdin closes, so that a program that shows the panel runs one process. `--once` prints one state and ends.
+Without a terminal (or with `TERM=dumb`) and without either option the command ends with exit code 2 and serves no
+MCP. The history of an entry comes from the history reader, 50 events per page.
+
 ## Processes and backend profiles
 
 No shell parses the command of a backend CLI or a check: processes use shell: false, and on Linux
@@ -1521,12 +1580,12 @@ Bare invocation and transport routing follow owner decision Option D
 (2026-10-13, Codex consultation `syn_sess_dbbaad3b7fd79cadbb8e15dc`):
 
 1. **Recognized commands and root flags** (`--help`, `--version`, `models`,
-   `doctor`, `session`, `setup`, `repair`, `status`, `cleanup`, `skills`, `mcp`):
+   `doctor`, `session`, `top`, `setup`, `repair`, `status`, `cleanup`, `skills`, `mcp`):
    Dispatched immediately, independent of stream or TTY state.
 2. **Zero arguments (bare `coagent8`)**:
    - When both `process.stdin.isTTY === true` and `process.stdout.isTTY === true`:
-     prints root help text to stdout and exits with code 0 (future: opens an
-     interactive terminal UI once accepted).
+     opens the [live panel](#live-panel); with `TERM=dumb` it prints the root
+     help and exits with code 0 (owner note 2026-11-27, #243).
    - When either `stdin` or `stdout` is non-TTY (redirected, piped or spawned by an
      MCP host): starts the legacy MCP stdio server.
 3. **Explicit `coagent8 mcp`**:
@@ -1545,7 +1604,7 @@ Bare invocation and transport routing follow owner decision Option D
 
 | Invocation | Stdin TTY | Stdout TTY | Dispatched action | Exit code |
 | --- | --- | --- | --- | --- |
-| `coagent8` (bare) | Yes | Yes | Print root help (future: open TUI) | 0 |
+| `coagent8` (bare) | Yes | Yes | Open the live panel; print root help with `TERM=dumb` | As `coagent8 top`; 0 for the help |
 | `coagent8` (bare) | No | Yes | Start legacy MCP stdio server | 0 (clean shutdown) |
 | `coagent8` (bare) | Yes | No | Start legacy MCP stdio server | 0 (clean shutdown) |
 | `coagent8` (bare) | No | No | Start legacy MCP stdio server | 0 (clean shutdown) |
@@ -1561,7 +1620,8 @@ Root dispatch enforces strict isolation to prevent unnecessary initialization ov
   entry imports the server (`stdio-server.ts`) and the diagnostic and session commands statically.
 - `coagent8 mcp` loads the MCP transport and execution pipeline, but never loads the
   optional setup bundle.
-- Information commands (`models`, `doctor`, `session`) do not load `setup.cjs` or start the MCP server.
+- Information commands (`models`, `doctor`, `session`, `top`) do not load `setup.cjs` or start the MCP server.
+- The panel is part of `index.cjs`; its modules are evaluated only when a call opens it.
 - Management commands (`setup`, `repair`, `status`, `cleanup`, `skills`, `runtime` and `data`) lazily load
   `setup.cjs` on first dispatch, through the literal `require('./setup.cjs')`.
 - The build parses both emitted bundles and fails when one requires anything but
@@ -1622,6 +1682,8 @@ Argument parsing rules:
   `--limit` (1 to 100, default 20). Rejects invalid handles or unknown cursors with
   errors matching MCP `session`. Default output is human text; `--json` emits paginated
   turn records.
+- `coagent8 top [--root <handle>] [--all] [--data-dir <dir>] [--json] [--once]`:
+  The [live panel](#live-panel). `--json` emits snapshots as lines of JSON.
 
 #### Management and integration commands
 
@@ -2312,10 +2374,17 @@ when the provider's error gives the reset as a field, an absolute time or a rela
 form counted from the error, `resumeAfter`. A `rate_limited` task's session stays alive until
 `resumeAfter` (bounded to at most 8 days past `lastUsedAt`) plus the normal 2-hour idle lifetime,
 both on read and in the expiration sweep, and `resumeAfter` is preserved if a later start fails
-before the backend turn runs. The task text says when the limit resets and to continue the
-task with `session` (`action: "send"` and `task_handle`) when its record holds the request, otherwise to
-call the tool again with its `session_handle`, or to choose another backend; nothing
-resumes it automatically.
+before the backend turn runs. The task text says when the limit resets and how to continue, or to
+choose another backend; nothing resumes it automatically.
+
+Every advice about a task (the rate-limit and interrupted notices, the refused `send`, the refusal of a
+synchronous call and the answer of a repeated review) is written from one answer, `wayOn`
+(`src/sessions/tasks.ts`): a message to the task or to the last of its continuations, else a new call
+that names only what a session still knows. It follows the continuations by handle, at most
+`MAX_TASK_MESSAGES` of them; a cycle or a successor that is damaged or gone gives a call with the full
+request. While a claim is held whose successor is not yet recorded, the claimed task is judged like any
+other; one that would take a message is named for a moment later (`wait`), never to send to at once. Nothing under a cancelled
+root is named. A refused `send` still says by which task it was continued.
 
 `session` with `action: "send"` accepts running and ended tasks of every role. A
 `consult` or `review` record without its request (written before #477, too long to keep, or stripped by
@@ -2373,8 +2442,8 @@ consent form. From then on a `delegate` or `consult` result keeps the answers of
 included; its `RESULT` section is the last turn's. In a loop, messages run before the checks of a
 round; one that arrives later, up to the end of the loop, gets its turn afterwards whatever the
 checks and the review said, unless the worker itself failed. That changes the reviewed work, so
-the loop starts again with fresh checks and review (`fixRounds` adds up). The review instructions
-name every accepted message; the reviewer's session gets none. A message with a turn of its own is
+the loop starts again with fresh checks and review (`fixRounds` adds up). The `task` of the
+review names every accepted message; the reviewer's session gets none. A message with a turn of its own is
 stored as delivered just before the adapter runs, so the record of a server that dies in the turn
 says it may have been heard. A result marked `notLaunched` takes the mark back (#439). After such
 a turn, and after one refused before it starts, for whatever reason, the message is in
@@ -2459,7 +2528,13 @@ root with a warning if the earlier root was pruned, and refusing a cancelled roo
 `delegate` records without `loop` continue with a warning (and refuse seeding if they lack stored
 task text). Roles and profiles per task belong to group 3 of the
 [0.8.0 plan](ROADMAP.md#080-plan). `mode: "sync"` has no task, so it refuses `root_handle`
-and `parent_task`, and for `delegate` also the continuation of a session in a root.
+and `parent_task`, and in every role also the continuation of a session in a root: before the first
+form, check or turn, naming the calls that go on there (`assertSessionTakesMode`, #505). A session
+that a call of the role cannot go on in at all (closed, invalidated, expired, or without the CLI's
+own session, where only a `review` goes on) is refused there with `SESSION_INVALID`, naming a call
+without `session_handle` and, when the task still takes one, the message: the refusal of the turn
+itself would come after the consent form. What a session can still do is decided in
+`sessions/continue-arguments.ts`.
 
 **Writer ownership.** A scope becomes a claim: repository-relative paths, following the
 symbolic links that exist at the start, refused when they leave the repository or enter
@@ -2777,11 +2852,11 @@ differ from the draft below: completed, notified and fetched are not separate st
 the waiter only reads the record and needs no delivery bookkeeping; the writer record is not
 released on an unconfirmed end of the tree, so it stays until the server restarts; and a repeat
 of `request_id` returns its task only once its turn has started, and is refused before that. Only clients whose wake-up was
-observed get `wakeup: background_wait`; today that is Claude Code. Others get `none` and
-the same `wait_argv`.
+observed get `wakeup: background_wait`; today that is Claude Code. Others get `none`, the
+same `wait_argv` and the instruction to run it now in the foreground until it ends (#505).
 
-**Mode.** `mode: "async" | "sync"`. `async` is the default for `delegate`; `sync` is the default
-for `review` and `consult`, and either accepts `mode: "async"` through the same background task
+**Mode.** `mode: "async" | "sync"`. `async` is the default for `delegate`, `review` and `consult`
+(the last two since #505), through the same background task
 machinery (`startBackgroundTask`, `session` action `task`, `coagent8 wait`, and `wakeup`),
 including the server verdict on finished review tasks. There is no `auto`: the same request
 runs the same way in every client, and client capability selects only how the caller is woken.
@@ -2809,8 +2884,8 @@ wait_argv: ["<node>", "<runtime>/index.cjs", "wait", "--data-dir", "<dir>", "tas
 followed by the instruction for the caller: start the wait command with the
 client's background-task facility now, continue independent work, and do not
 edit the work tree while the worker runs. `wakeup` is `background_wait`,
-`armed` (a push adapter registered successfully) or `none` (fetch the result
-through `session` or a bounded `wait`).
+`armed` (a push adapter registered successfully) or `none` (run the wait command in the
+foreground until it ends, again if the shell ended it early, or fetch the result through `session`).
 
 **Wait command.** The server builds it from its own process, so no PATH, shim or
 standalone CLI is needed: `process.execPath`, the running bundle
@@ -2921,8 +2996,8 @@ turn of a message or a continued review, keeps that turn's warnings after its ow
 equal earlier ones stand once; together the earlier ones are cut silently at the cap of a turn's adapter
 warnings (five), the oldest first. The warning that a turn's process tree was not confirmed ended is
 still current: it stays unmarked, once, and outside that cap. A turn refused before it starts, or a
-failed continuation, leaves the earlier result as it was. A delegated task also keeps the denied access
-its earlier turns observed, equal denials once.
+failed continuation, leaves the earlier result as it was. After a fix round or the turn or round
+of a message, the result of any role also keeps the denied access the earlier turns observed, equal denials once.
 
 ## Owner decisions
 
@@ -2986,7 +3061,7 @@ only with a new owner decision; details and evidence remain in Git history.
 | 2026-12-02 | Owner request (#294): a backend's default reasoning effort is a CoAgent8 setting, `backends.<id>.defaultEffort` (`none` to `max`) in config.json. A turn without an explicit or session `reasoning_effort` uses it ahead of the CLI's own default, governed by the user's model rules like an explicit effort (also in price-limited selection and in doctor's approval view); without either, the CLI default runs exactly as before; an effort the CLI's catalog does not list for the model is left out with a warning instead of failing the turn; agy, whose models carry the effort in their name, ignores it. Manage Model Approvals' "Set as Default" offers it for models with an optional effort, with "CLI default" to remove it. |
 | 2026-12-23 | Owner decision (#335): CoAgent8 may load project instructions and Claude Code hooks (`hooks` and `attribution` only, with hooks validated for structure and restricted to `command` hooks) per project when opted in by the user's `config.json` (`projects`), matched by Git common directory and read strictly from the pinned `ref` commit's `.agents/coagent8.json`, failing closed (`POLICY_DENIED`) on any unreadable configured `root` or invalid matching profile. Claude Code receives non-empty fresh-thread instructions via `--append-system-prompt-file` and hooks/attribution via `--settings <file>` (2.1.354, 2026-12-23); Codex and agy receive delimited prompt instructions (`'prompt'`, since `codex-cli 0.180.0-alpha.5` let `thread/start` developer instructions outrank a later replacement, probe of 2026-12-23) with hooks off; and resumed sessions across all backends receive missing, updated or cleared instructions before the task text via `projectInstructionsHash`. Guards stop mistakes and are no sandbox. |
 | 2026-12-23 | Owner decision (#341): the user decides whether a line of a backend turn's event stream is bounded and by how much: `limits.maxEventLineMiB` (`1..511`, default 16, `null` for no bound) in config.json only, never a tool argument. Non-turn reads keep 512 KiB. |
-| 2026-12-27 | Owner decision (#505): consult, review and delegate take the same parameters: the request is `task`, the Git range of a review is `target`, and `request_id`, `root_handle` and `parent_task` work for every role. The old names work for one more release (`0.9.0`), unadvertised. A synchronous call that stopped says how its session goes on, when it can, and no tool claims `readOnlyHint`. |
+| 2026-12-27 | Owner decision (#505): consult, review and delegate take the same parameters: the request is `task`, the Git range of a review is `target`, and `request_id`, `root_handle` and `parent_task` work for every role. The old names work for one more release (`0.9.0`), unadvertised. A synchronous call that stopped says how its session goes on, when it can, and no tool claims `readOnlyHint`. `consult` and `review` run in the background by default, as `delegate` does; `mode: "sync"` waits. Delivered. |
 
 ## Known limitations
 

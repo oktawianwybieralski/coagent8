@@ -31,7 +31,7 @@ The rules decide; this skill gives the order. The short form is the
      `<<FILL: ...>>` and pass the whole text inline in `task`. Set
      `backend` to `claude` (without it the server may choose `agy`), `model` by the
      table in `project.md`, `workspace_path` to the worktree, `scope` to the allowed
-     paths, `checks` to the exact commands and `mode: async`.
+     paths and `checks` to the exact commands.
      Keep a copy in `.task/`.
    - While it runs, prepare the next task. A correction to a running or ended
      task goes to its `task_handle` with `session` (`action: "send"`).

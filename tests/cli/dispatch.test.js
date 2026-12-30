@@ -31,8 +31,13 @@ function createHarness({ stdinTTY = false, stdoutTTY = false } = {}) {
   let doctorRan = false;
   let sessionRan = false;
   let issueRan = false;
+  let topArgs = null;
 
   const deps = {
+    runTopCli: async args => {
+      topArgs = args;
+      return 0;
+    },
     serveStdio: async () => {
       servedStdio = true;
     },
@@ -81,6 +86,9 @@ function createHarness({ stdinTTY = false, stdoutTTY = false } = {}) {
     get issueRan() {
       return issueRan;
     },
+    get topArgs() {
+      return topArgs;
+    },
     stdout,
     stderr,
   };
@@ -112,14 +120,46 @@ test('CLI-FIRST-001b1: --version and -v print package version and exit 0 without
   }
 });
 
-test('CLI-FIRST-001b1: bare invocation with both stdin and stdout TTY prints root help and exits 0', async () => {
+/** Runs `run` with TERM set to `value`, or unset. */
+async function withTerm(value, run) {
+  const previous = process.env.TERM;
+  if (value === undefined) delete process.env.TERM;
+  else process.env.TERM = value;
+  try {
+    return await run();
+  } finally {
+    if (previous === undefined) delete process.env.TERM;
+    else process.env.TERM = previous;
+  }
+}
+
+test('#243: bare invocation with both stdin and stdout TTY opens the panel', async () => {
+  for (const term of [undefined, 'xterm-256color']) {
+    const harness = createHarness({ stdinTTY: true, stdoutTTY: true });
+    assert.equal(await withTerm(term, () => runCli([], harness.streams, harness.deps)), 0);
+    assert.deepEqual(harness.topArgs, []);
+    assert.equal(harness.stdout.output, '');
+    assert.equal(harness.servedStdio, false);
+    assert.equal(harness.setupLoaded, false);
+  }
+});
+
+test('#243: bare invocation on a dumb terminal prints root help', async () => {
   const harness = createHarness({ stdinTTY: true, stdoutTTY: true });
-  const code = await runCli([], harness.streams, harness.deps);
-  assert.equal(code, 0);
+  assert.equal(await withTerm('dumb', () => runCli([], harness.streams, harness.deps)), 0);
   assert.equal(harness.stdout.output, formatRootHelp());
-  assert.equal(harness.stderr.output, '');
+  assert.equal(harness.topArgs, null);
   assert.equal(harness.servedStdio, false);
-  assert.equal(harness.setupLoaded, false);
+});
+
+test('#243: top passes its arguments to the panel and never starts MCP, with or without a terminal', async () => {
+  for (const tty of [true, false]) {
+    const harness = createHarness({ stdinTTY: tty, stdoutTTY: tty });
+    assert.equal(await runCli(['top', '--json', '--once'], harness.streams, harness.deps), 0);
+    assert.deepEqual(harness.topArgs, ['--json', '--once']);
+    assert.equal(harness.servedStdio, false);
+    assert.equal(harness.setupLoaded, false);
+  }
 });
 
 test('CLI-FIRST-001b1: bare invocation with non-TTY streams starts legacy MCP stdio server', async () => {
@@ -138,6 +178,7 @@ test('CLI-FIRST-001b1: bare invocation with non-TTY streams starts legacy MCP st
     assert.equal(harness.setupLoaded, false, `setupLoaded must be false for ${combo.label}`);
     assert.equal(harness.stdout.output, '', combo.label);
     assert.equal(harness.stderr.output, '', combo.label);
+    assert.equal(harness.topArgs, null, combo.label);
   }
 });
 
@@ -445,9 +486,9 @@ test('CLI-FIRST-001b1/001c/001d/001e: none of --help, --version, bare TTY, mcp, 
         process.stderr.write(mode + ' failed');
         process.exit(2);
       }
-      const loaded = Object.keys(require.cache).filter(k => k.includes('setup.cjs'));
+      const loaded = Object.keys(require.cache).filter(k => k.includes('setup.cjs') || /[\\\\/]src[\\\\/]panel[\\\\/]/.test(k));
       if (loaded.length > 0) {
-        process.stderr.write('setup.cjs was eagerly loaded: ' + loaded.join(', '));
+        process.stderr.write('setup.cjs or the panel was eagerly loaded: ' + loaded.join(', '));
         process.exit(1);
       }
       process.exit(0);
@@ -457,6 +498,8 @@ test('CLI-FIRST-001b1/001c/001d/001e: none of --help, --version, bare TTY, mcp, 
   for (const mode of ['help', 'version', 'bare-tty', 'bare-nontty', 'mcp', 'models', 'doctor', 'session']) {
     const res = spawnSync(process.execPath, ['--require', 'tsx/cjs', '-e', script, mode], {
       cwd: root,
+      // A dumb terminal gets the help from a bare call, so no panel is opened here.
+      env: { ...process.env, TERM: 'dumb' },
       encoding: 'utf8',
       windowsHide: true,
     });
