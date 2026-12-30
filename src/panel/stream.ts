@@ -4,9 +4,9 @@
  * @packageDocumentation
  */
 import type { PanelSnapshot } from '../contracts/panel.js';
-import { redactDiagnostic } from '../security/redaction.js';
 import type { PanelReader } from './reader.js';
 import { SIGNAL_EXIT_CODES } from './terminal.js';
+import { redactedText } from './text.js';
 
 /** How long at most no line is written, so that a reader can tell the panel from a hung one. */
 export const HEARTBEAT_MS = 10_000;
@@ -56,7 +56,7 @@ export function streamSnapshots(options: SnapshotStream): Promise<number> {
       output.on('error', () => {});
       input.pause();
       reader.close();
-      if (error !== undefined) errors.write(`coagent8 top: ${redactDiagnostic((error as Error).message)}\n`);
+      if (error !== undefined) errors.write(`coagent8 top: ${redactedText((error as Error).message)}\n`);
       resolve(code);
     }
 

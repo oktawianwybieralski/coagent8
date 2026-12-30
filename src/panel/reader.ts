@@ -7,13 +7,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { PanelEntry, PanelSnapshot } from '../contracts/panel.js';
-import { redactPublicContent, stripTerminalSequences } from '../security/redaction.js';
+import { redactPublicContent } from '../security/redaction.js';
 import { isListedServerAlive } from '../sessions/activity.js';
 import { getTurnMapping, sessionHistory } from '../sessions/history/reader.js';
 import { formatSessionHistoryText } from '../sessions/session-cli.js';
 import { canonicalPath, isSameOrInside } from '../workspace/identity.js';
 import { buildSnapshot, panelText, type PanelScope } from './snapshot.js';
 import { createDataSource, type PanelDataSource } from './source.js';
+import { plainText } from './text.js';
 
 /** Events of one page of a history. */
 const HISTORY_PAGE = 50;
@@ -118,7 +119,7 @@ export function createPanelReader({ dataDirs, root, all, cwd, now = Date.now }: 
         const page = await sessionHistory(record.sessionHandle, record.workspace, cursor, HISTORY_PAGE, { from: 'end' }, store.history);
         const turns = await getTurnMapping(record.sessionHandle, record.workspace, store.history);
         const text = formatSessionHistoryText(panelText(record.sessionHandle), { events: page.events }, turns);
-        return { lines: stripTerminalSequences(redactPublicContent(text)).split(/\r?\n/), olderCursor: page.nextCursor };
+        return { lines: redactPublicContent(plainText(text)).split(/\r?\n/), olderCursor: page.nextCursor };
       }
       return { lines: ['No history of this entry can be read.'], olderCursor: null };
     },

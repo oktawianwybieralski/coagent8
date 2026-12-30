@@ -13,6 +13,7 @@ const { createPanelReader } = require('../../src/panel/reader.ts');
 const { DATABASE_FILE } = require('../../src/storage/database.ts');
 const { BRAND } = require('../../src/brand.ts');
 const { initialState, panelRows, render, renderPlain } = require('../../src/panel/view.ts');
+const { stripTerminalSequences } = require('../../src/security/redaction.ts');
 const { storeRecord } = require('../helpers/records.cjs');
 const { deadPid } = require('../helpers/dead-pid.cjs');
 const {
@@ -266,6 +267,38 @@ test('stored texts are redacted and lose terminal sequences', async t => {
   assert.equal(entry.backend, 'codex');
   assert.equal(entry.model, 'red sk-***[REDACTED]***');
   assert.doesNotMatch(JSON.stringify(entry), /\\u001b|\\u009b|abcdefghij/);
+});
+
+test('a credential split by a terminal sequence or control character is redacted, not joined again', async t => {
+  const { dataDir, workspace, writer, reader } = await setup(t);
+  writeActivity(dataDir);
+  // Built from parts, so that no scanner takes it for a real one.
+  const key = ['sk', 'a1B2c3D4e5'.repeat(3)].join('-');
+  // A color code, a control character without ESC, and the one-character forms of both.
+  const separators = ['\x1b[31m', '\x00', '\x7f', '\u009b0m', '\u0085', '\u009b\x00m'];
+  const split = separator => `${key.slice(0, 12)}${separator}${key.slice(12)}`;
+  const tasks = [];
+  for (const separator of separators) {
+    const text = split(separator);
+    const task = await writer.task(runningTask({ workspace, sessionHandle: sessionHandle(), model: text.replaceAll('\0', '\x08') }));
+    await writer.history(task.sessionHandle, workspace, [
+      { type: 'assistant_message', messageId: 'm', text: `The key is ${text}` },
+      // Long enough that the line of progress is cut inside the key.
+      { type: 'status', message: `${'word '.repeat(36)}${text}` },
+    ]);
+    tasks.push(task);
+  }
+
+  const snapshot = await reader.snapshot();
+  const lines = [...renderPlain(snapshot, 400), JSON.stringify(snapshot)];
+  for (const entry of entriesOf(snapshot)) lines.push(...(await reader.history(entry)).lines);
+  assert.equal(entriesOf(snapshot).length, tasks.length);
+  // The progress is that of the latest event.
+  for (const entry of entriesOf(snapshot)) assert.match(entry.progress, /^status: word /);
+  // As a terminal or a later strip would put the parts together.
+  const shown = stripTerminalSequences(lines.join('\n')).replace(/[\x80-\x9f]/g, '');
+  for (const part of [key.slice(3, 12), key.slice(12, 21)]) assert.ok(!shown.includes(part), `shows ${part}`);
+  assert.ok(shown.includes('sk-***[REDACTED]***'));
 });
 
 test('damaged records are left out and counted', async t => {

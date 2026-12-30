@@ -6,12 +6,12 @@
  */
 import { TASK_ROLES } from '../contracts/execution.js';
 import { PANEL_SNAPSHOT_VERSION, type PanelEntry, type PanelRoot, type PanelSnapshot, type PanelWarning } from '../contracts/panel.js';
-import { redactDiagnostic } from '../security/redaction.js';
 import { rootGraceMinutes, rootNow, rootRunningMs } from '../sessions/roots.js';
 import type { RootRecord, RootTask } from '../sessions/root-record.js';
 import type { SessionRecord } from '../sessions/types.js';
 import { canonicalPath, isSameOrInside } from '../workspace/identity.js';
 import type { SourceRecords, StoredTask } from './source.js';
+import { redactedText } from './text.js';
 
 /** How long a finished entry is shown without `--all` (owner plan 2026-12-28, #243). */
 export const FINISHED_SHOWN_MS = 10 * 60 * 1000;
@@ -33,9 +33,9 @@ export interface SnapshotSource {
   isAlive(pid: number, identity: string | undefined): boolean;
 }
 
-/** A stored text as a view may show it: redacted, without terminal sequences, on one line. */
+/** A stored text as a view may show it: without terminal sequences, redacted, on one line. */
 export function panelText(value: string | null | undefined, maxBytes = 256): string {
-  return redactDiagnostic(value ?? '', maxBytes)
+  return redactedText(value ?? '', maxBytes)
     .replace(/[\s\x7f-\x9f]+/g, ' ')
     .trim();
 }

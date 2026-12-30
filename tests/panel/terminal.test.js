@@ -183,6 +183,23 @@ test('a page asked for a history that was closed since is not shown in the next 
   assert.equal(await run, 0);
 });
 
+test('an error text with a credential split by a color code is redacted on the screen and after the panel', async t => {
+  // Built from parts, so that no scanner takes it for a real one.
+  const key = ['sk', 'a1B2c3D4e5'.repeat(3)].join('-');
+  const failure = new Error(`no history of ${key.slice(0, 12)}\x1b[31m${key.slice(12)}`);
+  const h = harness(t, { history: async () => Promise.reject(failure) });
+  const run = h.start();
+  await h.shows('task_one');
+  h.input.write('\r');
+  await h.shows('no history of');
+  h.host.emit('uncaughtException', failure);
+  assert.equal(await run, 1);
+  for (const shown of [h.all(), h.errors.join('')]) {
+    assert.ok(!shown.includes(key.slice(12, 21)), shown);
+    assert.match(shown, /sk-\*\*\*\[REDACTED\]/);
+  }
+});
+
 for (const [name, close] of [
   ['input', h => h.input.destroy()],
   ['output', h => h.output.emit('close')],
