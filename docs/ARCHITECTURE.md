@@ -414,6 +414,17 @@ counts stay, marked incomplete. A successful `result` without `usage` leaves the
 incomplete sum. agy's input and total leave out `cache_read_tokens`, so both get them
 added, as input counts cached tokens for every backend.
 
+Usage during a turn (#203), from native turns of several steps:
+
+| Backend | Reported during the turn | Complete |
+| --- | --- | --- |
+| Claude Code 2.1.357, 2026-12-23 | For each model call: input at `message_start`, output at `message_delta` | Main conversation only; a small internal call and an interrupted call are missing |
+| agy 1.6.3, 2026-12-23 | For each model call, in `step_update` | No: subagents are missing (#200) |
+| Codex 0.180.0, 2026-12-30 | `thread/tokenUsage/updated` after each response and its tool calls; the four `last` counts added up to the final `total`, and `turn/completed` carried no usage | The watched thread only |
+
+CoAgent8 does not limit what a turn spends. These counts arrive after a model call, so a limit could only
+interrupt a turn once a call has passed it (#400).
+
 - Only an exact match from a list younger than seven days meets a limit. Unknown,
   approximate (including context variants such as [1m]) and stale prices never do;
   several exact entries count at their highest price. A constrained call reads a
