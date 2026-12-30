@@ -294,9 +294,14 @@ test('F09/F10/F11: unique claim ownership, async contention, stale claimant reco
       return new Promise(done => (release = done));
     });
   });
-  const contender = withFileLock(lock, async () => {
-    entered = true;
-  });
+  // Longer than a stall of the machine, so that the limit does not end the wait before the release.
+  const contender = withFileLock(
+    lock,
+    async () => {
+      entered = true;
+    },
+    60_000,
+  );
   // Only this timer frees the lock: a contender that blocked the event loop would wait until its own limit and fail.
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(entered, false);
