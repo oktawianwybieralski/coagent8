@@ -3179,8 +3179,8 @@ the reviewer is at least as strong as the author (arXiv 2607.21656), and the str
 the one with the higher list price for output tokens. Among the allowed and installed backends, never
 the writer's, the loop takes the first group that yields one: a model priced at least as high as the
 worker's (equal counts), then one of unknown strength, then a weaker one; within each, the client's
-own CLI comes after the others (#142). Inside a group the configured default, else the most headroom,
-chooses. The model compared is the one the review turn runs without a named one. An approximate or
+own CLI comes after the others (#142). Inside a group the configured default comes
+first, then the backend with the most headroom; one whose quota is known to be used up is passed over. The model compared is the one the review turn runs without a named one. An approximate or
 stale price counts, since it only orders reviewers and approves nothing. A price list or model that
 cannot be read makes the strength unknown and does not fail the review; an unknown price of the
 worker's model makes every candidate unknown. The order does not look at approval. A reviewer refused

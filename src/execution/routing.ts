@@ -132,7 +132,6 @@ export async function resolveBackend(requested?: string | null, options: Resolve
     if (!pool.length) throw new ToolError(rejected[0]!.code, installed.map((id, index) => `${id}: ${rejected[index]!.message}`).join(' '));
   }
   async function chooseFrom(group: readonly ProviderId[]): Promise<ResolvedBackend> {
-    if (preferred && group.includes(preferred)) return selected(preferred);
     // Also for a group of one: headroom is what tells a backend whose quota is used up.
     if (target === 'smart_quota' || pool.length > 1) {
       // Without a configured default, auto chooses like smart_quota: another CLI than the caller's, most headroom first.
@@ -143,9 +142,13 @@ export async function resolveBackend(requested?: string | null, options: Resolve
     }
     return selected(group[0]);
   }
-  if (!options.order) return chooseFrom(pool);
+  if (!options.order) return preferred && pool.includes(preferred) ? selected(preferred) : chooseFrom(pool);
+  // The default leads its group as one of its own, so that a used up quota passes it over too.
+  const groups = (await options.order(pool, probes)).flatMap(group =>
+    preferred && group.includes(preferred) ? [[preferred], group.filter(id => id !== preferred)] : [group],
+  );
   let failure: unknown;
-  for (const group of await options.order(pool, probes)) {
+  for (const group of groups.filter(({ length }) => length)) {
     try {
       return await chooseFrom(group);
     } catch (err) {
