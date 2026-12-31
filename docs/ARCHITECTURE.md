@@ -1332,7 +1332,9 @@ anything.
 goes away. It holds the data directories with their warnings, the roots with their tasks as trees, the tasks without a
 readable root and the synchronous turns that run. An entry has its kind and id, data directory, session, role,
 backend, model, effort, state, workspace, times, last progress line, usage and estimated cost; `null` means the
-records do not say, shown as `unavailable`. A root has its running time, limit, grace, calls and the number of its running tasks, also of
+records do not say. On a terminal the list shows `-` for a missing effort, cost or elapsed time and, where it is wide enough for the
+model column, `unavailable` for a missing model; the details of the selected entry show `unavailable` for model,
+effort, usage, cost and progress. A root has its running time, limit, grace, calls and the number of its running tasks, also of
 those the view leaves out. Stored texts are
 redacted and lose terminal sequences before they enter the snapshot.
 
@@ -1352,8 +1354,8 @@ as `interrupted`, without storing that.
 (`turnRun`, bound to the turn's token), so that keeping them adds no wait before the start, and for a task into the
 task record (`turnEffort`). When a task ends, its record keeps the token
 counts and the list-price estimate with its source (`usage`, `cost`), computed as the result text computes it. They
-are those of the result the record holds: a result without them removes those of an earlier one. Records without
-these fields show `unavailable`.
+are those of the result the record holds: a result without them removes those of an earlier one. The panel
+shows the fields that a record lacks as said under "Snapshot".
 
 **A task's present turn.** A later turn can use another session (a loop review), which only the root records
 (`sessionHandles`). Of the task's session and those, the one that runs a turn of the task's server with a `turnRun`
@@ -1894,9 +1896,11 @@ Loaded lazily from `setup.cjs` (`src/integrations/setup-cli.ts`):
 ### Invocation examples
 
 ```bash
-# Display root help (TTY terminal)
-coagent8
+# Display root help
 coagent8 --help
+
+# Open the live panel (TTY terminal)
+coagent8
 
 # Query version
 coagent8 --version
@@ -2472,7 +2476,7 @@ Node (`spawn EPERM`, 2026-10-21) and ran PowerShell in ConstrainedLanguage mode 
 Without a sandbox neither applies.
 
 **Known limitations.** Claude's `Bash` and agy write wherever the user's account
-can. On Windows, `delegate` requires the job helper, so a cancelled or timed-out
+can. On Windows, `delegate`, like every role, requires the job helper, so a cancelled or timed-out
 worker's descendants end with it. Checks are
 reported by the worker, not observed by the server (`COAGENT-004b`).
 
@@ -2913,8 +2917,10 @@ consult, review and delegate require the helper and start the processes of a tur
 Without it they fail with `SANDBOX_UNAVAILABLE`, also when it disappears before a later launch or
 backend read of the call: every launch repeats the check (`withRequiredJobHelper`), and a backend read that had a launch
 refused, or ends without the helper, fails in place of being remembered. `doctor` reports it (`windowsJobHelper`).
-One function words every such message (`jobHelperProblem`): an antivirus program may have removed
-or blocked the file, and the way to get it back, which depends on where the bundle that lacks it lies.
+One function words the message about a missing or changed helper (`jobHelperProblem`): an antivirus program may have
+removed or blocked the file, and the way to get it back, which depends on where the bundle that lacks it lies. Making a
+runtime copy has a check of its own: when the helper there does not equal the one beside its source after the copy,
+`setup` and `repair` fail with `Owned Windows job helper verification failed.`
 `setup` and `repair` judge the helper beside the runtime copy they selected, not the one beside
 their own package, and by the digest that copy's bundle carries: a kept copy can be another build,
 and the VS Code extension's own code embeds no digest. For a pinned copy the

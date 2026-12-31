@@ -4,9 +4,8 @@
  *
  * @packageDocumentation
  */
-import os from 'node:os';
 import path from 'node:path';
-import { getDataDir } from '../paths.js';
+import { getDataDir, readDataDirArgument } from '../paths.js';
 import { redactDiagnostic } from '../security/redaction.js';
 import { cancelInDataDir } from './cancellation.js';
 import { isRootHandle, isTaskHandle } from './identity.js';
@@ -19,16 +18,17 @@ function parseArguments(args: string[]): { handle: string; dataDir: string; json
   let dataDir: string | undefined;
   let json = false;
   for (let i = 0; i < args.length; i++) {
-    const [flag, inline] = args[i]!.split(/=(.*)/s, 2) as [string, string | undefined];
-    if (flag === '--json' && inline === undefined) json = true;
-    else if (flag === '--data-dir') {
-      dataDir = inline ?? args[++i];
-      if (!dataDir || (inline === undefined && dataDir.startsWith('--'))) return "Missing value for argument '--data-dir'.";
+    const given = readDataDirArgument(args, i);
+    if (args[i] === '--json') json = true;
+    else if (given) {
+      if (!given.value) return "Missing value for argument '--data-dir'.";
+      dataDir = given.value;
+      i = given.end;
     } else if (handle === undefined && (isTaskHandle(args[i]!) || isRootHandle(args[i]!))) handle = args[i];
     else return `Unknown argument '${redactDiagnostic(args[i], 64)}'.`;
   }
   if (!handle) return 'Missing task or root handle.';
-  return { handle, dataDir: dataDir ? path.resolve(dataDir.replace(/^~(?=$|[\\/])/, () => os.homedir())) : getDataDir(), json };
+  return { handle, dataDir: dataDir ? path.resolve(dataDir) : getDataDir(), json };
 }
 
 /**
