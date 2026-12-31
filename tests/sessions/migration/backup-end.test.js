@@ -9,6 +9,7 @@ const { removeEndedBackups } = require('../../../src/sessions/migration/backups.
 const { BACKUP_DAYS } = require('../../../src/sessions/migration/fence.ts');
 const { underDataLock } = require('../../../src/sessions/migration/locks.ts');
 const { previewMigration } = require('../../../src/sessions/migration/preview.ts');
+const { closeState, stopOpening } = require('../../../src/sessions/state.ts');
 const { DATABASE_FILE } = require('../../../src/storage/database.ts');
 const { useState } = require('../../helpers/current-state.cjs');
 const { interceptOperations, refusalOf } = require('../../helpers/disk-operations.cjs');
@@ -31,8 +32,10 @@ const {
 // The real path: on macOS the temporary folder is behind a link.
 const tempDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-backup-end-')));
 const environment = { ...process.env };
-test.after(() => {
-  require('../../../src/sessions/state.ts').closeState();
+test.after(async () => {
+  // A removal that still runs keeps its lock file open, and Windows does not delete an open file.
+  await stopOpening();
+  closeState();
   for (const name of ['coagent8_DIR']) {
     if (environment[name] === undefined) delete process.env[name];
     else process.env[name] = environment[name];
