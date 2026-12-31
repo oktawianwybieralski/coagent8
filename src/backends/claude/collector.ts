@@ -316,13 +316,6 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
     if (servers.length > 1 || servers.some(server => record(server)?.name !== CONTEXT7.server))
       fail('SANDBOX_UNAVAILABLE', 'Claude Code reported an MCP server other than the one CoAgent8 configured.');
     if (event.permissionMode !== 'dontAsk') fail('SANDBOX_UNAVAILABLE', 'Claude Code did not start in dontAsk permission mode.');
-    if (sessionId !== null) return;
-    sessionId = options.expectedSessionId.toLowerCase();
-    if (options.context7Tools && !options.context7Tools.every(tool => reported.includes(tool))) {
-      const status = record(servers[0])?.status;
-      const state = servers.length === 0 ? 'not listed' : typeof status === 'string' ? status.slice(0, 32) : 'unknown';
-      warnOnce('context7', context7NotReady(`status: ${state}`));
-    }
     const extra = reported.filter(isExtra);
     if (extra.length) {
       // The names come from a third party, so only plain short ones are repeated, and few of them.
@@ -332,6 +325,13 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
         'context7-tools',
         `Context7 offers further tools that are not permitted in this turn${shown}; Claude Code denies calls to them.`,
       );
+    }
+    if (sessionId !== null) return;
+    sessionId = options.expectedSessionId.toLowerCase();
+    if (options.context7Tools && !options.context7Tools.every(tool => reported.includes(tool))) {
+      const status = record(servers[0])?.status;
+      const state = servers.length === 0 ? 'not listed' : typeof status === 'string' ? status.slice(0, 32) : 'unknown';
+      warnOnce('context7', context7NotReady(`status: ${state}`));
     }
     // The CLI resolves aliases such as `opus`; report the model that actually answers.
     if (isValidModelIdentifier(event.model)) model = event.model;
