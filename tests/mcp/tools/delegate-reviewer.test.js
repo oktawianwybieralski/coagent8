@@ -271,6 +271,12 @@ test('the configured default leads its group unless its quota is used up', async
       assert.equal((await choose([['agy', 'claude']])).id, 'agy', 'the rest of its group comes next');
       assert.equal((await choose([['claude'], ['agy']])).id, 'agy', 'then the next group');
       await assert.rejects(choose([['claude']]), { code: 'RATE_LIMITED' });
+      // Also when nothing but it may be chosen, with a default and without one.
+      for (const defaultBackend of ['claude', undefined]) {
+        const eligible = async id => (id === 'claude' ? undefined : new ToolError('CLI_NOT_FOUND', id));
+        const only = resolveBackend('auto', { config: { ...config, defaultBackend }, eligible, order: async pool => [pool] });
+        await assert.rejects(only, { code: 'RATE_LIMITED' }, String(defaultBackend));
+      }
     } finally {
       await endCooldown('claude');
     }
