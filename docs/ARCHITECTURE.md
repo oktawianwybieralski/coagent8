@@ -3174,24 +3174,6 @@ cancelled or timed out. Each later turn has its own limit of 4 hours within what
 budget, and a check has 15 minutes. A pause that waits for the user is not built: `needs_input` ends the
 task, and the caller continues with the session handle.
 
-<a id="loop-reviewer"></a>**Reviewer of the loop (#325, owner decision 2026-12-30).** Cross-provider review helps only when
-the reviewer is at least as strong as the author (arXiv 2607.21656), and the stronger of two models is
-the one with the higher list price for output tokens. Among the allowed and installed backends, never
-the writer's, the loop takes the first group that yields one: a model priced at least as high as the
-worker's (equal counts), then one of unknown strength, then a weaker one; within each, the client's
-own CLI comes after the others (#142). Inside a group the configured default comes
-first, then the backend with the most headroom; one whose quota is known to be used up is passed over. The model compared is the one the review turn runs without a named one. An approximate or
-stale price counts, since it only orders reviewers and approves nothing. A price list or model that
-cannot be read makes the strength unknown and does not fail the review; an unknown price of the
-worker's model makes every candidate unknown. The order does not look at approval. A reviewer refused
-with `POLICY_DENIED` before its turn, for a model that is denied or needs approval, or without a model it
-can run (`MODEL_UNAVAILABLE`), gives way to the next
-as one out of quota does, and the model never runs without the approval. One passed over for approval is
-not tried again in the task. When no backend can review and one needed approval, the loop ends with
-`needs_input` and the message of the first such reviewer. The result warns once when the reviewer that
-judged is weaker, or of unknown strength, and names both models; it then also names each model passed
-over for approval, with the list that permits it. A reviewer at least as strong brings no warning.
-
 <a id="earlier-turn-warnings"></a>**Warnings of earlier turns (#407).** A result that replaces an earlier turn's, after a fix round, the
 turn of a message or a continued review, keeps that turn's warnings after its own, each marked once with
 `Earlier turn: `, so none reads as current. A text the later turn reports itself stands once, unmarked;
@@ -3200,6 +3182,27 @@ warnings (five), the oldest first. The warning that a turn's process tree was no
 still current: it stays unmarked, once, and outside that cap. A turn refused before it starts, or a
 failed continuation, leaves the earlier result as it was. After a fix round or the turn or round
 of a message, the result of any role also keeps the denied access the earlier turns observed, equal denials once.
+
+### Loop reviewer
+
+Owner decision 2026-12-30 (#325). Cross-provider review helps only when the reviewer is at least as
+strong as the author (arXiv 2607.21656), and the stronger of two models is the one with the higher
+list price for output tokens. Among the allowed and installed backends, never the writer's, the loop
+takes the first group that yields one: a model priced at least as high as the worker's (equal
+counts), then one of unknown strength, then a weaker one; within each, the client's own CLI comes
+after the others (#142). Inside a group the configured default comes first, then the backend with
+the most headroom; one whose quota is known to be used up is passed over. The model compared is the
+one the review turn runs without a named one. An approximate or stale price counts, since it only
+orders reviewers and approves nothing. A price list or model that cannot be read makes the strength
+unknown and does not fail the review; an unknown price of the worker's model makes every candidate
+unknown. The order does not look at approval. A reviewer refused with `POLICY_DENIED` before its
+turn, for a model that is denied or needs approval, or without a model it can run
+(`MODEL_UNAVAILABLE`), gives way to the next as one out of quota does, and the model never runs
+without the approval. One passed over for approval is not tried again in the task. When no backend
+can review and one needed approval, the loop ends with `needs_input` and the message of the first
+such reviewer. The result warns once when the reviewer that judged is weaker, or of unknown
+strength, and names both models; it then also names each model passed over for approval, with the
+list that permits it. A reviewer at least as strong brings no warning.
 
 ## Owner decisions
 
