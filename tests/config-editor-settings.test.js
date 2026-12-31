@@ -68,8 +68,18 @@ test('explicit settings replace file values; approval rules come only from the f
   assert.ok(!Object.keys(EDITOR_SETTINGS).some(key => key.startsWith('approval.')), 'no approval setting is passed from VS Code');
 });
 
+test('a VS Code setting turns Context7 on or off over the file, and is named as its source (#227)', () => {
+  const { loadConfigSnapshot } = require('../src/config.ts');
+  const { config, provenance } = withSettings({ 'codex.context7': true, 'claude.context7': false }, loadConfigSnapshot);
+  assert.deepEqual(config.backends, { codex: { defaultModel: 'file-codex', context7: true }, claude: { context7: false } });
+  assert.equal(provenance.sources['backends.codex.context7'], 'editor');
+  assert.equal(provenance.sources['backends.claude.context7'], 'editor');
+});
+
 test('an invalid or unknown setting refuses execution and names the VS Code setting', () => {
   const cases = [
+    [{ 'codex.context7': 'yes' }, /coagent8\.codex\.context7/],
+    [{ 'agy.context7': true }, /unknown setting 'agy\.context7'/],
     [{ 'routing.allowedBackends': ['other'] }, /coagent8\.routing\.allowedBackends: Invalid entry/],
     [{ 'codex.defaultModel': '-bad model' }, /coagent8\.codex\.defaultModel/],
     [{ 'approval.allowModels': ['gpt-6-astra'] }, /unknown setting 'approval\.allowModels'/],

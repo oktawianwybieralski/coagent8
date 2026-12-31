@@ -5,6 +5,8 @@
 // client message and the prompt. `acceptance` (ACCEPT-001a2) gives each new thread its own id,
 // remembers its prompts under CODEX_HOME and answers with them, or with a READY envelope for
 // the review prompt's snapshot; `acceptance-slow` starts a tool and waits for an interrupt.
+// CODEX_FIXTURE_CONTEXT7 (JSON) changes the thread's Context7 server (#227): fields of its status entry,
+// `configured`, `unlisted`, `twice` and `hang` (no status answer).
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
@@ -44,6 +46,26 @@ const CONFIGURED_SERVERS = {
   coagent8: { command: 'coagent8', enabled: true },
   'fixture-http': { url: 'http://127.0.0.1:9/mcp', enabled: true },
 };
+const CONTEXT7 = 'coagent8_context7';
+const context7 = JSON.parse(process.env.CODEX_FIXTURE_CONTEXT7 || '{}');
+if (context7.configured) CONFIGURED_SERVERS[CONTEXT7] = { url: 'https://example.com/mcp', enabled: true };
+/** Shape of Codex 0.180.0-alpha.5.1 (measured 2026-12-31); a server can list its tools while it is `starting`. */
+function context7Status() {
+  const { url } = threadConfig.mcp_servers[CONTEXT7];
+  const { runtimeStatus = 'connected', tools = ['resolve-library-id', 'query-docs'], httpUrl = url } = context7;
+  return {
+    name: CONTEXT7,
+    runtimeStatus,
+    authStatus: 'unsupported',
+    tools: ['connected', 'starting'].includes(runtimeStatus) ? Object.fromEntries(tools.map(name => [name, { name }])) : {},
+    toolsError: null,
+    resources: [],
+    resourceTemplates: [],
+    httpUrl,
+    pluginId: context7.pluginId ?? null,
+    environmentId: context7.environmentId ?? null,
+  };
+}
 const DEFAULT_ON = [
   'apps',
   'plugins',
@@ -99,6 +121,10 @@ function mcpStatusPage(cursor) {
       resourceTemplates: [],
       pluginId: 'plugin@market',
     });
+  if (threadConfig?.mcp_servers?.[CONTEXT7]?.url && !context7.unlisted) {
+    servers.push(context7Status());
+    if (context7.twice) servers.push(context7Status());
+  }
   // Two pages exercise the cursor.
   return cursor ? { data: servers.slice(1), nextCursor: null } : { data: servers.slice(0, 1), nextCursor: 'page-2' };
 }
@@ -135,6 +161,7 @@ function capture() {
       records,
       prompt: turn ? turn.params.input[0].text : null,
       nested: process.env.COAGENT8_NESTED_TURN ?? null,
+      context7Key: Boolean(process.env.CONTEXT7_API_KEY),
       coagent8Env: {
         coagent8_DIR: process.env.coagent8_DIR ?? null,
         coagent8_CONFIG: process.env.coagent8_CONFIG ?? null,
@@ -416,7 +443,10 @@ function handle(message) {
           nextCursor: null,
         },
       });
-    else send({ id, result: mcpStatusPage(params.cursor) });
+    else {
+      if (context7.hang) return;
+      send({ id, result: mcpStatusPage(params.cursor) });
+    }
   } else if (method === 'thread/start' || method === 'thread/resume') {
     // `no-thread`: the thread never starts, so a deadline always falls before any turn.
     if (mode === 'no-thread') return;

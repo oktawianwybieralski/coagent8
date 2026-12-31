@@ -6,6 +6,7 @@ import { ToolError, validEventIdentifier, type AdapterEvent, type ExecutionError
 import type { TerminalExecutionResult } from '../types.js';
 import { classifyClaudeFailure, type ClaudeFailureEvidence } from './errors.js';
 import type { ClaudeMessageEvents } from './steering.js';
+import { CONTEXT7, context7NotReady } from '../context7.js';
 import { failedResultUsage, reportedUsage, sumUsage } from '../token-usage.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 
@@ -56,11 +57,20 @@ export const PARTIAL_PROGRESS_NOTICE = '[Partial progress: the turn ended before
 /** Marks unclassified pre-result text on `--resume` that may belong to an earlier task's notification. */
 export const PARTIAL_PROGRESS_UNCERTAIN_NOTICE = '[Partial progress; it may include a background-task notification from an earlier turn.]';
 
+/** How Claude Code names the tools of the {@link CONTEXT7} server (`mcp__<server>__<tool>`). */
+export const CLAUDE_CONTEXT7_PREFIX = `mcp__${CONTEXT7.server}__`;
+
 export interface ClaudeStreamCollectorOptions {
   /** Session ID passed as `--session-id` or `--resume`; `system/init` must report the same ID. */
   expectedSessionId: string;
-  /** Built-in tools the run may expose; `system/init` must not report any other tool. */
+  /** Tools the run permits; `system/init` must not report any other, except as `context7Tools` says. */
   allowedTools: readonly string[];
+  /**
+   * The tools of the {@link CONTEXT7} server, when the run was given it: `system/init` may then report that
+   * one server, and a run without these tools warns once. Another tool of that server only warns: it has no
+   * allow rule, and `dontAsk` denies such a call, also of a tool marked read-only (run on 2.1.358, 2026-12-31).
+   */
+  context7Tools?: readonly string[];
   /** Whether the CLI runs `--resume`, so pre-answer notification turns must be buffered until `result`. */
   resumed?: boolean;
   onEvent?: (event: AdapterEvent) => void;
@@ -162,7 +172,7 @@ function failureReason(content: unknown): string | undefined {
  * @param options - Expected session, turn tools, callback and public-output budgets.
  * @returns A line collector whose snapshot is used directly by the production adapter.
  * @throws `SANDBOX_UNAVAILABLE` when `system/init` reports a tool, MCP server or
- * permission mode other than requested; `PROTOCOL_ERROR` on malformed
+ * permission mode other than requested (for `context7Tools` some differences only warn); `PROTOCOL_ERROR` on malformed
  * known events, a mismatched session ID or a second result without `origin` that lists no unanswered added message.
  * @remarks
  * Thinking blocks, tool inputs and tool results are discarded. Unknown event
@@ -296,14 +306,33 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
     }
     const reported = event.tools,
       servers = event.mcp_servers;
-    if (!Array.isArray(reported) || !reported.every(tool => typeof tool === 'string' && allowed.has(tool))) {
+    const isExtra = (tool: string) => Boolean(options.context7Tools) && tool.startsWith(CLAUDE_CONTEXT7_PREFIX) && !allowed.has(tool);
+    if (!Array.isArray(reported) || !reported.every(tool => typeof tool === 'string' && (allowed.has(tool) || isExtra(tool)))) {
       fail('SANDBOX_UNAVAILABLE', 'Claude Code exposed tools outside the requested profile.');
     }
-    if (!Array.isArray(servers) || servers.length > 0)
+    if (!Array.isArray(servers)) fail('SANDBOX_UNAVAILABLE', 'Claude Code did not report its MCP servers.');
+    if (!options.context7Tools && servers.length > 0)
       fail('SANDBOX_UNAVAILABLE', 'Claude Code connected MCP servers despite the empty strict MCP configuration.');
+    if (servers.length > 1 || servers.some(server => record(server)?.name !== CONTEXT7.server))
+      fail('SANDBOX_UNAVAILABLE', 'Claude Code reported an MCP server other than the one CoAgent8 configured.');
     if (event.permissionMode !== 'dontAsk') fail('SANDBOX_UNAVAILABLE', 'Claude Code did not start in dontAsk permission mode.');
+    const extra = reported.filter(isExtra);
+    if (extra.length) {
+      // The names come from a third party, so only plain short ones are repeated, and few of them.
+      const names = extra.map(tool => tool.slice(CLAUDE_CONTEXT7_PREFIX.length)).filter(name => /^[A-Za-z0-9_.-]{1,64}$/.test(name));
+      const shown = names.length ? ` (${names.slice(0, 3).join(', ')}${names.length > 3 ? ', ...' : ''})` : '';
+      warnOnce(
+        'context7-tools',
+        `Context7 offers further tools that are not permitted in this turn${shown}; Claude Code denies calls to them.`,
+      );
+    }
     if (sessionId !== null) return;
     sessionId = options.expectedSessionId.toLowerCase();
+    const status = record(servers[0])?.status;
+    if (options.context7Tools && !(status === 'connected' && options.context7Tools.every(tool => reported.includes(tool)))) {
+      const state = servers.length === 0 ? 'not listed' : typeof status === 'string' ? status.slice(0, 32) : 'unknown';
+      warnOnce('context7', context7NotReady(`status: ${state}`));
+    }
     // The CLI resolves aliases such as `opus`; report the model that actually answers.
     if (isValidModelIdentifier(event.model)) model = event.model;
     emit({ type: 'status', message: 'Initializing Claude Code session...' });

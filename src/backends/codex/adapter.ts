@@ -22,6 +22,7 @@ import { readBoundedFileSync } from '../../storage/read.js';
 import { turnEnvironment } from '../../execution/nested-turn.js';
 import { configuredBackendCommand } from '../executable.js';
 import { probeVersion } from '../probe.js';
+import { withContext7Note } from '../context7.js';
 
 export const id = 'codex';
 export const name = 'OpenAI Codex CLI';
@@ -181,8 +182,10 @@ async function runCodexTurn(prompt: string, options: ExecutionOptions, launch: L
   if (requestedThread && (!validEventIdentifier(requestedThread) || requestedThread.startsWith('-')))
     return rejected('SESSION_INVALID', 'Invalid native Codex session ID.');
   const turnPrompt = prompt;
+  // The session adds the note on Context7 later, so it counts whenever Context7 is on.
+  const longestInput = options.context7 ? withContext7Note(turnPrompt) : turnPrompt;
   // UTF-16 length first: it is never below the character count, so a usual prompt skips the count.
-  const promptChars = turnPrompt.length > CODEX_MAX_INPUT_CHARS ? [...turnPrompt].length : 0;
+  const promptChars = longestInput.length > CODEX_MAX_INPUT_CHARS ? [...longestInput].length : 0;
   if (promptChars > CODEX_MAX_INPUT_CHARS) {
     return rejected(
       'INPUT_LIMIT',
@@ -204,6 +207,7 @@ async function runCodexTurn(prompt: string, options: ExecutionOptions, launch: L
     model,
     effort,
     cwd: path.resolve(options.cwd || process.cwd()),
+    context7: options.context7,
     onEvent: options.onEvent,
     onSteerable: options.onSteerable,
   });

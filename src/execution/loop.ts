@@ -3,14 +3,15 @@
  * review, and bounded fix rounds in the worker's session, with the writer held throughout.
  *
  * @remarks
- * Later turns get no consent form, because the call that could ask has ended: a model that needs
- * approval ends the loop with `needs_input`, and the change stays for the caller. Every round starts
+ * Later turns get no consent form, because the call that could ask has ended: a fix turn whose model
+ * needs approval ends the loop with `needs_input`, and the change stays for the caller, while such a
+ * reviewer is passed over as long as another remains. Every round starts
  * the checks again, and the review once they pass, because a later change invalidates earlier
  * evidence. Findings are returned to the worker as leads; nothing here merges or commits.
  *
  * @packageDocumentation
  */
-import { errorCodeOf, terminalStatusOf } from '../contracts/index.js';
+import { ApprovalRequiredError, errorCodeOf, terminalStatusOf } from '../contracts/index.js';
 import type { CheckResult, LoopReport, TaskExecutionResult } from '../contracts/execution.js';
 import { MAX_PASSED_ON_BYTES, reportsBlocker } from '../review/index.js';
 import { redactDiagnostic } from '../security/redaction.js';
@@ -41,41 +42,48 @@ export interface LoopSteps {
 
 /**
  * Runs a review on a backend that did not write the change, moving on from one that is out of
- * quota or ended without a review for a reason of its own (`RATE_LIMITED`, `POLICY_DENIED`, `SANDBOX_UNAVAILABLE`).
- * @param pick - The next backend outside `excluded`; throws when none remains.
+ * quota or ended without a review for a reason of its own (`RATE_LIMITED`, `POLICY_DENIED`, `SANDBOX_UNAVAILABLE`),
+ * a refusal or a missing model (`MODEL_UNAVAILABLE`) thrown before its turn included.
+ * @param pick - The preferred backend outside `excluded`; throws when none remains.
  * @param run - One review on that backend.
- * @returns The first result without a `RATE_LIMITED`, `POLICY_DENIED` or `SANDBOX_UNAVAILABLE` error,
- * or the last result with one when no backend remains.
+ * @param needsApproval - The refusals of models that need the user's approval, by backend, the
+ * preferred first. Those backends are not tried, and new refusals are added: a caller that keeps the
+ * map for a later review does not try them again (#325).
+ * @returns The first result without one of those errors, or the last result with one when no backend remains.
+ * @throws When no backend remains: the first refusal in `needsApproval`, which the user can act on;
+ * without one and without a result, the first error thrown before a turn.
  */
 export async function reviewOnAnotherBackend(
   writer: string | null,
   pick: (excluded: ReadonlySet<string>) => Promise<string>,
   run: (backend: string) => Promise<TaskExecutionResult>,
-  /** Also avoided, unless no other backend remains: the client's own CLI (#142). */
-  caller: string | null = null,
+  needsApproval: Map<string, ApprovalRequiredError> = new Map(),
 ): Promise<TaskExecutionResult> {
-  const excluded = new Set(writer ? [writer] : []);
-  let pickCaller = !caller || caller === writer;
-  if (!pickCaller) excluded.add(caller!);
+  const excluded = new Set([...(writer ? [writer] : []), ...needsApproval.keys()]);
   let limited: TaskExecutionResult | undefined;
+  let refused: unknown;
   for (;;) {
     let backend: string;
     try {
       backend = await pick(excluded);
     } catch (err) {
-      const stopped = terminalStatusOf(errorCodeOf(err)) !== 'failed';
-      if (!stopped && !pickCaller) {
-        pickCaller = true;
-        excluded.delete(caller!);
-        continue;
-      }
-      if (limited && !stopped) return limited;
-      throw err;
+      if (terminalStatusOf(errorCodeOf(err)) !== 'failed') throw err;
+      const [approval] = needsApproval.values();
+      if (approval) throw approval;
+      if (limited) return limited;
+      throw refused ?? err;
     }
-    const reviewed = await run(backend);
-    const code = reviewed.result.error?.code;
-    if (code !== 'RATE_LIMITED' && code !== 'POLICY_DENIED' && code !== 'SANDBOX_UNAVAILABLE') return reviewed;
-    limited = reviewed;
+    try {
+      const reviewed = await run(backend);
+      const code = reviewed.result.error?.code;
+      if (code !== 'RATE_LIMITED' && code !== 'POLICY_DENIED' && code !== 'SANDBOX_UNAVAILABLE') return reviewed;
+      limited = reviewed;
+    } catch (err) {
+      const code = errorCodeOf(err);
+      if (code !== 'POLICY_DENIED' && code !== 'MODEL_UNAVAILABLE') throw err;
+      if (err instanceof ApprovalRequiredError) needsApproval.set(backend, err);
+      else refused ??= err;
+    }
     excluded.add(backend);
   }
 }

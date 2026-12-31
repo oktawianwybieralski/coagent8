@@ -1,7 +1,8 @@
 /**
  * Approximate public API prices of models (`EXEC-001`, owner decision of 2026-10-07). They
  * decide whether to ask the user before a model runs and whether a model meets a user's price
- * limit (`AX-002`); never billing, a request's cost or a model's safety.
+ * limit (`AX-002`), and order the reviewers of a change by strength (#325); never billing, a
+ * request's cost or a model's safety.
  *
  * @remarks
  * The list comes from `coagent8_PRICES_URL` (an http(s) URL, or a local file for a mirror or

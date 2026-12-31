@@ -4,6 +4,7 @@
  *
  * @packageDocumentation
  */
+import { TOKEN_COUNTS } from '../contracts/conversation.js';
 import { TASK_ROLES } from '../contracts/execution.js';
 import { PANEL_SNAPSHOT_VERSION, type PanelEntry, type PanelRoot, type PanelSnapshot, type PanelWarning } from '../contracts/panel.js';
 import { redactDiagnostic } from '../security/redaction.js';
@@ -14,7 +15,7 @@ import { canonicalPath, isSameOrInside } from '../workspace/identity.js';
 import type { SourceRecords, StoredTask } from './source.js';
 
 /** How long a finished entry is shown without `--all` (owner plan 2026-12-28, #243). */
-export const FINISHED_SHOWN_MS = 10 * 60 * 1000;
+const FINISHED_SHOWN_MS = 10 * 60 * 1000;
 
 /** What a snapshot is limited to. */
 export interface PanelScope {
@@ -48,17 +49,6 @@ const isoOf = (time: number | null) => (time === null ? null : new Date(time).to
 
 const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined);
 
-/** Named, so that no other key of a stored record reaches a view. */
-const USAGE_COUNTS = [
-  'inputTokens',
-  'cachedInputTokens',
-  'cacheWriteInputTokens',
-  'cacheWriteLongInputTokens',
-  'outputTokens',
-  'reasoningTokens',
-  'totalTokens',
-] as const;
-
 /** What the turn that runs stored of itself: the session's own model is that of an earlier one. */
 const turnRunOf = (session: SessionRecord) => (session.turnRun?.turnToken === session.turnToken ? session.turnRun : undefined);
 
@@ -84,7 +74,8 @@ function presentTurn(task: StoredTask['task'], inRoot: RootTask | undefined, ses
 /** The stored counts that are numbers, or null without any. */
 function usageOf(usage: DelegationUsage): PanelEntry['usage'] {
   if (!usage) return null;
-  const counts = USAGE_COUNTS.flatMap(key => (count(usage[key]) === undefined ? [] : [[key, usage[key]] as const]));
+  // By name, so that no other key of a stored record reaches a view.
+  const counts = TOKEN_COUNTS.flatMap(key => (count(usage[key]) === undefined ? [] : [[key, usage[key]] as const]));
   if (!counts.length) return null;
   return { ...Object.fromEntries(counts), source: 'provider', ...(usage.incomplete ? { incomplete: true as const } : {}) };
 }
@@ -119,7 +110,7 @@ function taskEntry(
 ): Built {
   const { task, handle, writtenAt } = stored;
   const state = task.state === 'running' && !source.isAlive(task.serverPid, task.serverIdentity) ? 'interrupted' : task.state;
-  const started = timeOf(task.startedAt);
+  const started = Date.parse(task.startedAt);
   // A server that died stored no end: the last time it was seen is the nearest to it.
   const ended = state === 'running' ? null : (timeOf(task.finishedAt) ?? timeOf(inRoot?.endedAt ?? inRoot?.seenAt) ?? writtenAt ?? started);
   const present = state === 'running' ? presentTurn(task, inRoot, sessions) : undefined;
@@ -140,7 +131,7 @@ function taskEntry(
       workspace: panelText(task.workspace, 1024),
       startedAt: isoOf(started),
       finishedAt: isoOf(ended),
-      elapsedMs: started === null ? null : Math.max(0, (ended ?? now) - started),
+      elapsedMs: Math.max(0, (ended ?? now) - started),
       progress:
         state === 'running' ? optionalText(source.records.progress.get(present?.session.sessionHandle ?? task.sessionHandle)) : null,
       usage: usageOf(task.usage),
@@ -152,7 +143,7 @@ function taskEntry(
     shown:
       (scope.all || state === 'running' || (ended !== null && now - ended <= FINISHED_SHOWN_MS)) &&
       inWorkspace(task.workspace, scope.workspace),
-    started: started ?? 0,
+    started,
   };
 }
 

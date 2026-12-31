@@ -231,7 +231,7 @@ existing config blocks execution with POLICY_DENIED. Discovery remains available
 
 Core fields are schemaVersion: 1, defaultBackend, routing.strategy
 (fixed or smart_quota), routing.allowedBackends (codex/claude/agy), per-backend
-defaultModel/defaultEffort/executable, governance and answerLanguage. The pre-release gemini backend alias and
+defaultModel/defaultEffort/executable, context7 for codex and claude (#227), governance and answerLanguage. The pre-release gemini backend alias and
 GEMINI_PATH were removed by owner decision; agy/AGY_PATH are current.
 
 `answerLanguage` (owner decision 2026-11-01, default English, `null` for no instruction) goes
@@ -461,7 +461,7 @@ is the single owner for doctor, execution and the planned CLI models command.
 doctor defaults to scope models: the model view from cached probes, catalogs and
 prices (runModelReport). It reads no quota, records nothing and refreshes only an
 expired cache. scope health runs runDoctor: it states per backend whether a turn has web search,
-network and MCP servers (for Codex it reads `web_search` from app-server `config/read` in its own
+network, Context7 (with it, whether `CONTEXT7_API_KEY` is set in this process, yes or no) and MCP servers (for Codex it reads `web_search` from app-server `config/read` in its own
 directory and keeps nothing else of the answer; the read has its own limit of at most 10 s, and one
 that fails or runs out of it is reported as unknown), forces backend/catalog refresh,
 reads quota, records an absent default and reads a day-old price list again. Where `migration.json`
@@ -1332,7 +1332,9 @@ anything.
 goes away. It holds the data directories with their warnings, the roots with their tasks as trees, the tasks without a
 readable root and the synchronous turns that run. An entry has its kind and id, data directory, session, role,
 backend, model, effort, state, workspace, times, last progress line, usage and estimated cost; `null` means the
-records do not say, shown as `unavailable`. A root has its running time, limit, grace, calls and the number of its running tasks, also of
+records do not say. On a terminal the list shows `-` for a missing effort, cost or elapsed time and, where it is wide enough for the
+model column, `unavailable` for a missing model; the details of the selected entry show `unavailable` for model,
+effort, usage, cost and progress. A root has its running time, limit, grace, calls and the number of its running tasks, also of
 those the view leaves out. Stored texts are
 redacted and lose terminal sequences before they enter the snapshot.
 
@@ -1352,8 +1354,8 @@ as `interrupted`, without storing that.
 (`turnRun`, bound to the turn's token), so that keeping them adds no wait before the start, and for a task into the
 task record (`turnEffort`). When a task ends, its record keeps the token
 counts and the list-price estimate with its source (`usage`, `cost`), computed as the result text computes it. They
-are those of the result the record holds: a result without them removes those of an earlier one. Records without
-these fields show `unavailable`.
+are those of the result the record holds: a result without them removes those of an earlier one. The panel
+shows the fields that a record lacks as said under "Snapshot".
 
 **A task's present turn.** A later turn can use another session (a loop review), which only the root records
 (`sessionHandles`). Of the task's session and those, the one that runs a turn of the task's server with a `turnRun`
@@ -1453,9 +1455,42 @@ commentary without carrying discarded commentary truncation into the final resul
 
 | Backend | Turn execution (#211) |
 | --- | --- |
-| Codex | app-server danger-full-access/never; disable tool features (`hooks` included), read effective config, disable each inherited MCP server per thread, verify dangerFullAccess/never, features off and every MCP server disabled before turn/start. Empty MCP tables alone do not isolate. When a project profile applies (#335), non-empty instructions go before the task text on a fresh thread or when missing, changed or cleared (`projectInstructionsHash`) because `codex-cli 0.180.0-alpha.5` let `thread/start` developer instructions outrank a later replacement (probe of 2026-12-23); hooks stay off. |
-| Claude | restricted Read/Glob/Grep/Edit/Write/Bash/WebFetch/WebSearch with an allow rule each, dontAsk, no permission prompts, hooks disabled by default (`{"disableAllHooks":true}`), strict empty MCP config, `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` (with `BASH_DEFAULT_TIMEOUT_MS=600000` and `BASH_MAX_TIMEOUT_MS` bounded to the turn's remaining time, at least 600 s), and an appended system prompt instructing the model not to detach processes or leave commands, servers or watchers running (#245); when a project profile applies (#335), every turn with non-empty instructions, resumed ones included, passes them via `--append-system-prompt-file` together with `CLAUDE_TURN_SYSTEM_PROMPT` (avoiding the 32,767-char Windows command-line limit; no or empty instructions keep `--append-system-prompt`), since by the CLI reference a resumed conversation keeps its recorded system prompt until it is compacted and then takes the current launch's (on 2.1.357, 2026-12-23, instructions given only to the first turn were gone after `/compact`; #363); resumed turns also receive missing, changed or cleared instructions before the task text (`projectInstructionsHash`), and when `claude.settings` is configured, `--settings <file>` carries the allow rules plus the profile's validated `hooks` and `attribution` instead of `disableAllHooks` (verified on Claude Code 2.1.354 with `--restricted`, 2026-12-23; each launch writes its own artifact removed after the turn; without `claude.settings`, hooks stay off, and hooks inherit the turn environment including `COAGENT8_NESTED_TURN` and #248 disposable paths). Verify startup tools/no MCP/permission mode; stream-json, native resume and interrupt. Verified local /usage path requires 2.1.289+. The prompt turn's `result` (no `origin`) and every following successful `result` with `origin` (such as task-notification turns in Claude Code 2.1.332) compose the delegated turn's answer in order, separated by blank lines, and per-result `usage` sums across every counted result (#245). A failing notification result keeps the delivered answer and warns with the task and error; an unexpected `origin.kind` warns once and behaves like a notification. A notification result arriving before the prompt turn's own result (an earlier turn's task on resume, #233) is skipped and named in a warning; a second result without `origin` fails with `PROTOCOL_ERROR` unless it lists an added message that had no `result` yet (#330). Waiting after the prompt result is bounded by the turn deadline, emitting a status naming any running tasks; on deadline or cancellation, teardown stops the owned process tree and returns the latest public text marked as partial progress (#231) together with any background tasks still running. |
+| Codex | app-server danger-full-access/never; disable tool features (`hooks` included), read effective config, disable each inherited MCP server per thread, verify dangerFullAccess/never, features off and every MCP server except Context7 (below) disabled before turn/start. Empty MCP tables alone do not isolate. When a project profile applies (#335), non-empty instructions go before the task text on a fresh thread or when missing, changed or cleared (`projectInstructionsHash`) because `codex-cli 0.180.0-alpha.5` let `thread/start` developer instructions outrank a later replacement (probe of 2026-12-23); hooks stay off. |
+| Claude | restricted Read/Glob/Grep/Edit/Write/Bash/WebFetch/WebSearch with an allow rule each, dontAsk, no permission prompts, hooks disabled by default (`{"disableAllHooks":true}`), strict MCP config, empty without Context7 (below), `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` (with `BASH_DEFAULT_TIMEOUT_MS=600000` and `BASH_MAX_TIMEOUT_MS` bounded to the turn's remaining time, at least 600 s), and an appended system prompt instructing the model not to detach processes or leave commands, servers or watchers running (#245); when a project profile applies (#335), every turn with non-empty instructions, resumed ones included, passes them via `--append-system-prompt-file` together with `CLAUDE_TURN_SYSTEM_PROMPT` (avoiding the 32,767-char Windows command-line limit; no or empty instructions keep `--append-system-prompt`), since by the CLI reference a resumed conversation keeps its recorded system prompt until it is compacted and then takes the current launch's (on 2.1.357, 2026-12-23, instructions given only to the first turn were gone after `/compact`; #363); resumed turns also receive missing, changed or cleared instructions before the task text (`projectInstructionsHash`), and when `claude.settings` is configured, `--settings <file>` carries the allow rules plus the profile's validated `hooks` and `attribution` instead of `disableAllHooks` (verified on Claude Code 2.1.354 with `--restricted`, 2026-12-23; each launch writes its own artifact removed after the turn; without `claude.settings`, hooks stay off, and hooks inherit the turn environment including `COAGENT8_NESTED_TURN` and #248 disposable paths). Verify startup tools/no MCP except Context7/permission mode; stream-json, native resume and interrupt. Verified local /usage path requires 2.1.289+. The prompt turn's `result` (no `origin`) and every following successful `result` with `origin` (such as task-notification turns in Claude Code 2.1.332) compose the delegated turn's answer in order, separated by blank lines, and per-result `usage` sums across every counted result (#245). A failing notification result keeps the delivered answer and warns with the task and error; an unexpected `origin.kind` warns once and behaves like a notification. A notification result arriving before the prompt turn's own result (an earlier turn's task on resume, #233) is skipped and named in a warning; a second result without `origin` fails with `PROTOCOL_ERROR` unless it lists an added message that had no `result` yet (#330). Waiting after the prompt result is bounded by the turn deadline, emitting a status naming any running tasks; on deadline or cancellation, teardown stops the owned process tree and returns the latest public text marked as partial progress (#231) together with any background tasks still running. |
 | agy | --dangerously-skip-permissions, explicit model, stream-json/stdin and conversation resume; when a project profile applies (#335), non-empty instructions are placed before the task text, clearly delimited, on a fresh thread or on continuation when missing, changed or cleared (`projectInstructionsHash`), and hooks do not run. The collector reads `permission_mode` from `init` (top-level or nested under `init`, short identifier only); when a reported mode is not `always-proceed`, a turn that ran to its end emits one warning, after its more specific ones, without failing and without repeating it on recovery, and stays silent when omitted (measured 2026-12-23 on agy 1.6.3 on Windows: `--dangerously-skip-permissions --output-format stream-json` reports `"permission_mode":"always-proceed"` in `init`, #327). The 1.6.3 changelog notes a fix for a startup race where `--dangerously-skip-permissions` could override already-loaded admin controls or a later admin policy refresh could clear `--sandbox`. Under that flag a `--settings` deny rule (`{"permissions":{"deny":["command(*)","write_file(*)"]}}`) and a `PreToolUse` deny hook still stop the tool, with `status: SUCCESS`, no `denied_actions` and empty stderr: only the tool step ends `ERROR`, with the reason in `step_update.tool_info.error.message` (measured 2026-12-23 on agy 1.6.3 on Windows). The collector counts such a step as a denied action under its tool name when the text is a measured one of the deny rule, the hook or the headless permission check; any other tool error is not a denial, and a headless check's step does not repeat the action `denied_actions` or stderr named. A denied subagent start carries no text (`step_type: subagent`, `ERROR`, empty `subagents`), so it is a warning about a failed start, not a denial. Auto mode is agy's default from 1.5.7 (changelog). From 1.6.0 the adapter also passes `--mode auto`, so a later change of the default does not change CoAgent8 turns; on macOS and Linux it takes precedence over a mode saved in the user's agy settings. Below 1.6.0, where a named mode could take effect in print mode before feature flags and admin controls had loaded (changelog), or when the version is unknown, it passes no `--mode`. The version is the one the backend probe already read (`ExecutionOptions.cliVersion`), so nothing extra is launched. Permissions stay with the skip flag: with `--mode auto` on 1.6.3 on Windows, `permission_mode` stayed `always-proceed`, deny rules applied and a command wrote outside the workspace (2026-12-23). A denial is warned about and named in the `POLICY_DENIED` error of an empty answer as `agy denied action X (a deny rule, a hook or a missing permission)`. The warning is marked `priority`, so it stays among the five adapter warnings a result carries even when the stream warned five times before it. Unknown events warn; malformed known events fail. Every launch disables its auto-updater to prevent focus-stealing windows. On Windows turns, recovery, resume and the profile check before them (mcp list, plugin list) get `USERPROFILE=<data directory>/agy-profile`, which only the turn path creates, with `AppData\Local` so that Windows PowerShell keeps its module cache out of the workspace (#346); setup's checks, the probe's `--version`, `agy models` and `/usage` load no turn tools and keep the user's own environment, and doctor never creates the profile (before the first turn it reports it as not created yet), and every agy launch of a turn (the recovery after an empty denial included) starts only after `agy mcp list` and `agy plugin list --json`, run there in the turn's directory, and the profile's plugin directory show no MCP server and no plugin, disabled ones included (agy's own `swarm` entry in `config.json` aside); a check that fails or prints unknown output refuses the turn; a conversation of the user's own profile is not resumed (#224). On macOS and Linux inherited MCP/plugins remain accessible. |
+
+**Context7 (#227, `src/backends/context7.ts`).** With `backends.codex.context7` or
+`backends.claude.context7` off, the default, the table above is complete. With it on, a turn of that
+backend gets one MCP server, `coagent8_context7` at `https://mcp.context7.com/mcp`; the user's
+servers stay disabled. The remote endpoint was chosen over the npm package because it starts no
+third-party code with the user's rights. Verified on Codex `0.180.0-alpha.5.1`, Claude Code 2.1.358
+and Context7 4.9.21 (2026-12-31):
+
+- **Codex:** an entry in the thread's `config.mcp_servers` with `enabled_tools`,
+  `startup_timeout_sec` and, when a key is set, `bearer_token_env_var`. `mcpServerStatus/list` must
+  report the expected `httpUrl`, no plugin or environment and no other tool; otherwise the turn is refused, also
+  on a version that reports no `httpUrl`. The list is read once. For a server the thread is not connected to
+  yet, Codex opens a second connection, waits for that one and then reads the state of the thread's own, so the
+  answer can still say `starting` (seen when only the first connection hung). A server of that name in the
+  user's configuration stays disabled and the turn starts without Context7, since Codex merges the two entries.
+- **Claude Code:** the entry in `--mcp-config` with `--strict-mcp-config`, two more allow rules and the
+  header `Bearer ${CONTEXT7_API_KEY}`, which the CLI expands itself. `system/init` must name no other
+  server and no tool of another origin. A further tool of Context7 only costs a warning: it has no allow
+  rule, and `dontAsk` denied such calls, also of a tool marked read-only (2.1.358 against a local
+  Messages API and MCP server, 2026-12-31). It reports no URL, and the `mcp_status` control request returns the
+  expanded header, so CoAgent8 does not send it.
+- **Wait:** the CLIs wait, not CoAgent8, with a limit of 10 s: for Codex on each step (connecting, listing
+  the tools), for Claude Code on the start. A connection took about 1 s with both CLIs, whose own limit is 30 s. Claude Code
+  needs `MCP_TIMEOUT` and `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` together; with either alone a server
+  that never answers is still `pending` when the turn starts. A server that is not ready then costs one warning, not the turn.
+  It may still connect during the turn, which is harmless: same URL, same permitted tools. A status
+  request Codex never answers is ended by the turn's own time limit or cancellation, like its other requests.
+- **Prompt:** a note before the task text puts Context7 first and web search second, keeps secrets,
+  personal data and private code out of queries, calls the returned text reference and asks the
+  answer to say what could not be checked. It is worded for both cases, with and without the tools: Claude
+  Code reports its servers after the first message, and a server can connect late.
+- **Limits:** the server's own `instructions` reach the model through the CLIs, and the queries are
+  not checked.
 
 No turn starts before the user accepted host execution (`hostExecution: "accepted"`, or the
 one-time form, `src/execution/host-consent.ts`); the earlier read-only and workspace-write
@@ -1894,9 +1929,11 @@ Loaded lazily from `setup.cjs` (`src/integrations/setup-cli.ts`):
 ### Invocation examples
 
 ```bash
-# Display root help (TTY terminal)
-coagent8
+# Display root help
 coagent8 --help
+
+# Open the live panel (TTY terminal)
+coagent8
 
 # Query version
 coagent8 --version
@@ -2431,7 +2468,7 @@ model turn; it is no boundary against a turn that changes its environment.
 
 **Execution (#211).** A delegate turn runs like every other turn: on the host, without a sandbox
 or path limit, with the tools of the [turn execution table](#processes-and-backend-profiles).
-Approvals stay off, tool features and inherited MCP servers stay disabled and verified where the
+Approvals stay off, tool features and inherited MCP servers (not the Context7 the user turned on, #227) stay disabled and verified where the
 backend allows. The scope is an agreement the worker is told and the server checks afterwards.
 Before #211 Codex wrote inside an OS sandbox, Claude Code's `Edit` and `Write` had allow rules
 for the workspace and agy edited files without running commands.
@@ -2472,7 +2509,7 @@ Node (`spawn EPERM`, 2026-10-21) and ran PowerShell in ConstrainedLanguage mode 
 Without a sandbox neither applies.
 
 **Known limitations.** Claude's `Bash` and agy write wherever the user's account
-can. On Windows, `delegate` requires the job helper, so a cancelled or timed-out
+can. On Windows, `delegate`, like every role, requires the job helper, so a cancelled or timed-out
 worker's descendants end with it. Checks are
 reported by the worker, not observed by the server (`COAGENT-004b`).
 
@@ -2913,8 +2950,10 @@ consult, review and delegate require the helper and start the processes of a tur
 Without it they fail with `SANDBOX_UNAVAILABLE`, also when it disappears before a later launch or
 backend read of the call: every launch repeats the check (`withRequiredJobHelper`), and a backend read that had a launch
 refused, or ends without the helper, fails in place of being remembered. `doctor` reports it (`windowsJobHelper`).
-One function words every such message (`jobHelperProblem`): an antivirus program may have removed
-or blocked the file, and the way to get it back, which depends on where the bundle that lacks it lies.
+One function words the message about a missing or changed helper (`jobHelperProblem`): an antivirus program may have
+removed or blocked the file, and the way to get it back, which depends on where the bundle that lacks it lies. Making a
+runtime copy has a check of its own: when the helper there does not equal the one beside its source after the copy,
+`setup` and `repair` fail with `Owned Windows job helper verification failed.`
 `setup` and `repair` judge the helper beside the runtime copy they selected, not the one beside
 their own package, and by the digest that copy's bundle carries: a kept copy can be another build,
 and the VS Code extension's own code embeds no digest. For a pinned copy the
@@ -3150,11 +3189,12 @@ one. Only an accepted form, checked or left unchecked, is reported as the user's
 cancelled form is reported as the client's answer with `allowedChecks` as the remedy, because Claude
 Code 2.1.317 in VS Code declines and Codex 0.164.0-alpha.11.1 cancels without showing the form
 (measured 2026-11-03, #135). Each round runs the checks in order up to the first failure, then, only if they pass, a
-review on another backend in one review session, moving on from a backend out of quota. Failures, or the whole answer of a review with a P1 or P2
+review on another backend in one review session ([which one](#loop-reviewer)), moving on from a backend out of quota. Failures, or the whole answer of a review with a P1 or P2
 finding (up to 128 KiB, a cut named to the worker and in a warning), return to the worker's
 session for at most `LOOP_FIX_ROUNDS` turns, and each round repeats the checks and the review. Later
-turns get no form, since the call that could ask has ended: a model that needs approval ends the loop
-with `needs_input`. A fix turn whose CLI may have run counts as a round and drops the checks and
+turns get no form, since the call that could ask has ended: a fix turn whose model needs approval ends
+the loop with `needs_input`, and a reviewer whose model needs it is [passed over](#loop-reviewer) while
+another remains. A fix turn whose CLI may have run counts as a round and drops the checks and
 review before it, however it then ends (#409). One that ends without that, before its adapter or
 with a terminal result marked `notLaunched`, leaves the count and that evidence; the result keeps
 the worker's earlier answer and warnings. It takes the turn's status, except after a refusal by the
@@ -3166,6 +3206,24 @@ the checks of the last round. The task state stays that of the worker's turn, un
 cancelled or timed out. Each later turn has its own limit of 4 hours within what is left of the task's
 budget, and a check has 15 minutes. A pause that waits for the user is not built: `needs_input` ends the
 task, and the caller continues with the session handle.
+
+<a id="loop-reviewer"></a>**Reviewer of the loop (#325, owner decision 2026-12-30).** Cross-provider review helps only when
+the reviewer is at least as strong as the author (arXiv 2607.21656), and the stronger of two models is
+the one with the higher list price for output tokens. Among the allowed and installed backends, never
+the writer's, the loop takes the first group that yields one: a model priced at least as high as the
+worker's (equal counts), then one of unknown strength, then a weaker one; within each, the client's
+own CLI comes after the others (#142). Inside a group the configured default comes
+first, then the backend with the most headroom; one whose quota is known to be used up is passed over. The model compared is the one the review turn runs without a named one. An approximate or
+stale price counts, since it only orders reviewers and approves nothing. A price list or model that
+cannot be read makes the strength unknown and does not fail the review; an unknown price of the
+worker's model makes every candidate unknown. The order does not look at approval. A reviewer refused
+with `POLICY_DENIED` before its turn, for a model that is denied or needs approval, or without a model it
+can run (`MODEL_UNAVAILABLE`), gives way to the next
+as one out of quota does, and the model never runs without the approval. One passed over for approval is
+not tried again in the task. When no backend can review and one needed approval, the loop ends with
+`needs_input` and the message of the first such reviewer. The result warns once when the reviewer that
+judged is weaker, or of unknown strength, and names both models; it then also names each model passed
+over for approval, with the list that permits it. A reviewer at least as strong brings no warning.
 
 <a id="earlier-turn-warnings"></a>**Warnings of earlier turns (#407).** A result that replaces an earlier turn's, after a fix round, the
 turn of a message or a continued review, keeps that turn's warnings after its own, each marked once with
@@ -3239,6 +3297,8 @@ only with a new owner decision; details and evidence remain in Git history.
 | 2026-12-23 | Owner decision (#335): CoAgent8 may load project instructions and Claude Code hooks (`hooks` and `attribution` only, with hooks validated for structure and restricted to `command` hooks) per project when opted in by the user's `config.json` (`projects`), matched by Git common directory and read strictly from the pinned `ref` commit's `.agents/coagent8.json`, failing closed (`POLICY_DENIED`) on any unreadable configured `root` or invalid matching profile. Claude Code receives non-empty fresh-thread instructions via `--append-system-prompt-file` and hooks/attribution via `--settings <file>` (2.1.354, 2026-12-23); Codex and agy receive delimited prompt instructions (`'prompt'`, since `codex-cli 0.180.0-alpha.5` let `thread/start` developer instructions outrank a later replacement, probe of 2026-12-23) with hooks off; and resumed sessions across all backends receive missing, updated or cleared instructions before the task text via `projectInstructionsHash`. Guards stop mistakes and are no sandbox. |
 | 2026-12-23 | Owner decision (#341): the user decides whether a line of a backend turn's event stream is bounded and by how much: `limits.maxEventLineMiB` (`1..511`, default 16, `null` for no bound) in config.json only, never a tool argument. Non-turn reads keep 512 KiB. |
 | 2026-12-27 | Owner decision (#505): consult, review and delegate take the same parameters: the request is `task`, the Git range of a review is `target`, and `request_id`, `root_handle` and `parent_task` work for every role. The old names work for one more release (`0.9.0`), unadvertised. A synchronous call that stopped says how its session goes on, when it can, and no tool claims `readOnlyHint`. `consult` and `review` run in the background by default, as `delegate` does; `mode: "sync"` waits. Delivered. |
+| 2026-12-30 | Owner decision (#325): the loop prefers a reviewer at least as strong as the worker, the stronger of two models being the one with the higher list price for output tokens. When every other backend is weaker than the worker's, another backend still reviews, and the result carries a warning. The client's own CLI is avoided within each strength group (#142); the writer never reviews ([reviewer of the loop](#loop-reviewer)). |
+| 2026-12-30 | Owner decision (#227): Codex and Claude Code turns get Context7 only when the user turns it on per backend (`backends.codex.context7`, `backends.claude.context7`, off by default). This replaces the decision of 2026-11-25 that turns always have it; from that day stays that prompts put Context7 before web search and ask the answer to say what could not be checked. The key comes from `CONTEXT7_API_KEY` in the server's environment, otherwise the calls are anonymous, and is never read from another client's configuration. An explicit `web_search = "disabled"` of the user is respected and reported by doctor. |
 
 ## Known limitations
 

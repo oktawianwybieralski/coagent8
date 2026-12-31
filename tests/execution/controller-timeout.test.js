@@ -30,7 +30,6 @@ const { createHistoryWriter } = require('../../src/sessions/history/index.ts');
 const { getSession } = require('../../src/sessions/session.ts');
 const { ToolError } = require('../../src/contracts/error.ts');
 const { holdRecord } = require('../helpers/records.cjs');
-const { setTimeout: delay } = require('node:timers/promises');
 
 const originalRegistry = {
   codex: adapterRegistry.codex,
@@ -290,21 +289,29 @@ test('a cancellation between the session lock and the CLI start is cancelled', a
 });
 
 /**
- * Runs a turn whose session store another process holds from just after the session lock on, ends the turn
- * `endAfterMs` later and lets the store go after that.
- * @returns For each start of the CLI, whether the turn was already over then.
+ * Runs a turn while another process holds the session store, and calls `stop` at its first attempt to change it.
+ * The call has to end with the error `code` before the store is free, without a start of the CLI.
  */
-async function startsUnderHeldStore({ totalBudgetMs, cancelAfterMs, releaseAfterMs }) {
-  const startedWhenOver = [];
+async function endsUnderHeldStore(code, stop) {
+  let executeCalled = false;
+  let isStopped = false;
+  let release;
+  let now = 1000;
+  const clock = () => now;
   const caller = new AbortController();
-  let budget;
   adapterRegistry.codex = {
     id: 'codex',
     name: 'fixture',
-    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'gpt-5' } }),
+    probe: async () => {
+      release ??= await holdRecord(() => {
+        isStopped = true;
+        stop({ endBudget: () => (now += 120000), cancel: () => caller.abort() });
+      });
+      return { installed: true, executionSupported: true, config: { defaultModel: 'gpt-5' } };
+    },
     execute: async () => {
-      startedWhenOver.push(caller.signal.aborted || budget.isExecutionExpired());
-      return { status: 'completed', isError: false, output: 'Done.', truncated: false, continuationAvailable: false };
+      executeCalled = true;
+      throw new Error('Must not execute');
     },
   };
   await saveConfig({
@@ -312,33 +319,21 @@ async function startsUnderHeldStore({ totalBudgetMs, cancelAfterMs, releaseAfter
     routing: { strategy: 'fixed', allowedBackends: ['codex'] },
     governance: { models: { allow: ['gpt-5'] } },
   });
-  budget = createExecutionBudget({ totalBudgetMs, teardownAllowanceMs: 1000, parentSignal: caller.signal });
-  let released;
+  const budget = createExecutionBudget({ totalBudgetMs: 60000, teardownAllowanceMs: 1000, parentSignal: caller.signal, clock });
   try {
-    await executeTask('prompt', 'public', { backend: 'codex' }, tempDir, caller.signal, null, {
-      budget,
-      // A writer without a store of its own, so that only the session records meet the held one.
-      createHistoryWriter: () => {
-        const held = holdRecord();
-        if (cancelAfterMs) setTimeout(() => caller.abort(), cancelAfterMs);
-        released = delay(releaseAfterMs()).then(async () => (await held)());
-        return { accept() {}, flush: async () => {} };
-      },
-    });
+    await assert.rejects(executeTask('prompt', 'public', { backend: 'codex' }, tempDir, caller.signal, null, { budget, clock }), { code });
   } finally {
-    await released;
+    await release?.();
     budget.dispose();
   }
-  return startedWhenOver;
+  assert.equal(isStopped, true, 'the turn met the held store');
+  assert.equal(executeCalled, false, 'the CLI must not start');
 }
 
 test('a held session store does not make the CLI start after a cancellation', async () => {
-  const starts = await startsUnderHeldStore({ totalBudgetMs: 60_000, cancelAfterMs: 200, releaseAfterMs: () => 800 });
-  assert.ok(!starts.includes(true), `the CLI started after the cancellation: ${starts}`);
+  await endsUnderHeldStore('ABORTED', ({ cancel }) => cancel());
 });
 
 test('a held session store does not make the CLI start after the deadline', async () => {
-  // Held past the 4 s the turn has for execution.
-  const starts = await startsUnderHeldStore({ totalBudgetMs: 5000, releaseAfterMs: () => 4500 });
-  assert.ok(!starts.includes(true), `the CLI started after the deadline: ${starts}`);
+  await endsUnderHeldStore('TIMEOUT', ({ endBudget }) => endBudget());
 });

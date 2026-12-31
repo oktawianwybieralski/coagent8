@@ -55,6 +55,22 @@ export function errorCodeOf(err: unknown, fallback: ErrorCode = 'PROCESS_ERROR')
   return err instanceof ToolError ? err.code : fallback;
 }
 
+/**
+ * `POLICY_DENIED` for a model that did not run because it needs an approval that could not be asked for.
+ * It keeps the name `ToolError`: only code that moves on to another model tells it apart.
+ */
+export class ApprovalRequiredError extends ToolError {
+  constructor(
+    /** The concrete model the turn would have run. */
+    readonly model: string,
+    /** The user's `models.ask` list names it, which `models.allow` does not override. */
+    readonly onAskList: boolean,
+    message: string,
+  ) {
+    super('POLICY_DENIED', message);
+  }
+}
+
 export class BufferLimitError extends ToolError {
   constructor(message: string) {
     super('BUFFER_LIMIT', message);

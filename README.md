@@ -255,9 +255,39 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
 
 | Backend | Execution |
 | --- | --- |
-| **Codex** | `app-server` with `sandbox_mode="danger-full-access"` and `approval_policy="never"`; the thread's access is verified, every inherited MCP server is disabled and verified per thread, server approval requests are rejected, interrupt via `turn/interrupt` |
-| **Claude Code** (2.1.289+) | `-p --restricted --tools Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch --permission-mode dontAsk`, hooks disabled unless opted in per project under `projects` in `config.json` (which loads validated `command` hooks from the configured `ref` commit while personal hooks stay off), strict empty MCP configuration; startup tools, MCP and permission mode verified before any content; native session resume and control interrupt. Background tasks are disabled for turns (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, with `BASH_DEFAULT_TIMEOUT_MS=600000` and `BASH_MAX_TIMEOUT_MS` bounded by the remaining turn time, at least 10 minutes), and any wait after the answer is bounded by the turn deadline before stopping the owned process tree. |
+| **Codex** | `app-server` with `sandbox_mode="danger-full-access"` and `approval_policy="never"`; the thread's access is verified, every inherited MCP server is disabled and verified per thread ([Context7](#context7-in-turns) is the one exception you can turn on), server approval requests are rejected, interrupt via `turn/interrupt` |
+| **Claude Code** (2.1.289+) | `-p --restricted --tools Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch --permission-mode dontAsk`, hooks disabled unless opted in per project under `projects` in `config.json` (which loads validated `command` hooks from the configured `ref` commit while personal hooks stay off), strict MCP configuration, empty unless you turn on [Context7](#context7-in-turns); startup tools, MCP and permission mode verified before any content; native session resume and control interrupt. Background tasks are disabled for turns (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, with `BASH_DEFAULT_TIMEOUT_MS=600000` and `BASH_MAX_TIMEOUT_MS` bounded by the remaining turn time, at least 10 minutes), and any wait after the answer is bounded by the turn deadline before stopping the owned process tree. |
 | **Antigravity** (`agy`) | Headless `--dangerously-skip-permissions --output-format stream-json` (with `--mode auto` from agy 1.6.0), prompt on stdin, explicit model, native `--conversation` resume; on Windows runs with CoAgent8's own agy profile and starts only when it has no MCP servers or plugins, elsewhere inherits yours (see [known limitations](#known-limitations)); nested model turns into CoAgent8 refused |
+
+### Context7 in turns
+
+Codex and Claude Code turns have no MCP servers. You can give them one,
+[Context7](https://context7.com), which looks up current library documentation.
+It is off by default; turn it on per backend in `config.json`:
+
+```json
+{ "backends": { "codex": { "context7": true }, "claude": { "context7": true } } }
+```
+
+In VS Code the settings are `coagent8.codex.context7` and
+`coagent8.claude.context7`. A calling agent, a repository or a tool argument cannot
+turn it on, and it is not supported for `agy`.
+
+- **What leaves your computer.** The model writes the queries, and they go to
+  context7.com, a third party. The prompt tells it to put no secrets, personal data
+  or private code in them, but CoAgent8 does not check the queries.
+- **Key.** Without a key the calls are anonymous. To use yours, set
+  `CONTEXT7_API_KEY` in the environment of the CoAgent8 server; a client that starts
+  servers with chosen variables only must pass it on. CoAgent8 names the variable to
+  the CLI and never stores or shows the value, and it does not read keys from other
+  clients' configurations. `doctor` says whether one is set.
+- **Only for the turn.** Nothing is written into the configuration of Codex or Claude
+  Code, and your own MCP servers stay disabled in turns, a Context7 of yours included.
+- **When it is not ready**, the turn starts anyway and says so in a warning. The CLI
+  gives it up to 10 seconds to connect (Codex as long again to list its tools). The
+  model then has web search, unless your Codex configuration disables it.
+- **Two tools only.** A turn may use `resolve-library-id` and `query-docs`. Should
+  Context7 add others, Codex hides them and Claude Code denies them with a warning.
 
 ### Routing
 
@@ -293,7 +323,7 @@ consent (`"hostExecution": "accepted"` in the configuration, or the form).
   configured efforts and shows each model's approval at the effort a turn
   without one runs.
 - Prices come from OpenRouter's public model list (no key, no user data) or
-  from `coagent8_PRICES_URL`. They decide whether to ask; they are not a bill.
+  from `coagent8_PRICES_URL`. They decide whether to ask and order the reviewers of `delegate` with `loop: true`; they are not a bill.
 - Your rules in `governance.models` come first: `deny` never runs a model,
   `ask` asks before every turn, `allow` runs it without asking (`deny` wins over
   `ask`, `ask` over `allow`). Any other model asks when its price is unknown or
@@ -441,8 +471,10 @@ of each root, and synchronous calls while they run. Run it in a terminal; a bare
   ([extension README](extensions/vscode/README.md#agents-view)).
 - `--once` prints the state once. `--json` prints one snapshot per line on each
   change and at least every 10 seconds, until its input closes.
-- Model, effort and the estimated list-price cost are stored from 0.9.0 on;
-  older records show `unavailable`. The cost is an estimate, not a bill.
+- Model, effort and the estimated list-price cost are stored from 0.9.0 on.
+  Where an older record lacks one, the list shows `-` for effort or cost and,
+  where it is wide enough for the model, `unavailable` for that; the details of
+  the selected entry show `unavailable`. The cost is an estimate, not a bill.
 - Synchronous calls are shown from the server that runs them; a server of an
   older version stores no model for them.
 
@@ -591,8 +623,12 @@ retries once inside the workspace, and if that also fails, names the denied
 action.
 The agent reports each check as PASS, FAIL or NOT_RUN. With `loop: true` CoAgent8 runs the checks itself after the agent, with
 your account, then gets an independent review on a backend
-other than the agent's (and other than your client's CLI while one remains) and returns failures to the agent for up to two fix rounds; the checks
-need your approval as in reviews. Without the loop, run the checks yourself
+other than the agent's and returns failures to the agent for up to two fix rounds; the checks
+need your approval as in reviews. It prefers a reviewer whose model is at least as strong as the
+agent's (by list price for output tokens), and among equally suited ones a CLI other than your
+client's. The loop shows no model approval form, so it passes over a reviewer whose model needs your approval
+and stops with `needs_input` only when no other can review. The result warns when the reviewer is weaker
+or its strength is unknown, and then names a model passed over this way. Without the loop, run the checks yourself
 before accepting the change. On Windows a cancelled agent's child processes end
 with it; partial changes stay, so check `git status` after a cancel or timeout.
 
@@ -624,7 +660,8 @@ showing it: headless clients, Codex (0.160.1 and 0.164), the Antigravity chat an
 Claude Code 2.1.317 in VS Code did so when measured. CoAgent8 then says the
 client answered, not you. CoAgent8 never
 accepts an approval relayed by the calling agent, so there the turn fails with
-`POLICY_DENIED`. To use such a model anyway, allow it with **CoAgent8: Manage
+`POLICY_DENIED` (the reviewer of `delegate` with `loop: true` is passed over
+while another backend remains). To use such a model anyway, allow it with **CoAgent8: Manage
 Model Approvals** in VS Code or in `governance.models.allow`, or call it from a
 client that shows MCP forms.
 
@@ -941,7 +978,7 @@ Another agent edits files in the workspace without committing.
 - `task` (string, required, non-empty): Self-contained task description and acceptance criteria; name files and symbols instead of pasting contents.
 - `scope` (string[], optional, max 50 entries): Workspace-relative paths the worker may edit (whole path segments; empty means whole workspace). Overlapping active scopes in the same work tree fail with `SESSION_BUSY`.
 - `checks` (string[], optional, max 50 entries): Commands for the worker to run, and for the server to run when `loop: true`.
-- `loop` (boolean, default `false`): When `true`, after the worker finishes, the server runs `checks` (requiring form approval or `allowedChecks`); checks must pass before the independent `review` runs on another backend, and either a failing check or a `BLOCKED` review with findings goes back to the worker for up to two fix rounds. Takes an exclusive lock on the work tree.
+- `loop` (boolean, default `false`): When `true`, after the worker finishes, the server runs `checks` (requiring form approval or `allowedChecks`); checks must pass before the independent `review` runs on another backend (preferably one [at least as strong](docs/ARCHITECTURE.md#loop-reviewer) as the worker's), and either a failing check or a `BLOCKED` review with findings goes back to the worker for up to two fix rounds. Takes an exclusive lock on the work tree.
 - Shared parameters: `request_id`, `root_handle`, `parent_task`, `backend`, `model`, `reasoning_effort`, `output_price_below`, `session_handle` (continues a `delegate` session), `mode` (default `"async"`), `timeout_ms`, `workspace_path`.
 
 Example:
@@ -960,7 +997,7 @@ Example:
 Inspect available models, efforts, prices and approval rules, or check backend health.
 
 - `backend` (`"codex" | "claude" | "agy"`, optional): Filter the report to one backend; omit for all backends.
-- `scope` (`"models" | "health"`, default `"models"`): `"models"` reads cached catalogs and lists models, accepted efforts, output prices, date added, price freshness and approval tags (`ask`, `deny`, `allow`). `"health"` checks CLI installation, versions, sign-in and quota, and says whether a turn of each backend has web search, network and MCP servers.
+- `scope` (`"models" | "health"`, default `"models"`): `"models"` reads cached catalogs and lists models, accepted efforts, output prices, date added, price freshness and approval tags (`ask`, `deny`, `allow`). `"health"` checks CLI installation, versions, sign-in and quota, and says whether a turn of each backend has web search, network, Context7 and other MCP servers.
 - `detail` (`"summary" | "full"`, default `"summary"`): `"summary"` returns bounded human-readable text; `"full"` returns the redacted report as compact JSON and `structuredContent`.
 
 Example:
@@ -1067,6 +1104,7 @@ All keys of `~/.coagent8/config.json` (schema in `extensions/vscode/schemas/conf
 | `backends.<id>.defaultModel` | model identifier | unset | Default model identifier or CLI alias when a request names none (recorded by `doctor` when missing). |
 | `backends.<id>.defaultEffort` | `"none" \| "minimal" \| "low" \| "medium" \| "high" \| "xhigh" \| "max"` | unset | Default reasoning effort ahead of the CLI default; ignored for unsupported models and for `agy`. |
 | `backends.<id>.executable` | string (`1..1024`) | unset | CLI path: `"vscode-extension"`, `~/...`, or an absolute path. Overridden by `CODEX_PATH`, `CLAUDE_PATH`, `AGY_PATH`. |
+| `backends.<id>.context7` | boolean | `false` | `codex` and `claude` only (refused for `agy`): give turns the Context7 documentation server as their only MCP server. The model's queries go to context7.com, a third party; see [Context7 in turns](#context7-in-turns). |
 | `backends.<id>.skills` | object (requires `installed`, `disabled`) | unset | Explicit skill selection for that backend. Omitted installs all catalog skills. |
 | `backends.<id>.skills.installed` | string[] (max 64, unique, `coagent8-*`) | unset | Installed skill package names; `[]` installs none. |
 | `backends.<id>.skills.disabled` | string[] (max 64, unique, `coagent8-*`) | unset | Subset of `installed` kept outside client discovery. |
@@ -1127,6 +1165,7 @@ Complete example `config.json`:
       "defaultModel": "gpt-6.1-terra",
       "defaultEffort": "high",
       "executable": "vscode-extension",
+      "context7": true,
       "skills": {
         "installed": ["coagent8-consult", "coagent8-review", "coagent8-delegate"],
         "disabled": []
