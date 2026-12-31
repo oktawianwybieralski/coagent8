@@ -304,8 +304,8 @@ test('missing command, async spawn failure, closed stdin and native executable a
   assert.equal(result.status, 'completed', result.stderr);
 });
 
-test('stdin ECONNRESET completes the run while other stdin write errors fail with their code (#386)', async () => {
-  // Inject the write error because the closing-peer ECONNRESET race is macOS only.
+test('stdin ECONNRESET and ENOTCONN complete the run while other stdin write errors fail with their code (#386, #558)', async () => {
+  // Inject the write error because the race with a closing peer is macOS only.
   const runWithStdinError = async code => {
     const original = net.Socket.prototype._writeGeneric;
     let injected = false;
@@ -326,10 +326,12 @@ test('stdin ECONNRESET completes the run while other stdin write errors fail wit
     }
   };
 
-  const reset = await runWithStdinError('ECONNRESET');
-  assert.equal(reset.status, 'completed', reset.stderr);
-  assert.equal(reset.exitCode, 0);
-  assert.equal(reset.stdout.trim(), 'ran');
+  for (const code of ['ECONNRESET', 'ENOTCONN']) {
+    const closed = await runWithStdinError(code);
+    assert.equal(closed.status, 'completed', `${code}: ${closed.error?.message}`);
+    assert.equal(closed.exitCode, 0);
+    assert.equal(closed.stdout.trim(), 'ran');
+  }
 
   const ioError = await runWithStdinError('EIO');
   assert.equal(ioError.status, 'failed');
