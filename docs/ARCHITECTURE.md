@@ -1408,6 +1408,7 @@ its input, which ends it, as the end of the extension host does. One that ends b
 doubled up to 60 s, and from 1 s again after it ran for 30 s. Times advance with each line, at least every 10 s; the view
 has no timer of its own for them. A version it does not know ends the reading with a message. Scope, filter and collapsed
 ids are kept in the workspace state. A cancel runs `coagent8 session cancel --json`. There is no history in the view.
+It shows no warning of kind `missing`: a data directory without a database yet is no fault there (#548).
 
 The view is contributed to the activity bar, not to `viewsContainers.secondarySidebar`, from the source of
 `viewsExtensionPoint.ts` in [microsoft/vscode](https://github.com/microsoft/vscode/blob/1.106.0/src/vs/workbench/api/browser/viewsExtensionPoint.ts):

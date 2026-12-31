@@ -321,6 +321,33 @@ test('an empty snapshot says so', async () => {
   await view.agents.dispose();
 });
 
+const MISSING = { kind: 'missing', message: 'This data directory has no database yet.' };
+
+test('a data directory without a database gives no warning; another warning of the same source stays, with its id', async () => {
+  const view = await open();
+  await view.send(snapshot({ sources: sources([MISSING, { kind: 'older', message: 'An older database.' }]) }));
+  assert.deepEqual(view.lines(), ['Warning (older) | An older database.']);
+  assert.equal(view.item(view.find('older')).id, 'warning:~/storage 1 older');
+  await view.agents.dispose();
+});
+
+test('data directories that both have no database yet look like an empty list', async () => {
+  const view = await open({ answers: { input: 'review' } });
+  const none = snapshot({
+    sources: [
+      { dataDir: '~/storage', warnings: [MISSING] },
+      { dataDir: '~/.coagent8', warnings: [MISSING] },
+    ],
+  });
+  await view.send(none);
+  assert.deepEqual(view.lines(), []);
+  assert.equal(view.view.message, 'No agents to show.');
+  await view.command('filter');
+  assert.deepEqual(view.lines(), []);
+  assert.equal(view.view.message, 'No entry matches the filter.');
+  await view.agents.dispose();
+});
+
 test('a broken line keeps the last state and says so; an unknown version shows nothing of it', async () => {
   const view = await open();
   await view.send(full());
