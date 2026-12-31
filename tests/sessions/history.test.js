@@ -16,9 +16,26 @@ process.env.coagent8_DIR = tempDir;
 const { createHistoryWriter, sessionHistory, getHistory } = require('../../src/sessions/history/index.ts');
 const { sanitize } = require('../../src/sessions/history/types.ts');
 const { createSession } = require('../../src/sessions/session.ts');
+const { truncateToByteLength } = require('../../src/execution/runtime/stream.ts');
 const { ageHistory, damageFirstEvent, hasHistory, storedHistoryText } = require('../helpers/records.cjs');
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+test('a Context7 key that the size limit of a message cuts never reaches the history, also after a word character (#227)', async () => {
+  const sess = await createSession('codex', tempDir);
+  const writer = createHistoryWriter(sess.sessionHandle, tempDir, 'codex', randomUUID());
+  const key = ['ctx7sk', 'a1B2c3D4-e5F6-a1B2-c3D4-e5F6a1B2c3D4'].join('-');
+  const cut = `prefix_${key.slice(0, 18)}...[truncated]`;
+  const text = `${'word '.repeat(300_000).slice(0, 1024 * 1024 - cut.length)}prefix_${key}`;
+  assert.ok(truncateToByteLength(text, 1024 * 1024).endsWith(cut), 'the limit cuts the key where the test wants it');
+  writer.accept({ type: 'turn_started' });
+  writer.accept({ type: 'assistant_delta', messageId: 'm1', text });
+  writer.accept({ type: 'turn_finished', status: 'completed' });
+  await writer.flush();
+  const stored = storedHistoryText(sess.sessionHandle);
+  assert.ok(stored.includes('prefix_***[REDACTED]***'), 'the end of the message is stored');
+  assert.ok(!stored.includes(key.slice(7, 18)));
+});
 
 test('split credentials across multiple streaming deltas and flushes never reach disk unredacted', async () => {
   const sess = await createSession('agy', tempDir);

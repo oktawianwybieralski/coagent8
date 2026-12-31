@@ -111,7 +111,7 @@ export function redactCredentialFormats(text: string): string {
 
   // The runner may already have bounded a diagnostic at a credential boundary.
   text = text.replace(
-    /(?<![A-Za-z0-9_])(?:sk-|sk_live_|ctx7sk-|AIza|ghp_|gho_|ghu_|ghs_|github_pat_|glpat-|npm_|hf_|ya29\.|AKIA|ASIA|ABIA|ACCA|xox[baprs]-|eyJ)[a-zA-Z0-9_.-]{4,}(?=\s*\.\.\.\[truncated\])/g,
+    /(?:ctx7sk-|(?<![A-Za-z0-9_])(?:sk-|sk_live_|AIza|ghp_|gho_|ghu_|ghs_|github_pat_|glpat-|npm_|hf_|ya29\.|AKIA|ASIA|ABIA|ACCA|xox[baprs]-|eyJ))[a-zA-Z0-9_.-]{4,}(?=\s*\.\.\.\[truncated\])/g,
     '***[REDACTED]***',
   );
   text = text.replace(/(?<![A-Za-z0-9_])(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{4,}(?=\s*\.\.\.\[truncated\])/gi, '$1 ***[REDACTED]***');

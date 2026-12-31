@@ -251,6 +251,12 @@ test('REDACTION-002: high-confidence credential formats are individually redacte
       expectedAbsent: 'sk-proj-1234567890',
     },
     {
+      name: 'Truncated Context7 API key right after a word character',
+      input: `prefix_${['ctx7sk', '0a1b2c3d-4e5'].join('-')}...[truncated]`,
+      expectedRedacted: 'prefix_***[REDACTED]***',
+      expectedAbsent: '0a1b2c3d',
+    },
+    {
       name: 'Truncated credential with newline prefix',
       input: 'sk-proj-1234567\n...[truncated]',
       expectedRedacted: '***[REDACTED]***',
