@@ -3156,11 +3156,12 @@ one. Only an accepted form, checked or left unchecked, is reported as the user's
 cancelled form is reported as the client's answer with `allowedChecks` as the remedy, because Claude
 Code 2.1.317 in VS Code declines and Codex 0.164.0-alpha.11.1 cancels without showing the form
 (measured 2026-11-03, #135). Each round runs the checks in order up to the first failure, then, only if they pass, a
-review on another backend in one review session, moving on from a backend out of quota. Failures, or the whole answer of a review with a P1 or P2
+review on another backend in one review session ([which one](#loop-reviewer)), moving on from a backend out of quota. Failures, or the whole answer of a review with a P1 or P2
 finding (up to 128 KiB, a cut named to the worker and in a warning), return to the worker's
 session for at most `LOOP_FIX_ROUNDS` turns, and each round repeats the checks and the review. Later
-turns get no form, since the call that could ask has ended: a model that needs approval ends the loop
-with `needs_input`. A fix turn whose CLI may have run counts as a round and drops the checks and
+turns get no form, since the call that could ask has ended: a fix turn whose model needs approval ends
+the loop with `needs_input`, and a reviewer whose model needs it is [passed over](#loop-reviewer) while
+another remains. A fix turn whose CLI may have run counts as a round and drops the checks and
 review before it, however it then ends (#409). One that ends without that, before its adapter or
 with a terminal result marked `notLaunched`, leaves the count and that evidence; the result keeps
 the worker's earlier answer and warnings. It takes the turn's status, except after a refusal by the
@@ -3181,6 +3182,27 @@ warnings (five), the oldest first. The warning that a turn's process tree was no
 still current: it stays unmarked, once, and outside that cap. A turn refused before it starts, or a
 failed continuation, leaves the earlier result as it was. After a fix round or the turn or round
 of a message, the result of any role also keeps the denied access the earlier turns observed, equal denials once.
+
+### Loop reviewer
+
+Owner decision 2026-12-30 (#325). Cross-provider review helps only when the reviewer is at least as
+strong as the author (arXiv 2607.21656), and the stronger of two models is the one with the higher
+list price for output tokens. Among the allowed and installed backends, never the writer's, the loop
+takes the first group that yields one: a model priced at least as high as the worker's (equal
+counts), then one of unknown strength, then a weaker one; within each, the client's own CLI comes
+after the others (#142). Inside a group the configured default comes first, then the backend with
+the most headroom; one whose quota is known to be used up is passed over. The model compared is the
+one the review turn runs without a named one. An approximate or stale price counts, since it only
+orders reviewers and approves nothing. A price list or model that cannot be read makes the strength
+unknown and does not fail the review; an unknown price of the worker's model makes every candidate
+unknown. The order does not look at approval. A reviewer refused with `POLICY_DENIED` before its
+turn, for a model that is denied or needs approval, or without a model it can run
+(`MODEL_UNAVAILABLE`), gives way to the next as one out of quota does, and the model never runs
+without the approval. One passed over for approval is not tried again in the task. When no backend
+can review and one needed approval, the loop ends with `needs_input` and the message of the first
+such reviewer. The result warns once when the reviewer that judged is weaker, or of unknown
+strength, and names both models; it then also names each model passed over for approval, with the
+list that permits it. A reviewer at least as strong brings no warning.
 
 ## Owner decisions
 
@@ -3245,6 +3267,7 @@ only with a new owner decision; details and evidence remain in Git history.
 | 2026-12-23 | Owner decision (#335): CoAgent8 may load project instructions and Claude Code hooks (`hooks` and `attribution` only, with hooks validated for structure and restricted to `command` hooks) per project when opted in by the user's `config.json` (`projects`), matched by Git common directory and read strictly from the pinned `ref` commit's `.agents/coagent8.json`, failing closed (`POLICY_DENIED`) on any unreadable configured `root` or invalid matching profile. Claude Code receives non-empty fresh-thread instructions via `--append-system-prompt-file` and hooks/attribution via `--settings <file>` (2.1.354, 2026-12-23); Codex and agy receive delimited prompt instructions (`'prompt'`, since `codex-cli 0.180.0-alpha.5` let `thread/start` developer instructions outrank a later replacement, probe of 2026-12-23) with hooks off; and resumed sessions across all backends receive missing, updated or cleared instructions before the task text via `projectInstructionsHash`. Guards stop mistakes and are no sandbox. |
 | 2026-12-23 | Owner decision (#341): the user decides whether a line of a backend turn's event stream is bounded and by how much: `limits.maxEventLineMiB` (`1..511`, default 16, `null` for no bound) in config.json only, never a tool argument. Non-turn reads keep 512 KiB. |
 | 2026-12-27 | Owner decision (#505): consult, review and delegate take the same parameters: the request is `task`, the Git range of a review is `target`, and `request_id`, `root_handle` and `parent_task` work for every role. The old names work for one more release (`0.9.0`), unadvertised. A synchronous call that stopped says how its session goes on, when it can, and no tool claims `readOnlyHint`. `consult` and `review` run in the background by default, as `delegate` does; `mode: "sync"` waits. Delivered. |
+| 2026-12-30 | Owner decision (#325): the loop prefers a reviewer at least as strong as the worker, the stronger of two models being the one with the higher list price for output tokens. When every other backend is weaker than the worker's, another backend still reviews, and the result carries a warning. The client's own CLI is avoided within each strength group (#142); the writer never reviews ([reviewer of the loop](#loop-reviewer)). |
 
 ## Known limitations
 

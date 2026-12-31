@@ -154,6 +154,18 @@ export const NO_SUBSTITUTE = 'Tell the user; switch to another model only if the
 export const APPROVAL_REMEDY = `The user can approve it in a client that shows MCP forms, or allow it in ${MODEL_RULE_SETTINGS.allow}; never change that setting yourself.`;
 
 /**
+ * Warning that a model was passed over as a reviewer because nobody could be asked for its
+ * approval: which list lets it run, and that changing it is the user's decision. A form in another
+ * client is no way out here, and `models.allow` does not override `models.ask`.
+ */
+export function reviewerPassedOverMessage(model: string, backend: string, onAskList: boolean): string {
+  const way = onAskList
+    ? `It is on ${MODEL_RULE_SETTINGS.ask}, which wins over allow`
+    : `An entry in ${MODEL_RULE_SETTINGS.allow} permits it`;
+  return `Model '${model}' on ${backend} was passed over as the loop reviewer: it needs the user's approval. ${way}; never change that setting yourself.`;
+}
+
+/**
  * One-line refusal of a model on the user's `models.deny` list: why it did not run, and that
  * lifting the rule is the user's decision.
  */

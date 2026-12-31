@@ -137,7 +137,8 @@ default model. Otherwise it runs only after the user approves it:
 
 Only the user's configuration relaxes a limit or edits these lists; a calling
 agent never changes them. Prices are approximate public API prices
-(OpenRouter); they decide only whether to ask, never billing or a model's safety.
+(OpenRouter); they decide whether to ask and order the reviewers of the loop (#325),
+never billing or a model's safety.
 
 **Invariant:** Consent comes from the user through MCP elicitation, asked by the
 server for the concrete model the backend will run, including its default. A

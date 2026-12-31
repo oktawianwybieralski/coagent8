@@ -11,7 +11,8 @@ import { formatExecutionResult, formatSyncResult } from '../result.js';
 import { executeDelegation, startDelegation, type Supervise, type TaskContinuation } from '../../execution/delegation.js';
 import { approveChecks, parseCheckCommand, type CheckApprovalPrompt } from '../../execution/checks.js';
 import { reviewOnAnotherBackend, superviseChange } from '../../execution/loop.js';
-import { getCallerProvider, resolveBackend } from '../../execution/routing.js';
+import { createReviewerChoice, type ReviewerChoice } from '../../execution/reviewer-choice.js';
+import { getCallerProvider } from '../../execution/routing.js';
 import { loadConfig, resolveExecutionLimits, resolveTurnTimeout } from '../../config.js';
 import { executeReview } from './review.tool.js';
 import { formatLoopReviewTask } from './review-rounds.js';
@@ -232,8 +233,11 @@ function loopSupervisor(
 ): Supervise {
   let reviewSession: string | undefined;
   let reviewBackend: string | undefined;
-  return (first, turn) =>
-    superviseChange(first, {
+  let choice: ReviewerChoice | undefined;
+  return async (first, turn) => {
+    const reviewers = (choice ??= createReviewerChoice(first, getCallerProvider()));
+    let judge: string | undefined;
+    const supervised = await superviseChange(first, {
       checks,
       cwd: workspaceCwd,
       signal: turn.signal,
@@ -245,18 +249,7 @@ function loopSupervisor(
         // The backend and its session stay across rounds, so a later round compares with the earlier one.
         const reviewed = await reviewOnAnotherBackend(
           first.provider,
-          async excluded =>
-            reviewBackend && !excluded.has(reviewBackend)
-              ? reviewBackend
-              : (
-                  await resolveBackend('auto', {
-                    context: turn.context,
-                    eligible: async id =>
-                      excluded.has(id)
-                        ? new ToolError('CLI_NOT_FOUND', `${id} wrote this change, runs this client or could not review it.`)
-                        : undefined,
-                  })
-                ).id,
+          async excluded => (reviewBackend && !excluded.has(reviewBackend) ? reviewBackend : reviewers.pick(excluded, turn.context)),
           backend =>
             turn.inRound(round =>
               executeReview(
@@ -272,13 +265,16 @@ function loopSupervisor(
                 { ...round, clock },
               ),
             ),
-          getCallerProvider(),
+          reviewers.needsApproval,
         );
         reviewBackend = reviewed.provider ?? reviewBackend;
         reviewSession = reviewed.result.error?.code === 'SESSION_INVALID' ? undefined : (reviewed.sessionHandle ?? reviewSession);
+        if (!reviewed.isError && reviewed.review?.verdict !== 'NOT_RUN') judge = reviewed.provider ?? undefined;
         return reviewed;
       },
     });
+    return judge ? reviewers.warn(supervised, judge) : supervised;
+  };
 }
 
 /**

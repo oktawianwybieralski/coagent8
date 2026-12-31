@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { fixtureRepo } = require('../../helpers/fixture-repo.cjs');
 
 // DELEGATE-001f2: the server-owned loop. Checks run for real; the turns and the review are stubbed
 // where the loop is tested alone, and go through the Codex fixture end to end.
@@ -15,6 +15,7 @@ process.env.CODEX_PATH = path.resolve(__dirname, '../../fixtures/codex-cli/codex
 process.env.CODEX_CONFIG_PATH = path.join(tempDir, 'config.toml');
 const { parseCheckCommand, approveChecks, runCheck } = require('../../../src/execution/checks.ts');
 const { superviseChange, reviewOnAnotherBackend, LOOP_FIX_ROUNDS } = require('../../../src/execution/loop.ts');
+const { orderReviewers } = require('../../../src/models/reviewer-order.ts');
 const { handleDelegate, getCanonicalDelegateToolDefinition } = require('../../../src/mcp/tools/delegate.tool.ts');
 const { executeDelegation } = require('../../../src/execution/delegation.ts');
 const { executeTask } = require('../../../src/execution/controller.ts');
@@ -387,46 +388,33 @@ test('a review moves on from a backend out of quota, never to the writer', async
 
 test("a review avoids the client's own CLI, and moves on from a sandbox refusal (#142)", async () => {
   const denied = { ...reviewResult('BLOCKED'), result: { status: 'failed', error: { code: 'POLICY_DENIED' } } };
-  const pick = order => async excluded => {
-    const next = order.find(id => !excluded.has(id));
+  // No price is known, so only the client's CLI orders the backends.
+  const pick = (ids, caller) => async excluded => {
+    const candidates = ids.filter(id => !excluded.has(id)).map(id => ({ id, price: null }));
+    const [next] = orderReviewers(null, candidates, caller).flat();
     if (!next) throw new ToolError('CLI_NOT_FOUND', 'none left');
     return next;
   };
   const seen = [];
-  const reviewed = await reviewOnAnotherBackend(
-    'codex',
-    pick(['agy', 'claude']),
-    async backend => {
-      seen.push(backend);
-      return reviewResult('READY');
-    },
-    'agy',
-  );
+  const reviewed = await reviewOnAnotherBackend('codex', pick(['agy', 'claude'], 'agy'), async backend => {
+    seen.push(backend);
+    return reviewResult('READY');
+  });
   assert.deepEqual(seen, ['claude'], 'the client runs on agy, so claude reviews');
   assert.equal(reviewed.review.verdict, 'READY');
 
   seen.length = 0;
-  await reviewOnAnotherBackend(
-    'codex',
-    pick(['agy', 'claude']),
-    async backend => {
-      seen.push(backend);
-      return backend === 'claude' ? denied : reviewResult('READY');
-    },
-    'agy',
-  );
+  await reviewOnAnotherBackend('codex', pick(['agy', 'claude'], 'agy'), async backend => {
+    seen.push(backend);
+    return backend === 'claude' ? denied : reviewResult('READY');
+  });
   assert.deepEqual(seen, ['claude', 'agy'], "after a refusal the client's CLI is the last resort");
 
   seen.length = 0;
-  const only = await reviewOnAnotherBackend(
-    'codex',
-    pick(['agy']),
-    async backend => {
-      seen.push(backend);
-      return reviewResult('READY');
-    },
-    'agy',
-  );
+  const only = await reviewOnAnotherBackend('codex', pick(['agy'], 'agy'), async backend => {
+    seen.push(backend);
+    return reviewResult('READY');
+  });
   assert.deepEqual(seen, ['agy'], "with no other backend, the client's CLI reviews");
   assert.equal(only.review.verdict, 'READY');
 });
@@ -460,23 +448,12 @@ test('cancellation during a check ends the task as cancelled', async () => {
   assert.equal(result.isError, true);
 });
 
-function fixtureRepo() {
-  const repo = fs.mkdtempSync(path.join(tempDir, 'repo-'));
-  const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true });
-  git('init', '-q');
-  git('config', 'user.name', 'Fixture');
-  git('config', 'user.email', 'fixture@example.invalid');
-  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 1;\n');
-  git('add', '-A');
-  git('commit', '-qm', 'base');
-  return repo;
-}
 const approve = { askConsent: async () => ({ approved: true, remember: false }) };
 const MODEL = 'gpt-6.1-sol';
 const AGY_MODEL = 'gemini-3.8-flash-high';
 
 test('the tool refuses a check before any turn when the user cannot approve it', async () => {
-  const repo = fixtureRepo();
+  const repo = fixtureRepo(tempDir);
   await assert.rejects(
     handleDelegate(
       { task: 'Change it', backend: 'codex', model: MODEL, loop: true, checks: ['npm test'], mode: 'sync' },
@@ -498,7 +475,7 @@ test('the tool refuses a check before any turn when the user cannot approve it',
 });
 
 test('the tool reports the loop apart from the worker, and a failed check is not a passed change', async () => {
-  const repo = fixtureRepo();
+  const repo = fixtureRepo(tempDir);
   const asked = [];
   const result = await handleDelegate(
     { task: 'Change it', backend: 'codex', model: MODEL, loop: true, checks: [FAIL], mode: 'sync' },
@@ -523,7 +500,7 @@ test('the tool reports the loop apart from the worker, and a failed check is not
 });
 
 test("the loop's review names the number of flagged test edits", async () => {
-  const repo = fixtureRepo();
+  const repo = fixtureRepo(tempDir);
   const variables = {
     // Spelled in parts, so that no line of this file reads as a disabled test.
     CODEX_FIXTURE_WRITES: JSON.stringify({ 'tests/a.test.js': `test.${'sk' + 'ip'}('adds', () => {});\n` }),
@@ -552,7 +529,7 @@ test("the loop's review names the number of flagged test edits", async () => {
 });
 
 test('a later turn has its own time limit, also without a limit on the task', async () => {
-  const repo = fixtureRepo();
+  const repo = fixtureRepo(tempDir);
   let stopped;
   const started = Date.now();
   try {
@@ -576,7 +553,7 @@ test('a later turn has its own time limit, also without a limit on the task', as
 });
 
 test('a task budget spent before a fix turn ends the task as timed out', async () => {
-  const repo = fixtureRepo();
+  const repo = fixtureRepo(tempDir);
   const budget = createExecutionBudget({ totalBudgetMs: 120000 });
   const context = { abortSignal: budget.executionSignal, budget, timeoutMs: budget.remainingExecutionMs() };
   try {
@@ -614,7 +591,7 @@ test('a task budget spent before a fix turn ends the task as timed out', async (
 });
 
 test('a fix turn whose time limit ends before its CLI starts ends the loop as timed out, without a round (#409)', async () => {
-  const repo = fixtureRepo();
+  const repo = fixtureRepo(tempDir);
   let now = 1000;
   const clock = () => now;
   const budget = createExecutionBudget({ totalBudgetMs: 120000, clock });
@@ -684,7 +661,7 @@ test('an agy fix turn stopped before agy launches leaves the round, the evidence
     for (const { name, skip, outcome, reason, stop } of cases) {
       await t.test(name, { skip }, async () => {
         const controller = new AbortController();
-        const repo = fixtureRepo();
+        const repo = fixtureRepo(tempDir);
         const result = await executeDelegation(
           'Change it',
           'Change it',
@@ -755,7 +732,7 @@ test('a message whose agy turn stops before agy launches is not delivered, and t
             'Change it',
             'Change it',
             { backend: 'agy', model: AGY_MODEL },
-            fixtureRepo(),
+            fixtureRepo(tempDir),
             [],
             controller.signal,
             null,
@@ -793,7 +770,7 @@ test('a message whose agy turn stops before agy launches is not delivered, and t
 });
 
 test('a started fix turn that is cancelled counts and leaves no earlier evidence (#409)', async () => {
-  const repo = fixtureRepo();
+  const repo = fixtureRepo(tempDir);
   const script = path.join(repo, '.git', 'turns.json');
   const startedFile = path.join(repo, '.git', 'fix-started');
   fs.writeFileSync(script, JSON.stringify([{}, { mode: 'interruptible', writes: { 'a.ts': 'export const a = 2;\n' }, startedFile }]));
@@ -925,7 +902,7 @@ async function withWarningTurns(turns, run, denials = []) {
     adapterRegistry.agy = original;
   }
 }
-const delegateOnAgy = (options, repo = fixtureRepo()) =>
+const delegateOnAgy = (options, repo = fixtureRepo(tempDir)) =>
   executeDelegation('Change it', 'Change it', { backend: 'agy', model: AGY_MODEL }, repo, [], null, null, {
     ...approve,
     requireEnvelope: false,
@@ -935,7 +912,7 @@ const failingLoop = (first, turn) =>
   superviseChange(first, { checks: [FAIL], cwd: tempDir, signal: null, remainingMs: () => 60000, fix: turn.fix, review: async () => null });
 
 test('the loop keeps the denied actions of its first turn, marked as earlier (#407)', async () => {
-  const repo = fixtureRepo();
+  const repo = fixtureRepo(tempDir);
   const marker = path.join(repo, '.git', 'fixed');
   const check = `${node} -e "process.exit(require('fs').existsSync(${JSON.stringify(marker).replaceAll('"', "'")})?0:3)"`;
   const saved = { path: process.env.AGY_PATH, mode: process.env.coagent8_FIXTURE_MODE };
@@ -1042,7 +1019,7 @@ test(
   async () => {
     const { requiredJobHelperObserver } = require('../../../src/execution/process.ts');
     const { UNCONFIRMED_WORKER_TREE } = require('../../../src/execution/delegation.ts');
-    const repo = fixtureRepo();
+    const repo = fixtureRepo(tempDir);
     const result = await executeDelegation('Change it', 'Change it', { backend: 'codex', model: MODEL }, repo, [], null, null, {
       ...approve,
       requireEnvelope: false,

@@ -1,0 +1,418 @@
+require('../../helpers/open-state.cjs');
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { fixtureRepo } = require('../../helpers/fixture-repo.cjs');
+
+// #325: the loop's reviewer by list price. The CLIs are stubbed adapters; prices come from a local list.
+
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-reviewer-'));
+process.env.coagent8_DIR = path.join(tempDir, 'data');
+const priceFile = path.join(tempDir, 'prices.json');
+const listed = {
+  'worker-a': 10,
+  'strong-a': 15,
+  'equal-a': 10,
+  'weak-a': 1,
+  'weaker-a': 0.5,
+  'costly-a': 25,
+  'costly-b': 25,
+  'asked-a': 15,
+  'denied-a': 15,
+};
+fs.writeFileSync(
+  priceFile,
+  JSON.stringify({ data: Object.entries(listed).map(([id, usd]) => ({ id: `lab/${id}`, pricing: { completion: String(usd / 1e6) } })) }),
+);
+process.env.coagent8_PRICES_URL = priceFile;
+// A model without a price, or at 20 USD or more, is asked for, and a review turn has no form to ask on.
+fs.mkdirSync(process.env.coagent8_DIR, { recursive: true });
+fs.writeFileSync(
+  path.join(process.env.coagent8_DIR, 'config.json'),
+  JSON.stringify({ governance: { models: { allow: ['mystery-a', 'other-b', 'costly-b'], ask: ['asked-a'], deny: ['denied-a'] } } }),
+);
+
+const { orderReviewers, reviewerStrength } = require('../../../src/models/reviewer-order.ts');
+const { createReviewerChoice } = require('../../../src/execution/reviewer-choice.ts');
+const { reviewOnAnotherBackend } = require('../../../src/execution/loop.ts');
+const { ApprovalRequiredError, ToolError } = require('../../../src/contracts/error.ts');
+const { withEarlierWarnings } = require('../../../src/execution/earlier-turns.ts');
+const { resolveBackend, setCallerProvider } = require('../../../src/execution/routing.ts');
+const { loadConfig } = require('../../../src/config.ts');
+const { recordQuotaCooldown, resetQuotaCooldown } = require('../../../src/backends/availability.ts');
+const { adapterRegistry } = require('../../../src/backends/registry.ts');
+const { handleDelegate } = require('../../../src/mcp/tools/delegate.tool.ts');
+
+test('reviewers are ordered by strength, then away from the client CLI', () => {
+  const rows = [
+    // [case, worker's price, candidates, client CLI, groups]
+    ['stronger, the client CLI and weaker', 10, { codex: 15, claude: 1, agy: 12 }, 'codex', [['agy'], ['codex'], ['claude']]],
+    ['an equal price is not weaker', 10, { claude: 9.99, agy: 10 }, null, [['agy'], ['claude']]],
+    ['both strong keep their order in one group', 10, { agy: 20, claude: 10 }, null, [['agy', 'claude']]],
+    ['unknown before weaker', 10, { claude: 1, agy: null }, null, [['agy'], ['claude']]],
+    ['strong client CLI before unknown', 10, { claude: null, agy: 11 }, 'agy', [['agy'], ['claude']]],
+    ['unknown client CLI before weaker', 10, { claude: null, agy: 1 }, 'claude', [['claude'], ['agy']]],
+    ['unknown: the client CLI last', 10, { claude: null, agy: null }, 'agy', [['claude'], ['agy']]],
+    ['weaker: the client CLI last', 10, { claude: 1, agy: 2 }, 'claude', [['agy'], ['claude']]],
+    ['an unknown worker price makes all unknown', null, { claude: 1, agy: 100 }, null, [['claude', 'agy']]],
+    ['no candidate', 10, {}, null, []],
+  ];
+  for (const [name, worker, prices, caller, groups] of rows) {
+    const candidates = Object.entries(prices).map(([id, price]) => ({ id, price }));
+    assert.deepEqual(orderReviewers(worker, candidates, caller), groups, name);
+  }
+  assert.equal(reviewerStrength(10, 10), 'not-weaker');
+  assert.equal(reviewerStrength(null, 10), 'unknown');
+  assert.equal(reviewerStrength(10, null), 'unknown');
+});
+
+const FINDING = 'REVIEW: 1\nCOVERAGE: COMPLETE\nVERDICT: BLOCKED\nReviewed: a.ts\n[P1] a.ts:1\nProblem: wrong\nCHECKS: not run';
+const READY = 'REVIEW: 1\nCOVERAGE: COMPLETE\nVERDICT: READY\nReviewed: a.ts\nCHECKS: not run by the reviewer';
+
+const WORKER = { provider: 'codex', result: { model: 'worker-a' }, warnings: [] };
+
+/** Ends a cooldown as a turn that started after it would. */
+const endCooldown = id => resetQuotaCooldown(id, Date.now() + 1);
+
+/** Replaces the three CLIs; each runs `models[id]`, and a reviewing one answers with the next of `answers`. */
+async function withClis(models, run, { answers = [], limited = [], listModels = {} } = {}) {
+  const originals = { ...adapterRegistry };
+  const reviews = [];
+  let written = 0;
+  let repo;
+  for (const [index, id] of ['codex', 'claude', 'agy'].entries()) {
+    adapterRegistry[id] = {
+      id,
+      name: 'fixture',
+      probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: models[id] } }),
+      ...(listModels[id] ? { listModels: listModels[id] } : {}),
+      execute: async prompt => {
+        const result = {
+          status: 'completed',
+          isError: false,
+          truncated: false,
+          continuationAvailable: true,
+          nativeSessionId: `${index + 1}1111111-2222-3333-4444-555555555555`,
+          model: models[id],
+        };
+        if (!prompt.includes('Review this change:')) {
+          fs.writeFileSync(path.join(repo, 'a.ts'), `export const a = ${++written + 1};\n`);
+          return { ...result, output: 'done' };
+        }
+        reviews.push(id);
+        if (limited.includes(id)) {
+          return { ...result, status: 'failed', isError: true, output: '', error: { code: 'RATE_LIMITED', message: 'limit' } };
+        }
+        return { ...result, output: answers.shift() ?? READY };
+      },
+    };
+  }
+  try {
+    return await run({
+      reviews,
+      delegate: async () => {
+        repo = fixtureRepo(tempDir);
+        const outcome = await handleDelegate({ task: 'Change it', backend: 'codex', loop: true, mode: 'sync' }, repo, null, null, {
+          askConsent: async () => ({ approved: true, remember: false }),
+        });
+        const text = outcome.content.map(part => part.text).join('\n');
+        return { text, warnings: text.split('\n').filter(line => /^Warning: .*loop reviewer/.test(line)) };
+      },
+    });
+  } finally {
+    Object.assign(adapterRegistry, originals);
+  }
+}
+
+for (const [name, models, reviewer] of [
+  ['the stronger backend', { codex: 'worker-a', claude: 'strong-a', agy: 'weak-a' }, 'claude'],
+  ['a backend of an equal price', { codex: 'worker-a', claude: 'weak-a', agy: 'equal-a' }, 'agy'],
+]) {
+  test(`${name} reviews, without a warning`, async () => {
+    await withClis(models, async ({ reviews, delegate }) => {
+      const { text, warnings } = await delegate();
+      assert.match(text, new RegExp(`^Review: READY by ${reviewer}`, 'm'));
+      assert.deepEqual(reviews, [reviewer]);
+      assert.deepEqual(warnings, []);
+    });
+  });
+}
+
+test('when only weaker backends remain, one reviews and the result warns once over two rounds', async () => {
+  // The writer's own model is the strongest, and it never reviews.
+  const models = { codex: 'worker-a', claude: 'weak-a', agy: 'weaker-a' };
+  await withClis(
+    models,
+    async ({ reviews, delegate }) => {
+      const { text, warnings } = await delegate();
+      assert.match(text, /^Loop by CoAgent8: passed, 1 fix round\(s\)\./m);
+      assert.equal(reviews.length, 2);
+      const [reviewer] = reviews;
+      assert.notEqual(reviewer, 'codex');
+      assert.deepEqual(reviews, [reviewer, reviewer]);
+      assert.deepEqual(warnings, [
+        `Warning: The loop reviewer, ${models[reviewer]} on ${reviewer}, is weaker than the worker, worker-a on codex: it has the lower list price for output tokens.`,
+      ]);
+    },
+    { answers: [FINDING, READY] },
+  );
+});
+
+test('a reviewer of unknown strength is preferred to a weaker one, and the warning says it is unknown', async () => {
+  await withClis({ codex: 'worker-a', claude: 'weak-a', agy: 'mystery-a' }, async ({ reviews, delegate }) => {
+    const { warnings } = await delegate();
+    assert.deepEqual(reviews, ['agy']);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /unknown whether the loop reviewer, mystery-a on agy, is as strong as the worker, worker-a on codex/);
+  });
+});
+
+test("an unknown price of the worker's model makes every reviewer unknown", async () => {
+  await withClis({ codex: 'mystery-a', claude: 'strong-a', agy: 'weak-a' }, async ({ delegate }) => {
+    const { warnings } = await delegate();
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /unknown whether .* worker, mystery-a on codex/);
+  });
+});
+
+test('a catalog that cannot be read makes that backend unknown, not a failure', async () => {
+  const listModels = {
+    claude: async () => {
+      throw new Error('no catalog');
+    },
+  };
+  await withClis(
+    { codex: 'worker-a', claude: 'strong-a', agy: 'weak-a' },
+    async () => {
+      const choice = createReviewerChoice(WORKER, null);
+      // Unknown, so preferred to the weaker agy.
+      assert.equal(await choice.pick(new Set(['codex'])), 'claude');
+      assert.match(choice.warn({ warnings: [] }, 'claude').warnings[0], /unknown whether the loop reviewer, an unknown model on claude/);
+    },
+    { listModels },
+  );
+});
+
+test('a cancellation while a model is read ends the choice', async () => {
+  const controller = new AbortController();
+  const listModels = {
+    claude: () => {
+      controller.abort();
+      return new Promise(() => {});
+    },
+  };
+  await withClis(
+    { codex: 'worker-a', claude: 'strong-a', agy: 'weak-a' },
+    async () => {
+      const choice = createReviewerChoice(WORKER, null);
+      await assert.rejects(choice.pick(new Set(['codex']), { abortSignal: controller.signal }), err => err.code === 'ABORTED');
+    },
+    { listModels },
+  );
+});
+
+test('the warning stands once, also after a turn marked it as earlier, and goes with a strong judge', async () => {
+  await withClis({ codex: 'worker-a', claude: 'weak-a', agy: 'strong-a' }, async () => {
+    const choice = createReviewerChoice(WORKER, null);
+    assert.equal(await choice.pick(new Set(['codex'])), 'agy');
+    assert.equal(await choice.pick(new Set(['codex', 'agy'])), 'claude');
+    const first = choice.warn({ warnings: ['other'] }, 'claude');
+    assert.equal(first.warnings.length, 2);
+    const later = withEarlierWarnings(first.warnings, { warnings: [] });
+    assert.deepEqual(choice.warn(later, 'claude').warnings, ['Earlier turn: other', first.warnings[1]]);
+    assert.deepEqual(choice.warn(later, 'agy').warnings, ['Earlier turn: other']);
+  });
+});
+
+test('a reviewer out of quota gives way to the next in the order', async () => {
+  await withClis(
+    { codex: 'worker-a', claude: 'weak-a', agy: 'strong-a' },
+    async ({ reviews, delegate }) => {
+      const { text, warnings } = await delegate();
+      assert.deepEqual(reviews, ['agy', 'claude']);
+      assert.match(text, /^Review: READY by claude/m);
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], /weak-a on claude, is weaker/);
+    },
+    { limited: ['agy'] },
+  );
+});
+
+test('a group whose quota is used up gives way to the next group', async () => {
+  await withClis({ codex: 'worker-a', claude: 'strong-a', agy: 'weak-a' }, async () => {
+    await endCooldown('agy');
+    await recordQuotaCooldown('claude', 60 * 60 * 1000, 'limit');
+    const config = loadConfig();
+    try {
+      for (const strategy of ['fixed', 'smart_quota']) {
+        const chosen = await resolveBackend('auto', {
+          config: { ...config, routing: { ...config.routing, strategy } },
+          order: async () => [['claude'], ['agy']],
+        });
+        assert.equal(chosen.id, 'agy', strategy);
+      }
+    } finally {
+      await endCooldown('claude');
+    }
+  });
+});
+
+test('the configured default leads its group unless its quota is used up', async () => {
+  await withClis({ codex: 'worker-a', claude: 'strong-a', agy: 'equal-a' }, async () => {
+    const config = { ...loadConfig(), defaultBackend: 'claude' };
+    const choose = groups => resolveBackend('auto', { config, order: async () => groups });
+    await endCooldown('agy');
+    await endCooldown('claude');
+    assert.equal((await choose([['agy', 'claude']])).id, 'claude');
+    await recordQuotaCooldown('claude', 60 * 60 * 1000, 'limit');
+    try {
+      assert.equal((await choose([['agy', 'claude']])).id, 'agy', 'the rest of its group comes next');
+      assert.equal((await choose([['claude'], ['agy']])).id, 'agy', 'then the next group');
+      await assert.rejects(choose([['claude']]), { code: 'RATE_LIMITED' });
+      // Also when nothing but it may be chosen, with a default and without one.
+      for (const defaultBackend of ['claude', undefined]) {
+        const eligible = async id => (id === 'claude' ? undefined : new ToolError('CLI_NOT_FOUND', id));
+        const only = resolveBackend('auto', { config: { ...config, defaultBackend }, eligible, order: async pool => [pool] });
+        await assert.rejects(only, { code: 'RATE_LIMITED' }, String(defaultBackend));
+      }
+    } finally {
+      await endCooldown('claude');
+    }
+  });
+});
+
+const allowList = 'An entry in governance.models.allow (VS Code: CoAgent8: Manage Model Approvals) permits it';
+const askList = 'It is on governance.models.ask (VS Code: CoAgent8: Manage Model Approvals), which wins over allow';
+
+for (const [model, way] of [
+  ['costly-a', allowList],
+  ['asked-a', askList],
+]) {
+  test(`a stronger reviewer whose ${model} needs approval is passed over, and the result says so once`, async () => {
+    await withClis(
+      { codex: 'worker-a', claude: model, agy: 'weak-a' },
+      async ({ reviews, delegate }) => {
+        await endCooldown('agy');
+        const { text, warnings } = await delegate();
+        assert.match(text, /^Loop by CoAgent8: passed, 1 fix round\(s\)\./m);
+        assert.deepEqual(reviews, ['agy', 'agy'], 'the model that needs approval ran no turn');
+        assert.match(warnings[0], /weak-a on agy, is weaker/);
+        assert.deepEqual(warnings.slice(1), [
+          `Warning: Model '${model}' on claude was passed over as the loop reviewer: it needs the user's approval. ${way}; never change that setting yourself.`,
+        ]);
+      },
+      { answers: [FINDING, READY] },
+    );
+  });
+}
+
+test('a denied model is passed over too, without a word on approval', async () => {
+  await withClis({ codex: 'worker-a', claude: 'denied-a', agy: 'weak-a' }, async ({ reviews, delegate }) => {
+    await endCooldown('agy');
+    const { warnings } = await delegate();
+    assert.deepEqual(reviews, ['agy']);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /weak-a on agy, is weaker/);
+  });
+});
+
+test('a strong reviewer after a preferred one that needs approval brings no warning', async () => {
+  // Both are strong, and the client's own CLI comes second.
+  setCallerProvider('agy');
+  try {
+    await withClis({ codex: 'worker-a', claude: 'costly-a', agy: 'strong-a' }, async ({ reviews, delegate }) => {
+      await endCooldown('agy');
+      const { text, warnings } = await delegate();
+      assert.match(text, /^Review: READY by agy/m);
+      assert.deepEqual(reviews, ['agy']);
+      assert.deepEqual(warnings, []);
+    });
+  } finally {
+    setCallerProvider(null);
+  }
+});
+
+test('when every backend left needs approval, the loop asks for the preferred one', async () => {
+  // The stronger claude before the unpriced agy.
+  await withClis({ codex: 'worker-a', claude: 'costly-a', agy: 'mystery-z' }, async ({ reviews, delegate }) => {
+    const { text, warnings } = await delegate();
+    assert.match(text, /^Loop by CoAgent8: needs_input, 0 fix round\(s\)\./m);
+    assert.match(text, /^Model 'costly-a' needs the user's approval/m);
+    assert.doesNotMatch(text, /mystery-z/);
+    assert.deepEqual(reviews, []);
+    assert.deepEqual(warnings, []);
+  });
+});
+
+test('a strong model the user allowed reviews', async () => {
+  await withClis({ codex: 'worker-a', claude: 'costly-b', agy: 'weak-a' }, async ({ reviews, delegate }) => {
+    const { warnings } = await delegate();
+    assert.deepEqual(reviews, ['claude']);
+    assert.deepEqual(warnings, []);
+  });
+});
+
+test('a reviewer passed over for approval is not tried in a later review, and a stopped call ends at once', async () => {
+  const needsApproval = new Map();
+  const tried = [];
+  const limited = { result: { error: { code: 'RATE_LIMITED' } } };
+  const pick = async excluded => {
+    const next = ['claude', 'agy'].find(id => !excluded.has(id));
+    if (!next) throw new ToolError('CLI_NOT_FOUND', 'none left');
+    return next;
+  };
+  const run = agy => async backend => {
+    tried.push(backend);
+    if (backend === 'claude') throw new ApprovalRequiredError('costly-a', false, 'approve costly-a');
+    return agy;
+  };
+  const judged = { result: {} };
+  assert.equal(await reviewOnAnotherBackend('codex', pick, run(judged), needsApproval), judged);
+  await assert.rejects(reviewOnAnotherBackend('codex', pick, run(limited), needsApproval), /approve costly-a/);
+  assert.deepEqual(tried, ['claude', 'agy', 'agy']);
+  for (const code of ['ABORTED', 'TIMEOUT']) {
+    await assert.rejects(
+      reviewOnAnotherBackend('codex', pick, async () => {
+        throw new ToolError(code, 'stopped');
+      }),
+      err => err.code === code,
+    );
+  }
+});
+
+test('a reviewer without a model it can run gives way to the next, and is named when none is left', async () => {
+  const left = ['claude', 'agy'];
+  const judged = { result: {} };
+  const pick = async excluded => {
+    const next = left.find(id => !excluded.has(id));
+    if (!next) throw new ToolError('CLI_NOT_FOUND', 'none left');
+    return next;
+  };
+  const run = async backend => {
+    if (backend === 'claude') throw new ToolError('MODEL_UNAVAILABLE', 'no model for claude');
+    return judged;
+  };
+  assert.equal(await reviewOnAnotherBackend('codex', pick, run), judged);
+  left.pop();
+  await assert.rejects(reviewOnAnotherBackend('codex', pick, run), /no model for claude/);
+});
+
+// Last: a failed read of the list is not repeated for some minutes.
+test('a price list that cannot be read leaves the strength unknown and the review runs', async () => {
+  await endCooldown('agy');
+  const list = process.env.coagent8_PRICES_URL;
+  process.env.coagent8_PRICES_URL = path.join(tempDir, 'no-such-list.json');
+  try {
+    // Names no earlier read stored a price for.
+    await withClis({ codex: 'other-b', claude: 'other-b', agy: 'other-b' }, async ({ delegate }) => {
+      const { text, warnings } = await delegate();
+      assert.match(text, /^Review: READY by /m);
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], /unknown whether/);
+    });
+  } finally {
+    process.env.coagent8_PRICES_URL = list;
+  }
+});
