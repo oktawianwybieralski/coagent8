@@ -17,8 +17,7 @@ process.env.CLAUDE_FIXTURE_CAPTURE = captureFile;
 
 const { CONTEXT7, CONTEXT7_START_TIMEOUT_MS, withContext7Note } = require('../../src/backends/context7.ts');
 const { CODEX_MAX_INPUT_CHARS, execute: executeCodex } = require('../../src/backends/codex/adapter.ts');
-const { CODEX_DISABLED_FEATURES, createCodexAppSession } = require('../../src/backends/codex/app-server.ts');
-const { createCodexStreamCollector } = require('../../src/backends/codex/collector.ts');
+const { CODEX_DISABLED_FEATURES } = require('../../src/backends/codex/app-server.ts');
 const { CLAUDE_TOOLS, CLAUDE_TURN_SYSTEM_PROMPT, executeClaude } = require('../../src/backends/claude/adapter.ts');
 const { executeTask } = require('../../src/execution/controller.ts');
 const { saveConfig } = require('../../src/config.ts');
@@ -253,27 +252,34 @@ test('the note on Context7 counts toward the input limit of a Codex turn (#227)'
   assert.equal((await executeCodex('a'.repeat(longest), { ...CODEX, context7: true })).status, 'completed');
 });
 
-test('a Claude turn is refused when Context7 offers another tool (#227)', async () => {
-  const { result } = await claudeTurn({}, { tools: ['resolve-library-id', 'query-docs', 'write'] });
-  assert.equal(result.error?.code, 'SANDBOX_UNAVAILABLE');
+test('another tool of Context7 does not refuse a Claude turn: it gets no allow rule and one warning (#227)', async () => {
+  const { result, warnings, valueOf } = await claudeTurn({}, { tools: ['resolve-library-id', 'query-docs', 'write'] });
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(warnings, [
+    'Context7 offers further tools that are not permitted in this turn (write); Claude Code denies calls to them.',
+  ]);
+  assert.deepEqual(JSON.parse(valueOf('--settings')).permissions.allow, [...CLAUDE_TOOLS, ...CLAUDE_CONTEXT7]);
+  assert.equal(valueOf('--permission-mode'), 'dontAsk');
 });
 
-test('a Codex turn runs without Context7 that did not connect, says so once and gets no note (#227)', async () => {
+test('a Codex turn starts without a Context7 that is not ready, after one status pass, with one warning and the note (#227)', async () => {
   for (const [fixture, reason] of [
     [{ runtimeStatus: 'failed' }, 'status: failed'],
     [{ runtimeStatus: 'authenticationRequired' }, 'status: authenticationRequired'],
     [{ unlisted: true }, 'status: not listed'],
     [{ tools: ['query-docs'] }, 'status: connected'],
-    [{ runtimeStatus: 'starting', then: 'failed' }, 'status: failed'],
+    [{ runtimeStatus: 'starting' }, 'status: starting'],
   ]) {
-    const { result, warnings, params } = await codexTurn({}, fixture);
+    const { result, warnings, capture, params } = await codexTurn({}, fixture);
     assert.equal(result.status, 'completed', reason);
-    assert.deepEqual(warnings, [`Context7 was not available in this turn (${reason}); the turn ran without it.`]);
-    assert.equal(params('turn/start').input[0].text, 'x');
+    assert.deepEqual(warnings, [`Context7 was not ready when this turn started (${reason}).`]);
+    assert.equal(params('turn/start').input[0].text, withContext7Note('x'));
+    const passes = capture.records.filter(record => record.method === 'mcpServerStatus/list' && !record.params.cursor);
+    assert.equal(passes.length, 1);
   }
 });
 
-test('a Claude turn runs without Context7 that did not connect and says so once (#227)', async () => {
+test('a Claude turn starts without a Context7 that is not ready and says so once (#227)', async () => {
   for (const [fixture, reason] of [
     [{ status: 'failed' }, 'status: failed'],
     [{ status: 'pending' }, 'status: pending'],
@@ -281,20 +287,11 @@ test('a Claude turn runs without Context7 that did not connect and says so once 
   ]) {
     const { result, warnings } = await claudeTurn({}, fixture);
     assert.equal(result.status, 'completed', reason);
-    assert.deepEqual(warnings, [`Context7 was not available in this turn (${reason}); the turn ran without it.`]);
+    assert.deepEqual(warnings, [`Context7 was not ready when this turn started (${reason}).`]);
   }
 });
 
-test('a Codex turn waits for a Context7 that is still starting, whether its start ends before or after the answer (#227)', async () => {
-  for (const early of [false, true]) {
-    const { result, warnings, params } = await codexTurn({}, { runtimeStatus: 'starting', then: 'connected', early });
-    assert.equal(result.status, 'completed');
-    assert.deepEqual(warnings, []);
-    assert.equal(params('turn/start').input[0].text, withContext7Note('x'));
-  }
-});
-
-test('a server the user named like that of CoAgent8 stays disabled, and the turn runs without Context7 (#227)', async () => {
+test('a server the user named like that of CoAgent8 stays disabled, and the turn starts without Context7 (#227)', async () => {
   const { result, warnings, params } = await codexTurn({}, { configured: true });
   assert.equal(result.status, 'completed');
   assert.deepEqual(params('thread/start').config, { mcp_servers: { ...CODEX_SERVERS_OFF, coagent8_context7: { enabled: false } } });
@@ -303,91 +300,24 @@ test('a server the user named like that of CoAgent8 stays disabled, and the turn
   assert.equal(params('turn/start').input[0].text, 'x');
 });
 
-test('cancellation and the time limit end a Codex turn that waits for Context7 (#227)', async () => {
-  for (const fixture of [{ hang: true }, { runtimeStatus: 'starting' }]) {
-    const controller = new AbortController();
-    const waiting = codexTurn({ abortSignal: controller.signal }, fixture);
-    try {
-      await until(
-        () => fs.existsSync(captureFile) && captured().records.some(record => record.method === 'mcpServerStatus/list'),
-        HANG_LIMIT_MS,
-        () => 'the status list is asked for',
-      );
-    } finally {
-      controller.abort();
-    }
-    const cancelled = await waiting;
-    assert.equal(cancelled.result.status, 'cancelled');
-    assert.equal(cancelled.params('turn/start'), undefined);
-    fs.rmSync(captureFile, { force: true });
+test('a status request that is never answered ends a Codex turn by cancellation or its own time limit (#227)', async () => {
+  const controller = new AbortController();
+  const waiting = codexTurn({ abortSignal: controller.signal }, { hang: true });
+  try {
+    await until(
+      () => fs.existsSync(captureFile) && captured().records.some(record => record.method === 'mcpServerStatus/list'),
+      HANG_LIMIT_MS,
+      () => 'the status list is asked for',
+    );
+  } finally {
+    controller.abort();
   }
+  const cancelled = await waiting;
+  assert.equal(cancelled.result.status, 'cancelled');
+  assert.equal(cancelled.params('turn/start'), undefined);
   const timedOut = await codexTurn({ timeoutMs: 1500 }, { hang: true });
   assert.equal(timedOut.result.status, 'timed_out');
   assert.equal(timedOut.params('turn/start'), undefined);
-});
-
-/** A session whose server answers by hand up to the status list. */
-function openSession() {
-  const sent = [];
-  const warnings = [];
-  const app = createCodexAppSession({
-    collector: createCodexStreamCollector({}),
-    model: CODEX.model,
-    effort: 'low',
-    cwd: directory,
-    context7: true,
-    onEvent: event => {
-      if (event.type === 'warning') warnings.push(event.message);
-    },
-  });
-  const channel = {
-    send: message => {
-      sent.push(message);
-      return true;
-    },
-    close: () => {},
-  };
-  app.session.start(channel, 'x');
-  const answer = result => app.line(JSON.stringify({ id: sent.at(-1).id, result }));
-  answer({ userAgent: 'codex/0.180.0' });
-  answer({ config: { mcp_servers: {} } });
-  answer({ thread: { id: 'thread-1' }, model: CODEX.model, approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' } });
-  answer({ data: [], nextCursor: null });
-  const starting = {
-    name: CONTEXT7.server,
-    runtimeStatus: 'starting',
-    httpUrl: CONTEXT7.url,
-    pluginId: null,
-    environmentId: null,
-    tools: {},
-  };
-  answer({ data: [starting], nextCursor: null });
-  const count = method => sent.filter(message => message.method === method).length;
-  return { app, channel, warnings, count, stillStarting: () => answer({ data: [starting], nextCursor: null }) };
-}
-
-test('a Context7 that never ends its start holds a Codex turn only for the bounded wait (#227)', t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const { app, warnings, count, stillStarting } = openSession();
-  t.mock.timers.tick(CONTEXT7_START_TIMEOUT_MS - 1);
-  assert.equal(count('mcpServerStatus/list'), 1);
-  t.mock.timers.tick(1);
-  assert.equal(count('mcpServerStatus/list'), 2, 'the list is read once more');
-  stillStarting();
-  assert.equal(count('turn/start'), 1);
-  assert.deepEqual(warnings, ['Context7 was not available in this turn (status: starting); the turn ran without it.']);
-  app.end();
-});
-
-test('nothing is asked or started after a Codex turn ended while it waited for Context7 (#227)', t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  for (const stop of [({ app }) => app.end(), ({ app, channel }) => app.session.interrupt(channel)]) {
-    const opened = openSession();
-    stop(opened);
-    t.mock.timers.tick(CONTEXT7_START_TIMEOUT_MS);
-    assert.equal(opened.count('mcpServerStatus/list'), 1);
-    assert.equal(opened.count('turn/start'), 0);
-  }
 });
 
 test('the note puts Context7 before web search, warns of the third party and makes returned text reference only (#227)', () => {

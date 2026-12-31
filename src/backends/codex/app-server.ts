@@ -22,8 +22,10 @@
  *
  * With `context7` (#227) one server is added for the thread alone, never to a configuration file, and is
  * the only one that may be enabled ({@link CONTEXT7}). Codex reads the key from the environment variable
- * the request names (`bearer_token_env_var`). `mcpServerStatus/list` answers once the connection stands or
- * failed, at the latest after `startup_timeout_sec` (source of 0.180.0-alpha.5.1, measured 2026-12-31).
+ * the request names (`bearer_token_env_var`). For a server the thread is not connected to yet,
+ * `mcpServerStatus/list` opens a second connection, waits for that one, each step at most
+ * `startup_timeout_sec`, and then reads the state of the thread's own, which can still be `starting`
+ * (source of 0.180.0-alpha.5.1, measured 2026-12-31).
  *
  * @packageDocumentation
  */
@@ -32,7 +34,7 @@ import path from 'node:path';
 import { BRAND } from '../../brand.js';
 import { ToolError, validEventIdentifier, type AdapterEvent, type ExecutionError, type SteerTurn } from '../../contracts/index.js';
 import type { StdinChannel, StdinSession } from '../../execution/process.js';
-import { CONTEXT7, CONTEXT7_START_TIMEOUT_MS, context7Unavailable, hasContext7Key, withContext7Note } from '../context7.js';
+import { CONTEXT7, CONTEXT7_START_TIMEOUT_MS, context7NotReady, hasContext7Key, withContext7Note } from '../context7.js';
 import { classifyCodexTurnError } from './errors.js';
 import type { createCodexStreamCollector } from './collector.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
@@ -254,13 +256,8 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
   let checkPages = 0;
   /** The thread was started with the Context7 server. */
   let context7Added = false;
-  /** What the current status list says about it. */
+  /** What the status list says about it. */
   let context7: { state: string; ready: boolean } | undefined;
-  /** Its start ended, as the server notified. */
-  let context7Settled = false;
-  let context7Rechecked = false;
-  /** Runs while a start is awaited that the status list did not wait for. */
-  let context7Timer: NodeJS.Timeout | undefined;
 
   /** Messages for the running turn the server has not answered yet, by request id. */
   const steerAnswers = new Map<number, (accepted: boolean) => void>();
@@ -310,10 +307,8 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
     undelivered.delete(clientId);
     deliver?.();
   }
-  /** The turn is over: a message without an answer was not accepted, and nothing is awaited. */
+  /** The turn is over: a message without an answer was not accepted. */
   function end() {
-    clearTimeout(context7Timer);
-    context7Timer = undefined;
     for (const answer of steerAnswers.values()) answer(false);
     steerAnswers.clear();
   }
@@ -326,8 +321,8 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
     // The effective configuration for the turn's directory names every inherited MCP server.
     send({ id: REQUEST.config, method: 'config/read', params: { cwd: options.cwd } });
   }
-  function warnWithoutContext7(reason: string) {
-    options.onEvent?.({ type: 'warning', message: context7Unavailable(reason) });
+  function warnContext7NotReady(reason: string) {
+    options.onEvent?.({ type: 'warning', message: context7NotReady(reason) });
   }
   function onConfig(result: unknown) {
     const servers = checked(() => configuredCodexMcpServers(result));
@@ -345,7 +340,7 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
     };
     if (Object.keys(threadServers).length) thread.config = { mcp_servers: threadServers };
     if (options.context7 && !context7Added)
-      warnWithoutContext7(`the Codex configuration has an MCP server named ${CONTEXT7.server}, which stays disabled`);
+      warnContext7NotReady(`the Codex configuration has an MCP server named ${CONTEXT7.server}, which stays disabled`);
     send(
       options.threadId
         ? // `excludeTurns` keeps the response from carrying the whole thread history.
@@ -390,36 +385,15 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
       requestPage(REQUEST.mcpStatus, next);
       return;
     }
-    if (context7?.state === 'starting' && !context7Rechecked) {
-      if (context7Settled) recheckContext7();
-      else context7Timer = setTimeout(recheckContext7, CONTEXT7_START_TIMEOUT_MS);
-      return;
-    }
-    if (context7Added && !context7?.ready) warnWithoutContext7(`status: ${context7?.state ?? 'not listed'}`);
-    startTurn();
-  }
-  /** Reads the status list once more, after the start ended or its time is over. */
-  function recheckContext7() {
-    clearTimeout(context7Timer);
-    context7Timer = undefined;
-    context7Rechecked = true;
-    context7 = undefined;
-    if (!interruptRequested) requestPage(REQUEST.mcpStatus, null);
-  }
-  function onServerStartup(params: unknown) {
-    const update = record(params);
-    if (!context7Added || update?.name !== CONTEXT7.server || update.threadId !== threadId || update.status === 'starting') return;
-    context7Settled = true;
-    if (context7Timer) recheckContext7();
-  }
-  function startTurn() {
+    // One that connects later is harmless: the same checked URL and the same two enabled tools, and the note is given.
+    if (context7Added && !context7?.ready) warnContext7NotReady(`status: ${context7?.state ?? 'not listed'}`);
     collector.initialize(threadId as string);
     send({
       id: REQUEST.turn,
       method: 'turn/start',
       params: {
         threadId,
-        input: [{ type: 'text', text: context7?.ready ? withContext7Note(prompt) : prompt, text_elements: [] }],
+        input: [{ type: 'text', text: context7Added ? withContext7Note(prompt) : prompt, text_elements: [] }],
         effort: options.effort,
       },
     });
@@ -515,7 +489,6 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
     }
     if (hasId) onResponse(msg.id, msg);
     else if (typeof msg.method === 'string') {
-      if (msg.method === 'mcpServer/startupStatus/updated') onServerStartup(msg.params);
       try {
         collector.notify(msg.method, msg.params);
       } finally {

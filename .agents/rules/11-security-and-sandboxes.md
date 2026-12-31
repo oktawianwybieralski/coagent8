@@ -51,11 +51,12 @@ and workspace-write profiles of earlier versions (owner decision 2026-11-21).
     client's configuration, and the user's servers stay disabled, one for Context7
     included. Codex must report that URL, no plugin or environment as its origin and no
     tool but `resolve-library-id` and `query-docs`; Claude Code must report no other
-    server and no other tool. Anything else refuses the turn. Claude Code reports no
-    URL: there it rests on the arguments with `--strict-mcp-config`. Its `mcp_status`
+    server and no tool of another origin. Anything else refuses the turn. A further
+    tool of Context7 itself does not refuse a Claude Code turn: it never gets an allow
+    rule, so `dontAsk` denies it, and the turn warns once. Claude Code reports no URL: there it rests on the arguments with `--strict-mcp-config`. Its `mcp_status`
     control request must not be used for that, because the answer contains the key.
-  * A server that does not connect within its bounded wait refuses nothing: the turn
-    runs without it and says so in one warning.
+  * A server that is not ready when the turn starts refuses nothing: one warning says
+    so. It may connect later, with the same URL and the same permitted tools.
   * The key is `CONTEXT7_API_KEY` of the server's environment, named to the CLI and
     never copied into arguments, requests, files, logs, history, errors or doctor, and
     never read from another client's configuration. Without it the calls are anonymous.

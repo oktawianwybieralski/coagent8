@@ -182,7 +182,7 @@ async function runCodexTurn(prompt: string, options: ExecutionOptions, launch: L
   if (requestedThread && (!validEventIdentifier(requestedThread) || requestedThread.startsWith('-')))
     return rejected('SESSION_INVALID', 'Invalid native Codex session ID.');
   const turnPrompt = prompt;
-  // The session may still add the note on Context7, so it counts whenever Context7 is on.
+  // The session adds the note on Context7 later, so it counts whenever Context7 is on.
   const longestInput = options.context7 ? withContext7Note(turnPrompt) : turnPrompt;
   // UTF-16 length first: it is never below the character count, so a usual prompt skips the count.
   const promptChars = longestInput.length > CODEX_MAX_INPUT_CHARS ? [...longestInput].length : 0;

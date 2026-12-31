@@ -283,9 +283,11 @@ turn it on, and it is not supported for `agy`.
   clients' configurations. `doctor` says whether one is set.
 - **Only for the turn.** Nothing is written into the configuration of Codex or Claude
   Code, and your own MCP servers stay disabled in turns, a Context7 of yours included.
-- **When it is not reachable**, the turn waits up to 10 seconds for it, runs without
-  it and says so in a warning. The model then has web search, unless your Codex
-  configuration disables it.
+- **When it is not ready**, the turn starts anyway and says so in a warning. The CLI
+  gives it up to 10 seconds to connect (Codex as long again to list its tools). The
+  model then has web search, unless your Codex configuration disables it.
+- **Two tools only.** A turn may use `resolve-library-id` and `query-docs`. Should
+  Context7 add others, Codex hides them and Claude Code denies them with a warning.
 
 ### Routing
 

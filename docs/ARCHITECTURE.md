@@ -1469,20 +1469,26 @@ and Context7 4.9.21 (2026-12-31):
 - **Codex:** an entry in the thread's `config.mcp_servers` with `enabled_tools`,
   `startup_timeout_sec` and, when a key is set, `bearer_token_env_var`. `mcpServerStatus/list` must
   report the expected `httpUrl`, no plugin or environment and no other tool; otherwise the turn is refused, also
-  on a version that reports no `httpUrl`. A server of that name in the user's configuration stays disabled and
-  the turn runs without Context7, since Codex merges the two entries.
+  on a version that reports no `httpUrl`. The list is read once. For a server the thread is not connected to
+  yet, Codex opens a second connection, waits for that one and then reads the state of the thread's own, so the
+  answer can still say `starting` (seen when only the first connection hung). A server of that name in the
+  user's configuration stays disabled and the turn starts without Context7, since Codex merges the two entries.
 - **Claude Code:** the entry in `--mcp-config` with `--strict-mcp-config`, two more allow rules and the
   header `Bearer ${CONTEXT7_API_KEY}`, which the CLI expands itself. `system/init` must name no other
-  server and no other tool. It reports no URL, and the `mcp_status` control request returns the
+  server and no tool of another origin. A further tool of Context7 only costs a warning: it has no allow
+  rule, and `dontAsk` denied such calls, also of a tool marked read-only (2.1.358 against a local
+  Messages API and MCP server, 2026-12-31). It reports no URL, and the `mcp_status` control request returns the
   expanded header, so CoAgent8 does not send it.
-- **Wait:** 10 s. A connection took about 1 s with both CLIs, whose own limit is 30 s. Claude Code
+- **Wait:** the CLIs wait, not CoAgent8, with a limit of 10 s: for Codex on each step (connecting, listing
+  the tools), for Claude Code on the start. A connection took about 1 s with both CLIs, whose own limit is 30 s. Claude Code
   needs `MCP_TIMEOUT` and `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` together; with either alone a server
-  that never answers is still `pending` when the turn starts. A server that is not connected by then costs one warning,
-  not the turn; cancellation and the time limit end the wait.
+  that never answers is still `pending` when the turn starts. A server that is not ready then costs one warning, not the turn.
+  It may still connect during the turn, which is harmless: same URL, same permitted tools. A status
+  request Codex never answers is ended by the turn's own time limit or cancellation, like its other requests.
 - **Prompt:** a note before the task text puts Context7 first and web search second, keeps secrets,
   personal data and private code out of queries, calls the returned text reference and asks the
-  answer to say what could not be checked. Codex gets it only when the server is connected. Claude Code
-  reports its servers after the first message, so there it is worded for both cases.
+  answer to say what could not be checked. It is worded for both cases, with and without the tools: Claude
+  Code reports its servers after the first message, and a server can connect late.
 - **Limits:** the server's own `instructions` reach the model through the CLIs, and the queries are
   not checked.
 

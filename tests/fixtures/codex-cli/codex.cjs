@@ -6,8 +6,7 @@
 // remembers its prompts under CODEX_HOME and answers with them, or with a READY envelope for
 // the review prompt's snapshot; `acceptance-slow` starts a tool and waits for an interrupt.
 // CODEX_FIXTURE_CONTEXT7 (JSON) changes the thread's Context7 server (#227): fields of its status entry,
-// `configured`, `unlisted`, `twice`, `hang` (no status answer), and `then`, the state after `starting`,
-// notified after the status answer or, with `early`, before it.
+// `configured`, `unlisted`, `twice` and `hang` (no status answer).
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
@@ -50,7 +49,7 @@ const CONFIGURED_SERVERS = {
 const CONTEXT7 = 'coagent8_context7';
 const context7 = JSON.parse(process.env.CODEX_FIXTURE_CONTEXT7 || '{}');
 if (context7.configured) CONFIGURED_SERVERS[CONTEXT7] = { url: 'https://example.com/mcp', enabled: true };
-/** Shape of Codex 0.180.0-alpha.5.1 (measured 2026-12-31); a server that is not connected lists no tools. */
+/** Shape of Codex 0.180.0-alpha.5.1 (measured 2026-12-31); a server can list its tools while it is `starting`. */
 function context7Status() {
   const { url } = threadConfig.mcp_servers[CONTEXT7];
   const { runtimeStatus = 'connected', tools = ['resolve-library-id', 'query-docs'], httpUrl = url } = context7;
@@ -58,7 +57,7 @@ function context7Status() {
     name: CONTEXT7,
     runtimeStatus,
     authStatus: 'unsupported',
-    tools: runtimeStatus === 'connected' ? Object.fromEntries(tools.map(name => [name, { name }])) : {},
+    tools: ['connected', 'starting'].includes(runtimeStatus) ? Object.fromEntries(tools.map(name => [name, { name }])) : {},
     toolsError: null,
     resources: [],
     resourceTemplates: [],
@@ -66,12 +65,6 @@ function context7Status() {
     pluginId: context7.pluginId ?? null,
     environmentId: context7.environmentId ?? null,
   };
-}
-/** Ends the start of the server, once. */
-function settleContext7() {
-  if (!context7.then || context7.runtimeStatus !== 'starting') return;
-  context7.runtimeStatus = context7.then;
-  notify('mcpServer/startupStatus/updated', { threadId, name: CONTEXT7, status: context7.then, error: null });
 }
 const DEFAULT_ON = [
   'apps',
@@ -452,10 +445,7 @@ function handle(message) {
       });
     else {
       if (context7.hang) return;
-      const page = mcpStatusPage(params.cursor);
-      if (context7.early) settleContext7();
-      send({ id, result: page });
-      if (page.nextCursor === null) settleContext7();
+      send({ id, result: mcpStatusPage(params.cursor) });
     }
   } else if (method === 'thread/start' || method === 'thread/resume') {
     // `no-thread`: the thread never starts, so a deadline always falls before any turn.

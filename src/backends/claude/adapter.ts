@@ -13,7 +13,7 @@ import {
 import { trackLaunch, type Launch } from '../launch.js';
 import { redactDiagnostic } from '../../security/redaction.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
-import { createClaudeStreamCollector } from './collector.js';
+import { CLAUDE_CONTEXT7_PREFIX, createClaudeStreamCollector } from './collector.js';
 import { createClaudeSteering } from './steering.js';
 import { parseClaudeUsage } from './usage.js';
 import {
@@ -52,8 +52,8 @@ export const CLAUDE_TOOLS = Object.freeze(['Read', 'Glob', 'Grep', 'Edit', 'Writ
 export function claudeTurnSettings(tools: readonly string[] = CLAUDE_TOOLS): string {
   return JSON.stringify({ disableAllHooks: true, permissions: { allow: [...tools] } });
 }
-/** Context7's tools as Claude Code names them, in `system/init` and in allow rules (`mcp__<server>__<tool>`). */
-export const CLAUDE_CONTEXT7_TOOLS = Object.freeze(CONTEXT7.tools.map(tool => `mcp__${CONTEXT7.server}__${tool}`));
+/** Context7's tools as Claude Code names them, in `system/init` and in allow rules. */
+export const CLAUDE_CONTEXT7_TOOLS = Object.freeze(CONTEXT7.tools.map(tool => `${CLAUDE_CONTEXT7_PREFIX}${tool}`));
 /**
  * The `--mcp-config` of a turn with Context7. Claude Code replaces `${NAME}` in a header with the
  * environment variable (documentation "Environment variable expansion"; run on 2.1.358, 2026-12-31), so the
@@ -516,7 +516,7 @@ export async function listModels(probe?: AdapterProbeResult, context?: BackendRe
  * fails closed with `SANDBOX_UNAVAILABLE` unless `system/init` reports only
  * {@link CLAUDE_TOOLS},
  * no MCP server and `dontAsk`; with `context7` (#227) also {@link CLAUDE_CONTEXT7_TOOLS} and that one
- * server, whose state decides about a warning, not about the turn. A new turn
+ * server, whose state and further tools decide about a warning, not about the turn. A new turn
  * pins a fresh `--session-id`; a continuation passes `--resume`. The prompt is one
  * stream-json user message on stdin, which stays open so cancellation and deadlines
  * can interrupt the turn (`control_request` `interrupt`) before the process is stopped.
