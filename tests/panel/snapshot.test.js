@@ -95,7 +95,7 @@ test('running and finished tasks form the tree of their root, with what their re
   assert.equal(entry.progress, 'tool started: shell');
   assert.equal(entry.usage, null);
   assert.equal(entry.cost, null);
-  assert.ok(entry.elapsedMs >= 5 * MINUTE && entry.elapsedMs < 6 * MINUTE);
+  assert.equal(entry.elapsedMs, Date.parse(snapshot.generatedAt) - Date.parse(parent.startedAt));
   const [below] = entry.children;
   assert.equal(below.state, 'completed');
   assert.equal(below.role, 'review');
@@ -209,7 +209,8 @@ test('a task of a server that is gone is interrupted, also when another process 
   fs.utimesSync(file, before, before);
   const record = rootRecord();
   dead.rootHandle = record.rootHandle;
-  record.tasks = [inRoot(dead, { seenAt: ago(20 * MINUTE) })];
+  const seenAt = ago(20 * MINUTE);
+  record.tasks = [inRoot(dead, { seenAt })];
   await writer.root(record);
   for (const task of [dead, reused, old]) await writer.task(task);
 
@@ -220,8 +221,9 @@ test('a task of a server that is gone is interrupted, also when another process 
   );
   const [shown] = snapshot.roots;
   assert.equal(shown.running, false);
-  assert.ok(Math.abs(shown.runningMs - 10 * MINUTE) < 2000, 'counted to the last time the task was seen');
-  assert.ok(Math.abs(shown.tasks[0].elapsedMs - 10 * MINUTE) < 2000);
+  const seenMs = Date.parse(seenAt) - Date.parse(dead.startedAt);
+  assert.equal(shown.runningMs, seenMs, 'counted to the last time the task was seen');
+  assert.equal(shown.tasks[0].elapsedMs, seenMs);
 });
 
 test('a root near its limits shows the running time and calls it has left', async t => {
@@ -234,7 +236,8 @@ test('a root near its limits shows the running time and calls it has left', asyn
   await writer.task(task);
   await writer.root(record);
   const [shown] = (await reader.snapshot()).roots;
-  assert.ok(shown.runningMs >= 239 * MINUTE && shown.runningMs < shown.limitMs);
+  assert.ok(shown.runningMs >= 239 * MINUTE && shown.runningMs <= Date.now() - Date.parse(task.startedAt));
+  assert.equal(shown.limitMs, 240 * MINUTE);
   assert.equal(shown.calls, 63);
 });
 
