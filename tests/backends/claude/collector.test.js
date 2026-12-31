@@ -75,6 +75,37 @@ test('Claude collector reports read tool activity and a refused write as a compl
   );
 });
 
+test('Claude collector takes the Context7 server only when the run was given it, alone and under that name (#227)', () => {
+  const context7Tools = ['mcp__coagent8_context7__resolve-library-id', 'mcp__coagent8_context7__query-docs'];
+  const given = { allowedTools: [...TOOLS, ...context7Tools], context7Tools };
+  const server = { name: 'coagent8_context7', status: 'connected' };
+  const init = (mcp_servers, tools = [...TOOLS, ...context7Tools]) => {
+    const events = recording('success-partial');
+    Object.assign(events[0], { mcp_servers, tools });
+    return events;
+  };
+  const warnings = seen => seen.filter(event => event.type === 'warning').map(event => event.message);
+  assert.deepEqual(warnings(collect(init([server]), given).seen), []);
+  assert.deepEqual(warnings(collect(init([], TOOLS), given).seen), [
+    'Context7 was not available in this turn (status: not listed); the turn ran without it.',
+  ]);
+  for (const [events, options] of [
+    [init([server], TOOLS), {}],
+    [init([server, { name: 'other', status: 'failed' }]), given],
+    [init([server, server]), given],
+    [init([{ name: 'context7', status: 'connected' }]), given],
+    [init([null]), given],
+    [init(undefined), given],
+    [init([server], [...TOOLS, ...context7Tools, 'mcp__coagent8_context7__write']), given],
+    [init([server], [...TOOLS, 'mcp__context7__query-docs']), given],
+  ]) {
+    assert.throws(
+      () => collect(events, options),
+      err => err.code === 'SANDBOX_UNAVAILABLE',
+    );
+  }
+});
+
 test('Claude collector fails closed when init exposes write tools, MCP servers or another permission mode', () => {
   for (const patch of [
     { tools: [...TOOLS, 'Bash'] },

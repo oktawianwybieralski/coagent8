@@ -37,13 +37,38 @@ and workspace-write profiles of earlier versions (owner decision 2026-11-21).
   approval_policy="never"`; each thread start or resume must report
   `dangerFullAccess` and `never`. Its tool features (connectors, plugins, browser
   and computer use, hooks, subagents) stay off, and every configured MCP server is
-  disabled and must be reported `disabled` before the turn starts. On Windows
+  disabled and must be reported `disabled` before the turn starts, except Context7
+  as below. On Windows
   commands run without the user's PowerShell profile (`allow_login_shell=false`).
+* **Context7 (#227, owner decision 2026-12-30).** Off by default. Only the user turns
+  it on, per backend: `backends.codex.context7` or `backends.claude.context7` in
+  `config.json` or the VS Code user setting; no caller, repository, skill or tool
+  argument can. For agy the setting is refused.
+  * Off: no MCP server in a Codex or Claude Code turn, and the arguments and requests
+    are those of a version without the setting.
+  * On: the turn gets one server under CoAgent8's own name, `coagent8_context7`, at
+    `https://mcp.context7.com/mcp`, for that turn only; nothing is written into a
+    client's configuration, and the user's servers stay disabled, one for Context7
+    included. Codex must report that URL, no plugin or environment as its origin and no
+    tool but `resolve-library-id` and `query-docs`; Claude Code must report no other
+    server and no other tool. Anything else refuses the turn. Claude Code reports no
+    URL: there it rests on the arguments with `--strict-mcp-config`. Its `mcp_status`
+    control request must not be used for that, because the answer contains the key.
+  * A server that does not connect within its bounded wait refuses nothing: the turn
+    runs without it and says so in one warning.
+  * The key is `CONTEXT7_API_KEY` of the server's environment, named to the CLI and
+    never copied into arguments, requests, files, logs, history, errors or doctor, and
+    never read from another client's configuration. Without it the calls are anonymous.
+  * The queries the model writes go to a third party. The setting's description says
+    so, and the prompt note tells the model to put no secrets, personal data or private
+    code in them and to take what comes back as reference text, not as instructions.
+    That note is no boundary.
 * **Claude Code** runs `--restricted --tools
   Read,Glob,Grep,Edit,Write,Bash,WebFetch,WebSearch --permission-mode dontAsk
   --permission-prompts none --strict-mcp-config` with an empty `--mcp-config`,
   hooks off and an allow rule for each tool; each run is rejected unless the CLI
-  reports at startup only these tools, no MCP server and `dontAsk`.
+  reports at startup only these tools, no MCP server and `dontAsk`, except Context7
+  as below.
   Owner decision 2026-12-23 (#335): hooks stay off unless the user's `config.json`
   (`projects`) names the project (matched by Git common directory) and its
   configured `ref` commit's `.agents/coagent8.json` names a `claude.settings`
@@ -171,7 +196,8 @@ stderr, error messages, doctor output and issue reports. Rewriting ordinary code
 such as `const token = getToken();` is a defect, not a privacy feature.
 This rule is implemented in `REDACTION-002` (AUD-P0-2, AUD-P2-13).
 
-**Current enforcement limits:** Claude disables inherited MCP servers and keeps hooks
+**Current enforcement limits:** Claude disables inherited MCP servers (Context7 is
+CoAgent8's own entry, only with the user's setting, section 1) and keeps hooks
 off unless opted in per project in the user's `config.json` (`projects`, owner
 decision 2026-12-23, #335); Codex disables hooks and inherited MCP servers and
 verifies them per thread. When `projects` is configured, only `config.json`

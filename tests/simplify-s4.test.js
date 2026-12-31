@@ -40,6 +40,7 @@ test('S4 security: safe credential fragment commit boundaries and redaction', ()
   assert.equal(isPotentialSecretPrefix('ghp_'), true);
   assert.equal(isPotentialSecretPrefix('Bearer'), true);
   assert.equal(isPotentialSecretPrefix('sk-'), true);
+  assert.equal(isPotentialSecretPrefix('ctx7'), true);
   assert.equal(isPotentialSecretPrefix('hello'), false);
 
   // Safe commit boundary holds back incomplete credentials mid-stream

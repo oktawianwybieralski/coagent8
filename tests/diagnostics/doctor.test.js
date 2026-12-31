@@ -275,7 +275,7 @@ test('doctor summary is a few lines, backend filter keeps other cached quotas, f
  * Runs doctor as on `platform` with every backend installed and agy's inherited tools read by
  * `agyTools`: the agy profile of #224 applies on Windows only.
  */
-async function doctorWithAgyTools(platform, agyTools, webSearch) {
+async function doctorWithAgyTools(platform, agyTools, webSearch, backends = { codex: {}, claude: {}, agy: {} }) {
   const { formatDoctorSummary } = require('../../src/diagnostics/doctor.ts');
   const original = { ...adapterRegistry };
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -302,7 +302,7 @@ async function doctorWithAgyTools(platform, agyTools, webSearch) {
     await saveConfig({
       defaultBackend: null,
       routing: { strategy: 'fixed', allowedBackends: ['codex', 'claude', 'agy'] },
-      backends: { codex: {}, claude: {}, agy: {} },
+      backends,
     });
     Object.defineProperty(process, 'platform', { ...platformDescriptor, value: platform });
     const report = await runDoctor({ quota: false });
@@ -330,7 +330,7 @@ test('doctor states web search, network and MCP servers of a turn for each backe
   fs.mkdirSync(getAgyProfileDir(), { recursive: true });
   const reach = (summary, id) => summary.split('\n').find(line => line.startsWith(`${id}: `));
   const none = async () => ({ mcpServers: [], plugins: [] });
-  const claude = 'commands, web search, web fetch and network on the host, no MCP servers in a turn';
+  const claude = 'commands, web search, web fetch and network on the host, no MCP servers in a turn (Context7 off)';
   for (const platform of ['linux', 'darwin', 'win32']) {
     const { report, summary } = await doctorWithAgyTools(platform, none, 'enabled');
     for (const id of ['codex', 'claude', 'agy']) {
@@ -338,7 +338,7 @@ test('doctor states web search, network and MCP servers of a turn for each backe
     }
     assert.ok(
       reach(summary, 'codex').endsWith(
-        `commands, web search (not disabled in the Codex configuration read from ${process.cwd()}) and network on the host, no MCP servers in a turn`,
+        `commands, web search (not disabled in the Codex configuration read from ${process.cwd()}) and network on the host, no MCP servers in a turn (Context7 off)`,
       ),
       summary,
     );
@@ -346,24 +346,52 @@ test('doctor states web search, network and MCP servers of a turn for each backe
     assert.match(
       reach(summary, 'agy'),
       platform === 'win32'
-        ? /commands, web search and network on the host, no MCP servers or plugins of yours \(CoAgent8 agy profile/
-        : /commands, web search, network and your agy MCP servers and plugins on the host in a turn$/,
+        ? /commands, web search and network on the host, no Context7, no MCP servers or plugins of yours \(CoAgent8 agy profile/
+        : /commands, web search, network and your agy MCP servers and plugins on the host in a turn, no Context7 from CoAgent8$/,
     );
   }
   const disabled = await doctorWithAgyTools('linux', none, 'disabled');
   assert.ok(
     reach(disabled.summary, 'codex').endsWith(
-      `commands and network on the host, no web search (web_search is disabled in the Codex configuration read from ${process.cwd()}), no MCP servers in a turn`,
+      `commands and network on the host, no web search (web_search is disabled in the Codex configuration read from ${process.cwd()}), no MCP servers in a turn (Context7 off)`,
     ),
     disabled.summary,
   );
   const unread = await doctorWithAgyTools('linux', none, undefined);
   assert.ok(
     reach(unread.summary, 'codex').endsWith(
-      'commands, web search (unless web_search is disabled in the Codex configuration) and network on the host, no MCP servers in a turn',
+      'commands, web search (unless web_search is disabled in the Codex configuration) and network on the host, no MCP servers in a turn (Context7 off)',
     ),
     unread.summary,
   );
+});
+
+test('doctor says which turns have Context7 and whether a key is set, never its value (#227)', async t => {
+  const saved = process.env.CONTEXT7_API_KEY;
+  t.after(async () => {
+    if (saved === undefined) delete process.env.CONTEXT7_API_KEY;
+    else process.env.CONTEXT7_API_KEY = saved;
+    await saveConfig({ backends: { codex: {}, claude: {}, agy: {} } });
+  });
+  const none = async () => ({ mcpServers: [], plugins: [] });
+  const on = key => `, Context7 as the only MCP server in a turn (queries go to context7.com; CONTEXT7_API_KEY set: ${key})`;
+  const off = ', no MCP servers in a turn (Context7 off)';
+  const key = 'a-value-of-no-known-credential-format';
+  for (const [value, state] of [
+    [undefined, 'no'],
+    [' ', 'no'],
+    [key, 'yes'],
+  ]) {
+    if (value === undefined) delete process.env.CONTEXT7_API_KEY;
+    else process.env.CONTEXT7_API_KEY = value;
+    const codex = await doctorWithAgyTools('linux', none, 'enabled', { codex: { context7: true }, claude: { context7: false }, agy: {} });
+    assert.ok(codex.report.turnReach.codex.endsWith(on(state)), codex.report.turnReach.codex);
+    assert.ok(codex.report.turnReach.claude.endsWith(off), codex.report.turnReach.claude);
+    const claude = await doctorWithAgyTools('linux', none, 'enabled', { codex: {}, claude: { context7: true }, agy: {} });
+    assert.ok(claude.report.turnReach.claude.endsWith(on(state)), claude.report.turnReach.claude);
+    assert.ok(claude.report.turnReach.codex.endsWith(off), claude.report.turnReach.codex);
+    assert.ok(!JSON.stringify([codex, claude]).includes(key));
+  }
 });
 
 test('the full health report of the doctor tool names the reach of each selected backend (#227)', async t => {
@@ -384,8 +412,14 @@ test('the full health report of the doctor tool names the reach of each selected
 
   const { structuredContent } = await handleDoctor({ scope: 'health', detail: 'full' });
   assert.deepEqual(Object.keys(structuredContent.turnReach).sort(), ['agy', 'claude', 'codex']);
-  assert.match(structuredContent.turnReach.codex, /^commands and network on the host, no web search .*, no MCP servers in a turn$/);
-  assert.match(structuredContent.turnReach.claude, /web search, web fetch and network on the host, no MCP servers in a turn$/);
+  assert.match(
+    structuredContent.turnReach.codex,
+    /^commands and network on the host, no web search .*, no MCP servers in a turn \(Context7 off\)$/,
+  );
+  assert.match(
+    structuredContent.turnReach.claude,
+    /web search, web fetch and network on the host, no MCP servers in a turn \(Context7 off\)$/,
+  );
   assert.match(structuredContent.turnReach.agy, /web search/);
 
   const only = await handleDoctor({ scope: 'health', detail: 'full', backend: 'claude' });
@@ -402,7 +436,7 @@ test('doctor reports the verified CoAgent8 agy profile on Windows (#224)', async
   assert.ok(!report.recommendations.some(text => text.startsWith('agy:')), JSON.stringify(report.recommendations));
   assert.ok(
     summary.includes(
-      `commands, web search and network on the host, no MCP servers or plugins of yours (CoAgent8 agy profile, none as checked from ${process.cwd()}; every turn checks again in its own directory)`,
+      `commands, web search and network on the host, no Context7, no MCP servers or plugins of yours (CoAgent8 agy profile, none as checked from ${process.cwd()}; every turn checks again in its own directory)`,
     ),
     summary,
   );
@@ -1013,8 +1047,8 @@ test('AX-005b: a completed agy turn turns an unverified sign-in into ready, with
       process.platform === 'win32' && !fs.existsSync(getAgyProfileDir())
         ? 'CoAgent8 agy profile not created yet; the first agy turn creates and verifies it'
         : process.platform === 'win32'
-          ? 'commands, web search and network on the host, no MCP servers or plugins of yours \\(CoAgent8 agy profile, none as checked from .*; every turn checks again in its own directory\\)'
-          : 'commands, web search, network and your agy MCP servers and plugins on the host in a turn';
+          ? 'commands, web search and network on the host, no Context7, no MCP servers or plugins of yours \\(CoAgent8 agy profile, none as checked from .*; every turn checks again in its own directory\\)'
+          : 'commands, web search, network and your agy MCP servers and plugins on the host in a turn, no Context7 from CoAgent8';
     assert.match(
       summary,
       new RegExp(

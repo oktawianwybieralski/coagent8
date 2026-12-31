@@ -622,6 +622,35 @@ test('delegate.resultSection is unset by default, accepts booleans, rejects inva
   assert.notEqual(onId, offId);
 });
 
+test('backends.<id>.context7 is off by default, a boolean for codex and claude, and refused for agy (#227)', async () => {
+  const { loadConfigSnapshot } = require('../src/config.ts');
+  const schema = require('../extensions/vscode/schemas/config.schema.json');
+  assert.equal(validateConfig({ backends: { codex: {} } }).backends.codex.context7, undefined);
+  for (const id of ['codex', 'claude']) {
+    for (const context7 of [true, false])
+      assert.deepEqual(validateConfig({ backends: { [id]: { context7 } } }).backends, { [id]: { context7 } });
+    for (const context7 of ['true', 1, null, {}])
+      assert.throws(
+        () => validateConfig({ backends: { [id]: { context7 } } }),
+        new RegExp(`backends\\.${id}\\.context7 must be true or false`),
+      );
+  }
+  for (const context7 of [true, false, 'x'])
+    assert.throws(() => validateConfig({ backends: { agy: { context7 } } }), /backends\.agy\.context7 is not supported/);
+  assert.equal(schema.definitions.backend.properties.context7.type, 'boolean');
+  assert.equal(schema.definitions.backend.properties.context7.default, false);
+  const refusing = id => schema.properties.backends.properties[id].allOf.some(part => part.not?.required?.includes('context7'));
+  assert.deepEqual(['codex', 'claude', 'agy'].map(refusing), [false, false, true]);
+
+  const before = loadConfigSnapshot();
+  assert.equal(before.provenance.sources['backends.codex.context7'], undefined);
+  await saveConfig({ backends: { ...before.config.backends, codex: { context7: true } } });
+  const after = loadConfigSnapshot();
+  assert.equal(after.provenance.sources['backends.codex.context7'], 'file');
+  assert.notEqual(after.changeIdentity, before.changeIdentity);
+  await saveConfig({ backends: before.config.backends });
+});
+
 test('review.maxDiffLines is optional, unset by default, and a whole number from 1 (#282)', () => {
   const { validateConfig } = require('../src/config.ts');
   assert.equal(validateConfig({}).review, undefined, 'no review limit unless the user sets one');

@@ -705,6 +705,7 @@ async function executeTaskInternal(
           ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
           maxEventLineBytes: resolveEventLineLimitBytes(configSnapshot.config),
           ...(backend.probe.version ? { cliVersion: backend.probe.version } : {}),
+          ...(configSnapshot.config.backends[backend.id]?.context7 ? { context7: true } : {}),
           nativeSessionId: effectiveThreadId,
           threadId: effectiveThreadId,
           timeoutMs: remainingExecutionMs,

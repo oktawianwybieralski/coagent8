@@ -6,6 +6,7 @@ import { ToolError, validEventIdentifier, type AdapterEvent, type ExecutionError
 import type { TerminalExecutionResult } from '../types.js';
 import { classifyClaudeFailure, type ClaudeFailureEvidence } from './errors.js';
 import type { ClaudeMessageEvents } from './steering.js';
+import { CONTEXT7, context7Unavailable } from '../context7.js';
 import { failedResultUsage, reportedUsage, sumUsage } from '../token-usage.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
 
@@ -59,8 +60,13 @@ export const PARTIAL_PROGRESS_UNCERTAIN_NOTICE = '[Partial progress; it may incl
 export interface ClaudeStreamCollectorOptions {
   /** Session ID passed as `--session-id` or `--resume`; `system/init` must report the same ID. */
   expectedSessionId: string;
-  /** Built-in tools the run may expose; `system/init` must not report any other tool. */
+  /** Tools the run may expose; `system/init` must not report any other tool. */
   allowedTools: readonly string[];
+  /**
+   * The tools of the {@link CONTEXT7} server, when the run was given it: `system/init` may then report that
+   * one server, and a run without these tools warns once.
+   */
+  context7Tools?: readonly string[];
   /** Whether the CLI runs `--resume`, so pre-answer notification turns must be buffered until `result`. */
   resumed?: boolean;
   onEvent?: (event: AdapterEvent) => void;
@@ -162,7 +168,7 @@ function failureReason(content: unknown): string | undefined {
  * @param options - Expected session, turn tools, callback and public-output budgets.
  * @returns A line collector whose snapshot is used directly by the production adapter.
  * @throws `SANDBOX_UNAVAILABLE` when `system/init` reports a tool, MCP server or
- * permission mode other than requested; `PROTOCOL_ERROR` on malformed
+ * permission mode other than requested (a requested server that did not connect only warns); `PROTOCOL_ERROR` on malformed
  * known events, a mismatched session ID or a second result without `origin` that lists no unanswered added message.
  * @remarks
  * Thinking blocks, tool inputs and tool results are discarded. Unknown event
@@ -299,11 +305,19 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
     if (!Array.isArray(reported) || !reported.every(tool => typeof tool === 'string' && allowed.has(tool))) {
       fail('SANDBOX_UNAVAILABLE', 'Claude Code exposed tools outside the requested profile.');
     }
-    if (!Array.isArray(servers) || servers.length > 0)
+    if (!Array.isArray(servers)) fail('SANDBOX_UNAVAILABLE', 'Claude Code did not report its MCP servers.');
+    if (!options.context7Tools && servers.length > 0)
       fail('SANDBOX_UNAVAILABLE', 'Claude Code connected MCP servers despite the empty strict MCP configuration.');
+    if (servers.length > 1 || servers.some(server => record(server)?.name !== CONTEXT7.server))
+      fail('SANDBOX_UNAVAILABLE', 'Claude Code reported an MCP server other than the one CoAgent8 configured.');
     if (event.permissionMode !== 'dontAsk') fail('SANDBOX_UNAVAILABLE', 'Claude Code did not start in dontAsk permission mode.');
     if (sessionId !== null) return;
     sessionId = options.expectedSessionId.toLowerCase();
+    if (options.context7Tools && !options.context7Tools.every(tool => reported.includes(tool))) {
+      const status = record(servers[0])?.status;
+      const state = servers.length === 0 ? 'not listed' : typeof status === 'string' ? status.slice(0, 32) : 'unknown';
+      warnOnce('context7', context7Unavailable(`status: ${state}`));
+    }
     // The CLI resolves aliases such as `opus`; report the model that actually answers.
     if (isValidModelIdentifier(event.model)) model = event.model;
     emit({ type: 'status', message: 'Initializing Claude Code session...' });

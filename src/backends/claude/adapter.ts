@@ -37,6 +37,7 @@ import { MIN_CLAUDE_VERSION, supportsClaudeVersion } from './version.js';
 import { turnEnvironment, writeTurnArtifact } from '../../execution/nested-turn.js';
 import { configuredBackendCommand } from '../executable.js';
 import { probeVersion } from '../probe.js';
+import { CONTEXT7, CONTEXT7_START_TIMEOUT_MS, hasContext7Key, withContext7Note } from '../context7.js';
 export const id = 'claude',
   name = 'Claude Code CLI';
 /**
@@ -44,10 +45,35 @@ export const id = 'claude',
  * `--restricted` removes every other built-in tool; none is limited to the workspace.
  */
 export const CLAUDE_TOOLS = Object.freeze(['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash', 'WebFetch', 'WebSearch']);
-/** Settings of a turn: hooks off, and an allow rule for each tool, so `dontAsk` denies nothing. */
-export function claudeTurnSettings(): string {
-  return JSON.stringify({ disableAllHooks: true, permissions: { allow: [...CLAUDE_TOOLS] } });
+/**
+ * Settings of a turn: hooks off, and an allow rule for each tool, so `dontAsk` denies none of them.
+ * @param tools - The tools of the turn.
+ */
+export function claudeTurnSettings(tools: readonly string[] = CLAUDE_TOOLS): string {
+  return JSON.stringify({ disableAllHooks: true, permissions: { allow: [...tools] } });
 }
+/** Context7's tools as Claude Code names them, in `system/init` and in allow rules (`mcp__<server>__<tool>`). */
+export const CLAUDE_CONTEXT7_TOOLS = Object.freeze(CONTEXT7.tools.map(tool => `mcp__${CONTEXT7.server}__${tool}`));
+/**
+ * The `--mcp-config` of a turn with Context7. Claude Code replaces `${NAME}` in a header with the
+ * environment variable (documentation "Environment variable expansion"; run on 2.1.358, 2026-12-31), so the
+ * value is not in the arguments. An unset variable would be sent as that text, so the header is then left out.
+ */
+function claudeContext7Config(): string {
+  const headers = hasContext7Key() ? { headers: { Authorization: `Bearer \${${CONTEXT7.keyVariable}}` } } : {};
+  return JSON.stringify({ mcpServers: { [CONTEXT7.server]: { type: 'http', url: CONTEXT7.url, ...headers } } });
+}
+/**
+ * Bounds the wait for Context7 (Claude Code environment variables; run on 2.1.358, 2026-12-31).
+ * `MCP_TIMEOUT` ends the connection attempt and `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` the wait before the
+ * first turn; with either alone `system/init` said `pending` for a server that never answered. Without the discovery cache a
+ * server is reported by its connection, not by an earlier tool list.
+ */
+const CLAUDE_CONTEXT7_ENV = Object.freeze({
+  MCP_TIMEOUT: String(CONTEXT7_START_TIMEOUT_MS),
+  CLAUDE_CODE_MCP_STARTUP_WAIT_MS: String(CONTEXT7_START_TIMEOUT_MS),
+  MCP_DISCOVERY_CACHE: '0',
+});
 export const VALID_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const SESSION_ID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const claudeCommand = () => configuredBackendCommand('claude');
@@ -489,7 +515,8 @@ export async function listModels(probe?: AdapterProbeResult, context?: BackendRe
  * @remarks Subscription (OAuth) and API-key authentication both work. Each run
  * fails closed with `SANDBOX_UNAVAILABLE` unless `system/init` reports only
  * {@link CLAUDE_TOOLS},
- * no MCP server and `dontAsk`. A new turn
+ * no MCP server and `dontAsk`; with `context7` (#227) also {@link CLAUDE_CONTEXT7_TOOLS} and that one
+ * server, whose state decides about a warning, not about the turn. A new turn
  * pins a fresh `--session-id`; a continuation passes `--resume`. The prompt is one
  * stream-json user message on stdin, which stays open so cancellation and deadlines
  * can interrupt the turn (`control_request` `interrupt`) before the process is stopped.
@@ -525,6 +552,7 @@ async function runClaudeTurn(prompt: string, options: ExecutionOptions, launch: 
   const sessionId = (resumeId || randomUUID()).toLowerCase();
   // --restricted keeps OAuth/subscription auth (unlike --bare) and ignores user/project/local settings.
   const tools = CLAUDE_TOOLS;
+  const allowedTools = options.context7 ? [...CLAUDE_TOOLS, ...CLAUDE_CONTEXT7_TOOLS] : CLAUDE_TOOLS;
   const turnArtifacts: string[] = [];
   const projectSettings = options.projectProfile?.claudeSettings;
   let settingsArg: string;
@@ -533,14 +561,14 @@ async function runClaudeTurn(prompt: string, options: ExecutionOptions, launch: 
       'claude-settings',
       '.json',
       JSON.stringify({
-        permissions: { allow: [...CLAUDE_TOOLS] },
+        permissions: { allow: [...allowedTools] },
         ...(projectSettings.hooks !== undefined ? { hooks: projectSettings.hooks } : { disableAllHooks: true }),
         ...(projectSettings.attribution !== undefined ? { attribution: projectSettings.attribution } : {}),
       }),
     );
     turnArtifacts.push(settingsArg);
   } else {
-    settingsArg = claudeTurnSettings();
+    settingsArg = claudeTurnSettings(allowedTools);
   }
   // Also on a resumed turn (#363): Claude Code keeps the recorded system prompt until a compaction, then
   // takes this launch's (CLI reference "System prompt flags in resumed conversations"; run on 2.1.357, 2026-12-23).
@@ -566,7 +594,7 @@ async function runClaudeTurn(prompt: string, options: ExecutionOptions, launch: 
     settingsArg,
     '--strict-mcp-config',
     '--mcp-config',
-    '{"mcpServers":{}}',
+    options.context7 ? claudeContext7Config() : '{"mcpServers":{}}',
     '--input-format',
     'stream-json',
     '--output-format',
@@ -595,7 +623,8 @@ async function runClaudeTurn(prompt: string, options: ExecutionOptions, launch: 
   if (steering) args.push('--replay-user-messages');
   const collector = createClaudeStreamCollector({
     expectedSessionId: sessionId,
-    allowedTools: tools,
+    allowedTools,
+    ...(options.context7 ? { context7Tools: CLAUDE_CONTEXT7_TOOLS } : {}),
     resumed: Boolean(resumeId),
     onEvent: options.onEvent,
     messages: steering?.events,
@@ -632,8 +661,14 @@ async function runClaudeTurn(prompt: string, options: ExecutionOptions, launch: 
         cwd: options.cwd,
         // An inherited CLAUDE_CODE_EFFORT_LEVEL outranks --effort, so an applied effort sets it too;
         // without one the inherited value (the CLI's default) stays.
-        env: { ...claudeTurnEnvironment(options.timeoutMs), ...(applied ? { [CLAUDE_EFFORT_ENV]: applied } : {}) },
-        stdinInput: prompt,
+        env: {
+          ...claudeTurnEnvironment(options.timeoutMs),
+          ...(applied ? { [CLAUDE_EFFORT_ENV]: applied } : {}),
+          ...(options.context7 ? CLAUDE_CONTEXT7_ENV : {}),
+        },
+        // Before the task text, not in the system prompt: a resumed session keeps its recorded one (#363).
+        // The CLI reports its servers only after this message, so the note says what holds without the tools.
+        stdinInput: options.context7 ? withContext7Note(prompt) : prompt,
         session,
         abortSignal: options.abortSignal,
         timeoutMs: options.timeoutMs,

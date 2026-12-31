@@ -91,6 +91,9 @@ export function redactCredentialFormats(text: string): string {
   // GitLab Personal Access Tokens (AUD-P2-13)
   text = text.replace(/(?:glpat-[a-zA-Z0-9_\-]{20,})/g, 'glpat-***[REDACTED]***');
 
+  // Context7 API keys (Context7 documentation "API keys", read 2026-12-31)
+  text = text.replace(/\bctx7sk-[a-zA-Z0-9_-]{20,}/g, 'ctx7sk-***[REDACTED]***');
+
   // npm access tokens (AUD-P2-13)
   text = text.replace(/(?:npm_[a-zA-Z0-9]{36})/g, 'npm_***[REDACTED]***');
 
@@ -108,7 +111,7 @@ export function redactCredentialFormats(text: string): string {
 
   // The runner may already have bounded a diagnostic at a credential boundary.
   text = text.replace(
-    /(?<![A-Za-z0-9_])(?:sk-|sk_live_|AIza|ghp_|gho_|ghu_|ghs_|github_pat_|glpat-|npm_|hf_|ya29\.|AKIA|ASIA|ABIA|ACCA|xox[baprs]-|eyJ)[a-zA-Z0-9_.-]{4,}(?=\s*\.\.\.\[truncated\])/g,
+    /(?<![A-Za-z0-9_])(?:sk-|sk_live_|ctx7sk-|AIza|ghp_|gho_|ghu_|ghs_|github_pat_|glpat-|npm_|hf_|ya29\.|AKIA|ASIA|ABIA|ACCA|xox[baprs]-|eyJ)[a-zA-Z0-9_.-]{4,}(?=\s*\.\.\.\[truncated\])/g,
     '***[REDACTED]***',
   );
   text = text.replace(/(?<![A-Za-z0-9_])(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{4,}(?=\s*\.\.\.\[truncated\])/gi, '$1 ***[REDACTED]***');
