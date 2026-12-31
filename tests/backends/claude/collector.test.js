@@ -87,6 +87,14 @@ test('Claude collector takes the Context7 server only when the run was given it,
   const warnings = seen => seen.filter(event => event.type === 'warning').map(event => event.message);
   assert.deepEqual(warnings(collect(init([server]), given).seen), []);
   assert.deepEqual(warnings(collect(init([], TOOLS), given).seen), ['Context7 was not ready when this turn started (status: not listed).']);
+  // The tools alone do not make it ready.
+  for (const [servers, state] of [
+    [[], 'not listed'],
+    [[{ ...server, status: 'pending' }], 'pending'],
+    [[{ ...server, status: 'failed' }], 'failed'],
+    [[{ name: server.name }], 'unknown'],
+  ])
+    assert.deepEqual(warnings(collect(init(servers), given).seen), [`Context7 was not ready when this turn started (status: ${state}).`]);
   const further = (...names) => {
     const events = init([server], [...TOOLS, ...context7Tools, ...names.map(name => `mcp__coagent8_context7__${name}`)]);
     // A notification turn starts with another init, which must not warn again.

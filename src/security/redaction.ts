@@ -92,7 +92,7 @@ export function redactCredentialFormats(text: string): string {
   text = text.replace(/(?:glpat-[a-zA-Z0-9_\-]{20,})/g, 'glpat-***[REDACTED]***');
 
   // Context7 API keys (Context7 documentation "API keys", read 2026-12-31)
-  text = text.replace(/\bctx7sk-[a-zA-Z0-9_-]{20,}/g, 'ctx7sk-***[REDACTED]***');
+  text = text.replace(/ctx7sk-[a-zA-Z0-9_-]{20,}/g, 'ctx7sk-***[REDACTED]***');
 
   // npm access tokens (AUD-P2-13)
   text = text.replace(/(?:npm_[a-zA-Z0-9]{36})/g, 'npm_***[REDACTED]***');

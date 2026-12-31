@@ -130,6 +130,12 @@ test('REDACTION-002: high-confidence credential formats are individually redacte
       expectedAbsent: '0a1b2c3d',
     },
     {
+      name: 'Context7 API key right after a word character',
+      input: `prefix_${['ctx7sk', '0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d'].join('-')} end`,
+      expectedRedacted: 'prefix_ctx7sk-***[REDACTED]***',
+      expectedAbsent: '0a1b2c3d',
+    },
+    {
       name: 'npm access token',
       input: 'npmToken = npm_0123456789abcdefghijklmnopqrstuvwxyz',
       expectedRedacted: 'npm_***[REDACTED]***',

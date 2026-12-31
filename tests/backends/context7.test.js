@@ -1,7 +1,7 @@
 'use strict';
 
 require('../helpers/open-state.cjs');
-const { test, beforeEach } = require('node:test');
+const { test, beforeEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -21,6 +21,7 @@ const { CODEX_DISABLED_FEATURES } = require('../../src/backends/codex/app-server
 const { CLAUDE_TOOLS, CLAUDE_TURN_SYSTEM_PROMPT, executeClaude } = require('../../src/backends/claude/adapter.ts');
 const { executeTask } = require('../../src/execution/controller.ts');
 const { saveConfig } = require('../../src/config.ts');
+const { holdTimers } = require('../helpers/held-timers.cjs');
 const { HANG_LIMIT_MS, until } = require('../helpers/wait.cjs');
 
 // Synthetic, built from parts so that no scanner takes it for a real one.
@@ -301,23 +302,34 @@ test('a server the user named like that of CoAgent8 stays disabled, and the turn
 });
 
 test('a status request that is never answered ends a Codex turn by cancellation or its own time limit (#227)', async () => {
-  const controller = new AbortController();
-  const waiting = codexTurn({ abortSignal: controller.signal }, { hang: true });
+  // No other timer has this length; it ends only when the test says so.
+  const limitMs = 61_234;
+  const timers = holdTimers(mock, [limitMs]);
   try {
-    await until(
-      () => fs.existsSync(captureFile) && captured().records.some(record => record.method === 'mcpServerStatus/list'),
-      HANG_LIMIT_MS,
-      () => 'the status list is asked for',
-    );
+    for (const [status, end] of [
+      ['cancelled', controller => controller.abort()],
+      ['timed_out', () => timers.fire(limitMs)],
+    ]) {
+      fs.rmSync(captureFile, { force: true });
+      const controller = new AbortController();
+      const waiting = codexTurn({ abortSignal: controller.signal, timeoutMs: limitMs }, { hang: true });
+      try {
+        await until(
+          () => fs.existsSync(captureFile) && captured().records.some(record => record.method === 'mcpServerStatus/list'),
+          HANG_LIMIT_MS,
+          () => 'the status list is asked for',
+        );
+        await end(controller);
+        const ended = await waiting;
+        assert.equal(ended.result.status, status);
+        assert.equal(ended.params('turn/start'), undefined);
+      } finally {
+        controller.abort();
+      }
+    }
   } finally {
-    controller.abort();
+    timers.restore();
   }
-  const cancelled = await waiting;
-  assert.equal(cancelled.result.status, 'cancelled');
-  assert.equal(cancelled.params('turn/start'), undefined);
-  const timedOut = await codexTurn({ timeoutMs: 1500 }, { hang: true });
-  assert.equal(timedOut.result.status, 'timed_out');
-  assert.equal(timedOut.params('turn/start'), undefined);
 });
 
 test('the note puts Context7 before web search, warns of the third party and makes returned text reference only (#227)', () => {

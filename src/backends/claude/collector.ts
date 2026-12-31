@@ -328,8 +328,8 @@ export function createClaudeStreamCollector(options: ClaudeStreamCollectorOption
     }
     if (sessionId !== null) return;
     sessionId = options.expectedSessionId.toLowerCase();
-    if (options.context7Tools && !options.context7Tools.every(tool => reported.includes(tool))) {
-      const status = record(servers[0])?.status;
+    const status = record(servers[0])?.status;
+    if (options.context7Tools && !(status === 'connected' && options.context7Tools.every(tool => reported.includes(tool)))) {
       const state = servers.length === 0 ? 'not listed' : typeof status === 'string' ? status.slice(0, 32) : 'unknown';
       warnOnce('context7', context7NotReady(`status: ${state}`));
     }
