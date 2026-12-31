@@ -23,6 +23,7 @@ export function isPotentialSecretPrefix(word: string): boolean {
   if ('basic'.startsWith(w) || w.startsWith('basic')) return true;
   if ('https://'.startsWith(w) || 'http://'.startsWith(w) || w.includes('://')) return true;
   if ('sk-'.startsWith(w) || 'sk_live_'.startsWith(w) || w.includes('sk-') || w.includes('sk_live_')) return true;
+  if ('ctx7sk-'.startsWith(w)) return true;
   if ('aiza'.startsWith(w) || w.includes('aiza')) return true;
   if ('ya29.'.startsWith(w) || w.includes('ya29.')) return true;
   if (

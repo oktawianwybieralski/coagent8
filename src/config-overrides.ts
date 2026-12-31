@@ -5,7 +5,7 @@
  * ## Precedence Rules
  * - Settings passed in `coagent8_EDITOR_SETTINGS` take precedence over file-level configuration.
  * - Each setting (`defaultBackend`, `routing.strategy`, `routing.allowedBackends`, backend
- *   defaults) replaces the corresponding value from `config.json`.
+ *   defaults, Context7) replaces the corresponding value from `config.json`.
  * - Approval rules are not editor settings: they live only in `config.json`, which every
  *   client's server reads, and the command CoAgent8: Manage Model Approvals edits them
  *   (owner decision of 2026-10-11).
@@ -26,6 +26,8 @@ export const EDITOR_SETTINGS = {
   'codex.defaultModel': { field: ['backends', 'codex', 'defaultModel'] },
   'claude.defaultModel': { field: ['backends', 'claude', 'defaultModel'] },
   'agy.defaultModel': { field: ['backends', 'agy', 'defaultModel'] },
+  'codex.context7': { field: ['backends', 'codex', 'context7'] },
+  'claude.context7': { field: ['backends', 'claude', 'context7'] },
 } as const satisfies Record<string, { field: readonly string[] }>;
 
 export type EditorSettingKey = keyof typeof EDITOR_SETTINGS;

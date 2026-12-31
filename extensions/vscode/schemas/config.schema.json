@@ -212,15 +212,15 @@
       "properties": {
         "codex": {
           "allOf": [{ "$ref": "#/definitions/backend" }],
-          "description": "Codex CLI. VS Code setting: coagent8.codex.defaultModel."
+          "description": "Codex CLI. VS Code settings: coagent8.codex.defaultModel, coagent8.codex.context7."
         },
         "claude": {
           "allOf": [{ "$ref": "#/definitions/backend" }],
-          "description": "Claude Code CLI. VS Code setting: coagent8.claude.defaultModel."
+          "description": "Claude Code CLI. VS Code settings: coagent8.claude.defaultModel, coagent8.claude.context7."
         },
         "agy": {
-          "allOf": [{ "$ref": "#/definitions/backend" }],
-          "description": "Antigravity CLI (agy). VS Code setting: coagent8.agy.defaultModel."
+          "allOf": [{ "$ref": "#/definitions/backend" }, { "not": { "required": ["context7"] } }],
+          "description": "Antigravity CLI (agy); context7 is not supported here. VS Code setting: coagent8.agy.defaultModel."
         }
       }
     },
@@ -320,6 +320,11 @@
           "maxLength": 1024,
           "anyOf": [{ "const": "vscode-extension" }, { "pattern": "^~[\\\\/]." }, { "pattern": "^([A-Za-z]:[\\\\/]|\\\\\\\\|/)" }],
           "description": "CLI to run: an absolute path, a path starting with ~/, or \"vscode-extension\" for the newest copy the vendor's VS Code extension provides (it survives extension updates). Omitted, the CLI is found on PATH, then in the vendor's VS Code extension. Setup records the CLI it finds at the first registration; change it at any time. The CODEX_PATH, CLAUDE_PATH and AGY_PATH environment variables take precedence."
+        },
+        "context7": {
+          "type": "boolean",
+          "default": false,
+          "description": "true gives Codex or Claude Code turns the Context7 server (https://mcp.context7.com/mcp) for library documentation, as their only MCP server. The model writes the queries and they go to context7.com, a third party. The key is read from the CONTEXT7_API_KEY environment variable of the CoAgent8 server; without it the calls are anonymous. Never put the key in this file. Not supported for agy."
         }
       }
     }

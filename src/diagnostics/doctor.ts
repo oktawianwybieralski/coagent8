@@ -34,6 +34,7 @@ import { BRAND } from '../brand.js';
 import { getAgyProfileDir, getDataDir, getRuntimeBuildDigest, getRuntimePath } from '../paths.js';
 import { inspectConfiguredProjects } from '../workspace/project-profile.js';
 import { agyProfileExists, describeAgyProfileContents, usesAgyProfile } from '../backends/agy/adapter.js';
+import { CONTEXT7, hasContext7Key } from '../backends/context7.js';
 import {
   DEFAULT_DIAGNOSTIC_TIMEOUT_MS,
   type TimingObserver,
@@ -255,8 +256,9 @@ export interface DoctorReport {
    */
   agyProfile?: { path: string; checkedFrom: string; state: 'verified' | 'refused' | 'unverified' | 'not_created' };
   /**
-   * What a turn of each installed backend can reach: web search, network and MCP servers (#227).
-   * For Codex it follows the configuration that applies in this process's directory.
+   * What a turn of each installed backend can reach: web search, network, Context7 and MCP servers (#227).
+   * For Codex it follows the configuration that applies in this process's directory. Whether a
+   * Context7 key is set is that of this process's environment, stated without the value.
    */
   turnReach?: Partial<Record<ProviderId, string>>;
   /** Optional call-level execution trace measuring diagnostic phases. */
@@ -687,7 +689,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       ...(projectResult.projects ? { projects: projectResult.projects } : {}),
       inheritedTools,
       ...(agyProfile ? { agyProfile } : {}),
-      turnReach: Object.fromEntries(selected.filter(id => probes[id]!.installed).map(id => [id, turnReach(id, webSearch, agyProfile)])),
+      turnReach: Object.fromEntries(
+        selected.filter(id => probes[id]!.installed).map(id => [id, turnReach(id, webSearch, agyProfile, config.backends[id]?.context7)]),
+      ),
       trace,
     };
   } finally {
@@ -783,34 +787,46 @@ function formatCandidates(rows: ModelCandidate[], limit: number): string {
 
 /**
  * What a turn can reach beyond the workspace (#130); every turn runs on the host (#211). Claude
- * Code turns get `WebSearch` and `WebFetch` and an empty MCP configuration; CoAgent8 turns off none
+ * Code turns get `WebSearch` and `WebFetch` and no MCP server of the user; CoAgent8 turns off none
  * of agy's own tools.
  */
 const TURN_REACH: Record<Exclude<ProviderId, 'codex'>, string> = {
-  claude: 'commands, web search, web fetch and network on the host, no MCP servers in a turn',
-  agy: 'commands, web search, network and your agy MCP servers and plugins on the host in a turn',
+  claude: 'commands, web search, web fetch and network on the host',
+  agy: 'commands, web search, network and your agy MCP servers and plugins on the host in a turn, no Context7 from CoAgent8',
 };
 
+/** The MCP servers of a Codex or Claude Code turn: none, or Context7 when the user turned it on (#227). */
+function serversReach(context7: boolean | undefined): string {
+  return context7
+    ? `Context7 as the only MCP server in a turn (queries go to context7.com; ${CONTEXT7.keyVariable} set: ${hasContext7Key() ? 'yes' : 'no'})`
+    : 'no MCP servers in a turn (Context7 off)';
+}
+
 /** Codex turns get its web search unless the user's configuration disables it (#227). */
-function codexReach(setting: WebSearchSetting | undefined): string {
-  const noServers = 'no MCP servers in a turn';
+function codexReach(setting: WebSearchSetting | undefined, servers: string): string {
   const directory = redactDiagnostic(process.cwd());
   if (setting === 'disabled')
-    return `commands and network on the host, no web search (web_search is disabled in the Codex configuration read from ${directory}), ${noServers}`;
+    return `commands and network on the host, no web search (web_search is disabled in the Codex configuration read from ${directory}), ${servers}`;
   const source =
     setting === 'enabled'
       ? `not disabled in the Codex configuration read from ${directory}`
       : 'unless web_search is disabled in the Codex configuration';
-  return `commands, web search (${source}) and network on the host, ${noServers}`;
+  return `commands, web search (${source}) and network on the host, ${servers}`;
 }
 
 /** {@link TURN_REACH}, for Codex as its configuration and for agy as its verified profile allow (#224). */
-function turnReach(id: ProviderId, webSearch: WebSearchSetting | undefined, agyProfile: DoctorReport['agyProfile']): string {
-  if (id === 'codex') return codexReach(webSearch);
-  if (id !== 'agy' || !agyProfile) return TURN_REACH[id];
+function turnReach(
+  id: ProviderId,
+  webSearch: WebSearchSetting | undefined,
+  agyProfile: DoctorReport['agyProfile'],
+  context7: boolean | undefined,
+): string {
+  if (id === 'codex') return codexReach(webSearch, serversReach(context7));
+  if (id === 'claude') return `${TURN_REACH.claude}, ${serversReach(context7)}`;
+  if (!agyProfile) return TURN_REACH.agy;
   const { state, checkedFrom } = agyProfile;
   const recheck = 'every turn checks again in its own directory';
-  const reach = 'commands, web search and network on the host, no MCP servers or plugins of yours';
+  const reach = 'commands, web search and network on the host, no Context7, no MCP servers or plugins of yours';
   return state === 'verified'
     ? `${reach} (CoAgent8 agy profile, none as checked from ${checkedFrom}; ${recheck})`
     : state === 'refused'

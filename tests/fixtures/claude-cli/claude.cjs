@@ -1,5 +1,6 @@
 // Replays redacted stream-json recordings captured from Claude Code 2.1.289 (recordings/*.jsonl).
 // CLAUDE_FIXTURE_SCENARIO selects a recording or a variant; the session ID from argv replaces the recorded one.
+// CLAUDE_FIXTURE_MCP (JSON) changes what `system/init` reports for a server of `--mcp-config`: `status`, `tools`.
 const fs = require('node:fs');
 const path = require('node:path');
 const { execSync } = require('node:child_process');
@@ -149,6 +150,10 @@ function capture() {
       systemPromptFileContent: readOptionalArgFile('--append-system-prompt-file'),
       hookResults,
       nested: env.COAGENT8_NESTED_TURN ?? null,
+      context7Key: Boolean(env.CONTEXT7_API_KEY),
+      mcpEnv: Object.fromEntries(
+        ['MCP_TIMEOUT', 'CLAUDE_CODE_MCP_STARTUP_WAIT_MS', 'MCP_DISCOVERY_CACHE'].filter(key => key in env).map(key => [key, env[key]]),
+      ),
       effortLevel: env.CLAUDE_CODE_EFFORT_LEVEL ?? null,
       env: {
         CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS ?? null,
@@ -349,6 +354,13 @@ function answer() {
     if (scenario === 'write-tools' && event.subtype === 'init') event.tools = [...event.tools, 'Task', 'NotebookEdit'];
     // Claude Code reports the tools a run requested (#211: every run requests the same ones).
     else if (event.subtype === 'init' && valueOf('--tools')) event.tools = valueOf('--tools').split(',');
+    // Shape of Claude Code 2.1.358 (measured 2026-12-31): only a connected server adds its tools.
+    const [server] = Object.keys(JSON.parse(valueOf('--mcp-config') || '{}').mcpServers ?? {});
+    if (server && event.subtype === 'init') {
+      const { status = 'connected', tools = ['resolve-library-id', 'query-docs'] } = JSON.parse(env.CLAUDE_FIXTURE_MCP || '{}');
+      event.mcp_servers = [{ name: server, status }];
+      if (status === 'connected') event.tools = [...event.tools, ...tools.map(tool => `mcp__${server}__${tool}`)];
+    }
     // `max-tokens`: the answer stopped at the output length limit (ENVELOPE-001).
     if (scenario === 'max-tokens' && event.type === 'result') event.stop_reason = 'max_tokens';
     if (

@@ -20,6 +20,13 @@
  * that thread, each of those features off and every MCP server, plugin servers included,
  * `disabled`.
  *
+ * With `context7` (#227) one server is added for the thread alone, never to a configuration file, and is
+ * the only one that may be enabled ({@link CONTEXT7}). Codex reads the key from the environment variable
+ * the request names (`bearer_token_env_var`). For a server the thread is not connected to yet,
+ * `mcpServerStatus/list` opens a second connection, waits for that one, each step at most
+ * `startup_timeout_sec`, and then reads the state of the thread's own, which can still be `starting`
+ * (source of 0.180.0-alpha.5.1, measured 2026-12-31).
+ *
  * @packageDocumentation
  */
 import { randomUUID } from 'node:crypto';
@@ -27,6 +34,7 @@ import path from 'node:path';
 import { BRAND } from '../../brand.js';
 import { ToolError, validEventIdentifier, type AdapterEvent, type ExecutionError, type SteerTurn } from '../../contracts/index.js';
 import type { StdinChannel, StdinSession } from '../../execution/process.js';
+import { CONTEXT7, CONTEXT7_START_TIMEOUT_MS, context7NotReady, hasContext7Key, withContext7Note } from '../context7.js';
 import { classifyCodexTurnError } from './errors.js';
 import type { createCodexStreamCollector } from './collector.js';
 import { isValidModelIdentifier } from '../../models/identifier.js';
@@ -119,6 +127,8 @@ export interface CodexAppSessionOptions {
   model: string;
   effort: string;
   cwd: string;
+  /** The user turned Context7 on for Codex turns (#227). */
+  context7?: boolean;
   onEvent?: (event: AdapterEvent) => void;
   /** Told how to add a message to the turn, once the server started it. */
   onSteerable?: (steer: SteerTurn) => void;
@@ -173,18 +183,50 @@ export function checkCodexFeaturePage(result: unknown): string | null {
   return typeof page.nextCursor === 'string' && page.nextCursor ? page.nextCursor : null;
 }
 
+/** The thread configuration of the Context7 server; the key is named, never copied. */
+function context7Server(): Record<string, unknown> {
+  return {
+    url: CONTEXT7.url,
+    enabled_tools: [...CONTEXT7.tools],
+    startup_timeout_sec: CONTEXT7_START_TIMEOUT_MS / 1000,
+    ...(hasContext7Key() ? { bearer_token_env_var: CONTEXT7.keyVariable } : {}),
+  };
+}
+
+/**
+ * Checks the {@link CONTEXT7} entry of a status page: the server this client asked for, not one of a
+ * plugin or an environment, at the expected URL and with none but the expected tools.
+ * @returns Its connection state, and whether both tools can be called.
+ * @throws `SANDBOX_UNAVAILABLE` when any of that differs or the server reports no URL.
+ */
+function checkContext7Status(server: Record<string, unknown>): { state: string; ready: boolean } {
+  if (server.httpUrl !== CONTEXT7.url || server.pluginId != null || server.environmentId != null)
+    throw isolationFailure(`MCP server '${CONTEXT7.server}' is not the one CoAgent8 configured.`);
+  const tools = Object.keys(record(server.tools) ?? {});
+  if (tools.some(tool => !CONTEXT7.tools.includes(tool)))
+    throw isolationFailure(`MCP server '${CONTEXT7.server}' offers an unexpected tool.`);
+  const state = typeof server.runtimeStatus === 'string' ? server.runtimeStatus.slice(0, 32) : 'unknown';
+  return { state, ready: state === 'connected' && CONTEXT7.tools.every(tool => tools.includes(tool)) };
+}
+
 /**
  * Checks one `mcpServerStatus/list` page of the thread: every server must be `disabled`
  * and offer no tools.
+ * @param onContext7 - Given only when this client added the {@link CONTEXT7} server: takes its state in
+ * place of the check above.
  * @returns The cursor of the next page, or null after the last one.
  * @throws `SANDBOX_UNAVAILABLE` naming the first server that is not disabled.
  */
-export function checkCodexMcpStatusPage(result: unknown): string | null {
+export function checkCodexMcpStatusPage(result: unknown, onContext7?: (status: { state: string; ready: boolean }) => void): string | null {
   const page = record(result);
   if (!page || !Array.isArray(page.data)) throw isolationFailure('mcpServerStatus/list returned no servers.');
   for (const entry of page.data) {
     const server = record(entry);
     const name = typeof server?.name === 'string' ? server.name.slice(0, 64) : '(unnamed)';
+    if (onContext7 && server?.name === CONTEXT7.server) {
+      onContext7(checkContext7Status(server));
+      continue;
+    }
     const tools = record(server?.tools);
     if (server?.runtimeStatus !== 'disabled' || (tools && Object.keys(tools).length)) {
       throw isolationFailure(`MCP server '${name}' is not disabled.`);
@@ -212,6 +254,10 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
   let resolvedModel: string | undefined;
   let threadId: string | undefined;
   let checkPages = 0;
+  /** The thread was started with the Context7 server. */
+  let context7Added = false;
+  /** What the status list says about it. */
+  let context7: { state: string; ready: boolean } | undefined;
 
   /** Messages for the running turn the server has not answered yet, by request id. */
   const steerAnswers = new Map<number, (accepted: boolean) => void>();
@@ -275,6 +321,9 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
     // The effective configuration for the turn's directory names every inherited MCP server.
     send({ id: REQUEST.config, method: 'config/read', params: { cwd: options.cwd } });
   }
+  function warnContext7NotReady(reason: string) {
+    options.onEvent?.({ type: 'warning', message: context7NotReady(reason) });
+  }
   function onConfig(result: unknown) {
     const servers = checked(() => configuredCodexMcpServers(result));
     const thread: Record<string, unknown> = {
@@ -283,7 +332,15 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
       approvalPolicy: 'never',
       sandbox: CODEX_SANDBOX.mode,
     };
-    if (servers.length) thread.config = { mcp_servers: Object.fromEntries(servers.map(name => [name, { enabled: false }])) };
+    // Codex merges a thread's server into a configured one of the same name, so that one is only disabled.
+    context7Added = Boolean(options.context7) && !servers.includes(CONTEXT7.server);
+    const threadServers = {
+      ...Object.fromEntries(servers.map(name => [name, { enabled: false }])),
+      ...(context7Added ? { [CONTEXT7.server]: context7Server() } : {}),
+    };
+    if (Object.keys(threadServers).length) thread.config = { mcp_servers: threadServers };
+    if (options.context7 && !context7Added)
+      warnContext7NotReady(`the Codex configuration has an MCP server named ${CONTEXT7.server}, which stays disabled`);
     send(
       options.threadId
         ? // `excludeTurns` keeps the response from carrying the whole thread history.
@@ -313,18 +370,30 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
     requestPage(next ? REQUEST.features : REQUEST.mcpStatus, next);
   }
   function onMcpStatus(result: unknown) {
-    const next = checked(() => checkCodexMcpStatusPage(result));
+    const next = checked(() =>
+      checkCodexMcpStatusPage(
+        result,
+        context7Added
+          ? status => {
+              if (context7) throw isolationFailure(`MCP server '${CONTEXT7.server}' is listed twice.`);
+              context7 = status;
+            }
+          : undefined,
+      ),
+    );
     if (next) {
       requestPage(REQUEST.mcpStatus, next);
       return;
     }
+    // One that connects later is harmless: the thread was given its URL and its two enabled tools, and the note is given.
+    if (context7Added && !context7?.ready) warnContext7NotReady(`status: ${context7?.state ?? 'not listed'}`);
     collector.initialize(threadId as string);
     send({
       id: REQUEST.turn,
       method: 'turn/start',
       params: {
         threadId,
-        input: [{ type: 'text', text: prompt, text_elements: [] }],
+        input: [{ type: 'text', text: context7Added ? withContext7Note(prompt) : prompt, text_elements: [] }],
         effort: options.effort,
       },
     });

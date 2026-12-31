@@ -51,6 +51,11 @@ export interface ExecutionOptions extends SharedExecutionOptions {
    * without another launch. Absent when no probe read it.
    */
   cliVersion?: string;
+  /**
+   * `backends.<id>.context7` of the CoAgent8 configuration (#227): the turn gets Context7 as its only
+   * MCP server. Comes from the user's configuration alone, never from a request.
+   */
+  context7?: boolean;
 }
 
 export { DEFAULT_PROBE_TIMEOUT_MS, DEFAULT_PROBE_RETRY_TIMEOUT_MS, DEFAULT_MODEL_LIST_TIMEOUT_MS } from '../contracts/index.js';

@@ -57,7 +57,8 @@ the conversation.
    to the user. On a price-limit refusal, report the reason.
 
 A turn runs on the user's computer with commands and the network, without MCP servers
-(on macOS and Linux agy keeps its own), so the other agent can check files, versions and
+(on macOS and Linux agy keeps its own; Codex and Claude Code have Context7 when the user
+turned it on), so the other agent can check files, versions and
 pages itself: name them instead of pasting them. `coagent8-doctor` says what each backend reaches.
 
 The answer is another model's opinion. Verify its claims against the code

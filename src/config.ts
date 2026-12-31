@@ -55,6 +55,11 @@ export interface BackendSettings {
    * PATH, then in the vendor's VS Code extension.
    */
   executable?: string;
+  /**
+   * Whether a turn gets Context7 as its only MCP server (#227, owner decision 2026-12-30). Unset
+   * means off; refused for agy, whose turns take no server for one turn from CoAgent8.
+   */
+  context7?: boolean;
   /** Explicit skill selection; omitted installs the catalog, an empty installed list installs none. */
   skills?: SkillSelection;
 }
@@ -432,7 +437,7 @@ export function validateConfig(value: unknown): CoAgent8Config {
       if (!value || typeof value !== 'object' || Array.isArray(value)) {
         throw new Error(`Configuration Error: backends.${id} must be an object.`);
       }
-      const { defaultModel, defaultEffort, executable, skills } = value as Record<string, unknown>;
+      const { defaultModel, defaultEffort, executable, context7, skills } = value as Record<string, unknown>;
       if (defaultModel !== undefined && !isValidModelIdentifier(defaultModel)) {
         throw new Error(`Configuration Error: backends.${id}.defaultModel is not a valid model identifier.`);
       }
@@ -443,6 +448,14 @@ export function validateConfig(value: unknown): CoAgent8Config {
         throw new Error(
           `Configuration Error: backends.${id}.executable must be an absolute path, a path starting with ~/, or "vscode-extension".`,
         );
+      }
+      if (context7 !== undefined && id === 'agy') {
+        throw new Error(
+          'Configuration Error: backends.agy.context7 is not supported: CoAgent8 offers Context7 only in codex and claude turns.',
+        );
+      }
+      if (context7 !== undefined && typeof context7 !== 'boolean') {
+        throw new Error(`Configuration Error: backends.${id}.context7 must be true or false.`);
       }
       let selection: SkillSelection | undefined;
       if (skills !== undefined) {
@@ -466,6 +479,7 @@ export function validateConfig(value: unknown): CoAgent8Config {
         ...(defaultModel === undefined ? {} : { defaultModel: defaultModel as string }),
         ...(defaultEffort === undefined ? {} : { defaultEffort: defaultEffort as ReasoningEffort }),
         ...(executable === undefined ? {} : { executable: executable as string }),
+        ...(context7 === undefined ? {} : { context7 }),
         ...(selection === undefined ? {} : { skills: selection }),
       };
     }
@@ -613,6 +627,7 @@ function collectSources(
           if (b.defaultModel !== undefined) sources[`backends.${id}.defaultModel`] = 'file';
           if (b.defaultEffort !== undefined) sources[`backends.${id}.defaultEffort`] = 'file';
           if (b.executable !== undefined) sources[`backends.${id}.executable`] = 'file';
+          if (b.context7 !== undefined) sources[`backends.${id}.context7`] = 'file';
         }
       }
     }
@@ -633,6 +648,8 @@ function collectSources(
     else if (key === 'codex.defaultModel') sources['backends.codex.defaultModel'] = 'editor';
     else if (key === 'claude.defaultModel') sources['backends.claude.defaultModel'] = 'editor';
     else if (key === 'agy.defaultModel') sources['backends.agy.defaultModel'] = 'editor';
+    else if (key === 'codex.context7') sources['backends.codex.context7'] = 'editor';
+    else if (key === 'claude.context7') sources['backends.claude.context7'] = 'editor';
   }
 
   return sources;

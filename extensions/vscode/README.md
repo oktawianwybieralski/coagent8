@@ -220,6 +220,7 @@ setting is machine-scoped: a workspace cannot change backends or models.
 | `coagent8.routing.allowedBackends` | all three | Backends CoAgent8 may run (`agy` is the Antigravity CLI) |
 | `coagent8.routing.strategy` | `fixed` | `fixed` uses the default backend; `smart_quota` prefers one with quota left |
 | `coagent8.codex.defaultModel`, `coagent8.claude.defaultModel`, `coagent8.agy.defaultModel` | empty | Model when a request names none; empty uses `config.json`, then the CLI's default |
+| `coagent8.codex.context7`, `coagent8.claude.context7` | `false` | Give turns of that backend the Context7 documentation server; the model's queries go to context7.com |
 | `coagent8.configPath` | empty | Configuration file; empty uses `coagent8_CONFIG`, then `~/.coagent8/config.json` |
 | `coagent8.nodePath` | `node` | Node.js 24.15+ executable that starts the bundled server |
 
@@ -234,6 +235,9 @@ use. If Node.js is not on PATH, set its absolute path, for example
 
 - The other agent's CLI sends your prompt and workspace context to its provider;
   CoAgent8 is not offline inference.
+- With `coagent8.codex.context7` or `coagent8.claude.context7` on, the queries the
+  other agent's model writes go to context7.com, a third party, with your
+  `CONTEXT7_API_KEY` when the server's environment has one. Both are off by default.
 - Answers are redacted for recognized credential formats, and diagnostics also
   for home paths and sensitive settings. Redaction cannot guarantee that private
   source content is removed.

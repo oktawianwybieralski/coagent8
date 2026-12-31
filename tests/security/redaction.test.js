@@ -124,6 +124,18 @@ test('REDACTION-002: high-confidence credential formats are individually redacte
       expectedAbsent: '0123456789abcdefghij',
     },
     {
+      name: 'Context7 API key',
+      input: `CONTEXT7 ${['ctx7sk', '0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d'].join('-')} end`,
+      expectedRedacted: 'ctx7sk-***[REDACTED]***',
+      expectedAbsent: '0a1b2c3d',
+    },
+    {
+      name: 'Context7 API key right after a word character',
+      input: `prefix_${['ctx7sk', '0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d'].join('-')} end`,
+      expectedRedacted: 'prefix_ctx7sk-***[REDACTED]***',
+      expectedAbsent: '0a1b2c3d',
+    },
+    {
       name: 'npm access token',
       input: 'npmToken = npm_0123456789abcdefghijklmnopqrstuvwxyz',
       expectedRedacted: 'npm_***[REDACTED]***',
@@ -237,6 +249,12 @@ test('REDACTION-002: high-confidence credential formats are individually redacte
       input: 'API token was sk-proj-1234567890...[truncated]',
       expectedRedacted: '***[REDACTED]***',
       expectedAbsent: 'sk-proj-1234567890',
+    },
+    {
+      name: 'Truncated Context7 API key right after a word character',
+      input: `prefix_${['ctx7sk', '0a1b2c3d-4e5'].join('-')}...[truncated]`,
+      expectedRedacted: 'prefix_***[REDACTED]***',
+      expectedAbsent: '0a1b2c3d',
     },
     {
       name: 'Truncated credential with newline prefix',
@@ -543,6 +561,7 @@ const SPLIT_KEYS = {
   openai: ['sk', 'a1B2c3D4e5'.repeat(3)].join('-'),
   github: ['ghp', 'a1B2c3D4e5F6'.repeat(3)].join('_'),
   gitlab: ['glpat', 'a1B2c3D4e5'.repeat(2)].join('-'),
+  context7: ['ctx7sk', 'a1B2c3D4-e5F6-a1B2-c3D4-e5F6a1B2c3D4'].join('-'),
   npm: ['npm', 'a1B2c3D4e5F6'.repeat(3)].join('_'),
   aws: ['AK', 'IA', 'Q1W2E3R4T5Y6U7I8'].join(''),
   slack: `${SLACK_BOT}1234567890-a1B2c3D4e5F6`,

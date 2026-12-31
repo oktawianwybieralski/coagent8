@@ -398,6 +398,20 @@
           "order": 12,
           "markdownDescription": "Model for Antigravity when a request names none. Empty uses `backends.agy.defaultModel` from config.json, then the CLI default."
         },
+        "coagent8.codex.context7": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "order": 13,
+          "markdownDescription": "Give Codex turns the Context7 documentation server as their only MCP server. The model writes the queries and they go to context7.com, a third party. The key comes from the `CONTEXT7_API_KEY` environment variable of the CoAgent8 server; without it the calls are anonymous. Overrides `backends.codex.context7` in config.json only when set here."
+        },
+        "coagent8.claude.context7": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "order": 14,
+          "markdownDescription": "Give Claude Code turns the Context7 documentation server as their only MCP server. The model writes the queries and they go to context7.com, a third party. The key comes from the `CONTEXT7_API_KEY` environment variable of the CoAgent8 server; without it the calls are anonymous. Overrides `backends.claude.context7` in config.json only when set here."
+        },
         "coagent8.configPath": {
           "type": "string",
           "default": "",
