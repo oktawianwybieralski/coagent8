@@ -441,7 +441,7 @@ of each root, and synchronous calls while they run. Run it in a terminal; a bare
   ([extension README](extensions/vscode/README.md#agents-view)).
 - `--once` prints the state once. `--json` prints one snapshot per line on each
   change and at least every 10 seconds, until its input closes.
-- Model, effort and the estimated list-price cost are stored by this version on;
+- Model, effort and the estimated list-price cost are stored from 0.9.0 on;
   older records show `unavailable`. The cost is an estimate, not a bill.
 - Synchronous calls are shown from the server that runs them; a server of an
   older version stores no model for them.
