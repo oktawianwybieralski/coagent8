@@ -259,6 +259,30 @@ test('a group whose quota is used up gives way to the next group', async () => {
   });
 });
 
+test('the configured default leads its group unless its quota is used up', async () => {
+  await withClis({ codex: 'worker-a', claude: 'strong-a', agy: 'equal-a' }, async () => {
+    const config = { ...loadConfig(), defaultBackend: 'claude' };
+    const choose = groups => resolveBackend('auto', { config, order: async () => groups });
+    await endCooldown('agy');
+    await endCooldown('claude');
+    assert.equal((await choose([['agy', 'claude']])).id, 'claude');
+    await recordQuotaCooldown('claude', 60 * 60 * 1000, 'limit');
+    try {
+      assert.equal((await choose([['agy', 'claude']])).id, 'agy', 'the rest of its group comes next');
+      assert.equal((await choose([['claude'], ['agy']])).id, 'agy', 'then the next group');
+      await assert.rejects(choose([['claude']]), { code: 'RATE_LIMITED' });
+      // Also when nothing but it may be chosen, with a default and without one.
+      for (const defaultBackend of ['claude', undefined]) {
+        const eligible = async id => (id === 'claude' ? undefined : new ToolError('CLI_NOT_FOUND', id));
+        const only = resolveBackend('auto', { config: { ...config, defaultBackend }, eligible, order: async pool => [pool] });
+        await assert.rejects(only, { code: 'RATE_LIMITED' }, String(defaultBackend));
+      }
+    } finally {
+      await endCooldown('claude');
+    }
+  });
+});
+
 const allowList = 'An entry in governance.models.allow (VS Code: CoAgent8: Manage Model Approvals) permits it';
 const askList = 'It is on governance.models.ask (VS Code: CoAgent8: Manage Model Approvals), which wins over allow';
 
