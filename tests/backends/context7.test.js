@@ -195,6 +195,51 @@ test('with Context7 a Claude turn gets that one server, its two tools allowed, a
   assert.equal(capture.stdin, withContext7Note('x'));
 });
 
+test('a resumed Codex turn follows the setting of that turn, also after a turn with the other one (#227)', async () => {
+  const { nativeSessionId } = (await codexTurn()).result;
+  const threads = [];
+  for (const context7 of [true, false, true]) {
+    const { result, warnings, params } = await codexTurn({ context7, nativeSessionId });
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(warnings, []);
+    assert.equal(params('thread/start'), undefined);
+    assert.equal(params('thread/resume').threadId, nativeSessionId);
+    threads.push(params('thread/resume').config.mcp_servers);
+    assert.equal(params('turn/start').input[0].text, context7 ? withContext7Note('x') : 'x');
+  }
+  assert.equal(threads[0].coagent8_context7.url, CONTEXT7.url);
+  assert.deepEqual(threads[1], CODEX_SERVERS_OFF);
+  assert.deepEqual(threads[2], threads[0]);
+});
+
+test('a resumed Claude turn follows the setting of that turn, also after a turn with the other one (#227)', async () => {
+  const { nativeSessionId } = (await claudeTurn()).result;
+  for (const context7 of [true, false, true]) {
+    const { result, warnings, capture, valueOf } = await claudeTurn({ context7, nativeSessionId });
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(warnings, []);
+    assert.equal(valueOf('--resume'), nativeSessionId);
+    assert.deepEqual(Object.keys(JSON.parse(valueOf('--mcp-config')).mcpServers), context7 ? [CONTEXT7.server] : []);
+    const { allow } = JSON.parse(valueOf('--settings')).permissions;
+    assert.deepEqual(allow, context7 ? [...CLAUDE_TOOLS, ...CLAUDE_CONTEXT7] : CLAUDE_TOOLS);
+    assert.equal(capture.stdin, context7 ? withContext7Note('x') : 'x');
+  }
+});
+
+test('Context7 does not turn on a web search that the user disabled in Codex (#227)', async () => {
+  process.env.CODEX_FIXTURE_WEB_SEARCH = 'disabled';
+  try {
+    const { result, capture, params } = await codexTurn();
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(Object.keys(params('thread/start').config), ['mcp_servers']);
+    assert.ok(params('thread/start').config.mcp_servers.coagent8_context7.url);
+    // The arguments and requests override nothing of it, so the user's setting stays in force.
+    assert.doesNotMatch(JSON.stringify([capture.args, capture.records]), /web_search/);
+  } finally {
+    delete process.env.CODEX_FIXTURE_WEB_SEARCH;
+  }
+});
+
 test('a Claude turn with project settings allows the Context7 tools there too (#227)', async () => {
   const { capture } = await claudeTurn({ projectProfile: { claudeSettings: {} } });
   assert.deepEqual(JSON.parse(capture.settingsFileContent).permissions.allow, [...CLAUDE_TOOLS, ...CLAUDE_CONTEXT7]);
