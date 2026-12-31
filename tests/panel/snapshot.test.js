@@ -54,10 +54,14 @@ async function setup(t, options = {}) {
   return { dir, dataDir, workspace, writer, reader };
 }
 
+/** Stops the clock at the present instant, so that times can be compared exactly; timers go on. */
+const stopClock = t => t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+
 const all = entries => entries.flatMap(entry => [entry, ...all(entry.children)]);
 const entriesOf = snapshot => all([...snapshot.roots.flatMap(r => r.tasks), ...snapshot.tasks, ...snapshot.turns]);
 
 test('running and finished tasks form the tree of their root, with what their records say', async t => {
+  stopClock(t);
   const { dataDir, workspace, writer, reader } = await setup(t);
   writeActivity(dataDir);
   const parent = runningTask({ workspace, sessionHandle: sessionHandle(), startedAt: ago(5 * MINUTE), turnEffort: 'high' });
@@ -95,12 +99,12 @@ test('running and finished tasks form the tree of their root, with what their re
   assert.equal(entry.progress, 'tool started: shell');
   assert.equal(entry.usage, null);
   assert.equal(entry.cost, null);
-  assert.equal(entry.elapsedMs, Date.parse(snapshot.generatedAt) - Date.parse(parent.startedAt));
+  assert.equal(entry.elapsedMs, 5 * MINUTE);
   const [below] = entry.children;
   assert.equal(below.state, 'completed');
   assert.equal(below.role, 'review');
   assert.equal(below.effort, null, 'a record without the field');
-  assert.equal(below.elapsedMs, Date.parse(child.finishedAt) - Date.parse(child.startedAt));
+  assert.equal(below.elapsedMs, 3 * MINUTE);
   assert.equal(below.usage.inputTokens, 100);
   assert.deepEqual(below.cost, { usd: 0.0123, source: 'openrouter 2026-10-19' });
 });
@@ -197,6 +201,7 @@ test('a record of the home directory does not make it the workspace of everythin
 });
 
 test('a task of a server that is gone is interrupted, also when another process has its PID', async t => {
+  stopClock(t);
   const { dataDir, workspace, writer, reader } = await setup(t, { all: true });
   writeActivity(dataDir);
   const dead = runningTask({ workspace, serverPid: deadPid(), startedAt: ago(30 * MINUTE) });
@@ -209,8 +214,7 @@ test('a task of a server that is gone is interrupted, also when another process 
   fs.utimesSync(file, before, before);
   const record = rootRecord();
   dead.rootHandle = record.rootHandle;
-  const seenAt = ago(20 * MINUTE);
-  record.tasks = [inRoot(dead, { seenAt })];
+  record.tasks = [inRoot(dead, { seenAt: ago(20 * MINUTE) })];
   await writer.root(record);
   for (const task of [dead, reused, old]) await writer.task(task);
 
@@ -221,12 +225,12 @@ test('a task of a server that is gone is interrupted, also when another process 
   );
   const [shown] = snapshot.roots;
   assert.equal(shown.running, false);
-  const seenMs = Date.parse(seenAt) - Date.parse(dead.startedAt);
-  assert.equal(shown.runningMs, seenMs, 'counted to the last time the task was seen');
-  assert.equal(shown.tasks[0].elapsedMs, seenMs);
+  assert.equal(shown.runningMs, 10 * MINUTE, 'counted to the last time the task was seen');
+  assert.equal(shown.tasks[0].elapsedMs, 10 * MINUTE);
 });
 
 test('a root near its limits shows the running time and calls it has left', async t => {
+  stopClock(t);
   const { dataDir, workspace, writer, reader } = await setup(t);
   writeActivity(dataDir);
   const task = runningTask({ workspace, startedAt: ago(239 * MINUTE) });
@@ -236,7 +240,7 @@ test('a root near its limits shows the running time and calls it has left', asyn
   await writer.task(task);
   await writer.root(record);
   const [shown] = (await reader.snapshot()).roots;
-  assert.ok(shown.runningMs >= 239 * MINUTE && shown.runningMs <= Date.now() - Date.parse(task.startedAt));
+  assert.equal(shown.runningMs, 239 * MINUTE);
   assert.equal(shown.limitMs, 240 * MINUTE);
   assert.equal(shown.calls, 63);
 });
