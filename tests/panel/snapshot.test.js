@@ -100,7 +100,7 @@ test('running and finished tasks form the tree of their root, with what their re
   assert.equal(below.state, 'completed');
   assert.equal(below.role, 'review');
   assert.equal(below.effort, null, 'a record without the field');
-  assert.equal(below.elapsedMs, 3 * MINUTE);
+  assert.equal(below.elapsedMs, Date.parse(child.finishedAt) - Date.parse(child.startedAt));
   assert.equal(below.usage.inputTokens, 100);
   assert.deepEqual(below.cost, { usd: 0.0123, source: 'openrouter 2026-10-19' });
 });
