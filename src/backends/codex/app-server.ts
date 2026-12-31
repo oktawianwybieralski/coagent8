@@ -385,7 +385,7 @@ export function createCodexAppSession(options: CodexAppSessionOptions) {
       requestPage(REQUEST.mcpStatus, next);
       return;
     }
-    // One that connects later is harmless: the same checked URL and the same two enabled tools, and the note is given.
+    // One that connects later is harmless: the thread was given its URL and its two enabled tools, and the note is given.
     if (context7Added && !context7?.ready) warnContext7NotReady(`status: ${context7?.state ?? 'not listed'}`);
     collector.initialize(threadId as string);
     send({
