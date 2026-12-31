@@ -71,6 +71,11 @@ export const EVENT_LINE_LIMIT_HINT = 'Raise or turn off limits.maxEventLineMiB i
 export const DEFAULT_TIMEOUT_MS = DEFAULT_EXECUTION_TIMEOUT_MS;
 /** Maximum allowable standard input payload size in bytes (4 MiB). */
 const MAX_PROMPT_BYTES = 4 * 1024 * 1024;
+/**
+ * Codes of a write to stdin that say only that the program closed its input; its exit code decides then. On macOS such
+ * a write can report ECONNRESET, to which libuv translates EPROTOTYPE (#386), or ENOTCONN (#558).
+ */
+const STDIN_CLOSED_CODES: ReadonlySet<string> = new Set(['EPIPE', 'ERR_STREAM_DESTROYED', 'ECONNRESET', 'ENOTCONN']);
 /** Default time a protocol CLI has to exit after an interrupt before it is stopped (layer 2). */
 export const INTERRUPT_GRACE_MS = DEFAULT_TEARDOWN_GRACE_MS;
 /** Default POSIX time between `SIGTERM` and `SIGKILL` for an owned process group. */
@@ -626,8 +631,7 @@ export function runCommand(command: string, args: string[], options: RunCommandO
       ),
     );
     child.stdin?.on('error', (err: NodeJS.ErrnoException) => {
-      // On macOS, libuv translates EPROTOTYPE from a closing stdin peer to ECONNRESET (#386).
-      if (err.code !== 'EPIPE' && err.code !== 'ERR_STREAM_DESTROYED' && err.code !== 'ECONNRESET') {
+      if (!STDIN_CLOSED_CODES.has(err.code ?? '')) {
         stop('PROCESS_ERROR', err.code ? `CLI stdin failed (${err.code}).` : 'CLI stdin failed.');
       }
     });
