@@ -18,6 +18,7 @@ const { storeRecord } = require('../../helpers/records.cjs');
 const { readResult } = require('../../helpers/result.cjs');
 const { awaitBeforeCallSettles } = require('../../helpers/wait.cjs');
 const { collectReviewInput } = require('../../../src/review/input.ts');
+const { whenStaleCleanupIdle } = require('../../../src/review/snapshot.ts');
 const { createExecutionBudget } = require('../../../src/execution/runtime/budget.ts');
 const { ToolError } = require('../../../src/contracts/error.ts');
 /** The server verdict and the checks it names as not run. */
@@ -1825,6 +1826,68 @@ test('review warns without blocking when instructions reference files absent fro
       `unexpected instruction-path warning: ${JSON.stringify(cleanRes.warnings)}`,
     );
   } finally {
+    adapterRegistry.agy = original;
+  }
+});
+
+test('a review of one small file starts Git a bounded number of times (#492)', async t => {
+  const repo = path.join(tempDir, 'repo-git-starts');
+  fs.mkdirSync(repo);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 1;\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 2;\n');
+  git('commit', '-qam', 'change');
+  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 3;\n');
+  git('add', '.');
+
+  const original = adapterRegistry.agy;
+  adapterRegistry.agy = {
+    id: 'agy',
+    name: 'fixture',
+    probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: 'gemini-test' } }),
+    execute: async () => ({
+      status: 'completed',
+      isError: false,
+      output: 'REVIEW: 1\nCOVERAGE: COMPLETE\nVERDICT: READY\nReviewed: a.ts\nCHECKS: typecheck=PASS; tests=PASS\nEND_REVIEW',
+      nativeSessionId: '11111111-2222-3333-4444-555555555555',
+      model: 'gemini-test',
+      truncated: false,
+      continuationAvailable: true,
+    }),
+  };
+  let starts = 0;
+  const spawn = childProcess.spawn;
+  const spawnMock = t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    // A wrapper that ends the process with its server can start it, so the program may be an argument.
+    if ([command, ...args].some(part => /^git(\.exe)?$/i.test(path.basename(part)))) starts++;
+    return spawn(command, args, options);
+  });
+  try {
+    await saveConfig({
+      defaultBackend: 'agy',
+      routing: { strategy: 'fixed', allowedBackends: ['agy'] },
+      governance: { models: { allow: ['gemini-test'] } },
+    });
+    // Before #492: 75, 90 and 41. A new start costs every review 32 to 230 ms on Windows.
+    for (const [target, most] of [
+      ['uncommitted', 51],
+      ['staged', 52],
+      ['HEAD', 31],
+    ]) {
+      starts = 0;
+      const result = readResult(await handleReview('review', { mode: 'sync', target }, repo));
+      await whenStaleCleanupIdle();
+      assert.equal(result.verdict, 'READY', result.text);
+      assert.ok(starts > 0, 'the starts are counted');
+      assert.ok(starts <= most, `${target}: ${starts} starts of Git, at most ${most} expected`);
+    }
+  } finally {
+    spawnMock.mock.restore();
     adapterRegistry.agy = original;
   }
 });
