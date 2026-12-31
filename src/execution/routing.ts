@@ -133,7 +133,8 @@ export async function resolveBackend(requested?: string | null, options: Resolve
   }
   async function chooseFrom(group: readonly ProviderId[]): Promise<ResolvedBackend> {
     if (preferred && group.includes(preferred)) return selected(preferred);
-    if (target === 'smart_quota' || group.length > 1) {
+    // Also for a group of one: headroom is what tells a backend whose quota is used up.
+    if (target === 'smart_quota' || pool.length > 1) {
       // Without a configured default, auto chooses like smart_quota: another CLI than the caller's, most headroom first.
       const warnings: string[] = [];
       const probesOverride = Object.fromEntries(probes);
