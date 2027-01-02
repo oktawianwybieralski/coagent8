@@ -573,7 +573,7 @@ test('a CLI whose probe says it is signed out does not review while another can,
   // The Codex fixture has no credentials, so its probe says signed out, though its turn would answer.
   const text = await loopWithFixtures('claude', {});
   assert.match(text, /^Review: READY by agy/m);
-  assert.match(text, /^Warning: codex was not available as the loop reviewer: its CLI is not signed in/m);
+  assert.match(text, /^Warning: codex: its sign-in check or the CLI itself says that it is not signed in/m);
 });
 
 for (const [name, scenario, warned] of [
@@ -584,7 +584,7 @@ for (const [name, scenario, warned] of [
     const text = await loopWithFixtures('codex', { CLAUDE_FIXTURE_SCENARIO: scenario });
     assert.match(text, /^Loop by CoAgent8: passed/m);
     assert.match(text, /^Review: READY by agy/m);
-    assert.equal(/^Warning: claude was not available as the loop reviewer/m.test(text), warned);
+    assert.equal(/^Warning: claude: its sign-in check or the CLI itself says that it is not signed in/m.test(text), warned);
   });
 }
 
@@ -593,14 +593,14 @@ test('when no reviewer can run, the loop ends with the reason of the first (#565
   assert.match(text, /^Loop by CoAgent8: review_failed/m);
   assert.match(text, /^Review: NOT_RUN by claude/m);
   // Named only once it had given way, so agy was asked too.
-  assert.match(text, /^Warning: claude was not available as the loop reviewer/m);
+  assert.match(text, /^Warning: claude: its sign-in check or the CLI itself says that it is not signed in/m);
   assert.doesNotMatch(text, /Model not found/);
 });
 
 test('a signed-out CLI that is the only other one is still asked (#565)', async () => {
   const text = await loopWithFixtures('codex', { CLAUDE_FIXTURE_LOGGED_IN: '0' }, ['codex', 'claude']);
   assert.match(text, /^Review: READY by claude/m);
-  assert.doesNotMatch(text, /not available as the loop reviewer/);
+  assert.doesNotMatch(text, /its sign-in check/);
 });
 
 test('a later turn has its own time limit, also without a limit on the task', async () => {

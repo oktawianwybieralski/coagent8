@@ -3230,7 +3230,9 @@ one the review turn runs without a named one. An approximate or stale price coun
 orders reviewers and approves nothing. A price list or model that cannot be read makes the strength
 unknown and does not fail the review; an unknown price of the worker's model makes every candidate
 unknown. The order does not look at approval. A CLI whose probe says that it is signed out
-(`authStatus: "unauthenticated"`, no other value) comes after all others, in the same order (#565).
+(`authStatus: "unauthenticated"`, no other value) comes after all others, in the same order (#565). It is
+asked last and not left out, because that check can be wrong: Codex's, for one, looks only for a
+credentials file and an API key.
 
 A reviewer that cannot run under the user's conditions gives way to the next backend, whether the error
 was thrown or is in its result: `RATE_LIMITED`, `POLICY_DENIED` (a model that is denied or needs
@@ -3242,11 +3244,11 @@ is still asked, so that the reason comes from the CLI.
 
 The result warns once when the reviewer that judged is weaker, or of unknown
 strength, and names both models; it then also names each model passed over for approval, with the
-list that permits it. A reviewer at least as strong brings neither warning. Whoever judged, the result
-names each backend that was not available because its CLI is not signed in or its account was refused. It
-does not say that this decided the choice: in a group of equals the configured default or the headroom may
-have. One whose probe says that it is signed out is not named when its group comes after the chosen
-reviewer's anyway.
+list that permits it. A reviewer at least as strong brings neither warning. Another
+warning names each backend whose CLI refused with `AUTH_REQUIRED` and that has not judged since. It can
+also name one that only the probe reports as signed out, but not when that one has no model below the price
+limit or its group comes after the chosen reviewer's anyway. It states what was reported and the rule, not
+why the reviewer was chosen.
 
 The call's `output_price_below` covers the reviewer (#564): every review request of the loop carries it,
 also in later rounds and in a task that a message continues, so the [price limit](#price-limit) is checked

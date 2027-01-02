@@ -18,7 +18,7 @@ export type ReviewerStrength = 'not-weaker' | 'unknown' | 'weaker';
 export interface ReviewerCandidate {
   id: ProviderId;
   price: number | null;
-  /** Its CLI reported that it is signed out, so it most likely cannot review. */
+  /** Its sign-in check says that it is signed out, which can be wrong. */
   signedOut?: boolean;
 }
 

@@ -154,7 +154,7 @@ async function withClis(models, run, { answers = [], limited = [], listModels = 
     const report = async (outcome, mode) => {
       const taskHandle = outcome.structuredContent?.taskHandle;
       const text = mode === 'async' ? (await finishedTask(taskHandle)).result.text : outcome.content.map(part => part.text).join('\n');
-      return { taskHandle, text, warnings: text.split('\n').filter(line => /^Warning: .*loop reviewer/.test(line)) };
+      return { taskHandle, text, warnings: text.split('\n').filter(line => /^Warning: .*reviewer/.test(line)) };
     };
     return await run({
       reviews,
@@ -705,14 +705,14 @@ test('a signed-out backend comes last, and is not named when its group comes lat
         assert.equal(await choice.pick(new Set(['codex'])), picked, name);
         assert.deepEqual([...choice.notSignedIn], named, name);
         const text = choice.warn({ warnings: [] }, picked).warnings.join('\n');
-        assert.equal(text.includes('claude was not available as the loop reviewer'), named.length > 0, name);
+        assert.equal(text.includes('claude: its sign-in check or the CLI itself says'), named.length > 0, name);
       },
       { authStatus },
     );
   }
 });
 
-test('a signed-out backend as strong as the configured default is named without a cause for the choice (#565)', async () => {
+test('a signed-out backend as strong as the configured default is named, with no reason for the choice (#565)', async () => {
   const { defaultBackend } = loadConfig();
   await saveConfig({ defaultBackend: 'agy' });
   await endCooldown('agy');
@@ -724,7 +724,7 @@ test('a signed-out backend as strong as the configured default is named without 
       [
         'unauthenticated',
         [
-          'claude was not available as the loop reviewer: its CLI is not signed in, or its account was refused. Only the user can sign in; doctor shows the state of each CLI.',
+          'claude: its sign-in check or the CLI itself says that it is not signed in or that its account was refused, and the loop then prefers another reviewer. Only the user can sign in; doctor shows the state of each CLI.',
         ],
       ],
     ]) {
@@ -743,6 +743,90 @@ test('a signed-out backend as strong as the configured default is named without 
   }
 });
 
+test('a reviewer that judged and is refused in a later round is named beside the one that judges then (#565)', async () => {
+  await endCooldown('agy');
+  await endCooldown('claude');
+  await withClis(
+    { codex: 'worker-a', claude: 'strong-a', agy: 'equal-a' },
+    async ({ reviews, delegate }) => {
+      setCallerProvider('agy');
+      try {
+        const { text, warnings } = await delegate();
+        assert.match(text, /^Review: READY by agy/m);
+        assert.deepEqual(reviews, ['claude', 'claude', 'agy']);
+        assert.equal(warnings.length, 1);
+        assert.match(warnings[0], /claude: its sign-in check or the CLI itself says/);
+      } finally {
+        setCallerProvider(null);
+      }
+    },
+    {
+      answers: [FINDING, READY],
+      onReview: count => {
+        if (count === 2) throw new ToolError('AUTH_REQUIRED', 'Not logged in');
+      },
+    },
+  );
+});
+
+for (const [name, models, args, reason] of [
+  ['needs approval', { claude: 'strong-a', agy: 'asked-a' }, {}, /^Model 'asked-a' needs the user's approval/m],
+  ['is over the limit', { claude: 'near-a', agy: 'strong-a' }, LIMIT, /'strong-a' costs 15 USD/],
+]) {
+  test(`a reviewer that judged and is refused later is named also when the only other one ${name} (#565)`, async () => {
+    await endCooldown('agy');
+    await endCooldown('claude');
+    await withClis(
+      { codex: 'worker-a', ...models },
+      async ({ reviews, delegate }) => {
+        setCallerProvider('agy');
+        try {
+          const { text, warnings } = await delegate(args);
+          assert.match(text, /^Loop by CoAgent8: needs_input, 1 fix round\(s\)\./m);
+          assert.match(text, reason);
+          assert.deepEqual(reviews, ['claude', 'claude']);
+          assert.equal(warnings.length, 1);
+          assert.match(warnings[0], /claude: its sign-in check or the CLI itself says/);
+        } finally {
+          setCallerProvider(null);
+        }
+      },
+      {
+        answers: [FINDING],
+        onReview: count => {
+          if (count === 2) throw new ToolError('AUTH_REQUIRED', 'Not logged in');
+        },
+      },
+    );
+  });
+}
+
+test('a reviewer that judges after a refusal is no longer named (#565)', async () => {
+  await endCooldown('agy');
+  await endCooldown('claude');
+  await withClis(
+    { codex: 'worker-a', claude: 'strong-a', agy: 'equal-a' },
+    async ({ reviews, delegate }) => {
+      setCallerProvider('agy');
+      try {
+        const { text, warnings } = await delegate();
+        assert.match(text, /^Review: READY by claude/m);
+        assert.deepEqual(reviews, ['claude', 'agy', 'agy', 'claude']);
+        assert.equal(warnings.length, 1);
+        assert.match(warnings[0], /agy: its sign-in check or the CLI itself says/);
+      } finally {
+        setCallerProvider(null);
+      }
+    },
+    {
+      answers: [FINDING, READY],
+      onReview: count => {
+        if (count === 1 || count === 3) throw new ToolError('AUTH_REQUIRED', 'Not logged in');
+      },
+    },
+  );
+});
+
 test('a signed-out backend is named also when the loop ends without a judgement (#565)', async () => {
   await withClis(
     { codex: 'worker-a', claude: 'strong-a', agy: 'asked-a' },
@@ -751,7 +835,7 @@ test('a signed-out backend is named also when the loop ends without a judgement 
       assert.match(text, /^Loop by CoAgent8: needs_input/m);
       assert.match(text, /^Model 'asked-a' needs the user's approval/m);
       assert.equal(warnings.length, 1);
-      assert.match(warnings[0], /claude was not available as the loop reviewer/);
+      assert.match(warnings[0], /claude: its sign-in check or the CLI itself says/);
     },
     {
       authStatus: { claude: 'unauthenticated' },

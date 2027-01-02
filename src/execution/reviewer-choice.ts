@@ -1,7 +1,7 @@
 /**
  * The reviewer of a looped change (#325): the reads of models and prices behind the order of
  * reviewers, and the warnings when the one that judged is not known to be as strong as the worker or
- * another was not available because it is not signed in.
+ * another is reported as not signed in.
  *
  * @packageDocumentation
  */
@@ -34,17 +34,17 @@ export interface ReviewerChoice {
   /** The refusals of backends whose model needs the user's approval, by backend, the preferred first. */
   needsApproval: Map<string, ApprovalRequiredError>;
   /**
-   * Backends that were not available because their CLI is not signed in or their account was refused.
-   * `pick` adds one whose probe says so, unless the order without sign-in puts it in a later group than
-   * the picked one. Being here does not say that the sign-in decided the choice: within a group the
-   * configured default or the quota may have.
+   * Backends reported as not signed in, or with a refused account: by the CLI itself, which the caller
+   * adds, or by the sign-in check of the probe, which can be wrong. `pick` adds the latter, unless they
+   * have no model below the price limit or the order without sign-in puts them in a later group than the
+   * picked one. The caller removes a backend that judges.
    */
   notSignedIn: Set<string>;
   /**
    * The result with the warnings about its review, in place of those given for an earlier one: the
    * strength of the reviewer that judged and each backend in `needsApproval`, unless it is at least as
-   * strong as the worker, and always that each other backend in `notSignedIn` was not available.
-   * @param judge - A backend this choice picked; undefined when none judged.
+   * strong as the worker, and always what is reported of each backend in `notSignedIn`.
+   * @param judge - The backend that judged last, one this choice picked; undefined when none judged.
    * @param ran - The model that judged, when known: under a price limit a later round can run another
    * than the one compared when the backend was picked.
    */
@@ -128,12 +128,10 @@ export function createReviewerChoice(worker: TaskExecutionResult, caller: Provid
   function warningsFor(judge: string | undefined, ran: string | undefined): string[] {
     return [
       ...(judge ? strengthWarnings(judge, ran) : []),
-      ...[...notSignedIn]
-        .filter(backend => backend !== judge)
-        .map(
-          backend =>
-            `${backend} was not available as the loop reviewer: its CLI is not signed in, or its account was refused. Only the user can sign in; doctor shows the state of each CLI.`,
-        ),
+      ...[...notSignedIn].map(
+        backend =>
+          `${backend}: its sign-in check or the CLI itself says that it is not signed in or that its account was refused, and the loop then prefers another reviewer. Only the user can sign in; doctor shows the state of each CLI.`,
+      ),
     ];
   }
 
@@ -178,7 +176,7 @@ export function createReviewerChoice(worker: TaskExecutionResult, caller: Provid
         const reasons = PROVIDERS.flatMap(id => overLimit.get(id)?.message ?? []);
         throw new ToolError('PRICE_LIMIT', reasons.join(' '), { cause: err });
       });
-      // One of a later group is left out, as its sign-in made no difference; in the same group it may have.
+      // What the check says of one in a later group made no difference to the choice.
       const signedIn = candidates.map(({ id, price }) => ({ id, price }));
       const order = orderReviewers(priceOf(workerModel), signedIn, caller);
       const place = (id: ProviderId) => order.findIndex(group => group.includes(id));

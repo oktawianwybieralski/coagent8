@@ -293,6 +293,8 @@ function loopSupervisor(
         reviewSession = reviewed.result.error?.code === 'SESSION_INVALID' ? undefined : (reviewed.sessionHandle ?? reviewSession);
         if (!reviewed.isError && reviewed.review?.verdict !== 'NOT_RUN') {
           judge = reviewed.provider ?? undefined;
+          // Its review shows that an earlier report on its sign-in no longer holds; a later refusal counts again.
+          if (judge) reviewers.notSignedIn.delete(judge);
           judgeModel = reviewed.result.model;
         }
         return reviewed;
