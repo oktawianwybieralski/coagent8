@@ -56,9 +56,9 @@ and VS Code. Each release is published on npm as `latest` (`next` follows it
 for old registrations).
 
 `0.8.0` brings full delegation: a coordinating agent hands complete tasks to
-cooperating agents that write, check and review (`delegate` by default, and
-`review` and `consult` with `mode: "async"`, run as async tasks for up to 4
-hours, 60 minutes by default, and wake Claude Code when they finish). Several
+cooperating agents that write, check and review (in 0.8, `delegate` by default,
+and `review` and `consult` only with `mode: "async"`, run as async tasks for up
+to 4 hours, 60 minutes by default, and wake Claude Code when they finish). Several
 delegated workers can run at once under one root budget in disjoint scopes of a
 work tree or in separate Git worktrees, with an optional server-owned loop that
 runs your checks and an independent review and returns failures to the worker,
@@ -103,7 +103,7 @@ can end with a fixed `RESULT` section (`delegate.resultSection`); and the
 [reference](#reference) describes every tool parameter and configuration key.
 
 `0.8.3` lets you talk to a delegated task: `session` with `action: "send"` sends
-it a message by its `task_handle`. On Codex, and in a later version on Claude
+it a message by its `task_handle`. On Codex, and from 0.9.0 on Claude
 Code, the message joins the running turn; on Antigravity it runs as the next one.
 A task that has ended, also at a provider's limit, continues without restating
 its task, scope or checks. `projects` in `config.json` gives every turn in a repository its
@@ -120,6 +120,13 @@ to, and names a message that never reached the agent. An asynchronous `consult`
 or `review` accepts `request_id`, so a repeated call does not start a second
 turn. A turn that was stopped shows the tokens reported so far, marked as
 incomplete, and one damaged file no longer stops the removal of old records.
+
+`0.9.0` keeps sessions, tasks and history in one SQLite database, gives
+`consult`, `review` and `delegate` the same shared parameters and runs all three
+in the background by default. It adds messages and cancel for every role through
+`session`, steering of a running Claude Code turn, `coagent8 top` with a VS Code
+view, and optional Context7. It needs Node.js 24.15.0. See
+[Updating from 0.8](#updating-from-08).
 
 ## Quick start
 
@@ -426,7 +433,9 @@ turn it on, and it is not supported for `agy`.
   text, for a `consult` with its `task_type`, `context_files` and `specific_questions`; up to 256 KiB), delivered and queued follow-up `send` messages (up to 64 KiB each, 100
   messages and 512 KiB combined with that text), `scope` or the reviewed target,
   `checks`, the CLI's own session id (not for a `review`) and task metadata even when
-  `coagent8_HISTORY=off`. A later `send` uses that id to continue the CLI's
+  `coagent8_HISTORY=off`. A background task also keeps its full answer for seven
+  days, with `coagent8_HISTORY=off` too; `delete_history` removes the request and
+  messages from the record, not the answer. A later `send` uses that id to continue the CLI's
   session after the session handle expired; closing the session removes it.
   Finished records are pruned after seven days, those of `rate_limited` tasks with
   `resumeAfter` also not before `resumeAfter` (capped at eight days) plus two hours.
@@ -483,6 +492,21 @@ of each root, and synchronous calls while they run. Run it in a terminal; a bare
 Version 0.8 kept sessions, tasks and history in many files. They are now in one
 database, and CoAgent8 moves them there by itself.
 
+**Update Node.js first.** 0.9.0 needs 24.15.0 or later. Then run
+`npx -y coagent8 setup` for the CLI chats, so that their registrations use it. In VS Code,
+`coagent8.nodePath` names the Node.js of the extension.
+
+**Renamed parameters.** The old names work in 0.9.0 only. Update your scripts, and
+skills or instructions you wrote yourself.
+
+| Tool | 0.8 | 0.9.0 |
+| --- | --- | --- |
+| `consult` | `proposal` | `task` |
+| `consult` | `file_paths` | `context_files` |
+| `review` | `instructions` | `task` |
+| `review` | `scope` | `target` |
+| `cancel` | the whole tool | `session` with `action: "cancel"` |
+
 **What happens.** The first call that needs a session, such as `consult`, `review`
 or `delegate`, moves the data and then does its work. Before that it waits up to
 30 seconds for older clients' work in the data directory. If that work goes on, the
@@ -515,7 +539,9 @@ of a task (60 minutes). A script that reads the answer from the call needs
 `mode` out, or send a message to the task with `session` and `action: "send"`. The record
 of a background task keeps the text of its request, also with `coagent8_HISTORY=off`,
 except that a `consult` or `delegate` that continues a session does not keep a text over the
-stored bounds, and its result warns.
+stored bounds, and its result warns. A background task also keeps its full answer for seven
+days, with `coagent8_HISTORY=off` too; `delete_history` removes the request and messages from
+the record, not the answer.
 
 **Look first, or do it yourself.**
 
@@ -531,18 +557,44 @@ the command below.
 moved them. That folder is read once and stays as it is, without a backup; new
 sessions are not stored there.
 
-**Go back to 0.8.** Close all clients, write the data back to the old files, then
-start version 0.8.3 or 0.8.4. If you used a sessions folder elsewhere, first remove
-`coagent8_SESSIONS_DIR` and the older `coagent8_SESSIONS` from every client.
+**Go back to 0.8.** Installing an older version is not enough: CLI chats and VS Code
+keep starting 0.9.0. The export works after the 7 days too, and work done since the update
+comes along. It ends with the next steps and names what 0.8 does not get unchanged (at most
+10, then how many more). Until you run `coagent8 data migrate --apply` again, the new
+version refuses to work with this data. If you used a sessions folder elsewhere, first remove
+`coagent8_SESSIONS_DIR` and the older `coagent8_SESSIONS` from every client. If you use both
+CLI chats and VS Code, do the VS Code steps first.
 
-```text
-coagent8 data export --to-0.8
-```
+CLI chats:
 
-This also works after the 7 days, and work done since the update comes along. The
-command ends with the next steps and names what 0.8 does not get unchanged (at most
-10, then how many more). Until you run `coagent8 data migrate --apply` again, the new version
-refuses to work with this data.
+1. Close all clients.
+2. Write the data back to the old files:
+
+   ```text
+   npx -y coagent8 data export --to-0.8
+   ```
+
+3. Delete the folder `runtime` in `~/.coagent8`. It holds only copies of the program. The
+   folder is there also when `coagent8_DIR` names another data directory. Delete nothing else.
+4. Run `npx -y coagent8@0.8.4 setup`. Your registrations stay and now start 0.8.4.
+
+VS Code:
+
+1. Close VS Code and all other clients.
+2. Write the data of the extension back, with its storage folder:
+
+   ```text
+   npx -y coagent8 data export --to-0.8 --data-dir="<extension storage>"
+   ```
+
+   The folder is `globalStorage/okidev.coagent8-mcp` in the `User` folder of VS Code:
+   `%APPDATA%\Code\User` on Windows, `~/Library/Application Support/Code/User` on macOS,
+   `~/.config/Code/User` on Linux. Write the path out in full.
+3. Open VS Code. In the Extensions view, run **Install Specific Version...** on CoAgent8,
+   choose 0.8.4 and restart the extensions. Do not uninstall the extension: that deletes its
+   data.
+4. Run **MCP: Open User Configuration** and remove the `CoAgent8` entry from `mcp.json`.
+5. Run **CoAgent8: Show MCP Servers** and choose **Add CoAgent8**.
 
 **Deleting a session.** Closing a session with `delete_history: true` also removes
 it, its history and its tasks from the backups. If a copy cannot be removed, or is in
@@ -1026,7 +1078,7 @@ A refused or failed call of `session` answers with `Error [CODE]`, such as `INPU
 - `cursor` (string, optional): Opaque pagination cursor (`nextCursor`) for `"history"` or `"messages"`.
 - `limit` (integer `1..100`, default `50`): Page size for `"history"` or `"messages"`.
 - `from` (`"start" | "end"`, default `"start"`): Paging direction for `"history"` or `"messages"`; `"end"` starts at the latest page and moves to older pages, while events within each page stay ordered oldest to newest.
-- `delete_history` (boolean, default `false`): Used with `action: "close"`; when `true`, permanently deletes the session's history and strips the stored original text, the reviewed target and delivered or queued follow-up messages from that session's finished task records (also when `coagent8_HISTORY=off`, so later `send` calls cannot seed from them and are refused for a `consult` or `review`). A damaged history is deleted too. A copy in a backup of 0.8 stays when nothing readable in it or in the session's record says which workspace it belongs to; the answer is then an error that names the copy, and the task text is stripped all the same.
+- `delete_history` (boolean, default `false`): Used with `action: "close"`; when `true`, permanently deletes the session's history and strips the stored original text, the reviewed target and delivered or queued follow-up messages from that session's finished task records (also when `coagent8_HISTORY=off`, so later `send` calls cannot seed from them and are refused for a `consult` or `review`). A background task's full answer stays in its record for seven days, also with `coagent8_HISTORY=off`: `delete_history` removes the request and messages from the record, not the answer. A damaged history is deleted too. A copy in a backup of 0.8 stays when nothing readable in it or in the session's record says which workspace it belongs to; the answer is then an error that names the copy, and the task text is stripped all the same.
 - `message` (string, optional): Required non-empty follow-up message for `action: "send"` (bounded in size across delivered and queued messages; refused instead of truncated when the message or task chain exceeds the limit).
 - `request_id` (string, optional): Caller-supplied idempotency key for `action: "send"` per workspace; repeating the same `request_id`, `task_handle` and `message` returns the existing task without delivering the message twice or starting a second continuation, even after the task ends or across a switch to seeding.
 - `workspace_path` (string, optional): Repository path for `"list"`, `"history"`, `"messages"`, `"close"` and `"send"` (`"send"` refuses a deleted workspace). `"task"` and `"root"` resolve a workspace too, so they need it like the others when none of several client roots contains the server's directory; only `"cancel"` does not. With `"cancel"` on a `task_handle` or `session_handle`, it verifies that the task or session belongs to it (a task that is still starting in another server process has no recorded workspace, so its cancel is then refused; leave it out); with `root_handle` it is ignored.

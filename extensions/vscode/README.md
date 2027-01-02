@@ -101,7 +101,7 @@ reported only when the snapshot or its completeness changed.
 | `review` | An independent review of Git changes with a verdict CoAgent8 derives; optional pre-turn `checks`; returns a task handle by default (`mode: "sync"` waits instead) |
 | `delegate` | Hand a code change in a Git work tree to another agent, optionally with `scope` paths, `checks` and a review loop; returns a task handle by default (`mode: "sync"` waits instead) |
 | `doctor` | Models, efforts, prices and approval per backend; installation, sign-in and quota with `scope: "health"` |
-| `session` | List the workspace's sessions, page a session's history (`cursor` and `limit`), read an async task (`action: "task"`) or close a session; a closed session reports that it is closed on a follow-up or a cancel, while its history stays readable; with `action: cancel` stop a session's running turn (interrupt where the CLI supports it, then end the CLI process), one async task, or every running task of a `root_handle`. A permission for `session` covers these cancels, of work of any role, and `send`, which can start turns that edit files |
+| `session` | List the workspace's sessions, page a session's history (`cursor` and `limit`), read an async task (`action: "task"`), send a follow-up message to a running or ended background task (`action: "send"`) or close a session; a closed session reports that it is closed on a follow-up or a cancel, while its history stays readable; with `action: cancel` stop a session's running turn (interrupt where the CLI supports it, then end the CLI process), one async task, or every running task of a `root_handle`. A permission for `session` covers these cancels, of work of any role, and `send`, which can start turns that edit files |
 | `issue` | Prepare a sanitized bug report (attaching detected CLI versions when `include_doctor` is `true`, the default) and a GitHub bug report form link to paste it into; it never submits anything |
 
 Answers come back as Markdown with the backend, model, duration and session
@@ -247,10 +247,66 @@ use. If Node.js is not on PATH, set its absolute path, for example
   hours without use. The history archive is best effort, up to 10 MiB per
   session and 100 MiB in total, and old archives are removed after seven days;
   `coagent8_HISTORY=off` stops new archives, and stored ones still expire.
+- A background task also keeps its full answer for seven days, with
+  `coagent8_HISTORY=off` too. `delete_history` removes the request and messages
+  from the task's record, not the answer.
 - A model with an unknown or approximate price, or priced at or above your
   thresholds (by default 20 USD per million output tokens or twice the
   backend's default), runs only after you approve it in a form. Prices come from
   OpenRouter's public list and guide the approval; they are not your bill.
+
+## Updating from 0.8
+
+- **Update Node.js first.** 0.9.0 needs 24.15.0 or later; `coagent8.nodePath`
+  names the one the extension uses. For the CLI chats, then run
+  `npx -y coagent8 setup`.
+- The first call that needs a session, such as `consult`, moves sessions, tasks
+  and history into one database. The old folders stay as backups for 7 days.
+- Use **Restart Extensions** and reopen CLI chats: one left open still runs 0.8
+  and its calls fail.
+- `consult` and `review` now run in the background and return a task handle. A
+  script that reads the answer from the call needs `mode: "sync"`.
+- Renamed parameters: in `consult`, `proposal` is now `task` and `file_paths` is
+  `context_files`; in `review`, `instructions` is now `task` and `scope` is
+  `target`. The `cancel` tool is now `session` with `action: "cancel"`. The old
+  names work in 0.9.0 only.
+
+More in [Updating from 0.8](https://github.com/oktawianwybieralski/coagent8#updating-from-08).
+
+### Going back to 0.8
+
+Installing an older version is not enough: VS Code and the CLI chats keep
+starting 0.9.0. If you use both, do the VS Code steps first.
+
+VS Code:
+
+1. Close VS Code and all other clients.
+2. Write the data of the extension back to the old files:
+
+   ```text
+   npx -y coagent8 data export --to-0.8 --data-dir="<extension storage>"
+   ```
+
+   The folder is `globalStorage/okidev.coagent8-mcp` in the `User` folder of VS
+   Code: `%APPDATA%\Code\User` on Windows,
+   `~/Library/Application Support/Code/User` on macOS, `~/.config/Code/User` on
+   Linux. Write the path out in full.
+3. Open VS Code. In the Extensions view, run **Install Specific Version...** on
+   CoAgent8, choose 0.8.4 and restart the extensions. Do not uninstall the
+   extension: that deletes its data.
+4. Run **MCP: Open User Configuration** and remove the `CoAgent8` entry from
+   `mcp.json`.
+5. Run **CoAgent8: Show MCP Servers** and choose **Add CoAgent8**.
+
+CLI chats:
+
+1. Close all clients.
+2. Run `npx -y coagent8 data export --to-0.8`.
+3. Delete the folder `runtime` in `~/.coagent8`. It holds only copies of the
+   program. The folder is there also when `coagent8_DIR` names another data
+   directory. Delete nothing else.
+4. Run `npx -y coagent8@0.8.4 setup`. Your registrations stay and now start
+   0.8.4.
 
 ## Uninstalling
 
@@ -315,8 +371,8 @@ check the generated report for private data before submitting it.
 - **Updating from 0.7.x.** Installing `0.8.0` over `0.7.x` migrates existing
   CLI chat registrations once to the stable runtime launcher
   (`~/.coagent8/runtime/current/index.cjs`), so VS Code may still ask to
-  restart after the update (Restart > Update > Restart) one last time. Future
-  updates need only VS Code's own restart and no CLI chat configuration update.
+  restart after the update (Restart > Update > Restart) one last time. Later
+  updates need no CLI chat configuration update.
 - **Restart Extensions** restarts every extension: VS Code has no way to restart
   only the vendor chat extensions.
 - After **Install from VSIX**, VS Code's own notice "Please restart extensions to

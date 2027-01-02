@@ -10,7 +10,7 @@
     "defaultBackend": {
       "enum": [null, "codex", "claude", "agy", "smart_quota"],
       "default": null,
-      "description": "Backend used when a request does not name one. null chooses among routing.allowedBackends by routing.strategy. gemini is Antigravity. VS Code setting: coagent8.defaultBackend.",
+      "description": "Backend used when a request does not name one. null chooses among routing.allowedBackends by routing.strategy. agy is Antigravity. VS Code setting: coagent8.defaultBackend.",
       "markdownEnumDescriptions": [
         "Automatic: choose among the allowed backends.",
         "Codex CLI.",
@@ -32,7 +32,7 @@
     "allowedChecks": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "Commands the server may run after a delegated change without asking, each exactly as written in the call. They run with your account's rights, outside any sandbox, and execute code the worker may have changed."
+      "description": "Commands the server may run without asking, after a delegated change and before a review, each exactly as written in the call. They run with your account's rights, outside any sandbox, and execute the code under review, which a worker may have changed."
     },
     "review": {
       "type": "object",
@@ -201,7 +201,7 @@
           "items": { "enum": ["codex", "claude", "agy"] },
           "uniqueItems": true,
           "default": ["codex", "claude", "agy"],
-          "description": "Backends CoAgent8 may run. gemini is Antigravity. VS Code setting: coagent8.routing.allowedBackends."
+          "description": "Backends CoAgent8 may run. agy is Antigravity. VS Code setting: coagent8.routing.allowedBackends."
         }
       }
     },

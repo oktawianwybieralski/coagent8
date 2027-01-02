@@ -1,6 +1,6 @@
 ---
 name: coagent8-session
-description: List CoAgent8 sessions, read a session's history, close a session or cancel its running turn through the CoAgent8 session tool. Use when the user wants to continue an earlier consult or review, see what another agent answered, stop a long-running call, or clean up sessions.
+description: List CoAgent8 sessions, read a session's history, close a session, cancel its running turn, read a background task, send a message to a running or ended one, or cancel a task or root through the CoAgent8 session tool. Use when the user wants to continue an earlier consult or review, see what another agent answered, stop a long-running call, or clean up sessions.
 ---
 
 # CoAgent8 sessions
@@ -36,7 +36,9 @@ description: List CoAgent8 sessions, read a session's history, close a session o
 - Root: call `session` with `action: root` and the `root_handle` to see the limits,
   what they used and the state of each task.
 - Close: call `session` with `action: close` when the conversation is finished.
-  `delete_history: true` also deletes its history; ask the user before deleting.
+  `delete_history: true` also deletes its history and the stored requests and
+  messages of its background tasks, not their answers, which stay for seven days;
+  ask the user before deleting.
 
 The handle is in the footer of every consult, review or delegate result. Pass
 `workspace_path` only when the session belongs to a different repository than

@@ -17,7 +17,7 @@ description: Show which models, reasoning efforts and output prices each CoAgent
    does not probe or verify workspace filesystem access permissions). Its backend
    lines say whether a turn has web search, network, Context7 and other MCP servers.
 3. To apply a user's price limit or range (e.g. "X-Y" means `output_price_below: Y`),
-   pass `output_price_below` to consult or review and leave `model` unset; the
+   pass `output_price_below` to consult, review or delegate and leave `model` unset; the
    server, not the agent, picks the model (the qualifying default or the most
    recently released qualifying model). Do not pick a model from the list to
    work around it.
