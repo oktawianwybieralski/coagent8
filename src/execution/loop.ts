@@ -11,7 +11,7 @@
  *
  * @packageDocumentation
  */
-import { ApprovalRequiredError, errorCodeOf, terminalStatusOf } from '../contracts/index.js';
+import { ApprovalRequiredError, errorCodeOf, terminalStatusOf, type ErrorCode } from '../contracts/index.js';
 import type { CheckResult, LoopReport, TaskExecutionResult } from '../contracts/execution.js';
 import { MAX_PASSED_ON_BYTES, reportsBlocker } from '../review/index.js';
 import { redactDiagnostic } from '../security/redaction.js';
@@ -40,50 +40,65 @@ export interface LoopSteps {
   review: () => Promise<TaskExecutionResult>;
 }
 
+/** Errors of a reviewer that cannot run under the user's conditions, so another backend may (#564, #565). */
+const GIVES_WAY: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
+  'RATE_LIMITED',
+  'POLICY_DENIED',
+  'SANDBOX_UNAVAILABLE',
+  'MODEL_UNAVAILABLE',
+  'AUTH_REQUIRED',
+  'PRICE_LIMIT',
+]);
+
 /**
- * Runs a review on a backend that did not write the change, moving on from one that is out of
- * quota or ended without a review for a reason of its own (`RATE_LIMITED`, `POLICY_DENIED`, `SANDBOX_UNAVAILABLE`),
- * a refusal or a missing model (`MODEL_UNAVAILABLE`) thrown before its turn included.
+ * Runs a review on a backend that did not write the change, moving on from one that ends with an
+ * error of `GIVES_WAY`, whether thrown or in its result.
  * @param pick - The preferred backend outside `excluded`; throws when none remains.
  * @param run - One review on that backend.
  * @param needsApproval - The refusals of models that need the user's approval, by backend, the
  * preferred first. Those backends are not tried, and new refusals are added: a caller that keeps the
  * map for a later review does not try them again (#325).
- * @returns The first result without one of those errors, or the last result with one when no backend remains.
- * @throws When no backend remains: the first refusal in `needsApproval`, which the user can act on;
- * without one and without a result, the first error thrown before a turn.
+ * @param notSignedIn - Gets each backend that ended with `AUTH_REQUIRED`.
+ * @returns The first result without one of those errors, or the one that holds the reason below.
+ * @throws When no backend remains, the reason unless a result holds it: the first refusal in
+ * `needsApproval`, which the user can act on, else the first `PRICE_LIMIT`, else the first other error.
  */
 export async function reviewOnAnotherBackend(
   writer: string | null,
   pick: (excluded: ReadonlySet<string>) => Promise<string>,
   run: (backend: string) => Promise<TaskExecutionResult>,
   needsApproval: Map<string, ApprovalRequiredError> = new Map(),
+  notSignedIn: Set<string> = new Set(),
 ): Promise<TaskExecutionResult> {
   const excluded = new Set([...(writer ? [writer] : []), ...needsApproval.keys()]);
-  let limited: TaskExecutionResult | undefined;
-  let refused: unknown;
+  const reasons: ({ code: ErrorCode } & ({ result: TaskExecutionResult } | { error: unknown }))[] = [];
   for (;;) {
     let backend: string;
     try {
       backend = await pick(excluded);
-    } catch (err) {
-      if (terminalStatusOf(errorCodeOf(err)) !== 'failed') throw err;
+    } catch (error) {
+      const code = errorCodeOf(error);
+      if (terminalStatusOf(code) !== 'failed') throw error;
       const [approval] = needsApproval.values();
       if (approval) throw approval;
-      if (limited) return limited;
-      throw refused ?? err;
+      reasons.push({ code, error });
+      const reason = reasons.find(({ code }) => code === 'PRICE_LIMIT') ?? reasons[0]!;
+      if ('result' in reason) return reason.result;
+      throw reason.error;
     }
+    let code: ErrorCode | undefined;
     try {
-      const reviewed = await run(backend);
-      const code = reviewed.result.error?.code;
-      if (code !== 'RATE_LIMITED' && code !== 'POLICY_DENIED' && code !== 'SANDBOX_UNAVAILABLE') return reviewed;
-      limited = reviewed;
-    } catch (err) {
-      const code = errorCodeOf(err);
-      if (code !== 'POLICY_DENIED' && code !== 'MODEL_UNAVAILABLE') throw err;
-      if (err instanceof ApprovalRequiredError) needsApproval.set(backend, err);
-      else refused ??= err;
+      const result = await run(backend);
+      code = result.result.error?.code;
+      if (!code || !GIVES_WAY.has(code)) return result;
+      reasons.push({ code, result });
+    } catch (error) {
+      code = errorCodeOf(error);
+      if (!GIVES_WAY.has(code)) throw error;
+      if (error instanceof ApprovalRequiredError) needsApproval.set(backend, error);
+      else reasons.push({ code, error });
     }
+    if (code === 'AUTH_REQUIRED') notSignedIn.add(backend);
     excluded.add(backend);
   }
 }
@@ -157,8 +172,9 @@ export async function superviseChange(first: TaskExecutionResult, steps: LoopSte
         sessionHandle: reviewed.sessionHandle,
       };
       if (reviewed.isError) {
-        if (reviewed.result.error?.code === 'ABORTED') return interrupted(last, report, 'cancelled');
-        if (reviewed.result.error?.code === 'ROOT_LIMIT') return ended(last, report, 'needs_input', reviewed.result.error.message);
+        const { error } = reviewed.result;
+        if (error?.code === 'ABORTED') return interrupted(last, report, 'cancelled');
+        if (error?.code === 'ROOT_LIMIT' || error?.code === 'PRICE_LIMIT') return ended(last, report, 'needs_input', error.message);
         return reviewed.result.status === 'cancelled' || reviewed.result.status === 'timed_out'
           ? interrupted(last, report, reviewed.result.status)
           : ended(last, report, 'review_failed', reviewed.result.error?.message);
