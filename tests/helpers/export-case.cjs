@@ -77,12 +77,13 @@ async function assertCompletes(data, expected, message) {
  * Exports once for each operation while the system refuses it, and asserts that nothing is lost.
  * @param isRefusedFrom - Gives, for the number of an operation, whether a later one is refused; it gets the first
  * refused one too.
+ * @param bounds - Of the exports with a refusal.
  * @returns How many of the exports left the database in use.
  */
-async function assertExportRefusalsHarmless(t, root, code, isRefusedFrom) {
+async function assertExportRefusalsHarmless(t, root, code, isRefusedFrom, bounds) {
   const expected = await expectExport(path.join(root, 'whole'));
   const { data, reset } = await createMigrated(path.join(root, 'case'));
-  const run = async isRefused => {
+  const run = async (isRefused, given) => {
     let first;
     let count = 0;
     const restore = interceptOperations({
@@ -93,7 +94,7 @@ async function assertExportRefusalsHarmless(t, root, code, isRefusedFrom) {
         throw refusalOf(operation, code);
       },
     });
-    const error = await exportState(data, { bounds: { refusedMs: 60 } }).then(
+    const error = await exportState(data, { bounds: given }).then(
       () => undefined,
       err => err,
     );
@@ -104,7 +105,7 @@ async function assertExportRefusalsHarmless(t, root, code, isRefusedFrom) {
   let usable = 0;
   for (let n = 1; n <= count; n++) {
     reset();
-    const { first, error } = await run(isRefusedFrom(n));
+    const { first, error } = await run(isRefusedFrom(n), bounds);
     const message = `${n} ${first?.name} ${first?.target}: ${error?.stack}`;
     if ((await assertCompletes(data, expected, message)).isUsable) usable++;
   }
