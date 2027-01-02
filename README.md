@@ -433,11 +433,12 @@ turn it on, and it is not supported for `agy`.
   text, for a `consult` with its `task_type`, `context_files` and `specific_questions`; up to 256 KiB), delivered and queued follow-up `send` messages (up to 64 KiB each, 100
   messages and 512 KiB combined with that text), `scope` or the reviewed target,
   `checks`, the CLI's own session id (not for a `review`) and task metadata even when
-  `coagent8_HISTORY=off`. A background task also keeps its full answer for seven
-  days, with `coagent8_HISTORY=off` too; `delete_history` removes the request and
-  messages from the record, not the answer. A later `send` uses that id to continue the CLI's
+  `coagent8_HISTORY=off`. The record also keeps the full answer, with
+  `coagent8_HISTORY=off` too; `delete_history` removes the request and messages from
+  it, not the answer. A later `send` uses that id to continue the CLI's
   session after the session handle expired; closing the session removes it.
-  Finished records are pruned after seven days, those of `rate_limited` tasks with
+  Finished records are kept for seven days and removed when the next background task
+  starts after that, those of `rate_limited` tasks with
   `resumeAfter` also not before `resumeAfter` (capped at eight days) plus two hours.
   Calling `session` with `action: "close"` and `delete_history: true` removes
   the stored text, the reviewed target and delivered or queued follow-up messages
@@ -539,9 +540,9 @@ of a task (60 minutes). A script that reads the answer from the call needs
 `mode` out, or send a message to the task with `session` and `action: "send"`. The record
 of a background task keeps the text of its request, also with `coagent8_HISTORY=off`,
 except that a `consult` or `delegate` that continues a session does not keep a text over the
-stored bounds, and its result warns. A background task also keeps its full answer for seven
-days, with `coagent8_HISTORY=off` too; `delete_history` removes the request and messages from
-the record, not the answer.
+stored bounds, and its result warns. The record also keeps the full answer, with
+`coagent8_HISTORY=off` too, for at least seven days: the next background task that starts after
+that removes it. `delete_history` removes the request and messages, not the answer.
 
 **Look first, or do it yourself.**
 
@@ -551,8 +552,8 @@ coagent8 data migrate --apply    moves the data
 ```
 
 Both use `~/.coagent8` unless `coagent8_DIR` names another directory. For the data
-of the VS Code extension, add `--data-dir=<path>` with its storage folder, also to
-the command below.
+of the VS Code extension, add `--data-dir=<path>` with the folder that `coagent8_DIR`
+names in its `CoAgent8` entry (**MCP: Open User Configuration**), also to the command below.
 `coagent8_SESSIONS_DIR` now only says where the sessions of 0.8 are, if you had
 moved them. That folder is read once and stays as it is, without a backup; new
 sessions are not stored there.
@@ -574,27 +575,30 @@ CLI chats:
    npx -y coagent8 data export --to-0.8
    ```
 
+   If a client's CoAgent8 entry sets `coagent8_DIR`, its data is in that folder: add
+   `--data-dir="<folder>"`, and repeat the command for each folder in use.
+
 3. Delete the folder `runtime` in `~/.coagent8`. It holds only copies of the program. The
    folder is there also when `coagent8_DIR` names another data directory. Delete nothing else.
 4. Run `npx -y coagent8@0.8.4 setup`. Your registrations stay and now start 0.8.4.
 
 VS Code:
 
-1. Close VS Code and all other clients.
-2. Write the data of the extension back, with its storage folder:
+1. Run **MCP: Open User Configuration** and note the folder that `coagent8_DIR` names in
+   the `CoAgent8` entry. It holds the data of the extension; each VS Code profile has
+   its own, so repeat the steps for every profile you use.
+2. Close VS Code and all other clients.
+3. Write the data back from that folder:
 
    ```text
-   npx -y coagent8 data export --to-0.8 --data-dir="<extension storage>"
+   npx -y coagent8 data export --to-0.8 --data-dir="<folder>"
    ```
 
-   The folder is `globalStorage/okidev.coagent8-mcp` in the `User` folder of VS Code:
-   `%APPDATA%\Code\User` on Windows, `~/Library/Application Support/Code/User` on macOS,
-   `~/.config/Code/User` on Linux. Write the path out in full.
-3. Open VS Code. In the Extensions view, run **Install Specific Version...** on CoAgent8,
+4. Open VS Code. In the Extensions view, run **Install Specific Version...** on CoAgent8,
    choose 0.8.4 and restart the extensions. Do not uninstall the extension: that deletes its
    data.
-4. Run **MCP: Open User Configuration** and remove the `CoAgent8` entry from `mcp.json`.
-5. Run **CoAgent8: Show MCP Servers** and choose **Add CoAgent8**.
+5. Run **MCP: Open User Configuration** again and remove the `CoAgent8` entry.
+6. Run **CoAgent8: Show MCP Servers** and choose **Add CoAgent8**.
 
 **Deleting a session.** Closing a session with `delete_history: true` also removes
 it, its history and its tasks from the backups. If a copy cannot be removed, or is in
@@ -1078,7 +1082,7 @@ A refused or failed call of `session` answers with `Error [CODE]`, such as `INPU
 - `cursor` (string, optional): Opaque pagination cursor (`nextCursor`) for `"history"` or `"messages"`.
 - `limit` (integer `1..100`, default `50`): Page size for `"history"` or `"messages"`.
 - `from` (`"start" | "end"`, default `"start"`): Paging direction for `"history"` or `"messages"`; `"end"` starts at the latest page and moves to older pages, while events within each page stay ordered oldest to newest.
-- `delete_history` (boolean, default `false`): Used with `action: "close"`; when `true`, permanently deletes the session's history and strips the stored original text, the reviewed target and delivered or queued follow-up messages from that session's finished task records (also when `coagent8_HISTORY=off`, so later `send` calls cannot seed from them and are refused for a `consult` or `review`). A background task's full answer stays in its record for seven days, also with `coagent8_HISTORY=off`: `delete_history` removes the request and messages from the record, not the answer. A damaged history is deleted too. A copy in a backup of 0.8 stays when nothing readable in it or in the session's record says which workspace it belongs to; the answer is then an error that names the copy, and the task text is stripped all the same.
+- `delete_history` (boolean, default `false`): Used with `action: "close"`; when `true`, permanently deletes the session's history and strips the stored original text, the reviewed target and delivered or queued follow-up messages from that session's finished task records (also when `coagent8_HISTORY=off`, so later `send` calls cannot seed from them and are refused for a `consult` or `review`). A background task's full answer stays in its record, also with `coagent8_HISTORY=off`, for at least seven days; the next background task that starts after that removes the record. A damaged history is deleted too. A copy in a backup of 0.8 stays when nothing readable in it or in the session's record says which workspace it belongs to; the answer is then an error that names the copy, and the task text is stripped all the same.
 - `message` (string, optional): Required non-empty follow-up message for `action: "send"` (bounded in size across delivered and queued messages; refused instead of truncated when the message or task chain exceeds the limit).
 - `request_id` (string, optional): Caller-supplied idempotency key for `action: "send"` per workspace; repeating the same `request_id`, `task_handle` and `message` returns the existing task without delivering the message twice or starting a second continuation, even after the task ends or across a switch to seeding.
 - `workspace_path` (string, optional): Repository path for `"list"`, `"history"`, `"messages"`, `"close"` and `"send"` (`"send"` refuses a deleted workspace). `"task"` and `"root"` resolve a workspace too, so they need it like the others when none of several client roots contains the server's directory; only `"cancel"` does not. With `"cancel"` on a `task_handle` or `session_handle`, it verifies that the task or session belongs to it (a task that is still starting in another server process has no recorded workspace, so its cancel is then refused; leave it out); with `root_handle` it is ignored.

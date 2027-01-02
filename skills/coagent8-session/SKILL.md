@@ -37,7 +37,7 @@ description: List CoAgent8 sessions, read a session's history, close a session, 
   what they used and the state of each task.
 - Close: call `session` with `action: close` when the conversation is finished.
   `delete_history: true` also deletes its history and the stored requests and
-  messages of its background tasks, not their answers, which stay for seven days;
+  messages of its background tasks, not their answers, which stay for at least seven days;
   ask the user before deleting.
 
 The handle is in the footer of every consult, review or delegate result. Pass

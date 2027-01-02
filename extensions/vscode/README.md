@@ -247,9 +247,10 @@ use. If Node.js is not on PATH, set its absolute path, for example
   hours without use. The history archive is best effort, up to 10 MiB per
   session and 100 MiB in total, and old archives are removed after seven days;
   `coagent8_HISTORY=off` stops new archives, and stored ones still expire.
-- A background task also keeps its full answer for seven days, with
-  `coagent8_HISTORY=off` too. `delete_history` removes the request and messages
-  from the task's record, not the answer.
+- A background task also keeps its full answer, with `coagent8_HISTORY=off` too,
+  for at least seven days: the next background task that starts after that
+  removes it. `delete_history` removes the request and messages from the task's
+  record, not the answer.
 - A model with an unknown or approximate price, or priced at or above your
   thresholds (by default 20 USD per million output tokens or twice the
   backend's default), runs only after you approve it in a form. Prices come from
@@ -280,28 +281,28 @@ starting 0.9.0. If you use both, do the VS Code steps first.
 
 VS Code:
 
-1. Close VS Code and all other clients.
-2. Write the data of the extension back to the old files:
+1. Run **MCP: Open User Configuration** and note the folder that `coagent8_DIR`
+   names in the `CoAgent8` entry. It holds the data of the extension; each VS
+   Code profile has its own, so repeat the steps for every profile you use.
+2. Close VS Code and all other clients.
+3. Write the data back to the old files from that folder:
 
    ```text
-   npx -y coagent8 data export --to-0.8 --data-dir="<extension storage>"
+   npx -y coagent8 data export --to-0.8 --data-dir="<folder>"
    ```
 
-   The folder is `globalStorage/okidev.coagent8-mcp` in the `User` folder of VS
-   Code: `%APPDATA%\Code\User` on Windows,
-   `~/Library/Application Support/Code/User` on macOS, `~/.config/Code/User` on
-   Linux. Write the path out in full.
-3. Open VS Code. In the Extensions view, run **Install Specific Version...** on
+4. Open VS Code. In the Extensions view, run **Install Specific Version...** on
    CoAgent8, choose 0.8.4 and restart the extensions. Do not uninstall the
    extension: that deletes its data.
-4. Run **MCP: Open User Configuration** and remove the `CoAgent8` entry from
-   `mcp.json`.
-5. Run **CoAgent8: Show MCP Servers** and choose **Add CoAgent8**.
+5. Run **MCP: Open User Configuration** again and remove the `CoAgent8` entry.
+6. Run **CoAgent8: Show MCP Servers** and choose **Add CoAgent8**.
 
 CLI chats:
 
 1. Close all clients.
-2. Run `npx -y coagent8 data export --to-0.8`.
+2. Run `npx -y coagent8 data export --to-0.8`. If a client's CoAgent8 entry sets
+   `coagent8_DIR`, add `--data-dir="<folder>"` with that folder, and repeat the
+   command for each folder in use.
 3. Delete the folder `runtime` in `~/.coagent8`. It holds only copies of the
    program. The folder is there also when `coagent8_DIR` names another data
    directory. Delete nothing else.
