@@ -4,7 +4,7 @@ title: Roadmap
 
 # CoAgent8 roadmap
 
-Updated 2026-12-31. CoAgent8 is becoming a client-independent MCP system for
+Updated 2027-01-02. CoAgent8 is becoming a client-independent MCP system for
 orchestrating complete agent tasks. Roles, models and providers are
 independent. Every role runs on the host through one runner, without a sandbox,
 after the user's one-time consent (#208); nothing restricts an agent to reading
@@ -56,10 +56,10 @@ tags, publication and repository settings stay the owner's.
 
 | Area | Present on `develop` | Delivered |
 | --- | --- | --- |
-| Execution | Six tools, three CLI adapters on the host behind a one-time consent (#208, #211), explicit model/effort, asynchronous `delegate`, `review` and `consult` (#246) with task records and `wait`, a server-owned loop, parallel workers under one root budget, coordinated by the calling agent | async review and consult, longer async turns (#246); turns isolated from the user's CoAgent8 files (#248) |
+| Execution | Six tools, three CLI adapters on the host behind a one-time consent (#208, #211), explicit model/effort, asynchronous `delegate`, `review` and `consult` (#246) with task records and `wait`, a server-owned loop, parallel workers under one root budget, coordinated by the calling agent; sessions, tasks and history in one SQLite database (#265), messages and cancel for every role through `session`, steering of a running Claude Code turn | async review and consult, longer async turns (#246); turns isolated from the user's CoAgent8 files (#248) |
 | Safety | Owned cleanup, hidden Windows launches, per-call Windows containment, redaction, explicit model and check consent, agy turns without the user's MCP servers on Windows, turns isolated from the user's CoAgent8 files (#248) | Dependabot alerts (#120 closed: its last alert is dev-only and dismissed) |
 | Review | Completeness, snapshot gate, post-turn recheck, checks the server runs before the turn, the reviewer reads the whole change itself as in a chat (#282), committed scopes independent of the work tree (#281) | 0.8.2: review as in a chat (#282, #281) |
-| Integrations | Shared config, setup with stable runtime launcher (#250), VSIX, owned registration/uninstall, client skills including `coagent8-coordinate` (#234), Claude Code wake-up | one restart per update (#250), the coordinator skill (#234) |
+| Integrations | Shared config, setup with stable runtime launcher (#250), VSIX, owned registration/uninstall, client skills including `coagent8-coordinate` (#234), Claude Code wake-up, the live panel `coagent8 top` and its VS Code view (#243), optional Context7 for Codex and Claude Code turns (#227) | one restart per update (#250), the coordinator skill (#234) |
 
 ## 0.8.0 plan
 
@@ -105,6 +105,12 @@ and the new name in the MCP Registry (#276) moved to `0.10.0`. The loop prefers 
 reviewer at least as strong as the worker (#325), and Context7 in Codex and Claude
 Code turns is off until the user turns it on (#227).
 
+Owner decision 2027-01-02: several accounts per backend (#251), the rest of the
+documentation access (#227: a list of further MCP servers, and agy on Windows)
+and the rest of the package scores (#184) moved to `0.10.0`. The issues under
+#251 (#352, #353, #354, #376) keep the place they had. The native runs still missing
+for #186, #208 and #211 stay in `0.9.0`.
+
 The work is in the epic [#384](https://github.com/oktawianwybieralski/coagent8/issues/384)
 and the [`0.9.0` milestone](https://github.com/oktawianwybieralski/coagent8/milestone/3).
 Its stages are, in order:
@@ -126,6 +132,7 @@ has these issues:
 
 - Acceptance: #148, #149, #150, #156, #158, #166, #172, #189.
 - Moved from `0.9.0` on 2026-12-30: #239, #276.
+- Moved from `0.9.0` on 2027-01-02: #184, #227, #251.
 - Release steps: #111, #112, #179.
 
 ## Full coagent direction
@@ -303,6 +310,6 @@ hold.
 
 Deferred unless justified: persistent daemon,
 arbitrary third-party skill registry, private provider hub, binary prompt
-encoding and broad UI/TUI expansion. The terminal panel of agents is the one
-part of a TUI that is planned (owner decision 2026-11-27, #243). Host execution
+encoding and broad UI/TUI expansion. The terminal panel of agents
+(`coagent8 top`) is the one part of a TUI (owner decision 2026-11-27, #243). Host execution
 needs the user's explicit consent; no role runs on the host without it.

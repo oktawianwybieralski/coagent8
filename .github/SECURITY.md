@@ -51,7 +51,9 @@ CoAgent8 runs the user's installed and signed-in coding CLIs, and any
 server-run `checks`, on the host computer with the user's account rights and
 without a sandbox. Every role can read and change files, run commands and use
 the network, and the underlying CLIs send prompts and workspace content to
-their model providers. Neither `scope` on a delegated task nor the instruction
+their model providers. When the user turns on Context7 for Codex or Claude
+Code, it is the turn's only MCP server, and the model's queries go to
+context7.com unchecked. Neither `scope` on a delegated task nor the instruction
 to `consult` and `review` to leave the workspace unchanged is enforced as a
 write boundary.
 
@@ -69,7 +71,8 @@ started with it and is not recorded (see `src/execution/host-consent.ts`).
 CoAgent8 accepts no host, model or check consent from a tool call's arguments.
 
 Per-backend defaults differ for the user. Codex and Claude Code turns start
-without the user's MCP servers. The user's hooks are always off in Codex and
+without the user's MCP servers; the only one they can get is the Context7 that
+the user turns on. The user's hooks are always off in Codex and
 Claude Code turns. In Claude Code, the only hooks that run are those of a
 project the user listed under `projects` in `config.json`, taken from the
 configured `ref` commit. Antigravity (`agy`) keeps its subagents; on Windows it

@@ -455,7 +455,7 @@ These counts are only added up: CoAgent8 does not limit what a turn spends (#400
   list source/date and the limit. Without the argument calls behave as before.
 
 The selection view in model-selection.ts (listModelCandidates, choosePricedModel)
-is the single owner for doctor, execution and the planned CLI models command.
+is the single owner for doctor, execution and the CLI `models` command.
 
 ### Doctor and readiness
 
@@ -1709,9 +1709,9 @@ initialize/tools-list, native host calls, UI/skill discovery and install/update/
 uninstall are separate acceptance claims. Preliminary owner evidence does not
 establish support for every host/version. The roadmap owns outstanding checks.
 
-## Public CLI and dispatch specification (target design)
+## Public CLI and dispatch specification
 
-> Target specification pending implementation across Phase 1 (CLI-FIRST-001b through 001e). Current baseline runtime dispatch is defined in `src/index.ts`.
+> Implemented; `src/index.ts` holds the runtime dispatch.
 
 CoAgent8 exposes a command-line interface via npm package executable `coagent8`
 ([CLI-FIRST-001](https://github.com/oktawianwybieralski/coagent8/blob/a7c6f72/docs/ROADMAP.md#cli-first-001-public-cli-and-mcp-adapter), open work in [#170](https://github.com/oktawianwybieralski/coagent8/issues/170)). The CLI
@@ -1800,7 +1800,7 @@ The root parser recognizes the following global flags:
   wrong argument before it stays an error; `mcp` takes it only as its first argument.
 - `--version`, `-v`: displays the current package version and exits with code 0.
 - `--json`: requests machine-readable JSON output on stdout for commands that support
-  structured reporting (`models`, `doctor`, `session`, `issue`). `setup`, `repair`, `status`,
+  structured reporting (`models`, `doctor`, `session`, `top`, `issue`). `setup`, `repair`, `status`,
   `cleanup`, `skills` and `runtime` always print JSON and refuse the flag.
 
 Argument parsing rules:
@@ -2402,8 +2402,6 @@ flowchart TD
     CLI --> Engine["Shared task engine and policy"]
     Engine --> Worker["Verified worker profile"]
     Engine --> Checks["Checks and independent review"]
-    Worker --> Gateway["Scoped delegation gateway"]
-    Gateway --> Engine
     Engine --> Ledger["Root limits, leases and evidence"]
 ~~~
 
@@ -2428,9 +2426,9 @@ before retry. Checks run in the actual candidate and record commands/exits/logs;
 agent-reported checks stay distinguished from server-observed evidence. Review
 sessions are separate; candidate changes invalidate previous approval.
 
-Delegation requires a narrow server-validated gateway, root/parent identity and
-bounded capabilities. Keep current nested refusal until gateway acceptance.
-Cycles, replay, cancellation races and native unobservable fan-out require explicit
+No delegated gateway is planned (#212): the calling agent coordinates its workers
+through [roots](#parallel-workers-159-to-162), with root/parent identity and
+bounded limits, and a nested call from a worker stays refused. Cycles, replay, cancellation races and native unobservable fan-out require explicit
 handling. Any model can coordinate; no fixed provider pairing is built into policy.
 
 Workflow skills extend the [current single-file packages](#optional-integrations)
@@ -2545,7 +2543,7 @@ in a warning on stderr and stays (#412). Calling `session`
 with `action: "close"` and `delete_history: true` strips `originalTask`, `reviewRequest`, `messages` and
 `queuedMessages` from finished task records of that session, with the message texts in their "not
 delivered" warnings (also when `coagent8_HISTORY=off`), after which a later `send` cannot seed from
-them. End notes omit `originalTask`, `reviewRequest`, `messages`, `queuedMessages` (restored from the underlying task
+them. The rest of the stored `result`, the agent's answer included, stays until the record is pruned. End notes omit `originalTask`, `reviewRequest`, `messages`, `queuedMessages` (restored from the underlying task
 record on read) and `nativeSessionId`; for an `interrupted` task with `queuedMessages`,
 `finishedTaskText` reports how many accepted messages were not delivered without exposing their
 text. States stay those of the task records as built: `running`, `completed`, `failed`, `cancelled`,
@@ -2865,8 +2863,8 @@ cancelled or its task ended otherwise first, names that process in either case a
 **Native runs (Windows, 2026-11-05, real Codex, Claude Code and agy through the built server over MCP stdio).** On each backend: two workers ran at once on disjoint scopes and wrote their files, an overlapping start was refused, and cancelling the root ended two running workers as `cancelled`. Claude ran below a price limit, as this client shows no form. POSIX is not run.
 
 **Not covered.** A worker calling CoAgent8 stays refused. Published
-versions have no `delegate`, so no released server ignores `coagent8-writers/`; a development
-build of an earlier commit does, and must be restarted.
+versions with `delegate` (0.8.0 and later) use `coagent8-writers/`, so no released `delegate`
+ignores it; a development build of an earlier commit can, and must be restarted.
 
 ## Delegated coordination (#164)
 
@@ -3116,8 +3114,8 @@ PATH is only a documented shorthand for npm installs. `wait` exits on
 completion, cancellation or its own bound; a waiter that times out or is
 stopped never cancels the worker. Exit codes follow the CLI contract.
 
-**Result.** `session` gains task status and result retrieval (today it has list,
-history and close). The complete result, observed Git changes included, is
+**Result.** `session` reads a task's status and result with `action: "task"`, one of its
+actions `list`, `history`, `messages`, `close`, `task`, `root`, `send` and `cancel`. The complete result, observed Git changes included, is
 persisted independently of the optional transcript history before any
 notification. Completed, notified and fetched are separate, deduplicated states.
 After cancellation wins no new notification is dispatched; one already

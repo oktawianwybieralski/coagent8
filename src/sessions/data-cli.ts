@@ -159,7 +159,7 @@ async function exportBack(dataDir: string, sessionsDir: string, abortSignal: Abo
     ...(more > 0 ? [`  and ${more} more`] : []),
     ...variableLines(dataDir, sessionsDir, others),
     ...(isDatabaseMoved ? [] : ['A program still has the old database open. It is no longer used and does no harm.']),
-    'Next, go back to the older version: run "coagent8 runtime rollback <sha256>" ("coagent8 runtime status" lists the installed ones), or start version 0.8.3 or 0.8.4.',
+    'Next, for CLI clients: close them all, delete the folder ~/.coagent8/runtime (only copies of the program) and run "npx -y coagent8@0.8.4 setup". For VS Code, see "Updating from 0.8" in the README.',
     `To use the database again later, run '${dataCommand('migrate --apply', dataDir)}' with the new version.`,
     `The database is kept as ${database}. A later migration removes it after ${BACKUP_DAYS} days. You can delete it yourself once 0.8 works.`,
   ];

@@ -109,7 +109,10 @@ test('export --to-0.8 writes the files back, and migrate takes them again only w
   const { code, out, err } = await run('export', '--to-0.8', `--data-dir=${dataDir}`);
   assert.deepEqual([code, err], [0, '']);
   assert.match(out, /2 sessions, 1 task, 1 root, 1 history/);
-  assert.match(out, /coagent8 runtime rollback/);
+  // The data directory is not ~/.coagent8, and the program copies are there all the same.
+  assert.match(out, /delete the folder ~\/\.coagent8\/runtime .* run "npx -y coagent8@0\.8\.4 setup"/);
+  assert.match(out, /For VS Code, see "Updating from 0\.8" in the README/);
+  assert.doesNotMatch(out, /runtime rollback/);
   const retired = path.join(dataDir, `${DATABASE_FILE}.retired-${readIntent(dataDir).id}`);
   assert.equal(fs.existsSync(retired), true);
   assert.ok(out.includes(redactHomePath(retired)), out);
