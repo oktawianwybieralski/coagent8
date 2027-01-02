@@ -187,7 +187,10 @@ test(
     t.after(() => holder.kill());
     await once(holder.stdout, 'data');
 
-    await assert.rejects(migrate(data), err => err.code === 'PROCESS_ERROR' && err.message.includes(`"${data.folders.history}"`));
+    await assert.rejects(
+      migrate(data, { bounds: { refusedMs: 300 } }),
+      err => err.code === 'PROCESS_ERROR' && err.message.includes(`"${data.folders.history}"`),
+    );
     assert.deepEqual(contentsOf(data.folders), contents);
     assert.equal(fs.existsSync(path.join(data.dataDir, 'migration.json')), false);
 

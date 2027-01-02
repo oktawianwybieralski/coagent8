@@ -22,7 +22,7 @@ import type { ExecutionRequest, TaskOptions } from '../../execution/controller.j
 import { stripAnsi } from '../../execution/cli-output.js';
 import type { TaskExecutionResult } from '../../contracts/execution.js';
 import { normalizeScopeEntry } from '../../workspace/changes.js';
-import { ToolError } from '../../contracts/error.js';
+import { errorCodeOf, ToolError } from '../../contracts/error.js';
 
 /** Arguments of `delegate`; `scope` holds the paths the worker may edit. */
 export type DelegateArguments = ToolArguments & {
@@ -224,19 +224,25 @@ function withResultSection(outcome: TaskExecutionResult, enabled: boolean): Task
   };
 }
 
-/** The loop of one delegation: the review runs on another backend, in one session across rounds. */
+/**
+ * The loop of one delegation: the review runs on another backend, in one session across rounds.
+ * @param below - The user's price limit, which holds for the reviewer as for the worker (#564).
+ */
 function loopSupervisor(
   reviewTask: (acceptedMessages: readonly string[]) => string,
   checks: readonly string[],
   workspaceCwd: string,
+  below: number | undefined,
   clock: TaskOptions['clock'],
 ): Supervise {
   let reviewSession: string | undefined;
   let reviewBackend: string | undefined;
   let choice: ReviewerChoice | undefined;
   return async (first, turn) => {
-    const reviewers = (choice ??= createReviewerChoice(first, getCallerProvider()));
+    const reviewers = (choice ??= createReviewerChoice(first, getCallerProvider(), below));
     let judge: string | undefined;
+    let judgeModel: string | undefined;
+    let askedReviewer = false;
     const supervised = await superviseChange(first, {
       checks,
       cwd: workspaceCwd,
@@ -245,35 +251,56 @@ function loopSupervisor(
       runMessages: turn.runMessages,
       fix: turn.fix,
       review: async () => {
+        askedReviewer = true;
         const task = reviewTask(turn.messages());
+        const reviewOn = (backend: string, session?: string) =>
+          turn.inRound(round =>
+            executeReview(
+              {
+                backend,
+                target: 'uncommitted',
+                task: `A change delegated with this task: ${task}`,
+                ...(below !== undefined ? { output_price_below: below } : {}),
+                ...(session ? { session_handle: session } : {}),
+              },
+              workspaceCwd,
+              turn.signal,
+              null,
+              { ...round, clock },
+            ),
+          );
         // The backend and its session stay across rounds, so a later round compares with the earlier one.
         const reviewed = await reviewOnAnotherBackend(
           first.provider,
           async excluded => (reviewBackend && !excluded.has(reviewBackend) ? reviewBackend : reviewers.pick(excluded, turn.context)),
-          backend =>
-            turn.inRound(round =>
-              executeReview(
-                {
-                  backend,
-                  target: 'uncommitted',
-                  task: `A change delegated with this task: ${task}`,
-                  ...(backend === reviewBackend && reviewSession ? { session_handle: reviewSession } : {}),
-                },
-                workspaceCwd,
-                turn.signal,
-                null,
-                { ...round, clock },
-              ),
-            ),
+          async backend => {
+            const session = backend === reviewBackend ? reviewSession : undefined;
+            if (!session) return reviewOn(backend);
+            try {
+              const continued = await reviewOn(backend, session);
+              if (continued.result.error?.code !== 'PRICE_LIMIT') return continued;
+            } catch (err) {
+              if (errorCodeOf(err) !== 'PRICE_LIMIT') throw err;
+            }
+            // A session keeps its model; a new one can run another of this backend's that meets the limit.
+            reviewSession = undefined;
+            return reviewOn(backend);
+          },
           reviewers.needsApproval,
+          reviewers.notSignedIn,
         );
         reviewBackend = reviewed.provider ?? reviewBackend;
         reviewSession = reviewed.result.error?.code === 'SESSION_INVALID' ? undefined : (reviewed.sessionHandle ?? reviewSession);
-        if (!reviewed.isError && reviewed.review?.verdict !== 'NOT_RUN') judge = reviewed.provider ?? undefined;
+        if (!reviewed.isError && reviewed.review?.verdict !== 'NOT_RUN') {
+          judge = reviewed.provider ?? undefined;
+          // Its review shows that an earlier report on its sign-in no longer holds; a later refusal counts again.
+          if (judge) reviewers.notSignedIn.delete(judge);
+          judgeModel = reviewed.result.model;
+        }
         return reviewed;
       },
     });
-    return judge ? reviewers.warn(supervised, judge) : supervised;
+    return askedReviewer ? reviewers.warn(supervised, judge, judgeModel) : supervised;
   };
 }
 
@@ -285,6 +312,7 @@ function loopParts(
   reviewTask: (acceptedMessages: readonly string[]) => string,
   checks: readonly string[],
   workspaceCwd: string,
+  below: number | undefined,
   options: DelegateHandlerOptions,
 ): { approve: (signal: AbortSignal | null) => Promise<void>; supervise: Supervise } {
   checks.forEach(parseCheckCommand);
@@ -292,7 +320,7 @@ function loopParts(
     approve: async signal => {
       await approveChecks(checks, loadConfig().allowedChecks ?? [], options.askChecks, signal);
     },
-    supervise: loopSupervisor(reviewTask, checks, workspaceCwd, options.clock),
+    supervise: loopSupervisor(reviewTask, checks, workspaceCwd, below, options.clock),
   };
 }
 
@@ -332,7 +360,7 @@ export async function startAsyncDelegate(input: AsyncDelegateRequest) {
   const config = loadConfig();
   const limits = resolveExecutionLimits(config);
   const { loop, checks, scope, workspaceCwd } = input;
-  const looped = loop ? loopParts(input.reviewTask, checks, workspaceCwd, options) : undefined;
+  const looped = loop ? loopParts(input.reviewTask, checks, workspaceCwd, input.request.output_price_below, options) : undefined;
   const resultSection = config.delegate?.resultSection === true;
   const started = await startDelegation({
     prompt: input.prompt,
@@ -482,7 +510,7 @@ export async function handleDelegate(
       options,
     });
   }
-  const looped = loop ? loopParts(() => task, checks, workspaceCwd, options) : undefined;
+  const looped = loop ? loopParts(() => task, checks, workspaceCwd, request.output_price_below, options) : undefined;
   const { askChecks: _askChecks, clientName: _clientName, ...taskOptions } = options;
   const syncRequest = resolvedTimeoutMs !== undefined ? { ...request, timeout_ms: resolvedTimeoutMs } : request;
   const outcome = await executeDelegation(prompt, publicInput, syncRequest, workspaceCwd, effectiveScope, abortSignal, onProgress, {
