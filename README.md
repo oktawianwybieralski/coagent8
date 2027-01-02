@@ -435,10 +435,10 @@ turn it on, and it is not supported for `agy`.
   `checks`, the CLI's own session id (not for a `review`) and task metadata even when
   `coagent8_HISTORY=off`. The record also keeps the full answer, with
   `coagent8_HISTORY=off` too; `delete_history` removes the request and messages from
-  it, not the answer. A later `send` uses that id to continue the CLI's
+  it, not the answer. A later `send` uses the CLI's session id to continue that
   session after the session handle expired; closing the session removes it.
-  Finished records are kept for seven days and removed when the next background task
-  starts after that, those of `rate_limited` tasks with
+  Finished records are kept for at least seven days after their last change, and
+  background tasks started later clean them up; those of `rate_limited` tasks with
   `resumeAfter` also not before `resumeAfter` (capped at eight days) plus two hours.
   Calling `session` with `action: "close"` and `delete_history: true` removes
   the stored text, the reviewed target and delivered or queued follow-up messages
@@ -541,8 +541,9 @@ of a task (60 minutes). A script that reads the answer from the call needs
 of a background task keeps the text of its request, also with `coagent8_HISTORY=off`,
 except that a `consult` or `delegate` that continues a session does not keep a text over the
 stored bounds, and its result warns. The record also keeps the full answer, with
-`coagent8_HISTORY=off` too, for at least seven days: the next background task that starts after
-that removes it. `delete_history` removes the request and messages, not the answer.
+`coagent8_HISTORY=off` too, for at least seven days after the record last changed; background
+tasks started later clean up old records. `delete_history` removes the request and messages,
+not the answer.
 
 **Look first, or do it yourself.**
 
@@ -1088,7 +1089,7 @@ A refused or failed call of `session` answers with `Error [CODE]`, such as `INPU
 - `cursor` (string, optional): Opaque pagination cursor (`nextCursor`) for `"history"` or `"messages"`.
 - `limit` (integer `1..100`, default `50`): Page size for `"history"` or `"messages"`.
 - `from` (`"start" | "end"`, default `"start"`): Paging direction for `"history"` or `"messages"`; `"end"` starts at the latest page and moves to older pages, while events within each page stay ordered oldest to newest.
-- `delete_history` (boolean, default `false`): Used with `action: "close"`; when `true`, permanently deletes the session's history and strips the stored original text, the reviewed target and delivered or queued follow-up messages from that session's finished task records (also when `coagent8_HISTORY=off`, so later `send` calls cannot seed from them and are refused for a `consult` or `review`). A background task's full answer stays in its record, also with `coagent8_HISTORY=off`, for at least seven days; the next background task that starts after that removes the record. A damaged history is deleted too. A copy in a backup of 0.8 stays when nothing readable in it or in the session's record says which workspace it belongs to; the answer is then an error that names the copy, and the task text is stripped all the same.
+- `delete_history` (boolean, default `false`): Used with `action: "close"`; when `true`, permanently deletes the session's history and strips the stored original text, the reviewed target and delivered or queued follow-up messages from that session's finished task records (also when `coagent8_HISTORY=off`, so later `send` calls cannot seed from them and are refused for a `consult` or `review`). A background task's full answer stays in its record, also with `coagent8_HISTORY=off`, for at least seven days after the record last changed, this close included; background tasks started later clean up old records. A damaged history is deleted too. A copy in a backup of 0.8 stays when nothing readable in it or in the session's record says which workspace it belongs to; the answer is then an error that names the copy, and the task text is stripped all the same.
 - `message` (string, optional): Required non-empty follow-up message for `action: "send"` (bounded in size across delivered and queued messages; refused instead of truncated when the message or task chain exceeds the limit).
 - `request_id` (string, optional): Caller-supplied idempotency key for `action: "send"` per workspace; repeating the same `request_id`, `task_handle` and `message` returns the existing task without delivering the message twice or starting a second continuation, even after the task ends or across a switch to seeding.
 - `workspace_path` (string, optional): Repository path for `"list"`, `"history"`, `"messages"`, `"close"` and `"send"` (`"send"` refuses a deleted workspace). `"task"` and `"root"` resolve a workspace too, so they need it like the others when none of several client roots contains the server's directory; only `"cancel"` does not. With `"cancel"` on a `task_handle` or `session_handle`, it verifies that the task or session belongs to it (a task that is still starting in another server process has no recorded workspace, so its cancel is then refused; leave it out); with `root_handle` it is ignored.

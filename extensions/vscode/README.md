@@ -248,8 +248,8 @@ use. If Node.js is not on PATH, set its absolute path, for example
   session and 100 MiB in total, and old archives are removed after seven days;
   `coagent8_HISTORY=off` stops new archives, and stored ones still expire.
 - A background task also keeps its full answer, with `coagent8_HISTORY=off` too,
-  for at least seven days: the next background task that starts after that
-  removes it. `delete_history` removes the request and messages from the task's
+  for at least seven days after the record last changed; background tasks
+  started later clean up old records. `delete_history` removes the request and messages from the task's
   record, not the answer.
 - A model with an unknown or approximate price, or priced at or above your
   thresholds (by default 20 USD per million output tokens or twice the
