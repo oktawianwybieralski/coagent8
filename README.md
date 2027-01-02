@@ -631,7 +631,7 @@ backend without one is passed over. The loop shows no model approval form, so it
 whose model needs your approval. When no backend is left for one of these reasons, it stops with `needs_input`
 and the reason. A reviewer that is not signed in, out of quota or without an available model gives way to the
 next too; when none is left, the loop ends with the first reason. A CLI that reports being signed out is asked
-last. The result names a CLI passed over because it is not signed in. It warns when the reviewer is weaker
+last. The result names a CLI that was not available as the reviewer because it is not signed in. It warns when the reviewer is weaker
 or its strength is unknown, and then names a model passed over for its approval. Without the loop, run the checks yourself
 before accepting the change. On Windows a cancelled agent's child processes end
 with it; partial changes stay, so check `git status` after a cancel or timeout.

@@ -73,7 +73,7 @@ for output tokens), returns failures to the agent for up to two fix rounds,
 and reports all of it once, in the block "Loop by CoAgent8". A warning says when the
 reviewer that judged was weaker or of unknown strength; only then does the result also name
 each model passed over because it needs the user's approval. Another warning names a CLI that was
-passed over because it is not signed in; only the user can sign in. Tell the user. Use it when you would
+not available as the reviewer because it is not signed in; only the user can sign in. Tell the user. Use it when you would
 otherwise supervise those rounds. Each check is one command with arguments that no
 shell parses, and runs with the user's rights, outside any sandbox, on code the agent may
 have changed: tell the user, because the server asks them on a form unless the exact

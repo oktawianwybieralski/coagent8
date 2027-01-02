@@ -3243,8 +3243,10 @@ is still asked, so that the reason comes from the CLI.
 The result warns once when the reviewer that judged is weaker, or of unknown
 strength, and names both models; it then also names each model passed over for approval, with the
 list that permits it. A reviewer at least as strong brings neither warning. Whoever judged, the result
-names each backend passed over because its CLI is not signed in or its account was refused; one that would
-have come after the chosen reviewer anyway is not named for its probe.
+names each backend that was not available because its CLI is not signed in or its account was refused. It
+does not say that this decided the choice: in a group of equals the configured default or the headroom may
+have. One whose probe says that it is signed out is not named when its group comes after the chosen
+reviewer's anyway.
 
 The call's `output_price_below` covers the reviewer (#564): every review request of the loop carries it,
 also in later rounds and in a task that a message continues, so the [price limit](#price-limit) is checked

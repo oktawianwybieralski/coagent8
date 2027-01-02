@@ -48,7 +48,7 @@ const { reviewOnAnotherBackend } = require('../../../src/execution/loop.ts');
 const { ApprovalRequiredError, ToolError } = require('../../../src/contracts/error.ts');
 const { withEarlierWarnings } = require('../../../src/execution/earlier-turns.ts');
 const { resolveBackend, setCallerProvider } = require('../../../src/execution/routing.ts');
-const { loadConfig } = require('../../../src/config.ts');
+const { loadConfig, saveConfig } = require('../../../src/config.ts');
 const { recordQuotaCooldown, resetQuotaCooldown } = require('../../../src/backends/availability.ts');
 const { adapterRegistry } = require('../../../src/backends/registry.ts');
 const { handleDelegate } = require('../../../src/mcp/tools/delegate.tool.ts');
@@ -686,7 +686,7 @@ test('every reason for which a reviewer cannot run gives way, thrown or returned
   assert.equal((await reviewOnAnotherBackend('codex', pick, returned)).result.error.code, 'PROTOCOL_ERROR');
 });
 
-test('a signed-out backend comes last, and is named only when it would have come first (#565)', async () => {
+test('a signed-out backend comes last, and is not named when its group comes later anyway (#565)', async () => {
   const rows = [
     // [case, models, sign-in, the picked one, the named ones]
     ['stronger but signed out', { claude: 'strong-a', agy: 'weak-a' }, { claude: 'unauthenticated' }, 'agy', ['claude']],
@@ -705,10 +705,41 @@ test('a signed-out backend comes last, and is named only when it would have come
         assert.equal(await choice.pick(new Set(['codex'])), picked, name);
         assert.deepEqual([...choice.notSignedIn], named, name);
         const text = choice.warn({ warnings: [] }, picked).warnings.join('\n');
-        assert.equal(text.includes('claude was passed over as the loop reviewer'), named.length > 0, name);
+        assert.equal(text.includes('claude was not available as the loop reviewer'), named.length > 0, name);
       },
       { authStatus },
     );
+  }
+});
+
+test('a signed-out backend as strong as the configured default is named without a cause for the choice (#565)', async () => {
+  const { defaultBackend } = loadConfig();
+  await saveConfig({ defaultBackend: 'agy' });
+  await endCooldown('agy');
+  await endCooldown('claude');
+  try {
+    // The default reviews with and without the sign-in of the other.
+    for (const [claude, warnings] of [
+      ['authenticated', []],
+      [
+        'unauthenticated',
+        [
+          'claude was not available as the loop reviewer: its CLI is not signed in, or its account was refused. Only the user can sign in; doctor shows the state of each CLI.',
+        ],
+      ],
+    ]) {
+      await withClis(
+        { codex: 'worker-a', claude: 'strong-a', agy: 'strong-a' },
+        async () => {
+          const choice = createReviewerChoice(WORKER, null);
+          assert.equal(await choice.pick(new Set(['codex'])), 'agy', claude);
+          assert.deepEqual(choice.warn({ warnings: [] }, 'agy').warnings, warnings);
+        },
+        { authStatus: { claude } },
+      );
+    }
+  } finally {
+    await saveConfig({ defaultBackend });
   }
 });
 
@@ -720,7 +751,7 @@ test('a signed-out backend is named also when the loop ends without a judgement 
       assert.match(text, /^Loop by CoAgent8: needs_input/m);
       assert.match(text, /^Model 'asked-a' needs the user's approval/m);
       assert.equal(warnings.length, 1);
-      assert.match(warnings[0], /claude was passed over/);
+      assert.match(warnings[0], /claude was not available as the loop reviewer/);
     },
     {
       authStatus: { claude: 'unauthenticated' },

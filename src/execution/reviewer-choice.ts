@@ -1,7 +1,7 @@
 /**
  * The reviewer of a looped change (#325): the reads of models and prices behind the order of
  * reviewers, and the warnings when the one that judged is not known to be as strong as the worker or
- * another was passed over because it is not signed in.
+ * another was not available because it is not signed in.
  *
  * @packageDocumentation
  */
@@ -34,14 +34,16 @@ export interface ReviewerChoice {
   /** The refusals of backends whose model needs the user's approval, by backend, the preferred first. */
   needsApproval: Map<string, ApprovalRequiredError>;
   /**
-   * Backends whose CLI is not signed in or whose account was refused: `pick` adds one that its CLI's
-   * probe alone put behind the picked one.
+   * Backends that were not available because their CLI is not signed in or their account was refused.
+   * `pick` adds one whose probe says so, unless the order without sign-in puts it in a later group than
+   * the picked one. Being here does not say that the sign-in decided the choice: within a group the
+   * configured default or the quota may have.
    */
   notSignedIn: Set<string>;
   /**
    * The result with the warnings about its review, in place of those given for an earlier one: the
    * strength of the reviewer that judged and each backend in `needsApproval`, unless it is at least as
-   * strong as the worker, and always each other backend in `notSignedIn`.
+   * strong as the worker, and always that each other backend in `notSignedIn` was not available.
    * @param judge - A backend this choice picked; undefined when none judged.
    * @param ran - The model that judged, when known: under a price limit a later round can run another
    * than the one compared when the backend was picked.
@@ -130,7 +132,7 @@ export function createReviewerChoice(worker: TaskExecutionResult, caller: Provid
         .filter(backend => backend !== judge)
         .map(
           backend =>
-            `${backend} was passed over as the loop reviewer: its CLI is not signed in, or its account was refused. Only the user can sign in; doctor shows the state of each CLI.`,
+            `${backend} was not available as the loop reviewer: its CLI is not signed in, or its account was refused. Only the user can sign in; doctor shows the state of each CLI.`,
         ),
     ];
   }
@@ -176,7 +178,7 @@ export function createReviewerChoice(worker: TaskExecutionResult, caller: Provid
         const reasons = PROVIDERS.flatMap(id => overLimit.get(id)?.message ?? []);
         throw new ToolError('PRICE_LIMIT', reasons.join(' '), { cause: err });
       });
-      // One that would have come later anyway was not passed over for its sign-in.
+      // One of a later group is left out, as its sign-in made no difference; in the same group it may have.
       const signedIn = candidates.map(({ id, price }) => ({ id, price }));
       const order = orderReviewers(priceOf(workerModel), signedIn, caller);
       const place = (id: ProviderId) => order.findIndex(group => group.includes(id));
