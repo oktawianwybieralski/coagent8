@@ -108,7 +108,8 @@ Code turns is off until the user turns it on (#227).
 Owner decision 2027-01-02: several accounts per backend (#251), the rest of the
 documentation access (#227: a list of further MCP servers, and agy on Windows)
 and the rest of the package scores (#184) moved to `0.10.0`. The issues under
-#251 (#352, #353, #354, #376) keep the place they had.
+#251 (#352, #353, #354, #376) keep the place they had. The native runs still missing
+for #186, #208 and #211 stay in `0.9.0`.
 
 The work is in the epic [#384](https://github.com/oktawianwybieralski/coagent8/issues/384)
 and the [`0.9.0` milestone](https://github.com/oktawianwybieralski/coagent8/milestone/3).
