@@ -18,6 +18,8 @@ export type ReviewerStrength = 'not-weaker' | 'unknown' | 'weaker';
 export interface ReviewerCandidate {
   id: ProviderId;
   price: number | null;
+  /** Its CLI reported that it is signed out, so it most likely cannot review. */
+  signedOut?: boolean;
 }
 
 /** Compares two list prices; `unknown` when either is null. */
@@ -30,7 +32,8 @@ const PREFERENCE: readonly ReviewerStrength[] = ['not-weaker', 'unknown', 'weake
 
 /**
  * Groups reviewer candidates, the preferred group first: not weaker than the worker, then of unknown
- * strength, then weaker; within each, the client's own CLI comes after the others (#142).
+ * strength, then weaker; within each, the client's own CLI comes after the others (#142). Those
+ * signed out follow in the same order, behind everyone else (#565).
  * @param workerPrice - List price of the worker's model; null when unknown.
  * @param candidates - Their order is kept within a group.
  * @param caller - The client's own CLI, when known.
@@ -41,7 +44,8 @@ export function orderReviewers(
   candidates: readonly ReviewerCandidate[],
   caller: ProviderId | null,
 ): ProviderId[][] {
-  const rank = ({ id, price }: ReviewerCandidate) => PREFERENCE.indexOf(reviewerStrength(workerPrice, price)) * 2 + (id === caller ? 1 : 0);
+  const rank = ({ id, price, signedOut }: ReviewerCandidate) =>
+    (signedOut ? PREFERENCE.length * 2 : 0) + PREFERENCE.indexOf(reviewerStrength(workerPrice, price)) * 2 + (id === caller ? 1 : 0);
   return [...new Set(candidates.map(rank))]
     .sort((a, b) => a - b)
     .map(group => candidates.filter(candidate => rank(candidate) === group).map(candidate => candidate.id));

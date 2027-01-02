@@ -626,9 +626,13 @@ your account, then gets an independent review on a backend
 other than the agent's and returns failures to the agent for up to two fix rounds; the checks
 need your approval as in reviews. It prefers a reviewer whose model is at least as strong as the
 agent's (by list price for output tokens), and among equally suited ones a CLI other than your
-client's. The loop shows no model approval form, so it passes over a reviewer whose model needs your approval
-and stops with `needs_input` only when no other can review. The result warns when the reviewer is weaker
-or its strength is unknown, and then names a model passed over this way. Without the loop, run the checks yourself
+client's. An `output_price_below` covers the reviewer too: each review runs a model below the limit, and a
+backend without one is passed over. The loop shows no model approval form, so it also passes over a reviewer
+whose model needs your approval. When no backend is left for one of these reasons, it stops with `needs_input`
+and the reason. A reviewer that is not signed in, out of quota or without an available model gives way to the
+next too; when none is left, the loop ends with the first reason. A CLI that reports being signed out is asked
+last. The result names a CLI passed over because it is not signed in. It warns when the reviewer is weaker
+or its strength is unknown, and then names a model passed over for its approval. Without the loop, run the checks yourself
 before accepting the change. On Windows a cancelled agent's child processes end
 with it; partial changes stay, so check `git status` after a cancel or timeout.
 
@@ -684,7 +688,8 @@ Only an exact price from a list younger than seven days qualifies. If no model
 qualifies, the call fails with `PRICE_LIMIT` and each backend's reason instead
 of running another model; an explicit model over the limit is never replaced.
 The footer states the price, its list and date. A model within the limit may
-still need your approval.
+still need your approval. In `delegate` with `loop: true` the limit holds for the
+agent and for the reviewer, in every round.
 
 Every result also shows the tokens the turn used, as the backend reported them,
 and what they cost at list price when every count and the model's exact price
@@ -978,7 +983,7 @@ Another agent edits files in the workspace without committing.
 - `task` (string, required, non-empty): Self-contained task description and acceptance criteria; name files and symbols instead of pasting contents.
 - `scope` (string[], optional, max 50 entries): Workspace-relative paths the worker may edit (whole path segments; empty means whole workspace). Overlapping active scopes in the same work tree fail with `SESSION_BUSY`.
 - `checks` (string[], optional, max 50 entries): Commands for the worker to run, and for the server to run when `loop: true`.
-- `loop` (boolean, default `false`): When `true`, after the worker finishes, the server runs `checks` (requiring form approval or `allowedChecks`); checks must pass before the independent `review` runs on another backend (preferably one [at least as strong](docs/ARCHITECTURE.md#loop-reviewer) as the worker's), and either a failing check or a `BLOCKED` review with findings goes back to the worker for up to two fix rounds. Takes an exclusive lock on the work tree.
+- `loop` (boolean, default `false`): When `true`, after the worker finishes, the server runs `checks` (requiring form approval or `allowedChecks`); checks must pass before the independent `review` runs on another backend (preferably one [at least as strong](docs/ARCHITECTURE.md#loop-reviewer) as the worker's, and with `output_price_below` only with a model below it), and either a failing check or a `BLOCKED` review with findings goes back to the worker for up to two fix rounds. Takes an exclusive lock on the work tree.
 - Shared parameters: `request_id`, `root_handle`, `parent_task`, `backend`, `model`, `reasoning_effort`, `output_price_below`, `session_handle` (continues a `delegate` session), `mode` (default `"async"`), `timeout_ms`, `workspace_path`.
 
 Example:

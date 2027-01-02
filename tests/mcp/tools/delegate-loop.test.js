@@ -25,6 +25,9 @@ const { ToolError } = require('../../../src/contracts/error.ts');
 const { adapterRegistry } = require('../../../src/backends/registry.ts');
 const { createTaskMessages } = require('../../../src/execution/message-queue.ts');
 const { until } = require('../../helpers/wait.cjs');
+const { withEnvironment } = require('../../helpers/task-case.cjs');
+const { loadConfig, saveConfig } = require('../../../src/config.ts');
+const { setCallerProvider } = require('../../../src/execution/routing.ts');
 
 const node = JSON.stringify(process.execPath);
 const PASS = `${node} -e "process.exit(0)"`;
@@ -304,6 +307,20 @@ test('a model that needs approval ends the loop as needs_input and keeps the las
   assert.match(result.loop.detail, /needs approval/);
 });
 
+test('a review that returns a price refusal ends the loop as needs_input with its reason (#564)', async () => {
+  const { steps: s } = steps({
+    review: async () => ({
+      ...workerResult('failed'),
+      provider: 'claude',
+      result: { status: 'failed', isError: true, output: '', error: { code: 'PRICE_LIMIT', message: 'above the limit' } },
+    }),
+  });
+  const result = await superviseChange(workerResult(), s);
+  assert.equal(result.loop.outcome, 'needs_input');
+  assert.match(result.loop.detail, /above the limit/);
+  assert.equal(result.result.status, 'completed');
+});
+
 test('a stopped worker turn ends the loop the same way, and a failed fix turn leaves no old evidence', async () => {
   for (const status of ['cancelled', 'timed_out']) {
     const result = await superviseChange(workerResult(status), steps().steps);
@@ -526,6 +543,64 @@ test("the loop's review names the number of flagged test edits", async () => {
       else process.env[name] = value;
     }
   }
+});
+
+// #565: a reviewer that cannot run gives way. The fixture CLIs answer a review with READY in `acceptance`.
+const ALL_READY = { CODEX_FIXTURE_MODE: 'acceptance', CLAUDE_FIXTURE_MODE: 'acceptance', AGY_FIXTURE_MODE: 'acceptance' };
+
+/** A loop over a change that is there already, so that any fixture can be the worker; agy is the client's CLI and comes last among equals. */
+async function loopWithFixtures(worker, variables, allowedBackends = ['codex', 'claude', 'agy']) {
+  const repo = fixtureRepo(tempDir);
+  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 2;\n');
+  const { routing, governance } = loadConfig();
+  await saveConfig({
+    routing: { strategy: 'fixed', allowedBackends },
+    governance: { models: { allow: [MODEL, AGY_MODEL, 'claude-sonnet-4-6'], ask: [], deny: [] } },
+  });
+  setCallerProvider('agy');
+  try {
+    return await withEnvironment({ ...ALL_READY, ...variables }, async () => {
+      const result = await handleDelegate({ task: 'Change it', backend: worker, loop: true, mode: 'sync' }, repo, null, null, approve);
+      return result.content.map(part => part.text).join('\n');
+    });
+  } finally {
+    setCallerProvider(null);
+    await saveConfig({ routing, governance });
+  }
+}
+
+test('a CLI whose probe says it is signed out does not review while another can, and the result names it (#565)', async () => {
+  // The Codex fixture has no credentials, so its probe says signed out, though its turn would answer.
+  const text = await loopWithFixtures('claude', {});
+  assert.match(text, /^Review: READY by agy/m);
+  assert.match(text, /^Warning: codex was passed over as the loop reviewer: its CLI is not signed in/m);
+});
+
+for (const [name, scenario, warned] of [
+  ['is not signed in', 'auth-failed', true],
+  ['has no such model', 'model-not-found', false],
+]) {
+  test(`a reviewer whose turn says that it ${name} gives way to the next (#565)`, async () => {
+    const text = await loopWithFixtures('codex', { CLAUDE_FIXTURE_SCENARIO: scenario });
+    assert.match(text, /^Loop by CoAgent8: passed/m);
+    assert.match(text, /^Review: READY by agy/m);
+    assert.equal(/^Warning: claude was passed over as the loop reviewer/m.test(text), warned);
+  });
+}
+
+test('when no reviewer can run, the loop ends with the reason of the first (#565)', async () => {
+  const text = await loopWithFixtures('codex', { CLAUDE_FIXTURE_SCENARIO: 'auth-failed', AGY_FIXTURE_MODE: 'model' });
+  assert.match(text, /^Loop by CoAgent8: review_failed/m);
+  assert.match(text, /^Review: NOT_RUN by claude/m);
+  // Named only once it had given way, so agy was asked too.
+  assert.match(text, /^Warning: claude was passed over as the loop reviewer/m);
+  assert.doesNotMatch(text, /Model not found/);
+});
+
+test('a signed-out CLI that is the only other one is still asked (#565)', async () => {
+  const text = await loopWithFixtures('codex', { CLAUDE_FIXTURE_LOGGED_IN: '0' }, ['codex', 'claude']);
+  assert.match(text, /^Review: READY by claude/m);
+  assert.doesNotMatch(text, /passed over/);
 });
 
 test('a later turn has its own time limit, also without a limit on the task', async () => {

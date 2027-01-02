@@ -5,11 +5,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { fixtureRepo } = require('../../helpers/fixture-repo.cjs');
+const { finishedTask } = require('../../helpers/task-case.cjs');
 
 // #325: the loop's reviewer by list price. The CLIs are stubbed adapters; prices come from a local list.
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coagent8-reviewer-'));
 process.env.coagent8_DIR = path.join(tempDir, 'data');
+process.env.coagent8_END_NOTES_DIR = path.join(tempDir, 'notes');
 const priceFile = path.join(tempDir, 'prices.json');
 const listed = {
   'worker-a': 10,
@@ -21,17 +23,23 @@ const listed = {
   'costly-b': 25,
   'asked-a': 15,
   'denied-a': 15,
+  'near-a': 11,
+  'asked-b': 11,
 };
-fs.writeFileSync(
-  priceFile,
-  JSON.stringify({ data: Object.entries(listed).map(([id, usd]) => ({ id: `lab/${id}`, pricing: { completion: String(usd / 1e6) } })) }),
-);
+const writePrices = prices =>
+  fs.writeFileSync(
+    priceFile,
+    JSON.stringify({ data: Object.entries(prices).map(([id, usd]) => ({ id: `lab/${id}`, pricing: { completion: String(usd / 1e6) } })) }),
+  );
+writePrices(listed);
 process.env.coagent8_PRICES_URL = priceFile;
 // A model without a price, or at 20 USD or more, is asked for, and a review turn has no form to ask on.
 fs.mkdirSync(process.env.coagent8_DIR, { recursive: true });
 fs.writeFileSync(
   path.join(process.env.coagent8_DIR, 'config.json'),
-  JSON.stringify({ governance: { models: { allow: ['mystery-a', 'other-b', 'costly-b'], ask: ['asked-a'], deny: ['denied-a'] } } }),
+  JSON.stringify({
+    governance: { models: { allow: ['mystery-a', 'other-b', 'costly-b'], ask: ['asked-a', 'asked-b'], deny: ['denied-a'] } },
+  }),
 );
 
 const { orderReviewers, reviewerStrength } = require('../../../src/models/reviewer-order.ts');
@@ -44,6 +52,12 @@ const { loadConfig } = require('../../../src/config.ts');
 const { recordQuotaCooldown, resetQuotaCooldown } = require('../../../src/backends/availability.ts');
 const { adapterRegistry } = require('../../../src/backends/registry.ts');
 const { handleDelegate } = require('../../../src/mcp/tools/delegate.tool.ts');
+const { handleSession } = require('../../../src/mcp/tools/session.tool.ts');
+const { readPrices } = require('../../../src/models/prices.ts');
+const { createExecutionBudget } = require('../../../src/execution/runtime/budget.ts');
+const { stopActiveDelegations } = require('../../../src/execution/delegation.ts');
+
+test.after(() => stopActiveDelegations());
 
 test('reviewers are ordered by strength, then away from the client CLI', () => {
   const rows = [
@@ -63,6 +77,13 @@ test('reviewers are ordered by strength, then away from the client CLI', () => {
     const candidates = Object.entries(prices).map(([id, price]) => ({ id, price }));
     assert.deepEqual(orderReviewers(worker, candidates, caller), groups, name);
   }
+  // #565: behind everyone who can run, in the same order.
+  const signedOut = [
+    { id: 'codex', price: 15, signedOut: true },
+    { id: 'claude', price: 1, signedOut: true },
+    { id: 'agy', price: 1, signedOut: false },
+  ];
+  assert.deepEqual(orderReviewers(10, signedOut, 'agy'), [['agy'], ['codex'], ['claude']]);
   assert.equal(reviewerStrength(10, 10), 'not-weaker');
   assert.equal(reviewerStrength(null, 10), 'unknown');
   assert.equal(reviewerStrength(10, null), 'unknown');
@@ -76,32 +97,51 @@ const WORKER = { provider: 'codex', result: { model: 'worker-a' }, warnings: [] 
 /** Ends a cooldown as a turn that started after it would. */
 const endCooldown = id => resetQuotaCooldown(id, Date.now() + 1);
 
-/** Replaces the three CLIs; each runs `models[id]`, and a reviewing one answers with the next of `answers`. */
-async function withClis(models, run, { answers = [], limited = [], listModels = {} } = {}) {
+let catalogs = 0;
+
+/**
+ * Replaces the three CLIs; each runs the model it is given, `models[id]` by default, and a reviewing one
+ * answers with the next of `answers`. `listed` names the models a CLI lists; `onReview` runs in each review.
+ */
+async function withClis(models, run, { answers = [], limited = [], listModels = {}, listed: lists = {}, onReview, authStatus = {} } = {}) {
   const originals = { ...adapterRegistry };
   const reviews = [];
+  const turns = [];
+  // A stored catalog belongs to an installation, which this path tells apart.
+  const configPath = path.join(tempDir, `cli-${++catalogs}.toml`);
   let written = 0;
   let repo;
   for (const [index, id] of ['codex', 'claude', 'agy'].entries()) {
     adapterRegistry[id] = {
       id,
       name: 'fixture',
-      probe: async () => ({ installed: true, executionSupported: true, config: { defaultModel: models[id] } }),
+      probe: async () => ({
+        installed: true,
+        executionSupported: true,
+        configPath,
+        authStatus: authStatus[id],
+        config: { defaultModel: models[id] },
+      }),
       ...(listModels[id] ? { listModels: listModels[id] } : {}),
-      execute: async prompt => {
+      ...(lists[id]
+        ? { listModels: async () => ({ source: 'fixture', models: lists[id].map(model => ({ id: model, efforts: [] })) }) }
+        : {}),
+      execute: async (prompt, options) => {
         const result = {
           status: 'completed',
           isError: false,
           truncated: false,
           continuationAvailable: true,
           nativeSessionId: `${index + 1}1111111-2222-3333-4444-555555555555`,
-          model: models[id],
+          model: options.model,
         };
         if (!prompt.includes('Review this change:')) {
           fs.writeFileSync(path.join(repo, 'a.ts'), `export const a = ${++written + 1};\n`);
           return { ...result, output: 'done' };
         }
         reviews.push(id);
+        turns.push(`${options.model} on ${id}${options.nativeSessionId ? ', resumed' : ''}`);
+        await onReview?.(reviews.length);
         if (limited.includes(id)) {
           return { ...result, status: 'failed', isError: true, output: '', error: { code: 'RATE_LIMITED', message: 'limit' } };
         }
@@ -110,16 +150,22 @@ async function withClis(models, run, { answers = [], limited = [], listModels = 
     };
   }
   try {
+    const consent = { askConsent: async () => ({ approved: true, remember: false }) };
+    const report = async (outcome, mode) => {
+      const taskHandle = outcome.structuredContent?.taskHandle;
+      const text = mode === 'async' ? (await finishedTask(taskHandle)).result.text : outcome.content.map(part => part.text).join('\n');
+      return { taskHandle, text, warnings: text.split('\n').filter(line => /^Warning: .*loop reviewer/.test(line)) };
+    };
     return await run({
       reviews,
-      delegate: async () => {
+      turns,
+      delegate: async (args = {}) => {
         repo = fixtureRepo(tempDir);
-        const outcome = await handleDelegate({ task: 'Change it', backend: 'codex', loop: true, mode: 'sync' }, repo, null, null, {
-          askConsent: async () => ({ approved: true, remember: false }),
-        });
-        const text = outcome.content.map(part => part.text).join('\n');
-        return { text, warnings: text.split('\n').filter(line => /^Warning: .*loop reviewer/.test(line)) };
+        const request = { task: 'Change it', backend: 'codex', loop: true, mode: 'sync', ...args };
+        return report(await handleDelegate(request, repo, null, null, consent), request.mode);
       },
+      send: async taskHandle =>
+        report(await handleSession({ action: 'send', task_handle: taskHandle, message: 'Once more' }, repo, consent), 'async'),
     });
   } finally {
     Object.assign(adapterRegistry, originals);
@@ -397,6 +443,292 @@ test('a reviewer without a model it can run gives way to the next, and is named 
   assert.equal(await reviewOnAnotherBackend('codex', pick, run), judged);
   left.pop();
   await assert.rejects(reviewOnAnotherBackend('codex', pick, run), /no model for claude/);
+});
+
+// #564: the price limit of the call holds for its reviewer.
+
+const LIMIT = { output_price_below: 12 };
+
+for (const mode of ['sync', 'async']) {
+  test(`the reviewer runs a model below the limit in every round (${mode})`, async () => {
+    await withClis(
+      { codex: 'worker-a', claude: 'strong-a', agy: 'weak-a' },
+      async ({ turns, delegate }) => {
+        await endCooldown('agy');
+        const { text, warnings } = await delegate({ ...LIMIT, mode });
+        assert.match(text, /^Loop by CoAgent8: passed, 1 fix round\(s\)\./m);
+        assert.deepEqual(turns, ['near-a on claude', 'near-a on claude, resumed']);
+        assert.deepEqual(warnings, []);
+      },
+      { answers: [FINDING, READY], listed: { claude: ['strong-a', 'near-a'] } },
+    );
+  });
+}
+
+test('a task that a message continues keeps the limit for its reviewer', async () => {
+  await withClis(
+    { codex: 'worker-a', claude: 'strong-a', agy: 'weak-a' },
+    async ({ turns, delegate, send }) => {
+      const { taskHandle } = await delegate({ ...LIMIT, mode: 'async' });
+      const { text } = await send(taskHandle);
+      assert.match(text, /^Loop by CoAgent8: passed/m);
+      assert.deepEqual(turns, ['near-a on claude', 'near-a on claude']);
+    },
+    { listed: { claude: ['strong-a', 'near-a'] } },
+  );
+});
+
+test('a backend without a model below the limit is passed over', async () => {
+  await withClis({ codex: 'worker-a', claude: 'strong-a', agy: 'weak-a' }, async ({ turns, delegate }) => {
+    const { text, warnings } = await delegate(LIMIT);
+    assert.match(text, /^Review: READY by agy/m);
+    assert.deepEqual(turns, ['weak-a on agy']);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /weak-a on agy, is weaker/);
+  });
+});
+
+test('the order compares the models below the limit, not the defaults', async () => {
+  await withClis(
+    { codex: 'worker-a', claude: 'strong-a', agy: 'equal-a' },
+    async ({ turns, delegate }) => {
+      // The client's own CLI comes last among equally suited ones, so only the strength puts agy first.
+      setCallerProvider('agy');
+      try {
+        const { warnings } = await delegate(LIMIT);
+        assert.deepEqual(turns, ['equal-a on agy']);
+        assert.deepEqual(warnings, []);
+      } finally {
+        setCallerProvider(null);
+      }
+    },
+    { listed: { claude: ['strong-a', 'weak-a'] } },
+  );
+});
+
+test('when no other backend has a model below the limit, the loop says why and nobody reviews', async () => {
+  await withClis({ codex: 'worker-a', claude: 'strong-a', agy: 'costly-b' }, async ({ reviews, delegate }) => {
+    const { text } = await delegate(LIMIT);
+    assert.match(text, /^Loop by CoAgent8: needs_input, 0 fix round\(s\)\./m);
+    assert.match(text, /'strong-a' costs 15 USD/);
+    assert.match(text, /'costly-b' costs 25 USD/);
+    assert.deepEqual(reviews, []);
+  });
+});
+
+for (const [name, models] of [
+  ['before', { codex: 'worker-a', claude: 'asked-b', agy: 'strong-a' }],
+  ['after', { codex: 'worker-a', claude: 'strong-a', agy: 'asked-b' }],
+]) {
+  test(`a needed approval comes before the limit, ${name} the backend over it`, async () => {
+    await withClis(models, async ({ reviews, delegate }) => {
+      const { text } = await delegate(LIMIT);
+      assert.match(text, /^Loop by CoAgent8: needs_input/m);
+      assert.match(text, /^Model 'asked-b' needs the user's approval/m);
+      assert.deepEqual(reviews, []);
+    });
+  });
+}
+
+for (const [name, lists, later, warning] of [
+  ['another model of its backend in a new session', { claude: ['near-a', 'weak-a'] }, 'weak-a on claude', /weak-a on claude, is weaker/],
+  ['the next backend when its own has none', {}, 'weaker-a on agy', /weaker-a on agy, is weaker/],
+]) {
+  test(`a reviewer whose model no longer meets the limit gives way to ${name}`, async () => {
+    try {
+      await withClis(
+        { codex: 'worker-a', claude: 'near-a', agy: 'weaker-a' },
+        async ({ turns, delegate }) => {
+          const { text, warnings } = await delegate(LIMIT);
+          assert.match(text, /^Loop by CoAgent8: passed, 1 fix round\(s\)\./m);
+          assert.deepEqual(turns, ['near-a on claude', later]);
+          assert.equal(warnings.length, 1);
+          assert.match(warnings[0], warning);
+        },
+        {
+          answers: [FINDING, READY],
+          listed: lists,
+          onReview: async count => {
+            if (count > 1) return;
+            writePrices({ ...listed, 'near-a': 14 });
+            await readPrices({ fresh: true });
+          },
+        },
+      );
+    } finally {
+      writePrices(listed);
+      await readPrices({ fresh: true });
+    }
+  });
+}
+
+test('without a limit the reviewer runs the default of its backend', async () => {
+  await withClis(
+    { codex: 'worker-a', claude: 'strong-a', agy: 'weak-a' },
+    async ({ turns, delegate }) => {
+      await delegate();
+      assert.deepEqual(turns, ['strong-a on claude']);
+    },
+    { listed: { claude: ['strong-a', 'near-a'] } },
+  );
+});
+
+test('under a limit a backend whose models cannot be read does not review', async () => {
+  const listModels = {
+    claude: async () => {
+      throw new ToolError('TIMEOUT', 'no catalog');
+    },
+  };
+  await withClis(
+    { codex: 'worker-a', claude: 'near-a', agy: 'weak-a' },
+    async () => {
+      const choice = createReviewerChoice(WORKER, null, 12);
+      assert.equal(await choice.pick(new Set(['codex'])), 'agy');
+      // The time of that read is not the time of the call.
+      await assert.rejects(choice.pick(new Set(['codex', 'agy'])), err => err.code !== 'TIMEOUT' && /no catalog/.test(err.message));
+    },
+    { listModels },
+  );
+});
+
+test('a call that ran out of time while the limit was checked ends as timed out', async () => {
+  let now = 0;
+  const budget = createExecutionBudget({ totalBudgetMs: 60_000, clock: () => now });
+  const listModels = {
+    claude: async () => {
+      now = 120_000;
+      return { source: 'fixture', models: [] };
+    },
+  };
+  try {
+    await withClis(
+      { codex: 'worker-a', claude: 'strong-a', agy: 'strong-a' },
+      async () => {
+        const choice = createReviewerChoice(WORKER, null, 12);
+        await assert.rejects(choice.pick(new Set(['codex']), { budget }), { code: 'TIMEOUT' });
+      },
+      { listModels },
+    );
+  } finally {
+    budget.dispose();
+  }
+});
+
+test('a price refusal of the review itself moves on, and comes after an approval when none is left', async () => {
+  const pick = async excluded => {
+    const next = ['claude', 'agy'].find(id => !excluded.has(id));
+    if (!next) throw new ToolError('CLI_NOT_FOUND', 'none left');
+    return next;
+  };
+  const returned = { result: { error: { code: 'PRICE_LIMIT', message: 'too dear' } } };
+  const limited = { result: { error: { code: 'RATE_LIMITED' } } };
+  const judged = { result: {} };
+  const thrown = async () => {
+    throw new ToolError('PRICE_LIMIT', 'too dear');
+  };
+  const approval = async () => {
+    throw new ApprovalRequiredError('asked-b', true, 'approve asked-b');
+  };
+  const review = (claude, agy) => reviewOnAnotherBackend('codex', pick, backend => (backend === 'claude' ? claude() : agy()));
+  for (const refusal of [thrown, async () => returned]) {
+    assert.equal(await review(refusal, async () => judged), judged);
+    await assert.rejects(review(refusal, approval), /approve asked-b/);
+    await assert.rejects(review(approval, refusal), /approve asked-b/);
+  }
+  assert.equal(
+    await review(
+      async () => returned,
+      async () => limited,
+    ),
+    returned,
+  );
+  assert.equal(
+    await review(
+      async () => limited,
+      async () => returned,
+    ),
+    returned,
+  );
+  await assert.rejects(
+    review(thrown, async () => limited),
+    { code: 'PRICE_LIMIT' },
+  );
+});
+
+test('every reason for which a reviewer cannot run gives way, thrown or returned, and the first one is kept (#565)', async () => {
+  const pick = async excluded => {
+    const next = ['claude', 'agy'].find(id => !excluded.has(id));
+    if (!next) throw new ToolError('CLI_NOT_FOUND', 'none left');
+    return next;
+  };
+  const judged = { result: {} };
+  const ends = code => [
+    async () => {
+      throw new ToolError(code, `${code} of claude`);
+    },
+    async () => ({ result: { error: { code, message: `${code} of claude` } } }),
+  ];
+  for (const code of ['RATE_LIMITED', 'POLICY_DENIED', 'SANDBOX_UNAVAILABLE', 'MODEL_UNAVAILABLE', 'AUTH_REQUIRED', 'PRICE_LIMIT']) {
+    for (const end of ends(code)) {
+      const notSignedIn = new Set();
+      const review = last => reviewOnAnotherBackend('codex', pick, id => (id === 'claude' ? end() : last()), new Map(), notSignedIn);
+      assert.equal(await review(async () => judged), judged, code);
+      assert.deepEqual([...notSignedIn], code === 'AUTH_REQUIRED' ? ['claude'] : []);
+      const last = await review(async () => ({ result: { error: { code: 'MODEL_UNAVAILABLE', message: 'of agy' } } })).catch(err => ({
+        result: { error: err },
+      }));
+      assert.equal(last.result.error.message, `${code} of claude`);
+    }
+  }
+  // An error of a review that did run is the answer, as before.
+  const [thrown, returned] = ends('PROTOCOL_ERROR');
+  await assert.rejects(reviewOnAnotherBackend('codex', pick, thrown), { code: 'PROTOCOL_ERROR' });
+  assert.equal((await reviewOnAnotherBackend('codex', pick, returned)).result.error.code, 'PROTOCOL_ERROR');
+});
+
+test('a signed-out backend comes last, and is named only when it would have come first (#565)', async () => {
+  const rows = [
+    // [case, models, sign-in, the picked one, the named ones]
+    ['stronger but signed out', { claude: 'strong-a', agy: 'weak-a' }, { claude: 'unauthenticated' }, 'agy', ['claude']],
+    ['weaker and signed out', { claude: 'weak-a', agy: 'strong-a' }, { claude: 'unauthenticated' }, 'agy', []],
+    ['of unknown sign-in', { claude: 'strong-a', agy: 'weak-a' }, { claude: 'unknown' }, 'claude', []],
+    ['of another value', { claude: 'strong-a', agy: 'weak-a' }, { claude: 'expired?' }, 'claude', []],
+    ['both signed out', { claude: 'strong-a', agy: 'weak-a' }, { claude: 'unauthenticated', agy: 'unauthenticated' }, 'claude', []],
+  ];
+  await endCooldown('agy');
+  await endCooldown('claude');
+  for (const [name, models, authStatus, picked, named] of rows) {
+    await withClis(
+      { codex: 'worker-a', ...models },
+      async () => {
+        const choice = createReviewerChoice(WORKER, null);
+        assert.equal(await choice.pick(new Set(['codex'])), picked, name);
+        assert.deepEqual([...choice.notSignedIn], named, name);
+        const text = choice.warn({ warnings: [] }, picked).warnings.join('\n');
+        assert.equal(text.includes('claude was passed over as the loop reviewer'), named.length > 0, name);
+      },
+      { authStatus },
+    );
+  }
+});
+
+test('a signed-out backend is named also when the loop ends without a judgement (#565)', async () => {
+  await withClis(
+    { codex: 'worker-a', claude: 'strong-a', agy: 'asked-a' },
+    async ({ delegate }) => {
+      const { text, warnings } = await delegate();
+      assert.match(text, /^Loop by CoAgent8: needs_input/m);
+      assert.match(text, /^Model 'asked-a' needs the user's approval/m);
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], /claude was passed over/);
+    },
+    {
+      authStatus: { claude: 'unauthenticated' },
+      onReview: () => {
+        throw new ToolError('AUTH_REQUIRED', 'Not logged in');
+      },
+    },
+  );
 });
 
 // Last: a failed read of the list is not repeated for some minutes.

@@ -24,7 +24,8 @@ the user's authority; the delegated agent never does.
    change in `checks`, such as `npm test`. Omit `scope` only when the whole
    workspace is fair game.
 5. **Model.** Leave `backend`, `model` and `reasoning_effort` unset unless the
-   user named one or a price limit. The approval rules of `coagent8-consult`
+   user named one or a price limit. Pass the limit as `output_price_below`; with
+   `loop: true` it covers the reviewer too. The approval rules of `coagent8-consult`
    apply unchanged: the server asks the user for expensive or unpriced models.
 6. **Waiting.** `delegate` runs in the background: the call
    returns `task_handle`, `session_handle`, `budget` and `wait_argv` as soon as the
@@ -70,8 +71,9 @@ the user's authority; the delegated agent never does.
 review on another backend, preferably one at least as strong as the agent's (by list price
 for output tokens), returns failures to the agent for up to two fix rounds,
 and reports all of it once, in the block "Loop by CoAgent8". A warning says when the
-reviewer was weaker or of unknown strength, and which model was passed over because it
-needs the user's approval: tell the user. Use it when you would
+reviewer that judged was weaker or of unknown strength; only then does the result also name
+each model passed over because it needs the user's approval. Another warning names a CLI that was
+passed over because it is not signed in; only the user can sign in. Tell the user. Use it when you would
 otherwise supervise those rounds. Each check is one command with arguments that no
 shell parses, and runs with the user's rights, outside any sandbox, on code the agent may
 have changed: tell the user, because the server asks them on a form unless the exact
@@ -81,8 +83,9 @@ declined or closed it, do not say who refused: ask the user whether they saw the
 form, and tell them that listing the command in `allowedChecks` avoids it. Steps 8
 to 10 then shrink to reading the diff: only `passed` means the checks and the review
 went through, and the review is still another model's opinion. `needs_input` means
-a turn needed the user's approval (for the review, only when no other backend could
-review): the change stays for you.
+a turn needed the user's approval, had no model below the price limit or met a limit of the
+root (approval and price end the review only when no other backend could do it): the detail
+says which, and the change stays for you.
 
 **Parallel agents.** Several agents can work at once when their `scope`s do not
 overlap; an overlapping start is refused with `SESSION_BUSY`, also from another

@@ -377,8 +377,9 @@ separate questions; the price limit below answers the user's question.
 
 ### Price limit
 
-output_price_below on consult, review and the unadvertised execution aliases is
-the user's limit in USD per million output tokens. It is strict: 5 excludes a
+output_price_below on consult, review, delegate and the unadvertised execution aliases is
+the user's limit in USD per million output tokens. The loop of delegate applies it to its
+[reviewer](#loop-reviewer) too. It is strict: 5 excludes a
 model priced at 5. It is a list unit price, not a request estimate, measured
 usage, quota or bill; request estimates remain open in AX-001.
 
@@ -3189,12 +3190,12 @@ one. Only an accepted form, checked or left unchecked, is reported as the user's
 cancelled form is reported as the client's answer with `allowedChecks` as the remedy, because Claude
 Code 2.1.317 in VS Code declines and Codex 0.164.0-alpha.11.1 cancels without showing the form
 (measured 2026-11-03, #135). Each round runs the checks in order up to the first failure, then, only if they pass, a
-review on another backend in one review session ([which one](#loop-reviewer)), moving on from a backend out of quota. Failures, or the whole answer of a review with a P1 or P2
+review on another backend in one review session ([which one](#loop-reviewer)), moving on from a backend that cannot run. Failures, or the whole answer of a review with a P1 or P2
 finding (up to 128 KiB, a cut named to the worker and in a warning), return to the worker's
 session for at most `LOOP_FIX_ROUNDS` turns, and each round repeats the checks and the review. Later
 turns get no form, since the call that could ask has ended: a fix turn whose model needs approval ends
-the loop with `needs_input`, and a reviewer whose model needs it is [passed over](#loop-reviewer) while
-another remains. A fix turn whose CLI may have run counts as a round and drops the checks and
+the loop with `needs_input`, and a reviewer whose model needs it, or that has none below the call's price
+limit, is [passed over](#loop-reviewer) while another remains. A fix turn whose CLI may have run counts as a round and drops the checks and
 review before it, however it then ends (#409). One that ends without that, before its adapter or
 with a terminal result marked `notLaunched`, leaves the count and that evidence; the result keeps
 the worker's earlier answer and warnings. It takes the turn's status, except after a refusal by the
@@ -3228,14 +3229,31 @@ the most headroom; one whose quota is known to be used up is passed over. The mo
 one the review turn runs without a named one. An approximate or stale price counts, since it only
 orders reviewers and approves nothing. A price list or model that cannot be read makes the strength
 unknown and does not fail the review; an unknown price of the worker's model makes every candidate
-unknown. The order does not look at approval. A reviewer refused with `POLICY_DENIED` before its
-turn, for a model that is denied or needs approval, or without a model it can run
-(`MODEL_UNAVAILABLE`), gives way to the next as one out of quota does, and the model never runs
-without the approval. One passed over for approval is not tried again in the task. When no backend
-can review and one needed approval, the loop ends with `needs_input` and the message of the first
-such reviewer. The result warns once when the reviewer that judged is weaker, or of unknown
+unknown. The order does not look at approval. A CLI whose probe says that it is signed out
+(`authStatus: "unauthenticated"`, no other value) comes after all others, in the same order (#565).
+
+A reviewer that cannot run under the user's conditions gives way to the next backend, whether the error
+was thrown or is in its result: `RATE_LIMITED`, `POLICY_DENIED` (a model that is denied or needs
+approval, which never runs without it), `SANDBOX_UNAVAILABLE`, `MODEL_UNAVAILABLE`, `AUTH_REQUIRED` and
+`PRICE_LIMIT`. Any other error of a review ends the loop. One passed over for approval is not tried again
+in the task. When no backend is left, one reason ends the loop: the first needed approval, else the price
+limit, both as `needs_input`, else the first other reason. A signed-out CLI that is the only other one
+is still asked, so that the reason comes from the CLI.
+
+The result warns once when the reviewer that judged is weaker, or of unknown
 strength, and names both models; it then also names each model passed over for approval, with the
-list that permits it. A reviewer at least as strong brings no warning.
+list that permits it. A reviewer at least as strong brings neither warning. Whoever judged, the result
+names each backend passed over because its CLI is not signed in or its account was refused; one that would
+have come after the chosen reviewer anyway is not named for its probe.
+
+The call's `output_price_below` covers the reviewer (#564): every review request of the loop carries it,
+also in later rounds and in a task that a message continues, so the [price limit](#price-limit) is checked
+before each review turn. The choice then selects each backend's model under the limit, as a `review` with
+that limit does, and the order above compares those models. A backend without one is passed over, and so is
+one whose models cannot be read, since nothing shows that it meets the limit. The limit counts only an
+exact price from a current list, while the order still counts approximate and stale ones. A review session
+keeps its model: when that no longer meets the limit, the same backend gets one try in a new session, where
+another of its models can qualify, and then the next backend follows.
 
 ## Owner decisions
 
