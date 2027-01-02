@@ -4,7 +4,7 @@ title: Roadmap
 
 # CoAgent8 roadmap
 
-Updated 2026-12-31. CoAgent8 is becoming a client-independent MCP system for
+Updated 2027-01-02. CoAgent8 is becoming a client-independent MCP system for
 orchestrating complete agent tasks. Roles, models and providers are
 independent. Every role runs on the host through one runner, without a sandbox,
 after the user's one-time consent (#208); nothing restricts an agent to reading
@@ -105,6 +105,11 @@ and the new name in the MCP Registry (#276) moved to `0.10.0`. The loop prefers 
 reviewer at least as strong as the worker (#325), and Context7 in Codex and Claude
 Code turns is off until the user turns it on (#227).
 
+Owner decision 2027-01-02: several accounts per backend (#251), the rest of the
+documentation access (#227: a list of further MCP servers, and agy on Windows)
+and the rest of the package scores (#184) moved to `0.10.0`. The issues under
+#251 (#352, #353, #354, #376) keep the place they had.
+
 The work is in the epic [#384](https://github.com/oktawianwybieralski/coagent8/issues/384)
 and the [`0.9.0` milestone](https://github.com/oktawianwybieralski/coagent8/milestone/3).
 Its stages are, in order:
@@ -126,6 +131,7 @@ has these issues:
 
 - Acceptance: #148, #149, #150, #156, #158, #166, #172, #189.
 - Moved from `0.9.0` on 2026-12-30: #239, #276.
+- Moved from `0.9.0` on 2027-01-02: #184, #227, #251.
 - Release steps: #111, #112, #179.
 
 ## Full coagent direction
