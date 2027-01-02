@@ -8,13 +8,17 @@ const { DatabaseSync } = require('node:sqlite');
 
 const { exportLegacyState } = require('../../src/sessions/migration/export.ts');
 const { migrateLegacyState } = require('../../src/sessions/migration/migrate.ts');
+const { BOUNDS: SERVER_BOUNDS } = require('../../src/sessions/migration/locks.ts');
 const { canonicalPath } = require('../../src/workspace/identity.ts');
 const { DATABASE_FILE } = require('../../src/storage/database.ts');
 const { diskState, foldersOf } = require('./legacy-folders.cjs');
 const { rootRecord, sessionRecord, taskRecord } = require('./records.cjs');
 
-/** Waits that a test can afford; the ones of a server are those of the module. */
-const BOUNDS = { workMs: 1500, quietMs: 60, pollMs: 10, refusedMs: 300, lockMs: 20_000 };
+/**
+ * Waits that a test can afford. `refusedMs` is that of a server and not a short one: a change that the system refuses for a
+ * moment has to succeed on a later attempt, also where one attempt is slow. A test of a refusal that lasts gives its own.
+ */
+const BOUNDS = { workMs: 1500, quietMs: 60, pollMs: 10, refusedMs: SERVER_BOUNDS.refusedMs, lockMs: 20_000 };
 const WRITTEN_AT = 1_700_000_000;
 
 const SESSIONS = ['a', 'b'].map(digit => `syn_sess_${digit.repeat(24)}`);

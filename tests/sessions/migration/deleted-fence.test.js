@@ -212,7 +212,7 @@ for (const isLost of [false, true]) {
           if (first?.name === operation.name && first.target === operation.target) throw refusalOf(operation, 'EPERM');
         },
       });
-      const error = await migrate(data, { bounds: { refusedMs: 60 } }).catch(err => err);
+      const error = await migrate(data, { bounds: n ? { refusedMs: 60 } : {} }).catch(err => err);
       restore();
       if (error instanceof Error) failures++;
       await migrate(data);

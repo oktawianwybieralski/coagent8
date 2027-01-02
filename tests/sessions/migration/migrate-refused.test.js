@@ -21,6 +21,7 @@ test('an operation that stays refused is undone, or the next call completes', as
     tempDir,
     'EPERM',
     n => (operation, first) => operation.n === n || isSame(operation, first),
+    { refusedMs: 60 },
   );
   assert.ok(undone > 10);
 });
