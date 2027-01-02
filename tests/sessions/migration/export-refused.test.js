@@ -20,6 +20,7 @@ test('an operation that stays refused leaves the database in use, or a repeated 
     tempDir,
     'EPERM',
     n => (operation, first) => operation.n === n || isSame(operation, first),
+    { refusedMs: 60 },
   );
   assert.ok(usable > 10);
 });

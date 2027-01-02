@@ -9,7 +9,7 @@ const { interceptOperations, refusalOf } = require('./disk-operations.cjs');
 const { assertMigrated, assertOneAuthority, contentsOf, createCase, hasDatabase, migrate, rowsOf } = require('./migration-case.cjs');
 
 /** Migrates while operations are refused; `isRefused` gets each one with the first that was refused. */
-async function migrateRefused(data, code, isRefused) {
+async function migrateRefused(data, code, isRefused, bounds) {
   let first;
   let count = 0;
   const restore = interceptOperations({
@@ -21,7 +21,7 @@ async function migrateRefused(data, code, isRefused) {
     },
   });
   try {
-    await migrate(data, { bounds: { refusedMs: 60 } });
+    await migrate(data, { bounds });
     return { count };
   } catch (error) {
     return { count, error, first };
@@ -36,9 +36,10 @@ async function migrateRefused(data, code, isRefused) {
  * @param root - An existing folder of the test, which gets one data directory for each operation.
  * @param code - The error code of the refusal.
  * @param refusalFrom - Gives, for the number of an operation, the `isRefused` of that migration.
+ * @param bounds - Of the migrations with a refusal.
  * @returns How many of the migrations failed and were undone.
  */
-async function assertRefusalsHarmless(t, root, code, refusalFrom) {
+async function assertRefusalsHarmless(t, root, code, refusalFrom, bounds) {
   const whole = createCase(path.join(root, 'whole'));
   const contents = contentsOf(whole.folders);
   const { count } = await migrateRefused(whole, code, () => false);
@@ -46,7 +47,7 @@ async function assertRefusalsHarmless(t, root, code, refusalFrom) {
   let undone = 0;
   for (let n = 1; n <= count; n++) {
     const data = createCase(path.join(root, `refused-${n}`));
-    const { error, first } = await migrateRefused(data, code, refusalFrom(n));
+    const { error, first } = await migrateRefused(data, code, refusalFrom(n), bounds);
     const message = `${n} ${first?.name} ${first?.target}: ${error?.stack}`;
     assertOneAuthority(data, message);
     if (error && !hasDatabase(data.dataDir)) {
