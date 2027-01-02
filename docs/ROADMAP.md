@@ -56,10 +56,10 @@ tags, publication and repository settings stay the owner's.
 
 | Area | Present on `develop` | Delivered |
 | --- | --- | --- |
-| Execution | Six tools, three CLI adapters on the host behind a one-time consent (#208, #211), explicit model/effort, asynchronous `delegate`, `review` and `consult` (#246) with task records and `wait`, a server-owned loop, parallel workers under one root budget, coordinated by the calling agent | async review and consult, longer async turns (#246); turns isolated from the user's CoAgent8 files (#248) |
+| Execution | Six tools, three CLI adapters on the host behind a one-time consent (#208, #211), explicit model/effort, asynchronous `delegate`, `review` and `consult` (#246) with task records and `wait`, a server-owned loop, parallel workers under one root budget, coordinated by the calling agent; sessions, tasks and history in one SQLite database (#265), messages and cancel for every role through `session`, steering of a running Claude Code turn | async review and consult, longer async turns (#246); turns isolated from the user's CoAgent8 files (#248) |
 | Safety | Owned cleanup, hidden Windows launches, per-call Windows containment, redaction, explicit model and check consent, agy turns without the user's MCP servers on Windows, turns isolated from the user's CoAgent8 files (#248) | Dependabot alerts (#120 closed: its last alert is dev-only and dismissed) |
 | Review | Completeness, snapshot gate, post-turn recheck, checks the server runs before the turn, the reviewer reads the whole change itself as in a chat (#282), committed scopes independent of the work tree (#281) | 0.8.2: review as in a chat (#282, #281) |
-| Integrations | Shared config, setup with stable runtime launcher (#250), VSIX, owned registration/uninstall, client skills including `coagent8-coordinate` (#234), Claude Code wake-up | one restart per update (#250), the coordinator skill (#234) |
+| Integrations | Shared config, setup with stable runtime launcher (#250), VSIX, owned registration/uninstall, client skills including `coagent8-coordinate` (#234), Claude Code wake-up, the live panel `coagent8 top` and its VS Code view (#243), optional Context7 for Codex and Claude Code turns (#227) | one restart per update (#250), the coordinator skill (#234) |
 
 ## 0.8.0 plan
 
@@ -303,6 +303,6 @@ hold.
 
 Deferred unless justified: persistent daemon,
 arbitrary third-party skill registry, private provider hub, binary prompt
-encoding and broad UI/TUI expansion. The terminal panel of agents is the one
-part of a TUI that is planned (owner decision 2026-11-27, #243). Host execution
+encoding and broad UI/TUI expansion. The terminal panel of agents
+(`coagent8 top`) is the one part of a TUI (owner decision 2026-11-27, #243). Host execution
 needs the user's explicit consent; no role runs on the host without it.
